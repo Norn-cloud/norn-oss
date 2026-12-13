@@ -921,6 +921,7 @@ pub(crate) fn tally_outcome(
 )]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
     fn keyset_profile(size: u32) -> PullProfile {
         serde_json::from_str(
@@ -940,8 +941,6 @@ mod tests {
         .expect("profile")
     }
 
-    /// A source whose rows are `(version, id)` pairs; a keyset read returns
-    /// rows after the requested position in order.
     fn serve(rows: &[(String, u64)], request: &Request) -> Vec<u8> {
         let body: Value =
             serde_json::from_str(request.body.as_deref().expect("body")).expect("json");
@@ -959,82 +958,98 @@ mod tests {
         serde_json::json!({ "data": page }).to_string().into_bytes()
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn managed_and_linked_paging_stay_on_the_bound_resource() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::integers::<u32>().min_value(1).max_value(9999));
-            let kinds = [
-                serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
-                serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
-                serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"}),
-            ];
-            let (items, issues) = ("/v1/items", "/repos/o/r/issues");
-            for (kind, path, link, next) in [
-                (0, items, "", "n=2&at=2"), (1, items, "", "p=2&n=2"), (2, items, "/v1/items?page=c2>", "page=c2"),
-                (2, issues, "https://a.x/repositories/42/issues?page=2&n=9>", "page=2"),
-                (2, issues, "/repositories/42/issues?page=2>; RESULTS=\"FALSE\"", "end"),
-                (2, issues, "https://b.x/repositories/42/issues?page=2>", ""), (2, issues, "/repositories/42/pulls?page=2>", ""),
-                (2, issues, "/repositories/x42/issues?page=2>", ""), (2, issues, "/repositories/42/issues/1?page=2>", ""),
-                (2, items, "/repositories/42/items?page=2>", ""),
-            ] {
-                let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
+    #[hegel::test(crate::hegel_cases(6))]
+    fn managed_and_linked_paging_stay_on_the_bound_resource(tc: hegel::TestCase) {
+        let generated = tc.draw(crate::ints::<u32>(1, 9999));
+        let kinds = [
+            serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
+            serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
+            serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"}),
+        ];
+        let (items, issues) = ("/v1/items", "/repos/o/r/issues");
+        for (kind, path, link, next) in [
+            (0, items, "", "n=2&at=2"),
+            (1, items, "", "p=2&n=2"),
+            (2, items, "/v1/items?page=c2>", "page=c2"),
+            (
+                2,
+                issues,
+                "https://a.x/repositories/42/issues?page=2&n=9>",
+                "page=2",
+            ),
+            (
+                2,
+                issues,
+                "/repositories/42/issues?page=2>; RESULTS=\"FALSE\"",
+                "end",
+            ),
+            (2, issues, "https://b.x/repositories/42/issues?page=2>", ""),
+            (2, issues, "/repositories/42/pulls?page=2>", ""),
+            (2, issues, "/repositories/x42/issues?page=2>", ""),
+            (2, issues, "/repositories/42/issues/1?page=2>", ""),
+            (2, items, "/repositories/42/items?page=2>", ""),
+        ] {
+            let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
                         "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "", "paging": kinds[kind],
                         "request": {"method": "GET", "path": path}, "idPath": "/id", "versionPath": "/v",
                         "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]})).expect("profile");
-                profile.validate().expect("valid");
-                let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-                pull.bind_origin("https://a.x");
-                pull.next_request().expect("first");
-                let link = link.replace("/42/",&format!("/{generated}/"));
-                let header = (!link.is_empty()).then(|| format!("<{link}; rel=next"));
-                match pull.accept_linked(200, header.as_deref(), br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#) {
-                    Err(error) => assert!(next.is_empty(), "{link}: {error}"),
-                    Ok(accepted) => {
-                        pull.confirm(&accepted.advance);
-                        let want = (next != "end").then(|| format!("{path}?{next}"));
-                        assert_eq!(pull.next_request().map(|request| request.path), want, "{link}");
-                        if let Ok(last) = pull.accept(200, b"[]") { pull.confirm(&last.advance); }
-                        assert!(pull.next_request().is_none());
+            profile.validate().expect("valid");
+            let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+            pull.bind_origin("https://a.x");
+            pull.next_request().expect("first");
+            let link = link.replace("/42/", &format!("/{generated}/"));
+            let header = (!link.is_empty()).then(|| format!("<{link}; rel=next"));
+            let body = br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#;
+            match pull.accept_linked(200, header.as_deref(), body) {
+                Err(error) => assert!(next.is_empty(), "{link}: {error}"),
+                Ok(accepted) => {
+                    pull.confirm(&accepted.advance);
+                    let want = (next != "end").then(|| format!("{path}?{next}"));
+                    let got = pull.next_request().map(|request| request.path);
+                    assert_eq!(got, want, "{link}");
+                    if let Ok(last) = pull.accept(200, b"[]") {
+                        pull.confirm(&last.advance);
                     }
+                    assert!(pull.next_request().is_none());
                 }
             }
-        });
+        }
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn keyset_pull_never_skips_a_row_that_moves() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let versions = tc.draw(gs::vecs(gs::integers::<u32>().max_value(19)).min_size(1).max_size(29));
-            let size = tc.draw(gs::integers::<u32>().min_value(1).max_value(5));
-            let after_page = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
-            let profile = keyset_profile(size);
-            let mut rows: Vec<(String, u64)> = versions.iter().enumerate()
-                .map(|(i, v)| (format!("{v:03}"), u64::try_from(i).expect("id") + 1)).collect();
-            let moved = tc.draw(gs::integers::<usize>().max_value(rows.len().saturating_sub(1)));
-            let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
-            let mut seen = std::collections::BTreeSet::new();
-            let mut page = 0;
-            while let Some(request) = pull.next_request() {
-                if page == after_page {
-                    rows[moved].0 = "999".into();
-                }
-                let accepted = pull.accept(200, &serve(&rows, &request)).expect("page");
-                for row in &accepted.rows {
-                    seen.insert((row.version.clone(), row.source_id.clone()));
-                }
-                pull.confirm(&accepted.advance);
-                page += 1;
+    #[hegel::test(crate::hegel_cases(256))]
+    fn keyset_pull_never_skips_a_row_that_moves(tc: hegel::TestCase) {
+        let version = gs::integers::<u32>().max_value(19);
+        let versions = tc.draw(gs::vecs(version).min_size(1).max_size(29));
+        let size = tc.draw(crate::ints::<u32>(1, 5));
+        let after_page = tc.draw(crate::ints::<usize>(0, 3));
+        let profile = keyset_profile(size);
+        let mut rows: Vec<(String, u64)> = versions
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (format!("{v:03}"), u64::try_from(i).expect("id") + 1))
+            .collect();
+        let moved = tc.draw(gs::integers::<usize>().max_value(rows.len().saturating_sub(1)));
+        let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut page = 0;
+        while let Some(request) = pull.next_request() {
+            if page == after_page {
+                rows[moved].0 = "999".into();
             }
-            for (version, id) in &rows {
-                assert!(seen.contains(&(version.clone(), id.to_string())), "missed {id}@{version}");
+            let accepted = pull.accept(200, &serve(&rows, &request)).expect("page");
+            for row in &accepted.rows {
+                seen.insert((row.version.clone(), row.source_id.clone()));
             }
-            let mut again = Pull::new(profile, pull.watermarks().clone(), Limits::default());
-            let request = again.next_request().expect("request");
-            assert!(again.accept(200, &serve(&rows, &request)).expect("page").rows.is_empty());
-        });
+            pull.confirm(&accepted.advance);
+            page += 1;
+        }
+        for (version, id) in &rows {
+            let key = (version.clone(), id.to_string());
+            assert!(seen.contains(&key), "missed {id}@{version}");
+        }
+        let mut again = Pull::new(profile, pull.watermarks().clone(), Limits::default());
+        let request = again.next_request().expect("request");
+        let last = again.accept(200, &serve(&rows, &request)).expect("page");
+        assert_eq!(last.rows, Vec::<Row>::new());
     }
 }

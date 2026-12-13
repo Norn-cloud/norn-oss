@@ -980,6 +980,7 @@ fn compare(actual: &RuntimeValue, op: &str, expected: &Value) -> Option<bool> {
 mod tests {
     //! APPROVAL-WHEN-1: which calls a narrowed approval holds.
     use super::*;
+    use hegel::generators as gs;
     use norn_kernel::cell_host::FactVersion;
     use serde_json::json;
 
@@ -1011,26 +1012,33 @@ mod tests {
         }
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn when_reads_the_target_record_by_its_exact_key() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-            let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
-            let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
-            let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
-            let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
-            let record = json!({"amount":"1","object":object});
-            let call = || put_at("norn.ActionCall", "purchasing.request.submit/k1", record.clone());
-            let target = vec![call(), line(), pr("PR-1", "3"), pr(generated.as_str(), "2500.00")];
-            for (writes, why) in [
-                (target, "the target's 2500 waits"),
-                (vec![call(), line()], "no target values: held"),
-                (vec![pr(generated.as_str(), "5")], "no call record: held"),
-            ] {
-                assert!(applies(&large, &writes, typed), "{why}");
-            }
-        });
+    #[hegel::test(crate::hegel_cases(6))]
+    fn when_reads_the_target_record_by_its_exact_key(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
+        let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
+        let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
+        let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
+        let record = json!({"amount":"1","object":object});
+        let call = || {
+            put_at(
+                "norn.ActionCall",
+                "purchasing.request.submit/k1",
+                record.clone(),
+            )
+        };
+        let target = vec![
+            call(),
+            line(),
+            pr("PR-1", "3"),
+            pr(generated.as_str(), "2500.00"),
+        ];
+        for (writes, why) in [
+            (target, "the target's 2500 waits"),
+            (vec![call(), line()], "no target values: held"),
+            (vec![pr(generated.as_str(), "5")], "no call record: held"),
+        ] {
+            assert!(applies(&large, &writes, typed), "{why}");
+        }
     }
 }

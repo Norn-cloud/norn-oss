@@ -1,6 +1,5 @@
 //! An action timer and the disposition of its exact incarnation share a receipt.
 
-use norn_testkit::hegel::generators as gs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -48,15 +47,12 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
     Ok(())
 }
 
-#[test]
-#[rustfmt::skip]
-fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(3_499_999));
-        for confirmed in [false, true] {
-            assert_timer_disposition(confirmed, generated).expect("property");
-        }
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(tc: hegel::TestCase) {
+    let generated = tc.draw(crate::ints::<u64>(1, 3_499_999));
+    for confirmed in [false, true] {
+        assert_timer_disposition(confirmed, generated).expect("property");
+    }
 }
 
 fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {

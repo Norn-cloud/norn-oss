@@ -19,16 +19,11 @@
 )]
 mod support;
 
-fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled);
-    Hegel::new(property)
-        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
-        .run();
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
 }
-
 #[path = "owl.rs"]
 mod owl;
 #[path = "owl_align.rs"]

@@ -46,6 +46,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_cell::{
     MAIN_WORLD, ObjectRecord, engine::SqlEngine, flow_run::RunQuestionSource, read::LinkDirection,
 };
+use norn_ir::v2::core::{BinOp, CoreProgram, Let, Literal, Op, UnOp};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, DataQualityFinding,
     DataQualityRuleRef, Decimal, LawIR, LawResponse, PropertyType, RuntimeValue,
@@ -756,24 +758,17 @@ fn dry_run(
         let LawResponse::Predicate { expression } = &law.response else {
             continue;
         };
-        let condition = law
-            .condition
-            .as_ref()
-            .map(|condition| condition.as_str().to_owned());
-        if !reads(expression.as_str(), property)
-            && !condition
-                .as_deref()
-                .is_some_and(|text| reads(text, property))
+        if !reads_own_property(expression, property)
+            && !law
+                .condition
+                .as_ref()
+                .is_some_and(|cond| reads_own_property(cond, property))
         {
             continue;
         }
         let undecidable = || undecided(id, &law.rationale);
-        if let Some(text) = &condition {
-            let compact = normalized(text);
-            let Some(role) = compact
-                .strip_prefix("self.")
-                .and_then(|rest| rest.strip_suffix("!=null"))
-            else {
+        if let Some(cond) = &law.condition {
+            let Some(role) = presence_role(cond) else {
                 broken.push(undecidable());
                 continue;
             };
@@ -785,15 +780,11 @@ fn dry_run(
                 continue;
             }
         }
-        let Some((left, right)) = split_equality(expression.as_str()) else {
+        let Some((own, rhs, lets)) = split_core_equality(expression) else {
             broken.push(undecidable());
             continue;
         };
-        let Some(own) = own_property(left) else {
-            broken.push(undecidable());
-            continue;
-        };
-        match (values.get(own), right_value(right, &values)) {
+        match (values.get(own), eval_core_rhs(rhs, &lets, own, &values)) {
             (Some(actual), Some(want)) if same_number(actual, &want) => {}
             (Some(_), Some(want)) => broken.push(NornInboxFinding {
                 id: id.clone(),
@@ -1060,84 +1051,6 @@ fn disclosed(
         .collect()
 }
 
-/// The top-level `==` of a predicate: its left and right text, when there is
-/// exactly one outside brackets and string literals.
-fn split_equality(source: &str) -> Option<(&str, &str)> {
-    let mut depth = 0_i32;
-    let mut quote: Option<char> = None;
-    let mut found = None;
-    let mut chars = source.char_indices().peekable();
-    let mut previous: Option<char> = None;
-    while let Some((at, c)) = chars.next() {
-        if let Some(open) = quote {
-            if c == '\\' {
-                chars.next();
-            } else if c == open {
-                quote = None;
-            }
-            previous = Some(c);
-            continue;
-        }
-        match c {
-            '\'' | '"' | '`' => quote = Some(c),
-            '(' | '[' | '{' => depth = depth.saturating_add(1),
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            '=' if depth == 0
-                && chars.peek().is_some_and(|(_, next)| *next == '=')
-                && !previous.is_some_and(|before| matches!(before, '!' | '<' | '>' | '=')) =>
-            {
-                chars.next();
-                if chars.peek().is_some_and(|(_, next)| *next == '=') || found.is_some() {
-                    return None;
-                }
-                found = Some(at);
-            }
-            _ => {}
-        }
-        previous = Some(c);
-    }
-    let at = found?;
-    let (left, rest) = source.split_at(at);
-    Some((left, rest.strip_prefix("==")?))
-}
-
-/// `self.<property>` alone.
-fn own_property(text: &str) -> Option<&str> {
-    let name = text.trim().strip_prefix("self.")?;
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    (first.is_ascii_alphabetic() || first == '_')
-        .then_some(())
-        .filter(|()| chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        .map(|()| name)
-}
-
-/// `text` without whitespace and without one pair of enclosing parentheses.
-fn normalized(text: &str) -> String {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    match compact
-        .strip_prefix('(')
-        .and_then(|inner| inner.strip_suffix(')'))
-    {
-        Some(inner) if balanced(inner) => inner.to_owned(),
-        Some(_) | None => compact,
-    }
-}
-
-/// Whether every bracket in `text` closes in order.
-fn balanced(text: &str) -> bool {
-    let mut depth = 0_usize;
-    for c in text.chars() {
-        match c {
-            '(' => depth = depth.saturating_add(1),
-            ')' if depth == 0 => return false,
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth == 0
-}
-
 /// The exact sum of decimals; `None` for anything else, or an empty list.
 fn exact_sum<'v>(values: impl IntoIterator<Item = &'v RuntimeValue>) -> Option<Decimal> {
     let mut total: Option<Decimal> = None;
@@ -1153,55 +1066,150 @@ fn exact_sum<'v>(values: impl IntoIterator<Item = &'v RuntimeValue>) -> Option<D
     total
 }
 
-/// What the right-hand side of `self.p == <rhs>` is, over the values the law
-/// compared, for the forms an equality law takes: another value it read
-/// (`self.q`, `self.link.q`), the sum over an inverse role
-/// (`sum(map(self.role, #.q))`), or a sum of values (`self.a + self.b`).
-/// Nothing is guessed: any other right-hand side has no value here.
-fn right_value(rhs: &str, values: &BTreeMap<String, RuntimeValue>) -> Option<RuntimeValue> {
-    let rhs = normalized(rhs);
-    if let Some(inner) = rhs
-        .strip_prefix("sum(map(self.")
-        .and_then(|rest| rest.strip_suffix("))"))
-    {
-        let (role, read) = inner.split_once(",#.")?;
-        let RuntimeValue::Array(items) = values.get(&format!("{role}.{read}"))? else {
-            return None;
-        };
-        return exact_sum(items).map(RuntimeValue::Number);
-    }
-    let terms: Vec<&str> = rhs.split('+').collect();
-    let paths: Option<Vec<&RuntimeValue>> = terms
+fn reads_own_property(program: &CoreProgram, property: &str) -> bool {
+    program
+        .read_paths()
         .iter()
-        .map(|term| {
-            let path = term.strip_prefix("self.")?;
-            path.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-                .then_some(())?;
-            values
-                .get(path)
-                .filter(|value| !matches!(value, RuntimeValue::Array(_)))
-        })
-        .collect();
-    match paths?.as_slice() {
-        [single] => Some((*single).clone()),
-        many => exact_sum(many.iter().copied()).map(RuntimeValue::Number),
+        .any(|p| p.alias == "self" && p.hops.is_empty() && p.property.as_str() == property)
+}
+
+fn presence_role(cond: &CoreProgram) -> Option<&str> {
+    if !cond.params.is_empty() || !cond.tables.is_empty() {
+        return None;
+    }
+    let lets: BTreeMap<ValueId, &Let> = cond.body.lets.iter().map(|b| (b.id, b)).collect();
+    match lets.get(&cond.body.result).map(|l| &l.op) {
+        Some(Op::Exists { path }) if path.alias == "self" && path.hops.is_empty() => {
+            Some(path.property.as_str())
+        }
+        Some(Op::Un {
+            fun: UnOp::IsSome,
+            arg,
+        }) => match lets.get(arg).map(|l| &l.op) {
+            Some(Op::Read { path }) if path.alias == "self" && path.hops.is_empty() => {
+                Some(path.property.as_str())
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 
-/// Whether `text` reads `self.<property>` (and not a longer name).
-fn reads(text: &str, property: &str) -> bool {
-    let needle = format!("self.{property}");
-    text.match_indices(&needle).any(|(at, _)| {
-        text.get(at.saturating_add(needle.len())..)
-            .and_then(|rest| rest.chars().next())
-            .is_none_or(|next| !(next.is_ascii_alphanumeric() || next == '_'))
-    })
+fn split_core_equality(program: &CoreProgram) -> Option<(&str, ValueId, BTreeMap<ValueId, &Let>)> {
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return None;
+    }
+    let lets: BTreeMap<ValueId, &Let> = program.body.lets.iter().map(|b| (b.id, b)).collect();
+    let Op::Bin {
+        fun: BinOp::Eq,
+        lhs,
+        rhs,
+    } = &lets.get(&program.body.result)?.op
+    else {
+        return None;
+    };
+    let Op::Read { path } = &lets.get(lhs)?.op else {
+        return None;
+    };
+    (path.alias == "self" && path.hops.is_empty()).then_some((path.property.as_str(), *rhs, lets))
+}
+
+fn is_zero_literal(id: ValueId, lets: &BTreeMap<ValueId, &Let>) -> bool {
+    match lets.get(&id).map(|b| &b.op) {
+        Some(Op::Const {
+            value: Literal::Int(0),
+        }) => true,
+        Some(Op::Const {
+            value: Literal::Decimal(dec),
+        }) => Decimal::parse(&dec.0).ok() == Some(Decimal::ZERO),
+        _ => false,
+    }
+}
+
+fn eval_core_rhs(
+    id: ValueId,
+    lets: &BTreeMap<ValueId, &Let>,
+    own: &str,
+    values: &BTreeMap<String, RuntimeValue>,
+) -> Option<RuntimeValue> {
+    let scalar = |k: &str| {
+        values
+            .get(k)
+            .filter(|v| !matches!(v, RuntimeValue::Array(_)))
+            .cloned()
+    };
+    match lets.get(&id).map(|l| &l.op) {
+        Some(Op::Read { path }) if path.alias == "self" && path.hops.is_empty() => {
+            (path.property.as_str() != own)
+                .then(|| scalar(path.property.as_str()))
+                .flatten()
+        }
+        Some(Op::Read { path }) if path.alias == "self" => {
+            let hops: Vec<&str> = path.hops.iter().map(norn_ir::LinkId::as_str).collect();
+            scalar(&format!("{}.{}", hops.join("."), path.property.as_str()))
+        }
+        Some(Op::Bin {
+            fun: BinOp::Add,
+            lhs,
+            rhs,
+        }) => match (
+            eval_core_rhs(*lhs, lets, own, values)?,
+            eval_core_rhs(*rhs, lets, own, values)?,
+        ) {
+            (RuntimeValue::Number(a), RuntimeValue::Number(b)) => {
+                a.checked_add(b).map(RuntimeValue::Number)
+            }
+            _ => None,
+        },
+        Some(Op::Fold {
+            list,
+            init,
+            acc,
+            elem,
+            step,
+        }) if is_zero_literal(*init, lets) => {
+            let Op::Read { path } = &lets.get(list)?.op else {
+                return None;
+            };
+            if path.alias != "self" || !path.hops.is_empty() || path.property.as_str() == own {
+                return None;
+            }
+            let step_lets: BTreeMap<ValueId, &Let> = step.lets.iter().map(|b| (b.id, b)).collect();
+            let Op::Bin {
+                fun: BinOp::Add,
+                lhs,
+                rhs,
+            } = &step_lets.get(&step.result)?.op
+            else {
+                return None;
+            };
+            let field_id = if lhs == acc {
+                *rhs
+            } else if rhs == acc {
+                *lhs
+            } else {
+                return None;
+            };
+            let Op::Field { record, field } = &step_lets.get(&field_id)?.op else {
+                return None;
+            };
+            if record != elem {
+                return None;
+            }
+            let RuntimeValue::Array(items) =
+                values.get(&format!("{}.{field}", path.property.as_str()))?
+            else {
+                return None;
+            };
+            exact_sum(items).map(RuntimeValue::Number)
+        }
+        _ => None,
+    }
 }
 
 /// The property a predicate law sets and the value it expects: for
 /// `self.p == <rhs>`, `<rhs>` computed from the values the law compared
-/// ([`right_value`]). `None` when the law has another shape, its condition
+/// ([`eval_core_rhs`]). `None` when the law has another shape, its condition
 /// reads `p`, or the record already holds that value.
 fn expected(
     law: &LawIR,
@@ -1210,19 +1218,17 @@ fn expected(
     let LawResponse::Predicate { expression } = &law.response else {
         return None;
     };
-    let (left, right) = split_equality(expression.as_str())?;
-    let property = own_property(left)?.to_owned();
-    if reads(right, &property)
-        || law
-            .condition
-            .as_ref()
-            .is_some_and(|condition| reads(condition.as_str(), &property))
+    let (own, rhs, lets) = split_core_equality(expression)?;
+    if law
+        .condition
+        .as_ref()
+        .is_some_and(|condition| reads_own_property(condition, own))
     {
         return None;
     }
-    let actual = values.get(&property)?;
-    let value = right_value(right, values)?;
-    (value != *actual).then_some((property, value))
+    let actual = values.get(own)?;
+    let value = eval_core_rhs(rhs, &lets, own, values)?;
+    (value != *actual).then_some((own.to_owned(), value))
 }
 
 /// A decimal's text at `scale` fraction digits, when it has no more.
@@ -1568,65 +1574,57 @@ fn failing_sources<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
-    fn law(expression: &str) -> LawIR {
-        serde_json::from_value(serde_json::json!({
-            "condition": "len(self.lines) > 0",
-            "id": "canon.ItemizedDocument.total_matches_lines",
-            "lawVersion": "0.1",
-            "modality": { "kind": "always" },
-            "owner": "canon",
-            "provenance": { "source": "authoring_sdk", "sourcePath": "x.ts" },
-            "rationale": "r",
-            "response": { "expression": expression, "kind": "predicate" },
-            "scope": { "objectTypes": ["canon.ItemizedDocument"], "root": { "id": "canon.ItemizedDocument", "kind": "entity" } },
-            "severity": "error",
-            "subject": "canon.ItemizedDocument"
-        }))
-        .unwrap()
+    fn total_matches_lines_law() -> LawIR {
+        serde_json::from_str(r#"{"condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"amount":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}}},"maxLen":1000},"op":{"kind":"read","path":{"alias":"self","property":"lines"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":1000},"op":{"kind":"un","fun":"len","arg":0}},{"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}],"result":3}},"id":"canon.ItemizedDocument.total_matches_lines","lawVersion":"0.1","modality":{"kind":"always"},"owner":"canon","provenance":{"source":"authoring_sdk","sourcePath":"x.ts"},"rationale":"r","response":{"expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"list","elem":{"kind":"record","members":{"amount":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}}},"maxLen":1000},"op":{"kind":"read","path":{"alias":"self","property":"lines"}}},{"id":2,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":3,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"fold","list":1,"init":2,"acc":4,"elem":5,"step":{"lets":[{"id":6,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"field","record":5,"field":"amount"}},{"id":7,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"bin","fun":"add","lhs":4,"rhs":6}}],"result":7}}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":3}}],"result":8}},"kind":"predicate"},"scope":{"objectTypes":["canon.ItemizedDocument"],"root":{"id":"canon.ItemizedDocument","kind":"entity"}},"severity":"error","subject":"canon.ItemizedDocument"}"#).unwrap()
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn the_expected_total_is_the_exact_sum_of_the_lines() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let cents = tc.draw(gs::vecs(gs::integers::<u32>().max_value(999_999)).min_size(1).max_size(7));
-            let off = tc.draw(gs::integers::<u32>().min_value(1).max_value(999));
-            let law = law("self.total == sum(map(self.lines, #.amount))");
-            let text = |cents: u64| format!("{}.{:02}", cents / 100, cents % 100);
-            let sum: u64 = cents.iter().map(|c| u64::from(*c)).sum();
-            let lines = RuntimeValue::from_json_text(format!(
-                "[{}]",
-                cents.iter().map(|c| text(u64::from(*c))).collect::<Vec<_>>().join(",")
-            )).unwrap();
-            let wrong = RuntimeValue::from_json_text(text(sum + u64::from(off))).unwrap();
-            let values = BTreeMap::from([
-                ("total".to_owned(), wrong),
-                ("lines.amount".to_owned(), lines.clone()),
-            ]);
-            let (property, value) = expected(&law, &values).unwrap();
-            assert_eq!(property.as_str(), "total");
-            assert_eq!(shown(&value, Some(2)), text(sum));
-            let right = BTreeMap::from([
-                ("total".to_owned(), RuntimeValue::from_json_text(text(sum)).unwrap()),
-                ("lines.amount".to_owned(), lines),
-            ]);
-            assert_eq!(expected(&law, &right), None);
-        });
+    #[hegel::test(crate::hegel_cases(256))]
+    fn the_expected_total_is_the_exact_sum_of_the_lines(tc: hegel::TestCase) {
+        let cents = tc.draw(
+            gs::vecs(gs::integers::<u32>().max_value(999_999))
+                .min_size(1)
+                .max_size(7),
+        );
+        let off = tc.draw(crate::ints::<u32>(1, 999));
+        let law = total_matches_lines_law();
+        let text = |cents: u64| format!("{}.{:02}", cents / 100, cents % 100);
+        let sum: u64 = cents.iter().map(|c| u64::from(*c)).sum();
+        let lines = RuntimeValue::from_json_text(format!(
+            "[{}]",
+            cents
+                .iter()
+                .map(|c| text(u64::from(*c)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .unwrap();
+        let wrong = RuntimeValue::from_json_text(text(sum + u64::from(off))).unwrap();
+        let values = BTreeMap::from([
+            ("total".to_owned(), wrong),
+            ("lines.amount".to_owned(), lines.clone()),
+        ]);
+        let (property, value) = expected(&law, &values).unwrap();
+        assert_eq!(property.as_str(), "total");
+        assert_eq!(shown(&value, Some(2)), text(sum));
+        let right = BTreeMap::from([
+            (
+                "total".to_owned(),
+                RuntimeValue::from_json_text(text(sum)).unwrap(),
+            ),
+            ("lines.amount".to_owned(), lines),
+        ]);
+        assert_eq!(expected(&law, &right), None);
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn a_decimal_is_shown_at_its_scale() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let whole = tc.draw(gs::integers::<u64>().min_value(0).max_value(999_999));
-            let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
-            assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
-            let text = format!("{whole}.{fraction:02}");
-            assert_eq!(&at_scale(&text, Some(2)), &text);
-            assert_eq!(&at_scale(&text, Some(1)), &text);
-        });
+    #[hegel::test(crate::hegel_cases(256))]
+    fn a_decimal_is_shown_at_its_scale(tc: hegel::TestCase) {
+        let whole = tc.draw(crate::ints::<u64>(0, 999_999));
+        let fraction = tc.draw(crate::ints::<u8>(0, 99));
+        assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
+        let text = format!("{whole}.{fraction:02}");
+        assert_eq!(&at_scale(&text, Some(2)), &text);
+        assert_eq!(&at_scale(&text, Some(1)), &text);
     }
 }

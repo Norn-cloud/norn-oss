@@ -1,3 +1,5 @@
+#[cfg(test)]
+use hegel::generators as gs;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::CoreProgram;
@@ -834,36 +836,35 @@ fn minimize_subsequence<T: Copy>(
 }
 
 #[cfg(test)]
-#[test]
-#[rustfmt::skip]
-fn exploration_uses_admitted_programs() {
-    use norn_testkit::hegel::generators as gs;
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("state[a-z]{2,6}' or true"));
-        let check = || -> Result<(), String> {
-            let state = generated.as_str();
-            let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
-            let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
-            let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
-            assert_eq!(p, replay);
-            let admitted = CandidatePredicate::admit(&replay)?;
-            for (value, holds) in [(state, false), ("done", true)] {
-                let row = [("status".to_owned(), RuntimeValue::String(value.into()))].into();
-                assert_eq!(admitted.holds(&row)?, holds);
-            }
-            assert!(admitted.holds(&RuntimeObject::new()).is_err());
-            let mut untyped = p.clone();
-            untyped.body.result = norn_ir::v2::idx::Idx::from_raw(0);
-            for (target, ok) in [
-                (json!({"kind":"check_invariant","program":p}), true),
-                (json!({"kind":"check_invariant","program":untyped}), false),
-                (json!({"kind":"check_invariant","expr":"true"}), false),
-                (json!({"kind":"check_invariant","expr":"true","program":p}), false),
-            ] {
-                assert_eq!(serde_json::from_value::<Target>(target).is_ok(), ok);
-            }
-            Ok(())
-        };
-        check().expect("boundary law");
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn exploration_uses_admitted_programs(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("state[a-z]{2,6}' or true"));
+    let check = || -> Result<(), String> {
+        let state = generated.as_str();
+        let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
+        let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
+        let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
+        assert_eq!(p, replay);
+        let admitted = CandidatePredicate::admit(&replay)?;
+        for (value, holds) in [(state, false), ("done", true)] {
+            let row = [("status".to_owned(), RuntimeValue::String(value.into()))].into();
+            assert_eq!(admitted.holds(&row)?, holds);
+        }
+        assert!(admitted.holds(&RuntimeObject::new()).is_err());
+        let mut untyped = p.clone();
+        untyped.body.result = norn_ir::v2::idx::Idx::from_raw(0);
+        for (target, ok) in [
+            (json!({"kind":"check_invariant","program":p}), true),
+            (json!({"kind":"check_invariant","program":untyped}), false),
+            (json!({"kind":"check_invariant","expr":"true"}), false),
+            (
+                json!({"kind":"check_invariant","expr":"true","program":p}),
+                false,
+            ),
+        ] {
+            assert_eq!(serde_json::from_value::<Target>(target).is_ok(), ok);
+        }
+        Ok(())
+    };
+    check().expect("boundary law");
 }

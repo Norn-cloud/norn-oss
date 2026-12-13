@@ -11,6 +11,7 @@
 )]
 
 use super::hosted_read::Mapping;
+use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_review::get_object_lineage_at;
@@ -21,7 +22,6 @@ use norn_api::transform_routes::{
     get_transform_rows, refresh_transform,
 };
 use norn_cell::engine::NativeEngine;
-use norn_testkit::hegel::generators as gs;
 
 use super::governed::GovernedCommit as _;
 use norn_cell::{CommitBatch, FactWriteRow, HostStore, LinkChange, StoreOptions};
@@ -188,46 +188,50 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     )
 }
 
-#[test]
-#[rustfmt::skip]
-fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let (host, directory) = host();
-        drop(host);
-        let path = directory.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
-        let five = amount("5.00");
-        let rows = [
-            put("shop.RushOrder", "o9", &[("amount", five.clone())]),
-            FactWriteRow::Delete { object_type: "shop.RushOrder".into(), key: "o9".into() },
-        ];
-        let mut commit = |tick: u64, row: FactWriteRow| {
-            let at = CLOCK.saturating_add(tick);
-            store.commit(&writes(physical().key(), at, vec![row]))
-        };
-        for (tick, row) in (1_u64..).zip(rows) {
-            commit(tick, row).unwrap();
+#[hegel::test(crate::hegel_cases(6))]
+fn lineage_at_a_recreated_sibling_is_the_uniform_404(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let (host, directory) = host();
+    drop(host);
+    let path = directory.path().join("cell.sqlite");
+    let mut store = HostStore::open(&path, model(), StoreOptions::default()).unwrap();
+    let five = amount("5.00");
+    let rows = [
+        put("shop.RushOrder", "o9", &[("amount", five.clone())]),
+        FactWriteRow::Delete {
+            object_type: "shop.RushOrder".into(),
+            key: "o9".into(),
+        },
+    ];
+    let mut commit = |tick: u64, row: FactWriteRow| {
+        let at = CLOCK.saturating_add(tick);
+        store.commit(&writes(physical().key(), at, vec![row]))
+    };
+    for (tick, row) in (1_u64..).zip(rows) {
+        commit(tick, row).unwrap();
+    }
+    let reused = commit(3, put("shop.Order", "o9", &[("amount", five)]))
+        .expect_err("an identity is never reused as another type");
+    assert!(
+        format!("{reused:?}").contains("IdentityReuse"),
+        "{reused:?}"
+    );
+    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
+        .unwrap()
+        .with_authorizer(Policy);
+    let lineage = |key| get_object_lineage_at(&host, &scope(), Some("full"), key, &Mapping);
+    let absent = lineage(("shop.Order", generated.as_str(), 1)).expect_err("absent");
+    assert_eq!(absent.status, 404, "{absent:?}");
+    for object_type in ["shop.RushOrder", "shop.Order"] {
+        for version in [1, 2, 3] {
+            let refusal = lineage((object_type, "o9", version)).expect_err("no mapping lineage");
+            assert_eq!(
+                serde_json::to_string(&refusal).unwrap(),
+                serde_json::to_string(&absent).unwrap(),
+                "{object_type} v{version}"
+            );
         }
-        let reused = commit(3, put("shop.Order", "o9", &[("amount", five)]))
-            .expect_err("an identity is never reused as another type");
-        assert!(format!("{reused:?}").contains("IdentityReuse"), "{reused:?}");
-        let host =
-        DevHost::from_store(store, physical(), |command| command.payload.clone()).unwrap().with_authorizer(Policy);
-        let lineage = |key| get_object_lineage_at(&host, &scope(), Some("full"), key, &Mapping);
-        let absent = lineage(("shop.Order", generated.as_str(), 1)).expect_err("absent");
-        assert_eq!(absent.status, 404, "{absent:?}");
-        for object_type in ["shop.RushOrder", "shop.Order"] {
-            for version in [1, 2, 3] {
-                let refusal = lineage((object_type, "o9", version)).expect_err("no mapping lineage");
-                assert_eq!(
-                    serde_json::to_string(&refusal).unwrap(),
-                    serde_json::to_string(&absent).unwrap(),
-                    "{object_type} v{version}"
-                );
-            }
-        }
-    });
+    }
 }
 
 fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
@@ -242,147 +246,182 @@ fn full_lineage(host: &DevHost<NativeEngine>, row: &str) -> DisclosedTransformLi
         .expect("lineage")
 }
 
-#[test]
-#[rustfmt::skip]
-fn rows_page_with_lineage_under_the_installed_plan() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("0:nope[a-z]{8}"));
-        let (host, _directory) = host();
-        let rows = |limit, after| {
-            get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &params(limit, after), &Mapping, NOW)
-        };
-        let page = rows(None, None).expect("rows");
-        assert!(page.complete);
-        assert_eq!(page.grain, ["region"]);
-        assert_eq!(page.total_rows, 3);
-        let regions: Vec<&V> = page.rows.iter().map(|row| &row.values["region"]).collect();
-        assert_eq!(regions, [&V::from("north"), &V::from("south"), &V::from("unknown")]);
-        assert_eq!(page.rows[0].values["revenue"], amount("12.5"));
-        assert_eq!(page.rows[0].member_count, 3);
-        let revenue = page.columns.iter().find(|c| c.name == "revenue").expect("column");
-        assert_eq!(revenue.additivity, "additive");
-        assert_eq!(revenue.origins[0].property, "amount");
-        let first = rows(Some("1"), None).expect("first page");
-        let cursor = first.next_after.as_deref().expect("more rows");
-        let second = rows(Some("2"), Some(cursor)).expect("second page");
-        assert_eq!(second.rows.len(), 2);
-        assert_eq!(second.next_after, None);
-        let forged = rows(None, Some(generated.as_str())).expect_err("a cursor from another snapshot");
-        assert_eq!(forged.code, "transform.snapshot_moved");
-        let lineage = full_lineage(&host, &page.rows[0].row_id);
-        let members: Vec<(&str, &str)> = lineage.members.iter().map(|m| (m.input.as_str(), m.id.as_str())).collect();
-        assert_eq!(members, [("customer", "c-north"), ("order", "o1"), ("order", "o2")]);
-        let destinations: Vec<_> =
-        lineage.members.iter().filter_map(|m| m.drill_to.as_ref()).map(|d| (&*d.object_type, &*d.id)).collect();
-        assert_eq!(destinations, [("shop.Customer", "c-north")]);
-        let plan = get_transform_plan(&host, &scope(), Some("full"), TRANSFORM, &Mapping).expect("plan");
-        let ops: Vec<&str> = plan.nodes.iter().map(|node| node.op.as_str()).collect();
-        assert_eq!(ops.last(), Some(&"aggregate"));
-        assert_eq!(plan.output, "by_region");
-        assert_eq!(plan.inputs.len(), 2);
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn rows_page_with_lineage_under_the_installed_plan(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("0:nope[a-z]{8}"));
+    let (host, _directory) = host();
+    let rows = |limit, after| {
+        get_transform_rows(
+            &host,
+            &scope(),
+            Some("full"),
+            TRANSFORM,
+            &params(limit, after),
+            &Mapping,
+            NOW,
+        )
+    };
+    let page = rows(None, None).expect("rows");
+    assert!(page.complete);
+    assert_eq!(page.grain, ["region"]);
+    assert_eq!(page.total_rows, 3);
+    let regions: Vec<&V> = page.rows.iter().map(|row| &row.values["region"]).collect();
+    assert_eq!(
+        regions,
+        [&V::from("north"), &V::from("south"), &V::from("unknown")]
+    );
+    assert_eq!(page.rows[0].values["revenue"], amount("12.5"));
+    assert_eq!(page.rows[0].member_count, 3);
+    let revenue = page
+        .columns
+        .iter()
+        .find(|c| c.name == "revenue")
+        .expect("column");
+    assert_eq!(revenue.additivity, "additive");
+    assert_eq!(revenue.origins[0].property, "amount");
+    let first = rows(Some("1"), None).expect("first page");
+    let cursor = first.next_after.as_deref().expect("more rows");
+    let second = rows(Some("2"), Some(cursor)).expect("second page");
+    assert_eq!(second.rows.len(), 2);
+    assert_eq!(second.next_after, None);
+    let forged = rows(None, Some(generated.as_str())).expect_err("a cursor from another snapshot");
+    assert_eq!(forged.code, "transform.snapshot_moved");
+    let lineage = full_lineage(&host, &page.rows[0].row_id);
+    let members: Vec<(&str, &str)> = lineage
+        .members
+        .iter()
+        .map(|m| (m.input.as_str(), m.id.as_str()))
+        .collect();
+    assert_eq!(
+        members,
+        [("customer", "c-north"), ("order", "o1"), ("order", "o2")]
+    );
+    let destinations: Vec<_> = lineage
+        .members
+        .iter()
+        .filter_map(|m| m.drill_to.as_ref())
+        .map(|d| (&*d.object_type, &*d.id))
+        .collect();
+    assert_eq!(destinations, [("shop.Customer", "c-north")]);
+    let plan =
+        get_transform_plan(&host, &scope(), Some("full"), TRANSFORM, &Mapping).expect("plan");
+    let ops: Vec<&str> = plan.nodes.iter().map(|node| node.op.as_str()).collect();
+    assert_eq!(ops.last(), Some(&"aggregate"));
+    assert_eq!(plan.output, "by_region");
+    assert_eq!(plan.inputs.len(), 2);
 }
 
-#[test]
-#[rustfmt::skip]
-fn sql_compiles_against_the_installed_definitions_and_never_runs() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("metric_[a-z]{4,10}"));
-        use norn_api::transform_routes::{CompileTransformRequest, compile_transform};
-        let (host, _directory) = host();
-        let compile = |sql: &str| {
-            compile_transform(
-                &host,
-                &scope(),
-                Some("full"),
-                &CompileTransformRequest {
-                    id: "shop.by_region".into(),
-                    title: "By region".into(),
-                    version: "0.1.0".into(),
-                    sql: sql.into(),
-                },
-            )
-                .expect("compiled")
-        };
-        let admitted = compile(
-            "SELECT c.region AS region, SUM(o.amount) AS revenue \
+#[hegel::test(crate::hegel_cases(6))]
+fn sql_compiles_against_the_installed_definitions_and_never_runs(tc: hegel::TestCase) {
+    use norn_api::transform_routes::{CompileTransformRequest, compile_transform};
+    let generated = tc.draw(gs::from_regex("metric_[a-z]{4,10}"));
+    let (host, _directory) = host();
+    let compile = |sql: &str| {
+        compile_transform(
+            &host,
+            &scope(),
+            Some("full"),
+            &CompileTransformRequest {
+                id: "shop.by_region".into(),
+                title: "By region".into(),
+                version: "0.1.0".into(),
+                sql: sql.into(),
+            },
+        )
+        .expect("compiled")
+    };
+    let admitted = compile(
+        "SELECT c.region AS region, SUM(o.amount) AS revenue \
             FROM \"shop.Order\" o LEFT JOIN \"shop.Customer\" c ON o.customer = c.id GROUP BY c.region",
-        );
-        assert!(admitted.admitted, "{:?}", admitted.diagnostics);
-        let plan = admitted.plan.expect("plan");
-        assert!(plan.nodes.iter().any(|node| node.op == "join"));
-        assert_eq!(plan.nodes.last().map(|n| n.op.as_str()), Some("aggregate"));
-        let refused = compile(&format!("SELECT o.amount AS {generated} FROM \"shop.Order\" o ORDER BY o.amount"));
-        assert!(!refused.admitted);
-        assert_eq!(refused.diagnostics[0].code, "derived.validation.sql_unsupported");
-        assert!(refused.artifact.is_none());
-    });
+    );
+    assert!(admitted.admitted, "{:?}", admitted.diagnostics);
+    let plan = admitted.plan.expect("plan");
+    assert!(plan.nodes.iter().any(|node| node.op == "join"));
+    assert_eq!(plan.nodes.last().map(|n| n.op.as_str()), Some("aggregate"));
+    let refused = compile(&format!(
+        "SELECT o.amount AS {generated} FROM \"shop.Order\" o ORDER BY o.amount"
+    ));
+    assert!(!refused.admitted);
+    assert_eq!(
+        refused.diagnostics[0].code,
+        "derived.validation.sql_unsupported"
+    );
+    assert!(refused.artifact.is_none());
 }
 
-#[test]
-#[rustfmt::skip]
-fn transform_capability_matrix_covers_read_and_refresh() {
-    crate::assert_hegel(3, |tc| {
-        let generated = tc.draw(gs::from_regex("shop[.]absent_[a-z]{5}"));
-        let (host, _directory) = host();
-        let p = params(None, None);
-        let rows = |actor, id| get_transform_rows(&host, &scope(), actor, id, &p, &Mapping, NOW);
-        let refresh = |actor, id| refresh_transform(&host, &scope(), actor, id, &Mapping, NOW);
-        let denied = rows(None, TRANSFORM).expect_err("anonymous");
-        assert_eq!(denied.status, 403);
-        let denial = serde_json::to_vec(&denied).unwrap();
-        for (actor, transform) in
-        [(None, TRANSFORM), (None, STORED), (Some("nocust"), TRANSFORM), (Some("nocust"), STORED)]
-        {
-            let refused = rows(actor, transform).expect_err("denied");
-            assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
-            let plan = get_transform_plan(&host, &scope(), actor, transform, &Mapping);
-            assert_eq!(serde_json::to_vec(&plan.expect_err("plan")).unwrap(), denial);
-        }
-        assert!(
-            [TRANSFORM, STORED].iter().all(|transform| rows(Some("noview"), transform).is_ok()),
-            "a transform id is not an authority resource"
-        );
-        let missing = rows(Some("full"), generated.as_str()).expect_err("undeclared");
-        assert_refused(&missing, 404, "transform.not_found");
-        let before = rows(Some("full"), STORED).expect("live before refresh");
-        assert_eq!(before.materialization, None);
-        let refused = refresh(Some("pop"), STORED).expect_err("population only");
+#[hegel::test(crate::hegel_cases(3))]
+fn transform_capability_matrix_covers_read_and_refresh(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("shop[.]absent_[a-z]{5}"));
+    let (host, _directory) = host();
+    let p = params(None, None);
+    let rows = |actor, id| get_transform_rows(&host, &scope(), actor, id, &p, &Mapping, NOW);
+    let refresh = |actor, id| refresh_transform(&host, &scope(), actor, id, &Mapping, NOW);
+    let denied = rows(None, TRANSFORM).expect_err("anonymous");
+    assert_eq!(denied.status, 403);
+    let denial = serde_json::to_vec(&denied).unwrap();
+    for (actor, transform) in [
+        (None, TRANSFORM),
+        (None, STORED),
+        (Some("nocust"), TRANSFORM),
+        (Some("nocust"), STORED),
+    ] {
+        let refused = rows(actor, transform).expect_err("denied");
         assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
-        let state = refresh(Some("full"), STORED).expect("refreshed");
-        assert!(!state.stale);
-        assert_eq!(state.refreshed_at_ms, CLOCK);
-        let page = rows(Some("full"), STORED).expect("stored rows");
-        assert_eq!(page.materialization.as_ref(), Some(&state));
-        assert_eq!(page.commits, state.frontier);
-        let live = rows(Some("full"), TRANSFORM).expect("live rows");
-        assert_eq!(page.rows, live.rows);
-        for actor in ["pop", "rowwise", "nosub"] {
-            let refused = refresh(Some(actor), STORED).expect_err("lacks whole input authority");
-            assert_eq!(serde_json::to_vec(&refused).unwrap(), denial, "{actor}");
-            let projected = rows(Some(actor), STORED).expect("live fallback");
-            assert_eq!(projected.materialization, None, "{actor}");
-            if actor == "rowwise" {
-                assert_eq!(projected.rows, page.rows);
-            }
-            if actor == "pop" {
-                assert!(!projected.complete);
-                let live = rows(Some(actor), TRANSFORM).expect("population");
-                assert!(!live.complete);
-                assert_eq!(live.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
-                let regions: Vec<&V> = live.rows.iter().map(|row| &row.values["region"]).collect();
-                assert_eq!(regions, [&V::from("south"), &V::from("unknown")]);
-                assert_eq!(live.rows[1].values["revenue"], amount("13.5"));
-            }
+        let plan = get_transform_plan(&host, &scope(), actor, transform, &Mapping);
+        assert_eq!(
+            serde_json::to_vec(&plan.expect_err("plan")).unwrap(),
+            denial
+        );
+    }
+    assert!(
+        [TRANSFORM, STORED]
+            .iter()
+            .all(|transform| rows(Some("noview"), transform).is_ok()),
+        "a transform id is not an authority resource"
+    );
+    let missing = rows(Some("full"), generated.as_str()).expect_err("undeclared");
+    assert_refused(&missing, 404, "transform.not_found");
+    let before = rows(Some("full"), STORED).expect("live before refresh");
+    assert_eq!(before.materialization, None);
+    let refused = refresh(Some("pop"), STORED).expect_err("population only");
+    assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
+    let state = refresh(Some("full"), STORED).expect("refreshed");
+    assert!(!state.stale);
+    assert_eq!(state.refreshed_at_ms, CLOCK);
+    let page = rows(Some("full"), STORED).expect("stored rows");
+    assert_eq!(page.materialization.as_ref(), Some(&state));
+    assert_eq!(page.commits, state.frontier);
+    let live = rows(Some("full"), TRANSFORM).expect("live rows");
+    assert_eq!(page.rows, live.rows);
+    for actor in ["pop", "rowwise", "nosub"] {
+        let refused = refresh(Some(actor), STORED).expect_err("lacks whole input authority");
+        assert_eq!(serde_json::to_vec(&refused).unwrap(), denial, "{actor}");
+        let projected = rows(Some(actor), STORED).expect("live fallback");
+        assert_eq!(projected.materialization, None, "{actor}");
+        if actor == "rowwise" {
+            assert_eq!(projected.rows, page.rows);
         }
-        let manual = NornRefresh { policy: "manual".into(), max_age_ms: None };
-        for (transform, expected) in [(STORED, Some(manual)), (TRANSFORM, None)] {
-            let plan = get_transform_plan(&host, &scope(), Some("full"), transform, &Mapping).expect("plan");
-            assert_eq!(plan.refresh, expected);
+        if actor == "pop" {
+            assert!(!projected.complete);
+            let live = rows(Some(actor), TRANSFORM).expect("population");
+            assert!(!live.complete);
+            assert_eq!(live.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
+            let regions: Vec<&V> = live.rows.iter().map(|row| &row.values["region"]).collect();
+            assert_eq!(regions, [&V::from("south"), &V::from("unknown")]);
+            assert_eq!(live.rows[1].values["revenue"], amount("13.5"));
         }
-        let refused = refresh(Some("full"), TRANSFORM).expect_err("live-only transform");
-        assert_refused(&refused, 400, "request.invalid");
-    });
+    }
+    let manual = NornRefresh {
+        policy: "manual".into(),
+        max_age_ms: None,
+    };
+    for (transform, expected) in [(STORED, Some(manual)), (TRANSFORM, None)] {
+        let plan =
+            get_transform_plan(&host, &scope(), Some("full"), transform, &Mapping).expect("plan");
+        assert_eq!(plan.refresh, expected);
+    }
+    let refused = refresh(Some("full"), TRANSFORM).expect_err("live-only transform");
+    assert_refused(&refused, 400, "request.invalid");
 }
 
 fn dynamic_marking_definitions(filtered_id: &str) -> Vec<Value> {
@@ -423,27 +462,34 @@ fn host_with_dynamic_region_marking(
     (host.with_pseudonym_secret(Some(secret)), directory)
 }
 
-#[test]
-#[rustfmt::skip]
-fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::integers::<u8>().min_value(1).max_value(9));
-        const FILTERED: &str = "shop.filtered_by_region";
-        let secret = [9_u8; 32];
-        let (host, _directory) = host_with_dynamic_region_marking(FILTERED, &secret);
-        let limit = generated.to_string();
-        let p = params(Some(&limit), None);
-        let page =
-        get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &p, &Mapping, NOW).expect("projected rows");
-        assert_eq!(page.rows[0].values["region"], V::from(REDACTED_TEXT));
-        assert!(page.columns.iter().any(|c| c.name == "region" && c.markings.contains(&"pii.region".to_owned())));
-        let lineage = full_lineage(&host, &page.rows[0].row_id);
-        assert_eq!(lineage.values["region"], V::from(REDACTED_TEXT));
-        let refused = get_transform_rows(&host, &scope(), Some("full"), FILTERED, &p, &Mapping, NOW)
-            .expect_err("dynamic filter on marked column must refuse");
-        assert_refused(&refused, 422, "privacy.marked_column");
-        assert!(refused.diagnostics.iter().any(|d| d.code == "question.validation.marked_field"), "{refused:?}");
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters(tc: hegel::TestCase) {
+    const FILTERED: &str = "shop.filtered_by_region";
+    let generated = tc.draw(crate::ints::<u8>(1, 9));
+    let secret = [9_u8; 32];
+    let (host, _directory) = host_with_dynamic_region_marking(FILTERED, &secret);
+    let limit = generated.to_string();
+    let p = params(Some(&limit), None);
+    let page = get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &p, &Mapping, NOW)
+        .expect("projected rows");
+    assert_eq!(page.rows[0].values["region"], V::from(REDACTED_TEXT));
+    assert!(
+        page.columns
+            .iter()
+            .any(|c| c.name == "region" && c.markings.contains(&"pii.region".to_owned()))
+    );
+    let lineage = full_lineage(&host, &page.rows[0].row_id);
+    assert_eq!(lineage.values["region"], V::from(REDACTED_TEXT));
+    let refused = get_transform_rows(&host, &scope(), Some("full"), FILTERED, &p, &Mapping, NOW)
+        .expect_err("dynamic filter on marked column must refuse");
+    assert_refused(&refused, 422, "privacy.marked_column");
+    assert!(
+        refused
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "question.validation.marked_field"),
+        "{refused:?}"
+    );
 }
 
 fn remove_north_customer(writer: &mut HostStore<NativeEngine>) {
@@ -505,40 +551,52 @@ fn stale_materialization_fixture(
     (host, writer, directory)
 }
 
-#[test]
-#[rustfmt::skip]
-fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::integers::<u64>().min_value(2000).max_value(2200));
-        for events in [&[][..], &["note.one", "note.two", "note.three", "note.four"][..]] {
-            let (host, mut writer, _directory) = stale_materialization_fixture(events);
-            let read = |actor, limit, after| {
-                get_transform_rows(&host, &scope(), Some(actor), STORED, &params(limit, after), &Mapping, NOW)
-            };
-            let pop = read("pop", None, None).expect("population fallback");
-            assert_eq!(pop.materialization, None);
-            let page = read("full", Some("1"), None).expect("stale first page");
-            assert!(page.materialization.as_ref().is_some_and(|m| m.stale));
-            let cursor = page.next_after.as_deref().expect("route-issued stale cursor");
-            let second = read("full", Some("1"), Some(cursor)).expect("stale second page");
-            for rows in [&page.rows, &second.rows] {
-                assert_eq!(rows.len(), 1);
-                assert!(!rows[0].values.contains_key("region"), "{rows:?}");
-            }
-            let _ =
-            refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh after delete");
-            let denied = read("full", Some("1"), Some(cursor)).expect_err("stale cursor must move after refresh");
-            assert_refused(&denied, 409, "transform.snapshot_moved");
-            writer
-                .commit(&CommitBatch {
-                    events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
-                        ..crate::cell_fixture::main_batch(physical().key(), CLOCK.saturating_add(generated))
-            })
-                .unwrap();
-            let exact = read("full", None, None).expect("exact materialization after unrelated commit");
-            assert!(exact.materialization.as_ref().is_some_and(|m| !m.stale));
-            let all = exact.rows.iter().all(|r| r.values.contains_key("region"));
-            assert!(all, "{:?}", exact.rows);
+#[hegel::test(crate::hegel_cases(6))]
+fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors(tc: hegel::TestCase) {
+    let generated = tc.draw(crate::ints::<u64>(2000, 2200));
+    for events in [
+        &[][..],
+        &["note.one", "note.two", "note.three", "note.four"][..],
+    ] {
+        let (host, mut writer, _directory) = stale_materialization_fixture(events);
+        let read = |actor, limit, after| {
+            get_transform_rows(
+                &host,
+                &scope(),
+                Some(actor),
+                STORED,
+                &params(limit, after),
+                &Mapping,
+                NOW,
+            )
+        };
+        let pop = read("pop", None, None).expect("population fallback");
+        assert_eq!(pop.materialization, None);
+        let page = read("full", Some("1"), None).expect("stale first page");
+        assert!(page.materialization.as_ref().is_some_and(|m| m.stale));
+        let cursor = page
+            .next_after
+            .as_deref()
+            .expect("route-issued stale cursor");
+        let second = read("full", Some("1"), Some(cursor)).expect("stale second page");
+        for rows in [&page.rows, &second.rows] {
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].values.contains_key("region"), "{rows:?}");
         }
-    });
+        let _ = refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW)
+            .expect("refresh after delete");
+        let denied = read("full", Some("1"), Some(cursor))
+            .expect_err("stale cursor must move after refresh");
+        assert_refused(&denied, 409, "transform.snapshot_moved");
+        writer
+            .commit(&CommitBatch {
+                events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
+                ..crate::cell_fixture::main_batch(physical().key(), CLOCK.saturating_add(generated))
+            })
+            .unwrap();
+        let exact = read("full", None, None).expect("exact materialization after unrelated commit");
+        assert!(exact.materialization.as_ref().is_some_and(|m| !m.stale));
+        let all = exact.rows.iter().all(|r| r.values.contains_key("region"));
+        assert!(all, "{:?}", exact.rows);
+    }
 }

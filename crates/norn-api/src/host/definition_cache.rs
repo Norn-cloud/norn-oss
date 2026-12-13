@@ -347,6 +347,7 @@ impl<E: SqlEngine> DevHost<E> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[rustfmt::skip]
 mod tests {
+    use hegel::generators as gs;
     use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
     use norn_cell::{HostStore, InstalledDefinitionInput, InstalledDefinitionSet, StoreOptions, classification::ClassificationLabel, disclosure::{AuthorityGrants, DisclosureError, DisclosureRole}, engine::{NativeEngine, SqlEngine as _, SqlValue}};
     use crate::{action_admission::Serving, host::{DevHost, PackSeal, reopen_model}, scope::CellScope};
@@ -365,11 +366,8 @@ mod tests {
         if let Some(pin) = seal { input.diff = serde_json::json!({ "packSealPolicy": pin.fingerprint().map_err(|e| e.message)? }); }
         DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(path, StoreOptions::default())?, reopen_model(set, Serving::ACTIONS).map_err(|e| e.message)?, &input, &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message.into())
     }
-    #[test]
-    #[rustfmt::skip]
-    fn protected_install_requires_exact_root_review() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(3, |tc| {
+    #[hegel::test(crate::hegel_cases(3))]
+    fn protected_install_requires_exact_root_review(tc: hegel::TestCase) {
             let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 use ed25519_dalek::{Signer as _, SigningKey};
@@ -454,14 +452,10 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        });
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn view_index_and_disclosure_catalog_cache_and_invalidate() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(3, |tc| {
+    #[hegel::test(crate::hegel_cases(3))]
+    fn view_index_and_disclosure_catalog_cache_and_invalidate(tc: hegel::TestCase) {
             let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 let (dir, scope) = (tempfile::tempdir()?, CellScope { org_id: generated.as_str().into(), environment_id: "dev".into() });
@@ -501,6 +495,5 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        });
     }
 }

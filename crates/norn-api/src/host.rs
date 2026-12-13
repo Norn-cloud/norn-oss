@@ -1141,6 +1141,7 @@ fn groupable(
 )]
 #[rustfmt::skip]
 mod page_tests {
+    use hegel::generators as gs;
     use super::*;
     use crate::pull::{PullProfile, Row, observation};
     use norn_cell::mapping_bundle::MappingInput;
@@ -1155,15 +1156,12 @@ mod page_tests {
         MappingInput { mapping: "erpnext.rest.mapping".into(), dataset: dataset.into(), connector_instance: "sandbox".into(), partition: dataset.into(), recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-12T00:00:00.000Z".into()) }
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn framing_preserves_order_identity_and_bounds() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
+    #[hegel::test(crate::hegel_cases(256))]
+    fn framing_preserves_order_identity_and_bounds(tc: hegel::TestCase) {
             let rows = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(gs::integers::<u8>().max_value(2), gs::integers::<u16>().max_value(79))).max_size(149));
             let independent = tc.draw(gs::booleans());
             let shared = tc.draw(gs::booleans());
-            let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(1200));
+            let count = tc.draw(crate::ints::<usize>(1, 1200));
             let batch: Vec<_> = rows.iter().map(|(d,k)| (row(&if shared { k.to_string() } else { format!("{d}:{k}") }),input(&d.to_string()))).collect();
             let framed = pages(&batch, independent);
             let mut indices = Vec::new();
@@ -1189,6 +1187,5 @@ mod page_tests {
 
             let many: Vec<_> = (0..count).map(|i| (row(&i.to_string()),input("items"))).collect();
             assert_eq!(pages(&many,true).len(),count.div_ceil(PAGE_ROWS));
-        });
     }
 }

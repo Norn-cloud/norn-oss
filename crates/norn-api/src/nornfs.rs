@@ -792,27 +792,23 @@ mod tests {
         }
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn unsafe_names_never_become_paths() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::integers::<usize>().min_value(97).max_value(255));
-            let long = "a".repeat(generated);
-            let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
-            for name in names.chain([long.as_str()]) {
-                let mut unsafe_names = catalog("m", "a", "x");
-                unsafe_names.callables[0].namespace = name.into();
-                assert!(segment(name).is_err() && project(&unsafe_names).is_err());
-            }
-            assert!(relative_path("actions/demo/x.ts").is_ok());
-            for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
-                assert!(relative_path(path).is_err(), "{path}");
-            }
-            let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
-            for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
-                assert!(manifest_files(listing).is_err(), "{listing}");
-            }
-        });
+    #[hegel::test(crate::hegel_cases(6))]
+    fn unsafe_names_never_become_paths(tc: hegel::TestCase) {
+        let generated = tc.draw(crate::ints::<usize>(97, 255));
+        let long = "a".repeat(generated);
+        let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
+        for name in names.chain([long.as_str()]) {
+            let mut unsafe_names = catalog("m", "a", "x");
+            unsafe_names.callables[0].namespace = name.into();
+            assert!(segment(name).is_err() && project(&unsafe_names).is_err());
+        }
+        assert!(relative_path("actions/demo/x.ts").is_ok());
+        for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
+            assert!(relative_path(path).is_err(), "{path}");
+        }
+        let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
+        for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
+            assert!(manifest_files(listing).is_err(), "{listing}");
+        }
     }
 }

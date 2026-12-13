@@ -169,25 +169,22 @@ fn number_text(double: f64) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    #[rustfmt::skip]
-    fn numbers_round_trip_through_binary64() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let bits = tc.draw(gs::integers::<u64>());
-            let power = tc.draw(gs::integers::<i32>().min_value(-1_048_576).max_value(1_048_576));
-            let value = f64::from_bits(bits);
-            let text = number_text(value);
-            assert_eq!(text.is_ok(),value.is_finite());
-            if let Ok(text) = text {
-                assert_eq!(text.parse::<f64>().ok(),Some(value));
-                assert_eq!(canonicalize_text(&text),Ok(text));
-            }
-            let literal = format!("1e{power}");
-            let parsed = literal.parse::<f64>().expect("valid exponent");
-            assert_eq!(canonicalize_text(&literal).ok(),number_text(parsed).ok());
-            assert!(canonicalize_text(&format!(r#"{{"a":{literal},"a":2}}"#)).is_err());
-            assert!(canonicalize_text(&format!("0{literal}")).is_err());
-        });
+    use hegel::generators as gs;
+    #[hegel::test(crate::hegel_cases(256))]
+    fn numbers_round_trip_through_binary64(tc: hegel::TestCase) {
+        let bits = tc.draw(gs::integers::<u64>());
+        let power = tc.draw(crate::ints::<i32>(-1_048_576, 1_048_576));
+        let value = f64::from_bits(bits);
+        let text = number_text(value);
+        assert_eq!(text.is_ok(), value.is_finite());
+        if let Ok(text) = text {
+            assert_eq!(text.parse::<f64>().ok(), Some(value));
+            assert_eq!(canonicalize_text(&text), Ok(text));
+        }
+        let literal = format!("1e{power}");
+        let parsed = literal.parse::<f64>().expect("valid exponent");
+        assert_eq!(canonicalize_text(&literal).ok(), number_text(parsed).ok());
+        assert!(canonicalize_text(&format!(r#"{{"a":{literal},"a":2}}"#)).is_err());
+        assert!(canonicalize_text(&format!("0{literal}")).is_err());
     }
 }

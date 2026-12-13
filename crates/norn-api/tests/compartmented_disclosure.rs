@@ -8,7 +8,7 @@
 )]
 mod tests {
 
-    use norn_testkit::hegel::generators as gs;
+    use hegel::generators as gs;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -37,8 +37,8 @@ mod tests {
     };
     use norn_kernel::authz::{
         AccessRequest as PdpRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant,
-        Pdp, PdpDecision, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
-        compile_all_projected,
+        Pdp, PdpDecision, ResourceInput, ScopeKey, UnboundProfile, UnboundProfile::HostedRead,
+        UnboundProfile::MarkingDecision, VerifiedPrincipal, compile_all_projected,
     };
     use norn_kernel::cell_host::JsonObject;
     use norn_kernel::pack_mbt_support::cedar_projection::{
@@ -46,9 +46,10 @@ mod tests {
     };
     use norn_kernel::{
         ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
-        ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, Command,
-        DecisionRefusal, DecisionTurn, FactEvent, LogicalTime, TransitionGuard, World,
-        commit_action, transition_guards,
+        ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
+        ActionRefusal::PermissionDenied, Command, DecisionRefusal::ClassifiedLinkMutation,
+        DecisionTurn, FactEvent, LogicalTime, TransitionGuard, World, commit_action,
+        transition_guards,
     };
     use serde_json::{Value as Json, json};
     use tempfile::TempDir;
@@ -62,6 +63,7 @@ mod tests {
     const READ_ACTION: &str = "norn.read";
     const REVEAL_ACTION: &str = "norn.reveal";
     const RESTRICTED_CODE: &str = "RESTRICTED";
+    const UNMARKED: &str = "intel.dispatch.create_unmarked";
     const SECRET: [u8; 32] = [0x4B; 32];
     const ROLE_GRANTS: [(&str, bool, bool); 4] = [
         ("no_grant", false, false),
@@ -118,7 +120,6 @@ mod tests {
     fn build_pdp_req(
         actor: &str,
         roles: Vec<String>,
-        sk: ScopeKey,
         action: &str,
         res: ResourceInput,
         profile: UnboundProfile,
@@ -127,7 +128,7 @@ mod tests {
             VerifiedPrincipal::new(actor, ActorKind::User, None, roles, BTreeMap::new());
         PdpRequest::new(
             &principal,
-            Some(sk),
+            Some(res.scope.clone()),
             action,
             action,
             res,
@@ -291,17 +292,10 @@ mod tests {
             let res = ResourceInput {
                 object_type: concrete.into(),
                 id: row.map_or(object_type, |rec| rec.id.as_str()).into(),
-                scope: key.clone(),
+                scope: key,
                 attributes,
             };
-            Ok(build_pdp_req(
-                actor,
-                roles,
-                key,
-                READ_ACTION,
-                res,
-                UnboundProfile::HostedRead,
-            ))
+            Ok(build_pdp_req(actor, roles, READ_ACTION, res, HostedRead))
         }
     }
 
@@ -323,17 +317,10 @@ mod tests {
             let res = ResourceInput {
                 object_type: object_type.to_owned(),
                 id: id.to_owned(),
-                scope: sk.clone(),
+                scope: sk,
                 attributes,
             };
-            let req = build_pdp_req(
-                actor,
-                roles,
-                sk,
-                READ_ACTION,
-                res,
-                UnboundProfile::HostedRead,
-            );
+            let req = build_pdp_req(actor, roles, READ_ACTION, res, HostedRead);
             self.pdp.decide(&req) == PdpDecision::Allow
         }
     }
@@ -342,16 +329,14 @@ mod tests {
             let ok = req.scope.org_id == ORG
                 && req.scope.environment_id == ENV
                 && req.actor.is_some_and(|act| principal_roles(act).is_some());
-            if ok {
-                Ok(())
-            } else {
-                Err(Refusal::new(
+            ok.then_some(()).ok_or_else(|| {
+                Refusal::new(
                     http::StatusCode::FORBIDDEN,
                     "authz.denied",
                     "denied",
                     "host authorization denied",
-                ))
-            }
+                )
+            })
         }
         fn read(&self, req: &ReadRequest<'_>) -> Result<(), Refusal> {
             match self.pdp.decide(req.access) {
@@ -367,17 +352,10 @@ mod tests {
             let res = ResourceInput {
                 object_type: MARKING_TYPE.to_owned(),
                 id: marking_id.to_owned(),
-                scope: key.clone(),
+                scope: key,
                 attributes: BTreeMap::new(),
             };
-            let req = build_pdp_req(
-                actor,
-                roles,
-                key,
-                REVEAL_ACTION,
-                res,
-                UnboundProfile::MarkingDecision,
-            );
+            let req = build_pdp_req(actor, roles, REVEAL_ACTION, res, MarkingDecision);
             self.pdp.decide_marking(&req, marking_id, REVEAL_ACTION) == PdpDecision::Allow
         }
     }
@@ -393,17 +371,11 @@ mod tests {
             let res = ResourceInput {
                 object_type: req.target.object_type.0.clone(),
                 id: req.target.key.clone(),
-                scope: sk.clone(),
+                scope: sk,
                 attributes: attrs,
             };
-            let pdp_req = build_pdp_req(
-                req.actor,
-                roles,
-                sk,
-                &req.action.action_id,
-                res,
-                UnboundProfile::HostedRead,
-            );
+            let action = &req.action.action_id;
+            let pdp_req = build_pdp_req(req.actor, roles, action, res, HostedRead);
             match self.pdp.decide(&pdp_req) {
                 PdpDecision::Allow => Ok(()),
                 PdpDecision::Deny(_) => Err(ActionDenial::Forbidden {
@@ -415,11 +387,8 @@ mod tests {
             let sk = scope_key_from_map(req.scope);
             let ty = req.target.object_type.0.as_str();
             let attrs = code_attrs(ty, req.target_values, None);
-            if self.decide_read(req.actor, sk, ty, &req.target.key, attrs) {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            }
+            let visible = self.decide_read(req.actor, sk, ty, &req.target.key, attrs);
+            visible.then_some(()).ok_or(ActionDenial::Invisible)
         }
         fn authorize_read_type(
             &self,
@@ -428,11 +397,8 @@ mod tests {
             let sk = scope_key_from_map(req.scope);
             let ty = req.object_type.0.as_str();
             let attrs = code_attrs(ty, None, Some("PUBLIC"));
-            if self.decide_read(req.actor, sk, ty, ty, attrs) {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            }
+            let visible = self.decide_read(req.actor, sk, ty, ty, attrs);
+            visible.then_some(()).ok_or(ActionDenial::Invisible)
         }
         fn supports_action_reference_lineage(&self, _: &norn_ir::ActionRoot) -> bool {
             true
@@ -500,10 +466,8 @@ mod tests {
     fn run_action_in_org(
         cell: &mut ActionCell,
         env: &ActionEnv<'_>,
-        action_id: &str,
         org: &str,
-        actor: &str,
-        idem: &str,
+        (action_id, actor, idem): (&str, &str, &str),
         input: Json,
     ) -> Result<ActionOutcome, Box<ActionRefusal<CellError>>> {
         let action = &env.fixture.actions[action_id];
@@ -544,46 +508,26 @@ mod tests {
     fn run_action(
         cell: &mut ActionCell,
         env: &ActionEnv<'_>,
-        action_id: &str,
-        actor: &str,
-        idem: &str,
+        call: (&str, &str, &str),
         input: Json,
     ) -> Result<ActionOutcome, Box<ActionRefusal<CellError>>> {
-        run_action_in_org(cell, env, action_id, ORG, actor, idem, input)
+        run_action_in_org(cell, env, ORG, call, input)
     }
     fn dossier_input(id: &str, code: &str, alpha: &str, beta: &str, joint: &str) -> Json {
         json!({"id": id, "code": code, "alpha_brief": alpha, "beta_brief": beta, "joint_brief": joint})
     }
     fn register_dossier(cell: &mut ActionCell, env: &ActionEnv<'_>, id: &str, code: &str) {
-        let input = dossier_input(
-            id,
-            code,
-            "alpha-secret-payload",
-            "beta-secret-payload",
-            "joint-ab-secret-payload",
-        );
-        run_action(
-            cell,
-            env,
-            "intel.dossier.register",
-            "principal_ab",
-            &format!("reg-{id}"),
-            input,
-        )
-        .expect("register dossier");
+        let (alpha, beta) = ("alpha-secret-payload", "beta-secret-payload");
+        let input = dossier_input(id, code, alpha, beta, "joint-ab-secret-payload");
+        let idem = format!("reg-{id}");
+        let call = ("intel.dossier.register", "principal_ab", idem.as_str());
+        run_action(cell, env, call, input).expect("register dossier");
     }
     fn seed_active_dossier(cell: &mut ActionCell, env: &ActionEnv<'_>, id: &str, code: &str) {
         register_dossier(cell, env, id, code);
         let idem = format!("act-{id}");
-        run_action(
-            cell,
-            env,
-            "intel.dossier.activate",
-            "approver_ab",
-            &idem,
-            json!({"id": id}),
-        )
-        .expect("activate dossier");
+        let call = ("intel.dossier.activate", "approver_ab", idem.as_str());
+        run_action(cell, env, call, json!({"id": id})).expect("activate dossier");
     }
     fn dispatch_input(id: &str, dossier_id: &str, summary: &str) -> Json {
         json!({
@@ -601,14 +545,8 @@ mod tests {
             .into_iter()
             .filter(|entry| entry.event.get("type").and_then(V::as_str) == Some("marking.revealed"))
             .map(|entry| {
-                let field = |k| {
-                    entry
-                        .event
-                        .get(k)
-                        .and_then(V::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
+                let field =
+                    |k| String::from(entry.event.get(k).and_then(V::as_str).unwrap_or_default());
                 (field("actor"), field("key"), field("property"))
             })
             .collect()
@@ -622,37 +560,25 @@ mod tests {
         expected: Option<&str>,
     ) {
         let head = host.verified_head().expect("head before").seq;
-        let res = reveal(
-            host,
-            &scope_query(ORG),
-            Some(actor),
-            object,
-            request,
-            &CompartmentedAccess,
-        );
+        let (sq, access) = (scope_query(ORG), &CompartmentedAccess);
+        let res = reveal(host, &sq, Some(actor), object, request, access);
         let next = host.verified_head().expect("head after").seq;
         if let Some(value) = expected {
             assert_eq!(res.expect("cleared reveal").value, V::from(value));
-            assert_eq!(
-                next,
-                head.saturating_add(1),
-                "one entry for an allowed reveal"
-            );
+            let one_more = head.saturating_add(1);
+            assert_eq!(next, one_more, "one entry for an allowed reveal");
         } else {
-            assert_eq!(
-                res.expect_err("denied reveal").status,
-                http::StatusCode::FORBIDDEN
-            );
+            let status = res.expect_err("denied reveal").status;
+            assert_eq!(status, http::StatusCode::FORBIDDEN);
             assert_eq!(next, head, "no entry for a denied reveal");
         }
     }
 
     fn assert_matrix_point_reads_and_reveals(host: &DevHost<NativeEngine>) {
-        let sq = scope_query(ORG);
+        let (sq, access) = (scope_query(ORG), &CompartmentedAccess);
         for (actor, alpha, beta) in ROLE_GRANTS {
-            let doc =
-                get_queried_object(host, &sq, Some(actor), DOSSIER, "D1", &CompartmentedAccess)
-                    .expect("projected read");
+            let doc = get_queried_object(host, &sq, Some(actor), DOSSIER, "D1", access);
+            let doc = doc.expect("projected read");
             let serialized = serde_json::to_value(&doc).expect("serialize");
             let text = serialized.to_string();
             for (property, secret, allowed) in [
@@ -667,41 +593,23 @@ mod tests {
                     purpose: Some("need-to-know benchmark".into()),
                     idempotency_key: format!("rev-{actor}-{property}"),
                 };
-                assert_reveal(
-                    host,
-                    actor,
-                    (DOSSIER, "D1"),
-                    &req,
-                    allowed.then_some(secret),
-                );
+                let expected = allowed.then_some(secret);
+                assert_reveal(host, actor, (DOSSIER, "D1"), &req, expected);
             }
         }
     }
 
     fn assert_host_scope_and_indistinguishability(host: &DevHost<NativeEngine>) {
-        let other = scope_query(OTHER_ORG);
+        let (other, home) = (scope_query(OTHER_ORG), scope_query(ORG));
+        let access = &CompartmentedAccess;
         for (actor, _, _) in ROLE_GRANTS {
-            let err = get_queried_object(
-                host,
-                &other,
-                Some(actor),
-                DOSSIER,
-                "D1",
-                &CompartmentedAccess,
-            )
-            .expect_err("wrong org scope");
+            let err = get_queried_object(host, &other, Some(actor), DOSSIER, "D1", access);
+            let err = err.expect_err("wrong org scope");
             assert_eq!(err.status, http::StatusCode::FORBIDDEN);
         }
         let denied = |id| {
-            get_object(
-                host,
-                &scope_query(ORG),
-                Some("no_grant"),
-                DOSSIER,
-                id,
-                &CompartmentedAccess,
-            )
-            .expect_err("absent or invisible")
+            let res = get_object(host, &home, Some("no_grant"), DOSSIER, id, access);
+            res.expect_err("absent or invisible")
         };
         let (absent, invisible) = (denied("D-ABSENT"), denied("D-HIDDEN"));
         assert_eq!(absent.status, invisible.status);
@@ -711,43 +619,50 @@ mod tests {
         );
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference() {
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("deny-[a-z]{4,8}"));
-            let fixture = load_pack_fixture();
-            let (_dir, path, model) = open_cell_and_model(&fixture);
-            let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
-            {
-                let mut cell = open_pack_actions(&path, &model);
-                let env = ActionEnv { model: &model, fixture: &fixture, policy: &policy };
-                for actor in ["no_grant", "principal_a", "principal_b"] {
-                    let input = dossier_input("D-DENIED", "X-0", "alpha-secret", "beta-secret", "joint-secret");
-                    let idem = format!("{generated}-{actor}");
-                    let err = run_action(&mut cell, &env, "intel.dossier.register", actor, &idem, input)
-                        .expect_err("Cedar PDP must deny unauthorized principal");
-                    assert!(matches!(*err, ActionRefusal::PermissionDenied { .. }), "{err:?}");
-                }
-                seed_active_dossier(&mut cell, &env, "D1", "C-1");
-                seed_active_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
+    #[hegel::test(crate::hegel_cases(6))]
+    fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference(
+        tc: hegel::TestCase,
+    ) {
+        let generated = tc.draw(gs::from_regex("deny-[a-z]{4,8}"));
+        let fixture = load_pack_fixture();
+        let (_dir, path, model) = open_cell_and_model(&fixture);
+        let policy = CompartmentedPolicy {
+            pdp: Arc::clone(&fixture.pdp),
+        };
+        {
+            let mut cell = open_pack_actions(&path, &model);
+            let env = ActionEnv {
+                model: &model,
+                fixture: &fixture,
+                policy: &policy,
+            };
+            let (alpha, beta, joint) = ("alpha-secret", "beta-secret", "joint-secret");
+            for actor in ["no_grant", "principal_a", "principal_b"] {
+                let input = dossier_input("D-DENIED", "X-0", alpha, beta, joint);
+                let idem = format!("{generated}-{actor}");
+                let call = ("intel.dossier.register", actor, idem.as_str());
+                let err = run_action(&mut cell, &env, call, input)
+                    .expect_err("Cedar PDP must deny unauthorized principal");
+                assert!(matches!(*err, PermissionDenied { .. }), "{err:?}");
             }
-            {
-                let host = open_pack_host(&path, &model, policy);
-                assert_matrix_point_reads_and_reveals(&host);
-                assert_host_scope_and_indistinguishability(&host);
-            }
-            assert_eq!(
-                read_reveal_ledger_events(&path, &model),
-                vec![
-                    ("principal_a".into(), "D1".into(), "alpha_brief".into()),
-                    ("principal_b".into(), "D1".into(), "beta_brief".into()),
-                    ("principal_ab".into(), "D1".into(), "alpha_brief".into()),
-                    ("principal_ab".into(), "D1".into(), "beta_brief".into()),
-                    ("principal_ab".into(), "D1".into(), "joint_brief".into()),
-                ]
-            );
-        });
+            seed_active_dossier(&mut cell, &env, "D1", "C-1");
+            seed_active_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
+        }
+        {
+            let host = open_pack_host(&path, &model, policy);
+            assert_matrix_point_reads_and_reveals(&host);
+            assert_host_scope_and_indistinguishability(&host);
+        }
+        assert_eq!(
+            read_reveal_ledger_events(&path, &model),
+            vec![
+                ("principal_a".into(), "D1".into(), "alpha_brief".into()),
+                ("principal_b".into(), "D1".into(), "beta_brief".into()),
+                ("principal_ab".into(), "D1".into(), "alpha_brief".into()),
+                ("principal_ab".into(), "D1".into(), "beta_brief".into()),
+                ("principal_ab".into(), "D1".into(), "joint_brief".into()),
+            ]
+        );
     }
 
     fn assert_dispatch_reveal_conjunction(
@@ -756,15 +671,9 @@ mod tests {
         path: &Path,
         model: &Model,
     ) {
-        let ok_doc = get_queried_object(
-            host,
-            &scope_query(ORG),
-            Some("no_grant"),
-            DISPATCH,
-            public_id,
-            &CompartmentedAccess,
-        )
-        .expect("read the no-grant dispatch");
+        let (sq, access) = (scope_query(ORG), &CompartmentedAccess);
+        let ok_doc = get_queried_object(host, &sq, Some("no_grant"), DISPATCH, public_id, access)
+            .expect("read the no-grant dispatch");
         assert_eq!(
             ok_doc.values.as_ref().and_then(|v| v.get("summary")),
             Some(&V::from("public status confirmed"))
@@ -775,13 +684,8 @@ mod tests {
                 purpose: Some("conjunction check".into()),
                 idempotency_key: format!("joint-{actor}"),
             };
-            assert_reveal(
-                host,
-                actor,
-                (DISPATCH, "DISP-JOINT"),
-                &req,
-                (alpha && beta).then_some("derived from both alpha and beta"),
-            );
+            let expected = (alpha && beta).then_some("derived from both alpha and beta");
+            assert_reveal(host, actor, (DISPATCH, "DISP-JOINT"), &req, expected);
         }
         assert_eq!(
             read_reveal_ledger_events(path, model),
@@ -791,118 +695,77 @@ mod tests {
 
     fn assert_action_ref_refusals(cell: &mut ActionCell, env: &ActionEnv<'_>) {
         let before = cell.owner().read().dump().expect("dump before");
-        let absent_err = run_action(
-            cell,
-            env,
-            "intel.dispatch.create_unmarked",
-            "no_grant",
-            "disp-absent",
-            dispatch_input("DISP-ABSENT", "D-ABSENT", "absent"),
-        )
-        .expect_err("absent slice target must refuse");
-        let invisible_err = run_action(
-            cell,
-            env,
-            "intel.dispatch.create_unmarked",
-            "no_grant",
-            "disp-hidden",
-            dispatch_input("DISP-HIDDEN", "D-HIDDEN", "hidden"),
-        )
-        .expect_err("Cedar-unreadable slice target must refuse");
+        let (unmarked, alpha) = (UNMARKED, "intel.dispatch.create_alpha_influenced");
+        let input = dispatch_input("DISP-ABSENT", "D-ABSENT", "absent");
+        let absent_err = run_action(cell, env, (unmarked, "no_grant", "disp-absent"), input)
+            .expect_err("absent slice target must refuse");
+        let input = dispatch_input("DISP-HIDDEN", "D-HIDDEN", "hidden");
+        let invisible_err = run_action(cell, env, (unmarked, "no_grant", "disp-hidden"), input)
+            .expect_err("Cedar-unreadable slice target must refuse");
         assert_eq!(format!("{absent_err:?}"), format!("{invisible_err:?}"));
-        let scope_err = run_action_in_org(
-            cell,
-            env,
-            "intel.dispatch.create_unmarked",
-            OTHER_ORG,
-            "principal_ab",
-            "disp-wrong-org",
-            dispatch_input("DISP-WRONG-ORG", "D1", "wrong scope"),
-        )
-        .expect_err("scope mismatch on action call must refuse");
-        assert!(
-            matches!(*scope_err, ActionRefusal::TargetNotFound),
-            "got {scope_err:?}"
-        );
+        let input = dispatch_input("DISP-WRONG-ORG", "D1", "wrong scope");
+        let call = (unmarked, "principal_ab", "disp-wrong-org");
+        let scope_err = run_action_in_org(cell, env, OTHER_ORG, call, input)
+            .expect_err("scope mismatch on action call must refuse");
+        let not_found = matches!(*scope_err, ActionRefusal::TargetNotFound);
+        assert!(not_found, "got {scope_err:?}");
         for denied in ["no_grant", "principal_b"] {
-            let err = run_action(
-                cell,
-                env,
-                "intel.dispatch.create_alpha_influenced",
-                denied,
-                &format!("disp-alpha-deny-{denied}"),
-                dispatch_input("DISP-LEAK", "D1", "unauthorized alpha action"),
-            )
-            .expect_err("Cedar must deny non-alpha actor");
-            assert!(
-                matches!(*err, ActionRefusal::PermissionDenied { .. }),
-                "{err:?}"
-            );
+            let idem = format!("disp-alpha-deny-{denied}");
+            let input = dispatch_input("DISP-LEAK", "D1", "unauthorized alpha action");
+            let err = run_action(cell, env, (alpha, denied, idem.as_str()), input)
+                .expect_err("Cedar must deny non-alpha actor");
+            assert!(matches!(*err, PermissionDenied { .. }), "{err:?}");
         }
-        let err = run_action(
-            cell,
-            env,
-            "intel.dispatch.create_alpha_influenced",
-            "principal_a",
-            "disp-leak-1",
-            dispatch_input("DISP-LEAK", "D1", "leaked via alpha predicate"),
-        )
-        .expect_err("marked predicate influence on createLinks must refuse");
-        assert!(
-            matches!(
-                *err,
-                ActionRefusal::Decision(DecisionRefusal::ClassifiedLinkMutation)
-            ),
-            "got {err:?}"
-        );
+        let input = dispatch_input("DISP-LEAK", "D1", "leaked via alpha predicate");
+        let err = run_action(cell, env, (alpha, "principal_a", "disp-leak-1"), input)
+            .expect_err("marked predicate influence on createLinks must refuse");
+        let classified = matches!(*err, ActionRefusal::Decision(ClassifiedLinkMutation));
+        assert!(classified, "got {err:?}");
         assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal() {
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("DISP-[A-Z]{4,8}"));
-            let fixture = load_pack_fixture();
-            let (_dir, path, model) = open_cell_and_model(&fixture);
-            let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
-            {
-                let mut cell = open_pack_actions(&path, &model);
-                let env = ActionEnv { model: &model, fixture: &fixture, policy: &policy };
-                register_dossier(&mut cell, &env, "D1", "C-1");
-                register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
-                for (actor, _, _) in ROLE_GRANTS {
-                    let disp_id = format!("{generated}-{actor}");
-                    run_action(
-                        &mut cell,
-                        &env,
-                        "intel.dispatch.create_unmarked",
-                        actor,
-                        &format!("disp-ok-{actor}"),
-                        dispatch_input(&disp_id, "D1", "public status confirmed"),
-                    )
-                        .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
-                    let links = cell
-                        .owner()
-                        .read()
-                        .links(MAIN_WORLD, DISPATCH, "dossier", &disp_id)
-                        .expect("read committed dossier link");
-                    assert_eq!(links.len(), 1, "expected 1 persisted dossier link");
-                    assert_eq!(links[0].target, "D1");
-                }
-                assert_action_ref_refusals(&mut cell, &env);
-                run_action(
-                    &mut cell,
-                    &env,
-                    "intel.dispatch.create_joint_influenced",
-                    "principal_ab",
-                    "disp-joint-1",
-                    dispatch_input("DISP-JOINT", "D1", "derived from both alpha and beta"),
-                )
-                    .expect("joint-tainted non-link create commits");
+    #[hegel::test(crate::hegel_cases(6))]
+    fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal(
+        tc: hegel::TestCase,
+    ) {
+        let generated = tc.draw(gs::from_regex("DISP-[A-Z]{4,8}"));
+        let fixture = load_pack_fixture();
+        let (_dir, path, model) = open_cell_and_model(&fixture);
+        let policy = CompartmentedPolicy {
+            pdp: Arc::clone(&fixture.pdp),
+        };
+        {
+            let mut cell = open_pack_actions(&path, &model);
+            let env = ActionEnv {
+                model: &model,
+                fixture: &fixture,
+                policy: &policy,
+            };
+            register_dossier(&mut cell, &env, "D1", "C-1");
+            register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
+            for (actor, _, _) in ROLE_GRANTS {
+                let (disp_id, idem) = (format!("{generated}-{actor}"), format!("disp-ok-{actor}"));
+                let input = dispatch_input(&disp_id, "D1", "public status confirmed");
+                run_action(&mut cell, &env, (UNMARKED, actor, idem.as_str()), input)
+                    .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
+                let read = cell.owner().read();
+                let links = read.links(MAIN_WORLD, DISPATCH, "dossier", &disp_id);
+                let links = links.expect("read committed dossier link");
+                assert_eq!(links.len(), 1, "expected 1 persisted dossier link");
+                assert_eq!(links[0].target, "D1");
             }
-            let host = open_pack_host(&path, &model, policy);
-            assert_dispatch_reveal_conjunction(&format!("{generated}-no_grant"), &host, &path, &model);
-        });
+            assert_action_ref_refusals(&mut cell, &env);
+            let input = dispatch_input("DISP-JOINT", "D1", "derived from both alpha and beta");
+            let joint = "intel.dispatch.create_joint_influenced";
+            run_action(
+                &mut cell,
+                &env,
+                (joint, "principal_ab", "disp-joint-1"),
+                input,
+            )
+            .expect("joint-tainted non-link create commits");
+        }
+        let host = open_pack_host(&path, &model, policy);
+        assert_dispatch_reveal_conjunction(&format!("{generated}-no_grant"), &host, &path, &model);
     }
 }

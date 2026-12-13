@@ -28,16 +28,6 @@ mod farkas;
 pub mod proof_log;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled);
-    Hegel::new(property)
-        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
-        .run();
-}
 
 use std::collections::BTreeSet;
 

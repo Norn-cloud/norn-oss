@@ -16,6 +16,8 @@
 //! another selected dataset, so a nested map can read the child collection.
 //! Everything else stays in the reader's full output and its loss report.
 
+#[cfg(test)]
+use hegel::generators as gs;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::source_schema::{NormalizedType, SourceSchemaIr};
@@ -516,18 +518,14 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[test]
-#[rustfmt::skip]
-fn identifiers_remain_unique() {
-    use norn_testkit::hegel::generators as gs;
-    crate::assert_hegel(256, |tc| {
-        let names = tc.draw(gs::vecs(gs::from_regex(".{0,8}")).min_size(1).max_size(29));
-        let mut taken = std::collections::BTreeSet::new();
-        for name in names.iter().chain(&names) {
-            let id = unique(&identifier(local(name)),&mut taken);
-            assert!(!id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()));
-            assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c=='_'));
-        }
-        assert_eq!(taken.len(),names.len().saturating_mul(2));
-    });
+#[hegel::test(crate::hegel_cases(256))]
+fn identifiers_remain_unique(tc: hegel::TestCase) {
+    let names = tc.draw(gs::vecs(gs::from_regex(".{0,8}")).min_size(1).max_size(29));
+    let mut taken = std::collections::BTreeSet::new();
+    for name in names.iter().chain(&names) {
+        let id = unique(&identifier(local(name)), &mut taken);
+        assert!(!id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()));
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    }
+    assert_eq!(taken.len(), names.len().saturating_mul(2));
 }

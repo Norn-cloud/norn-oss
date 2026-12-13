@@ -12,7 +12,7 @@
 //! packs and proves the link total.
 
 use super::support;
-use norn_testkit::hegel::generators as gs;
+use hegel::generators as gs;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -158,43 +158,44 @@ fn oracle_owl_alignment_packs_are_admitted_and_the_link_is_total() {
     });
 }
 
-#[test]
-#[rustfmt::skip]
-fn owl_alignment_held_lineage_is_a_reported_residual() {
-    crate::assert_hegel(4, |tc| {
-        let generated = tc.draw(gs::from_regex("claim [a-z]{6}"));
-        let (interfaces, admission) = vocabulary();
-        let mut alignment = table(true);
-        alignment.held.push(OwlHeld { class: format!("{LN}Loan"), note: generated.as_str().into() });
-        let error = align(&interfaces, &admission, &alignment).unwrap_err();
-        assert!(error.contains("also an anchor"), "{error}");
-        alignment.anchors.retain(|row| row.class != format!("{LN}Loan"));
-        let aligned = align(&interfaces, &admission, &alignment).unwrap();
-        for loan in ["ex.ln.Loan", "ex.ln.SecuredLoan", "ex.ln.UnsecuredLoan"] {
-            assert!(
-                matches!(
-                    finding(&aligned.findings, loan),
-                    AlignmentFinding::Held { via, .. } if via == &format!("{LN}Loan")
-                ),
-                "{loan}"
-            );
-        }
-        let summary = aligned.summary();
-        assert_eq!(summary["held"], 3);
-        let mut set = aligned.packs;
-        set.push(canon());
-        let coverage = validate_link_registry(&set)
-            .unwrap()
-            .into_iter()
-            .find(|coverage| coverage.link_id == "norn.link.test-ledger.canon")
-            .unwrap();
-        let loan = term_of("ex.ln.Loan");
-        assert!(coverage.non_conforming.contains(&loan));
-        assert!(!coverage.mapped.contains_key(&loan));
-        assert_eq!(
-            [coverage.mapped.len(), coverage.residual.len(), coverage.canon_gaps.len(), coverage.non_conforming.len()].into_iter().sum::<usize>(),
-            coverage.active_terms,
-            "the link is total"
-        );
+#[hegel::test(crate::hegel_cases(4))]
+fn owl_alignment_held_lineage_is_a_reported_residual(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("claim [a-z]{6}"));
+    let (interfaces, admission) = vocabulary();
+    let mut alignment = table(true);
+    alignment.held.push(OwlHeld {
+        class: format!("{LN}Loan"),
+        note: generated.as_str().into(),
     });
+    let error = align(&interfaces, &admission, &alignment).unwrap_err();
+    assert!(error.contains("also an anchor"), "{error}");
+    let loan_class = format!("{LN}Loan");
+    alignment.anchors.retain(|row| row.class != loan_class);
+    let aligned = align(&interfaces, &admission, &alignment).unwrap();
+    for loan in ["ex.ln.Loan", "ex.ln.SecuredLoan", "ex.ln.UnsecuredLoan"] {
+        assert!(
+            matches!(
+                finding(&aligned.findings, loan),
+                AlignmentFinding::Held { via, .. } if via == &format!("{LN}Loan")
+            ),
+            "{loan}"
+        );
+    }
+    let summary = aligned.summary();
+    assert_eq!(summary["held"], 3);
+    let mut set = aligned.packs;
+    set.push(canon());
+    let coverage = validate_link_registry(&set)
+        .unwrap()
+        .into_iter()
+        .find(|coverage| coverage.link_id == "norn.link.test-ledger.canon")
+        .unwrap();
+    let loan = term_of("ex.ln.Loan");
+    assert!(coverage.non_conforming.contains(&loan));
+    assert!(!coverage.mapped.contains_key(&loan));
+    let c = &coverage;
+    let lens = [c.mapped.len(), c.residual.len(), c.canon_gaps.len()];
+    let rest = c.non_conforming.len();
+    let total = lens.iter().sum::<usize>().saturating_add(rest);
+    assert_eq!(total, coverage.active_terms, "the link is total");
 }

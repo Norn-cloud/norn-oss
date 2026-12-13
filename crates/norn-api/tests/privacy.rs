@@ -9,6 +9,7 @@
 )]
 
 use super::governed::GovernedCommit as _;
+use hegel::generators as gs;
 use std::collections::BTreeSet;
 
 use super::hosted_read::Mapping;
@@ -247,39 +248,40 @@ fn pseudonym() -> Json {
     json!({"kind": "pseudonym", "subject": "Customer"})
 }
 
-#[test]
-#[rustfmt::skip]
-fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
-        let at = scope(ORG);
-        let read = |id| read(&cell, &at, "viewer", TYPE, id);
-        let first = get_queried_object(&cell, &at, Some("viewer"), TYPE, "c1", &Mapping).unwrap();
-        let values = first.values.as_ref().unwrap();
-        let text = values["email"].as_str().unwrap();
-        assert!(text.starts_with("Customer #") && !text.contains("ada"));
-        assert_eq!(wire(&first.masked["email"]),json!({"mode":"pseudonym","markings":["pii.contact"],"revealable":false}));
-        assert_eq!(values["name"], V::from("Ada"));
-        for id in ["c1", "c2"] {
-            assert_eq!(read(id)["values"]["email"], text);
-        }
-        assert_ne!(read("c3")["values"]["email"], text);
-        for (value, count) in [(text, 2), ("ada@example.com", 0)] {
-            let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
-            let total = page(&cell, &at, "viewer", TYPE, Some(filter)).total;
-            assert_eq!(total.unwrap().count, count);
-        }
-        let mut distinct = BTreeSet::new();
-        for r in &page(&cell, &at, "viewer", TYPE, None).records {
-            let v = r.values.as_ref().unwrap();
-            distinct.insert(v["email"].as_str().unwrap().to_owned());
-        }
-        assert_eq!(distinct.len(), 2);
-        let (other, _dir) = host(generated.as_str(), &pseudonym(), Some(&SECRET));
-        let other_email = &self::read(&other, &scope(generated.as_str()), "viewer", TYPE, "c1")["values"]["email"];
-        assert_ne!(other_email, text);
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
+    let at = scope(ORG);
+    let read = |id| read(&cell, &at, "viewer", TYPE, id);
+    let first = get_queried_object(&cell, &at, Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+    let values = first.values.as_ref().unwrap();
+    let text = values["email"].as_str().unwrap();
+    assert!(text.starts_with("Customer #") && !text.contains("ada"));
+    assert_eq!(
+        wire(&first.masked["email"]),
+        json!({"mode":"pseudonym","markings":["pii.contact"],"revealable":false})
+    );
+    assert_eq!(values["name"], V::from("Ada"));
+    for id in ["c1", "c2"] {
+        assert_eq!(read(id)["values"]["email"], text);
+    }
+    assert_ne!(read("c3")["values"]["email"], text);
+    for (value, count) in [(text, 2), ("ada@example.com", 0)] {
+        let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
+        let total = page(&cell, &at, "viewer", TYPE, Some(filter)).total;
+        assert_eq!(total.unwrap().count, count);
+    }
+    let mut distinct = BTreeSet::new();
+    for r in &page(&cell, &at, "viewer", TYPE, None).records {
+        let v = r.values.as_ref().unwrap();
+        distinct.insert(v["email"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(distinct.len(), 2);
+    let (other, _dir) = host(generated.as_str(), &pseudonym(), Some(&SECRET));
+    let other_email =
+        &self::read(&other, &scope(generated.as_str()), "viewer", TYPE, "c1")["values"]["email"];
+    assert_ne!(other_email, text);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -348,41 +350,44 @@ fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
 #[test]
 fn reveal_sequences_bind_the_first_allowed_request() {
     use RevealAttempt::{First, Other, Unmarked, Viewer};
-    use hegel::generators as gs;
 
     let attempts = [First, Other, Viewer, Unmarked];
-    crate::assert_hegel(24, |c| {
+    hegel::Hegel::new(|c: hegel::TestCase| {
         let g = gs::vecs(gs::sampled_from(attempts.to_vec()));
         assert_reveal_sequence(&c.draw(hegel::one_of![
             gs::just(vec![First, First, Other, Viewer, Unmarked]),
             gs::just(vec![Viewer, Unmarked, Other, First, Other]),
             g.min_size(1).max_size(12),
         ]));
-    });
+    })
+    .settings(crate::hegel_cases(24))
+    .run();
 }
 
-#[test]
-#[rustfmt::skip]
-fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("viewer_[a-z]{3,8}"));
-        for (policy, secret, mode, value) in [
-            (json!({"kind": "refuse"}), true, "refuse", None),
-            (json!({"kind": "redacted"}), true, "redacted", Some("•••")),
-            (json!({"kind": "last-n", "count": 4}), true, "last-n", Some("•••.com")),
-            (pseudonym(), false, "redacted", Some("•••")),
-        ] {
-            let (cell, _dir) = host(ORG, &policy, secret.then_some(SECRET.as_slice()));
-            let rec = read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
-            assert_eq!(rec["masked"]["email"]["mode"], mode);
-            assert!(rec["values"].is_object());
-            assert_eq!(rec["values"]["email"].as_str(), value);
-            if value.is_none() {
-                assert!(rec["values"].get("email").is_none());
-                assert_eq!(rec["withheldProperties"], json!(["email"]));
-            }
+#[hegel::test(crate::hegel_cases(6))]
+fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("viewer_[a-z]{3,8}"));
+    for (policy, secret, mode, value) in [
+        (json!({"kind": "refuse"}), true, "refuse", None),
+        (json!({"kind": "redacted"}), true, "redacted", Some("•••")),
+        (
+            json!({"kind": "last-n", "count": 4}),
+            true,
+            "last-n",
+            Some("•••.com"),
+        ),
+        (pseudonym(), false, "redacted", Some("•••")),
+    ] {
+        let (cell, _dir) = host(ORG, &policy, secret.then_some(SECRET.as_slice()));
+        let rec = read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
+        assert_eq!(rec["masked"]["email"]["mode"], mode);
+        assert!(rec["values"].is_object());
+        assert_eq!(rec["values"]["email"].as_str(), value);
+        if value.is_none() {
+            assert!(rec["values"].get("email").is_none());
+            assert_eq!(rec["withheldProperties"], json!(["email"]));
         }
-    });
+    }
 }
 
 fn raw_store(dir: &tempfile::TempDir) -> NativeEngine {
@@ -402,20 +407,17 @@ fn swap_retained_set(dir: &tempfile::TempDir, edit: impl FnOnce(&mut Json)) -> S
     held
 }
 
-#[test]
-#[rustfmt::skip]
-fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("viewer_[a-z]{3,8}"));
-        let (cell, dir) = host(ORG, &redacted(), Some(&SECRET));
-        let read = || read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
-        let held = swap_retained_set(&dir, remove_contact_catalog);
-        let doc = read();
-        assert!(doc["values"].get("email").is_none());
-        assert_eq!(doc["masked"]["email"]["mode"], "refuse");
-        swap_retained_set(&dir, |set| *set = j(&held));
-        assert_eq!(read()["values"]["email"], "•••");
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn a_marked_field_is_never_served_clear_from_an_empty_catalog(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("viewer_[a-z]{3,8}"));
+    let (cell, dir) = host(ORG, &redacted(), Some(&SECRET));
+    let read = || read(&cell, &scope(ORG), generated.as_str(), TYPE, "c1");
+    let held = swap_retained_set(&dir, remove_contact_catalog);
+    let doc = read();
+    assert!(doc["values"].get("email").is_none());
+    assert_eq!(doc["masked"]["email"]["mode"], "refuse");
+    swap_retained_set(&dir, |set| *set = j(&held));
+    assert_eq!(read()["values"]["email"], "•••");
 }
 
 fn remove_contact_catalog(set: &mut Json) {
@@ -490,36 +492,51 @@ fn excludes(text: &str, secrets: &[&str]) {
     }
 }
 
-#[test]
-#[rustfmt::skip]
-fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_through_the_pdp() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
-        let at = scope(ORG);
-        let text = "Refund the duplicate charge for ada@example.com on card 4111 1111 1111 1111; call +1 415 555 0132.";
-        let g = prompt(&cell, &at, "auditor", text, &["c3"], "test", generated.as_str());
-        excludes(&g.safe_prompt, &["ada@example.com", "4111", "415 555", "grace@example.com"]);
-        for f in "[CUSTOMER_1]|[CUSTOMER_2]|[CARD_1]|[PHONE_1]|- name: Grace".split('|') {
-            assert!(g.safe_prompt.contains(f));
+#[hegel::test(crate::hegel_cases(6))]
+fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_through_the_pdp(
+    tc: hegel::TestCase,
+) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let (cell, _dir) = host(ORG, &pseudonym(), Some(&SECRET));
+    let at = scope(ORG);
+    let text = "Refund the duplicate charge for ada@example.com on card 4111 1111 1111 1111; call +1 415 555 0132.";
+    let g = prompt(
+        &cell,
+        &at,
+        "auditor",
+        text,
+        &["c3"],
+        "test",
+        generated.as_str(),
+    );
+    excludes(
+        &g.safe_prompt,
+        &["ada@example.com", "4111", "415 555", "grace@example.com"],
+    );
+    for f in "[CUSTOMER_1]|[CUSTOMER_2]|[CARD_1]|[PHONE_1]|- name: Grace".split('|') {
+        assert!(g.safe_prompt.contains(f));
+    }
+    excludes(&serialized(&g), &["example.com", "4111"]);
+    let reply = "Refunded [CARD_1] for [CUSTOMER_2]; we will call [PHONE_1].";
+    for (actor, key, complete, expected) in [
+        (
+            "auditor",
+            "r1",
+            true,
+            ["ada@example.com", "4111 1111 1111 1111"],
+        ),
+        ("viewer", "r2", false, ["Customer #", "[CARD_1]"]),
+    ] {
+        let res = restore_for(&cell, &at, &g, actor, reply, key);
+        let segs = &res.segments;
+        let text: String = segs.iter().map(|s| s.text.as_str()).collect();
+        assert!(expected.iter().all(|part| text.contains(part)));
+        assert_eq!(res.complete, complete);
+        assert_eq!(res.reveals.len(), usize::from(complete));
+        if !complete {
+            excludes(&text, &["ada@example.com"]);
         }
-        excludes(&serialized(&g), &["example.com", "4111"]);
-        let reply = "Refunded [CARD_1] for [CUSTOMER_2]; we will call [PHONE_1].";
-        for (actor, key, complete, expected) in [
-            ("auditor", "r1", true, ["ada@example.com", "4111 1111 1111 1111"]),
-            ("viewer", "r2", false, ["Customer #", "[CARD_1]"]),
-        ] {
-            let res = restore_for(&cell, &at, &g, actor, reply, key);
-            let segs = &res.segments;
-            let text: String = segs.iter().map(|s| s.text.as_str()).collect();
-            assert!(expected.iter().all(|part| text.contains(part)));
-            assert_eq!(res.complete, complete);
-            assert_eq!(res.reveals.len(), usize::from(complete));
-            if !complete {
-                excludes(&text, &["ada@example.com"]);
-            }
-        }
-    });
+    }
 }
 
 fn guarded_in(writes: Vec<FactWriteRow>, actor: &str, text: &str, ids: &[&str]) -> NornGuarded {
@@ -536,22 +553,30 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
     let guard = |email: &str, actor: &str, text: &str| {
         guarded_in(vec![customer("c3", "Grace", email)], actor, text, &["c3"])
     };
-    crate::assert_hegel(6, |tc| {
-        let guess = tc.draw(gs::from_regex("vip-[a-z]{4,8}|[a-z]{4,8}@example[.]com"));
-        let other = format!("{guess}-2");
-        let text = format!("Is the contact on file {guess}?");
-        let equal = guard(&guess, "viewer", &text);
-        let different = guard(&other, "viewer", &text);
-        assert_eq!(shown(&equal), shown(&different), "{guess}");
-        excludes(&equal.safe_prompt, &[other.as_str()]);
-        assert!(equal.safe_prompt.contains("- email: [CUSTOMER_1]"));
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let name = tc.draw(gs::from_regex("[a-z]{4,8}"));
+        let vip = format!("vip-{name}");
+        for (guess, other) in [
+            (vip.clone(), format!("{vip}-2")),
+            (format!("{name}@example.com"), format!("{name}@example.org")),
+        ] {
+            let text = format!("Is the contact on file {guess}?");
+            let equal = guard(&guess, "viewer", &text);
+            let different = guard(&other, "viewer", &text);
+            assert_eq!(shown(&equal), shown(&different), "{guess}");
+            excludes(&equal.safe_prompt, &[other.as_str()]);
+            assert!(equal.safe_prompt.contains("- email: [CUSTOMER_1]"));
+        }
+        let text = format!("Is the contact on file {vip}?");
         for (actor, prefix) in [
             ("viewer", text.clone()),
             ("auditor", "Is the contact on file [CUSTOMER_1]?".to_owned()),
         ] {
-            assert!(guard(&guess, actor, &text).safe_prompt.starts_with(&prefix));
+            assert!(guard(&vip, actor, &text).safe_prompt.starts_with(&prefix));
         }
-    });
+    })
+    .settings(crate::hegel_cases(6))
+    .run();
 }
 
 #[test]
@@ -563,7 +588,7 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() {
         }
         guarded_in(vec![row], "viewer", "Summarize this customer.", &["c4"])
     };
-    crate::assert_hegel(6, |tc| {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
         let email = tc.draw(gs::from_regex("[a-z]{1,12}@example[.](com|org)"));
         let populated = guard(Some(email.as_str().into()));
         assert!(populated.safe_prompt.contains("- email: [CUSTOMER_1]"));
@@ -571,22 +596,27 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() {
         for email in [Some(V::Null), None] {
             assert_eq!(shown(&guard(email)), shown(&populated));
         }
-    });
+    })
+    .settings(crate::hegel_cases(6))
+    .run();
 }
 
-#[test]
-#[rustfmt::skip]
-fn case_distinct_records_never_share_a_sealed_token() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let rows = vec![customer("cust-a", "Ana", "ana@example.com"), customer("cust-A", "Ann", "ann@example.com")];
-        let g = guarded_in(rows, "viewer", generated.as_str(), &["cust-a", "cust-A"]);
-        let exp = [("shop.Customer/cust-a.email", "[CUSTOMER_1]"), ("shop.Customer/cust-A.email", "[CUSTOMER_2]")];
-        assert_eq!((g.tokens.len(), g.withheld.len()), (exp.len(), 2));
-        for (t, (f, tok)) in g.tokens.iter().zip(exp) {
-            assert_eq!((t.field.as_deref(), t.token.as_str()), (Some(f), tok));
-        }
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn case_distinct_records_never_share_a_sealed_token(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let rows = vec![
+        customer("cust-a", "Ana", "ana@example.com"),
+        customer("cust-A", "Ann", "ann@example.com"),
+    ];
+    let g = guarded_in(rows, "viewer", generated.as_str(), &["cust-a", "cust-A"]);
+    let exp = [
+        ("shop.Customer/cust-a.email", "[CUSTOMER_1]"),
+        ("shop.Customer/cust-A.email", "[CUSTOMER_2]"),
+    ];
+    assert_eq!((g.tokens.len(), g.withheld.len()), (exp.len(), 2));
+    for (t, (f, tok)) in g.tokens.iter().zip(exp) {
+        assert_eq!((t.field.as_deref(), t.token.as_str()), (Some(f), tok));
+    }
 }
 
 fn privacy_catalog(add_reveal_policy: bool) -> (Vec<Env>, Env) {
@@ -633,35 +663,36 @@ fn assert_party_name_pseudonymized(host: &Host) {
 const METRIC_JSON: &str = r#"{"name":"demo.holdings","label":"demo.holdings","type":"simple","type_params":{"expr":"resource_code","metric_aggregation_params":{"semantic_model":"canon.Holding","agg":"count","agg_time_dimension":"observed_at"}},"x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"timeDimension":{"property":"observed_at"},"owner":"demo","certified":false}}"#;
 const QUESTION_JSON: &str = r#"{"irVersion":"0.1","name":"adhoc.holdings_by_owner","objectSet":"canon.Holding","aggregate":[{"metric":"demo.holdings"}],"groupBy":[],"filter":[],"window":{"start":"2026-01-01T00:00:00Z","end":"2026-11-01T00:00:00Z"},"freshness":{"kind":"live","maxAgeMs":5000}}"#;
 
-#[test]
-#[rustfmt::skip]
-fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        use norn_ir::{MetricDefinition, QuestionIR};
-        let (artifacts, _) = privacy_catalog(false);
-        let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
-        let metric: MetricDefinition = from_v(j(METRIC_JSON));
-        let question = |group: Json, filter: Json| -> QuestionIR {
-            let mut q = j(QUESTION_JSON);
-            q["groupBy"] = group;
-            q["filter"] = filter;
-            from_v(q)
-        };
-        let ms = std::slice::from_ref(&metric);
-        let refused = |q: &QuestionIR| {
-            let r = norn_checker::metric::compute::admit(ms, q, &catalog, 10_000);
-            r.is_err_and(|fs| fs.iter().any(|f| f.code.as_str() == "question.validation.marked_field"))
-        };
-        let owner = |p: &str| json!({"links": ["owner"], "property": p});
-        let by_kind = question(json!([{"path": owner("kind")}]), json!([]));
-        let fs = norn_checker::check_metrics_and_questions(ms, &[by_kind], &catalog);
-        assert_eq!(fs, [], "{fs:?}");
-        let by_name = question(json!([{"path": owner("display_name")}]), json!([]));
-        assert!(refused(&by_name));
-        let filt = json!([{"path": owner("display_name"), "operator": "eq", "value": generated.as_str()}]);
-        assert!(refused(&question(json!([{"path": owner("kind")}]), filt)));
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn a_question_cannot_group_or_filter_by_a_marked_party_name(tc: hegel::TestCase) {
+    use norn_ir::{MetricDefinition, QuestionIR};
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let (artifacts, _) = privacy_catalog(false);
+    let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
+    let metric: MetricDefinition = from_v(j(METRIC_JSON));
+    let question = |group: Json, filter: Json| -> QuestionIR {
+        let mut q = j(QUESTION_JSON);
+        q["groupBy"] = group;
+        q["filter"] = filter;
+        from_v(q)
+    };
+    let ms = std::slice::from_ref(&metric);
+    let refused = |q: &QuestionIR| {
+        let r = norn_checker::metric::compute::admit(ms, q, &catalog, 10_000);
+        r.is_err_and(|fs| {
+            fs.iter()
+                .any(|f| f.code.as_str() == "question.validation.marked_field")
+        })
+    };
+    let owner = |p: &str| json!({"links": ["owner"], "property": p});
+    let by_kind = question(json!([{"path": owner("kind")}]), json!([]));
+    let fs = norn_checker::check_metrics_and_questions(ms, &[by_kind], &catalog);
+    assert_eq!(fs, [], "{fs:?}");
+    let by_name = question(json!([{"path": owner("display_name")}]), json!([]));
+    assert!(refused(&by_name));
+    let filt =
+        json!([{"path": owner("display_name"), "operator": "eq", "value": generated.as_str()}]);
+    assert!(refused(&question(json!([{"path": owner("kind")}]), filt)));
 }
 
 fn unmarked_types() -> [Json; 2] {
@@ -671,39 +702,36 @@ fn unmarked_types() -> [Json; 2] {
     ]
 }
 
-#[test]
-#[rustfmt::skip]
-fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let seed = vec![put_one(ITEM, "i1", "name", generated.as_str()), put_one(RUN, "r1", "detail", "rule detail")];
-        let at = physical(ORG);
-        let batch = writes(at.key(), 2, seed);
-        let (cell, _dir) = fixture(at, &unmarked_types(), &[], Some(&SECRET), vec![batch]);
-        let at = scope(ORG);
-        let item = read(&cell, &at, "viewer", ITEM, "i1");
-        assert_eq!(item["values"]["name"], generated.as_str());
-        if let Ok(run) = get_queried_object(&cell, &at, Some("viewer"), RUN, "r1", &Mapping) {
-            assert!(run.values.as_ref().unwrap().get("detail").is_none());
-        }
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn a_kernel_label_in_a_cell_without_markings_leaves_public_reads_served(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let seed = vec![
+        put_one(ITEM, "i1", "name", generated.as_str()),
+        put_one(RUN, "r1", "detail", "rule detail"),
+    ];
+    let at = physical(ORG);
+    let batch = writes(at.key(), 2, seed);
+    let (cell, _dir) = fixture(at, &unmarked_types(), &[], Some(&SECRET), vec![batch]);
+    let at = scope(ORG);
+    let item = read(&cell, &at, "viewer", ITEM, "i1");
+    assert_eq!(item["values"]["name"], generated.as_str());
+    if let Ok(run) = get_queried_object(&cell, &at, Some("viewer"), RUN, "r1", &Mapping) {
+        assert!(run.values.as_ref().unwrap().get("detail").is_none());
+    }
 }
 
-#[test]
-#[rustfmt::skip]
-fn a_declassified_history_is_never_served_clear_from_an_empty_catalog() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("ada@[a-z]{4}[.]example[.]com"));
-        let later = [vec![customer("c1", "Ada B.", generated.as_str())]];
-        let (cell, dir) = host_with(ORG, &redacted(), Some(&SECRET), &later);
-        let sql = r#"DELETE FROM "_norn_marking_current"; UPDATE "_norn_marking_snapshot" SET "nonempty_slots" = 0 WHERE "is_current" = 1;"#;
-        raw_store(&dir).execute_batch(sql).unwrap();
-        swap_retained_set(&dir, remove_contact_catalog);
-        let h = history(&cell, TYPE, "c1");
-        excludes(&serialized(&h), &["ada@example.com"]);
-        let first = h.versions.iter().find(|v| v.version == 1).unwrap();
-        assert_eq!(wire(first)["values"]["name"], "Ada");
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn a_declassified_history_is_never_served_clear_from_an_empty_catalog(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("ada@[a-z]{4}[.]example[.]com"));
+    let later = [vec![customer("c1", "Ada B.", generated.as_str())]];
+    let (cell, dir) = host_with(ORG, &redacted(), Some(&SECRET), &later);
+    let sql = r#"DELETE FROM "_norn_marking_current"; UPDATE "_norn_marking_snapshot" SET "nonempty_slots" = 0 WHERE "is_current" = 1;"#;
+    raw_store(&dir).execute_batch(sql).unwrap();
+    swap_retained_set(&dir, remove_contact_catalog);
+    let h = history(&cell, TYPE, "c1");
+    excludes(&serialized(&h), &["ada@example.com"]);
+    let first = h.versions.iter().find(|v| v.version == 1).unwrap();
+    assert_eq!(wire(first)["values"]["name"], "Ada");
 }
 
 struct Hooked {
@@ -754,46 +782,47 @@ impl Transport for Recording {
     }
 }
 
-#[test]
-#[rustfmt::skip]
-fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let dir = tempfile::tempdir().unwrap();
-        let types = unmarked_types().map(from_v);
-        let model = Model::from_definitions(&types, &[]).unwrap();
-        let lathe = put_one(ITEM, "i1", "name", generated.as_str());
-        let init = writes(physical(ORG).key(), 2, vec![lathe]);
-        open_store(&dir, model.clone()).commit(&init).unwrap();
-        let at = scope(ORG);
-        let query = ExportQuery {
-            org_id: at.org_id,
-            environment_id: at.environment_id,
-            columns: "detail".into(),
-            format: Some("jsonl".into()),
+#[hegel::test(crate::hegel_cases(6))]
+fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let dir = tempfile::tempdir().unwrap();
+    let types = unmarked_types().map(from_v);
+    let model = Model::from_definitions(&types, &[]).unwrap();
+    let lathe = put_one(ITEM, "i1", "name", generated.as_str());
+    let init = writes(physical(ORG).key(), 2, vec![lathe]);
+    open_store(&dir, model.clone()).commit(&init).unwrap();
+    let at = scope(ORG);
+    let query = ExportQuery {
+        org_id: at.org_id,
+        environment_id: at.environment_id,
+        columns: "detail".into(),
+        format: Some("jsonl".into()),
+    };
+    for concurrent in [false, true] {
+        let path = dir.path().join("cell.sqlite");
+        let wm = model.clone();
+        let write = move || {
+            let opts = norn_cell::StoreOptions::default();
+            let mut s = HostStore::open(&path, wm, opts).unwrap();
+            let row = put_one(RUN, "r1", "detail", "secret rule detail");
+            s.commit(&writes(physical(ORG).key(), 3, vec![row]))
+                .unwrap();
         };
-        for concurrent in [false, true] {
-            let path = dir.path().join("cell.sqlite");
-            let wm = model.clone();
-            let write = move || {
-                let opts = norn_cell::StoreOptions::default();
-                let mut s = HostStore::open(&path, wm, opts).unwrap();
-                let row = put_one(RUN, "r1", "detail", "secret rule detail");
-                s.commit(&writes(physical(ORG).key(), 3, vec![row])).unwrap();
-            };
-            let hook = concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
-            let engine = Hooked { inner: raw_store(&dir), hook: std::sync::Mutex::new(hook) };
-            let store = HostStore::from_engine(engine, model.clone()).unwrap();
-            let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
-            let host = host.with_authorizer(Policy);
-            let transport = Recording::default();
-            let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
-            assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);
-            if concurrent {
-                assert_eq!(outcome.unwrap_err().status, 403);
-            }
+        let hook = concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
+        let engine = Hooked {
+            inner: raw_store(&dir),
+            hook: std::sync::Mutex::new(hook),
+        };
+        let store = HostStore::from_engine(engine, model.clone()).unwrap();
+        let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
+        let host = host.with_authorizer(Policy);
+        let transport = Recording::default();
+        let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
+        assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);
+        if concurrent {
+            assert_eq!(outcome.unwrap_err().status, 403);
         }
-    });
+    }
 }
 
 fn redacted() -> Json {
@@ -808,94 +837,109 @@ fn history_versions(h: &DisclosedObjectHistory) -> Vec<u64> {
     h.versions.iter().map(|v| v.version).collect()
 }
 
-#[test]
-#[rustfmt::skip]
-fn history_matrix_collapses_only_withheld_writes() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("hidden-[a-z]{4,10}"));
-        let mask = json!({"kind": "refuse"});
-        let (control, _dir) = host(ORG, &mask, Some(&SECRET));
-        let baseline = history(&control, TYPE, "c1");
-        let expected = serialized(&baseline);
-        assert_eq!(history_versions(&baseline), [1]);
-        assert_eq!(wire(&baseline)["versions"][0]["values"]["name"], "Ada");
-        excludes(&expected, &["example.com", "\"version\":2,", "\"logicalTime\":3,"]);
-        for count in [1, 63, 64, 65, 70, 81] {
-            let change_at = (count == 81).then_some(70);
-            let row = |s| {
-                let changed = change_at.is_some_and(|at| s >= at);
-                let name = if changed { "Ada B." } else { "Ada" };
-                vec![customer("c1", name, &format!("{generated}-{s}@example.com"))]
-            };
-            let commits: Vec<_> = (0..count).map(row).collect();
-            let (host, _dir) = host_with(ORG, &mask, Some(&SECRET), &commits);
-            let observed = history(&host, TYPE, "c1");
-            assert!(!observed.truncated);
-            if change_at.is_some() {
-                assert_eq!(history_versions(&observed), [72, 1]);
-                excludes(&serialized(&observed), &["hidden-"]);
-            } else {
-                assert_eq!(serialized(&observed), expected, "{count} hidden writes");
-            }
+#[hegel::test(crate::hegel_cases(6))]
+fn history_matrix_collapses_only_withheld_writes(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("hidden-[a-z]{4,10}"));
+    let mask = json!({"kind": "refuse"});
+    let (control, _dir) = host(ORG, &mask, Some(&SECRET));
+    let baseline = history(&control, TYPE, "c1");
+    let expected = serialized(&baseline);
+    assert_eq!(history_versions(&baseline), [1]);
+    assert_eq!(wire(&baseline)["versions"][0]["values"]["name"], "Ada");
+    excludes(
+        &expected,
+        &["example.com", "\"version\":2,", "\"logicalTime\":3,"],
+    );
+    for count in [1, 63, 64, 65, 70, 81] {
+        let change_at = (count == 81).then_some(70);
+        let row = |s| {
+            let changed = change_at.is_some_and(|at| s >= at);
+            let name = if changed { "Ada B." } else { "Ada" };
+            vec![customer(
+                "c1",
+                name,
+                &format!("{generated}-{s}@example.com"),
+            )]
+        };
+        let commits: Vec<_> = (0..count).map(row).collect();
+        let (host, _dir) = host_with(ORG, &mask, Some(&SECRET), &commits);
+        let observed = history(&host, TYPE, "c1");
+        assert!(!observed.truncated);
+        if change_at.is_some() {
+            assert_eq!(history_versions(&observed), [72, 1]);
+            excludes(&serialized(&observed), &["hidden-"]);
+        } else {
+            assert_eq!(serialized(&observed), expected, "{count} hidden writes");
         }
-    });
+    }
 }
 
 const MARK_EV: &str = r#"{"type":"observation.recorded","mapped":[{"objectType":"shop.Customer","key":"c1","propertyProvenance":{"email":{"markings":["pii.contact","pii.secondary"]}}}]}"#;
 const CALL_TY: &str = r#"{"name":"norn.ActionCall","properties":[{"id":"actionId","type":{"kind":"text"}},{"id":"actor","type":{"kind":"text"}},{"id":"object","type":{"kind":"json-ext"}}]}"#;
 
-#[test]
-#[rustfmt::skip]
-fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let key = physical(ORG).key();
-        let row = || customer("c1", "Ada", "ada@example.com");
-        let event = V::from_json(j(MARK_EV)).unwrap();
-        let marking = vec![
-            writes(key.clone(), 2, vec![row()]),
-            CommitBatch { writes: vec![row()], events: vec![event], ..main_batch(key.clone(), 3) },
-        ];
-        let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
-        let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
-        let [item, _] = unmarked_types();
-        let row = || put_one(ITEM, "i1", "name", "Lathe");
-        let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
-        let action = put(
-            norn_kernel::ACTION_CALL_TYPE,
-            generated.as_str(),
-            [("actionId", "shop.item.confirm".into()), ("actor", "steward".into()), ("object", obj)],
-        );
-        let batches = vec![writes(key.clone(), 2, vec![row()]), writes(key, 3, vec![row(), action])];
-        let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
-        for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
-            assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
-        }
-        let h = history(&written, ITEM, "i1");
-        for (version, writer) in h.versions.iter().zip(["action", "other"]) {
-            assert_eq!(wire(&version.writer)["kind"], writer);
-        }
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn history_keeps_equal_value_versions_when_marking_or_visible_writer_changes(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let key = physical(ORG).key();
+    let row = || customer("c1", "Ada", "ada@example.com");
+    let event = V::from_json(j(MARK_EV)).unwrap();
+    let marking = vec![
+        writes(key.clone(), 2, vec![row()]),
+        CommitBatch {
+            writes: vec![row()],
+            events: vec![event],
+            ..main_batch(key.clone(), 3)
+        },
+    ];
+    let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
+    let (marked, _marked_dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), marking);
+    let [item, _] = unmarked_types();
+    let row = || put_one(ITEM, "i1", "name", "Lathe");
+    let obj = V::from_json(json!({"objectType": ITEM, "key": "i1"})).unwrap();
+    let action = put(
+        norn_kernel::ACTION_CALL_TYPE,
+        generated.as_str(),
+        [
+            ("actionId", "shop.item.confirm".into()),
+            ("actor", "steward".into()),
+            ("object", obj),
+        ],
+    );
+    let batches = vec![
+        writes(key.clone(), 2, vec![row()]),
+        writes(key, 3, vec![row(), action]),
+    ];
+    let (written, _dir) = fixture(physical(ORG), &[item, j(CALL_TY)], &[], None, batches);
+    for (host, ty, id) in [(&marked, TYPE, "c1"), (&written, ITEM, "i1")] {
+        assert_eq!(history_versions(&history(host, ty, id)), [2, 1], "{id}");
+    }
+    let h = history(&written, ITEM, "i1");
+    for (version, writer) in h.versions.iter().zip(["action", "other"]) {
+        assert_eq!(wire(&version.writer)["kind"], writer);
+    }
 }
 
-#[test]
-#[rustfmt::skip]
-fn an_as_of_read_never_surfaces_a_write_that_changed_only_withheld_values() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("hidden[a-z]{4}@example[.]com"));
-        let prop = j(r#"{"id":"since","type":{"kind":"date"},"constraints":{"nullable":true}}"#);
-        let since = [(prop, "2026-01-05")];
-        let hidden = with_initial(customer("c1", "Ada", generated.as_str()), &since);
-        let mask = json!({"kind": "refuse"});
-        let (host, _dir) = host_with_properties(ORG, &mask, Some(&SECRET), &[vec![hidden]], &since);
-        let h = history(&host, TYPE, "c1");
-        let vis = h.versions.iter().find(|e| e.version == 1).unwrap();
-        let q = ValidTimeQuery { valid_at: Some("2026-02-01".into()), valid_time: Some("since".into()) };
-        let (at, who) = (scope(ORG), Some("viewer"));
-        let as_of = get_object_valid_at(&host, &at, who, (TYPE, "c1"), &q, &Mapping).unwrap();
-        assert_eq!(as_of.versions.len(), 1);
-        let c = &as_of.versions[0];
-        assert_eq!((c.version, c.commit, c.logical_time), (vis.version, vis.commit, vis.logical_time));
-        excludes(&serialized(&as_of), &[generated.as_str()]);
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn an_as_of_read_never_surfaces_a_write_that_changed_only_withheld_values(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("hidden[a-z]{4}@example[.]com"));
+    let prop = j(r#"{"id":"since","type":{"kind":"date"},"constraints":{"nullable":true}}"#);
+    let since = [(prop, "2026-01-05")];
+    let hidden = with_initial(customer("c1", "Ada", generated.as_str()), &since);
+    let mask = json!({"kind": "refuse"});
+    let (host, _dir) = host_with_properties(ORG, &mask, Some(&SECRET), &[vec![hidden]], &since);
+    let h = history(&host, TYPE, "c1");
+    let vis = h.versions.iter().find(|e| e.version == 1).unwrap();
+    let q = ValidTimeQuery {
+        valid_at: Some("2026-02-01".into()),
+        valid_time: Some("since".into()),
+    };
+    let (at, who) = (scope(ORG), Some("viewer"));
+    let as_of = get_object_valid_at(&host, &at, who, (TYPE, "c1"), &q, &Mapping).unwrap();
+    assert_eq!(as_of.versions.len(), 1);
+    let c = &as_of.versions[0];
+    assert_eq!(
+        (c.version, c.commit, c.logical_time),
+        (vis.version, vis.commit, vis.logical_time)
+    );
+    excludes(&serialized(&as_of), &[generated.as_str()]);
 }

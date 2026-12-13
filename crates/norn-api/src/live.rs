@@ -466,43 +466,43 @@ pub fn expired(authorization: Option<&str>, now: u64) -> bool {
 }
 
 #[cfg(test)]
-#[test]
-#[rustfmt::skip]
-fn evaluation_requires_equivalent_authority_and_a_live_token() {
-    use norn_testkit::hegel::generators as gs;
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("other_[a-z]{4}/test"));
-        let count = std::cell::Cell::new(0_u32);
-        let batch = LiveBatch::default();
-        let path = ("/v1/objects/plant.Sensor/s1", "");
-        let context = || LiveAuthority {
-            scope: "org/test".to_owned(),
-            roles: vec!["operator".to_owned()],
-            markings: vec!["financial".to_owned()],
-            policy: Some(4),
-            role_table: "v1",
-            actor_kind: "user",
-            subject: None,
-        };
-        let evaluate = || {
-            count.set(count.get().saturating_add(1));
-            LiveReply { status: 200, body: count.get().to_string() }
-        };
-        let first = batch.read(Some(context()), 4, path, evaluate);
-        let shared = batch.read(Some(context()), 4, path, evaluate);
-        assert_eq!(first.as_ref().map(|reply| &reply.body), shared.as_ref().map(|reply| &reply.body));
-        assert_eq!(count.get(), 1);
-        for different in [
-            LiveAuthority { roles: Vec::new(), ..context() },
-            LiveAuthority { markings: Vec::new(), ..context() },
-            LiveAuthority { scope: generated.as_str().to_owned(), ..context() },
-            LiveAuthority { policy: Some(5), ..context() },
-        ] {
-            let reply = batch.read(Some(different), 4, path, evaluate);
-            assert_ne!(reply.as_ref().map(|reply| &reply.body), first.as_ref().map(|reply| &reply.body));
+#[hegel::test(crate::hegel_cases(6))]
+fn evaluation_requires_equivalent_authority_and_a_live_token(tc: hegel::TestCase) {
+    let generated = tc.draw(hegel::generators::from_regex("other_[a-z]{4}/test"));
+    let count = std::cell::Cell::new(0_u32);
+    let batch = LiveBatch::default();
+    let path = ("/v1/objects/plant.Sensor/s1", "");
+    let context = || LiveAuthority {
+        scope: "org/test".to_owned(),
+        roles: vec!["operator".to_owned()],
+        markings: vec!["financial".to_owned()],
+        policy: Some(4),
+        role_table: "v1",
+        actor_kind: "user",
+        subject: None,
+    };
+    let evaluate = || {
+        count.set(count.get().saturating_add(1));
+        LiveReply {
+            status: 200,
+            body: count.get().to_string(),
         }
-        let verified = (!expired(Some("Bearer e30.eyJleHAiOjF9.sig"), 1000)).then(context);
-        assert!(batch.read(verified, 4, path, evaluate).is_none());
-        assert_eq!(count.get(), 5);
-    });
+    };
+    let first = batch.read(Some(context()), 4, path, evaluate);
+    let shared = batch.read(Some(context()), 4, path, evaluate);
+    let first_body = first.as_ref().map(|reply| &reply.body);
+    assert_eq!(first_body, shared.as_ref().map(|reply| &reply.body));
+    assert_eq!(count.get(), 1);
+    let mut variants = [context(), context(), context(), context()];
+    variants[0].roles.clear();
+    variants[1].markings.clear();
+    variants[2].scope = generated;
+    variants[3].policy = Some(5);
+    for different in variants {
+        let reply = batch.read(Some(different), 4, path, evaluate);
+        assert_ne!(reply.as_ref().map(|reply| &reply.body), first_body);
+    }
+    let verified = (!expired(Some("Bearer e30.eyJleHAiOjF9.sig"), 1000)).then(context);
+    assert!(batch.read(verified, 4, path, evaluate).is_none());
+    assert_eq!(count.get(), 5);
 }

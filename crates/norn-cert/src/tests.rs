@@ -1,4 +1,4 @@
-use norn_testkit::hegel::generators as gs;
+use hegel::generators as gs;
 use std::collections::BTreeMap;
 
 use crate::proof_log::{ManifestFinding, ProofManifestEntry, TrustedBaseLog, source_sha256};
@@ -71,12 +71,8 @@ fn valid_certificates_pass_and_seal_their_goal() {
                 cases: crate::count(usize::try_from(n).unwrap()),
             },
         };
-        assert_eq!(
-            verify(&finite, &bound, &CertBudget::default())
-                .unwrap()
-                .binding(),
-            finite.binding()
-        );
+        let sealed = verify(&finite, &bound, &CertBudget::default()).unwrap();
+        assert_eq!(sealed.binding(), finite.binding());
     });
 }
 
@@ -130,21 +126,17 @@ fn adversarial_farkas_certificates_fail_closed() {
             }
         }
     });
-    for n in 0..=6 {
-        if n != 3 {
-            assert_eq!(
-                check(&goal, &vec!["1/2"; n]),
-                Err(CertError::MalformedShape)
-            );
-        }
+    for n in [0, 1, 2, 4, 5, 6] {
+        assert_eq!(
+            check(&goal, &vec!["1/2"; n]),
+            Err(CertError::MalformedShape)
+        );
     }
     for offset in 0..=4 {
         let values =
             [0, 1, 2].map(|i| format!("1/{}", i64::MAX.saturating_sub(offset).saturating_sub(i)));
-        assert_eq!(
-            check(&goal, &values.each_ref().map(String::as_str)),
-            Err(CertError::ArithmeticOverflow)
-        );
+        let values = values.each_ref().map(String::as_str);
+        assert_eq!(check(&goal, &values), Err(CertError::ArithmeticOverflow));
     }
     for malformed in "2/4 1/0 01 -0 0/3 1/1 +1 1.5 - 1/-2 1/2/3 x 9223372036854775808"
         .split(' ')
@@ -233,10 +225,8 @@ fn budgets_and_kinds_fail_closed() {
                 digest: "00".into(),
             },
         };
-        assert_eq!(
-            verify(&finite, &ext, &base),
-            Err(CertError::UnsupportedExternalKernel)
-        );
+        let unsupported = Err(CertError::UnsupportedExternalKernel);
+        assert_eq!(verify(&finite, &ext, &base), unsupported);
         let empty = finite_goal(Vec::new(), vec![row(&[1], last)]);
         let proof = BoundCertificate {
             binding: empty.binding(),
@@ -249,20 +239,14 @@ fn budgets_and_kinds_fail_closed() {
     }
 }
 
-#[test]
-#[rustfmt::skip]
-fn mutated_multiplier_is_rejected() {
-    crate::assert_hegel(256, |tc| {
-        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-        let numerator = tc.draw(gs::integers::<u32>().min_value(0).max_value(49));
-        let denominator = tc.draw(gs::integers::<u32>().min_value(1).max_value(49));
-        let mut multipliers = ["1/2".to_owned(), "1".to_owned(), "1/2".to_owned()];
-        let text = if denominator == 1 { numerator.to_string() } else { format!("{numerator}/{denominator}") };
-        tc.assume(text != multipliers[index]);
-        multipliers[index] = text;
-        let refs: Vec<&str> = multipliers.iter().map(String::as_str).collect();
-        assert!(check(&linear_goal(2), &refs).is_err());
-    });
+#[hegel::test(hegel_cases(256))]
+fn mutated_multiplier_is_rejected(tc: hegel::TestCase) {
+    let index = tc.draw(gs::integers::<usize>().max_value(2));
+    let text = tc.draw(gs::from_regex("-?(0|[1-9][0-9]?)(/[1-9][0-9]?)?"));
+    let mut multipliers = ["1/2", "1", "1/2"];
+    tc.assume(text != multipliers[index]);
+    multipliers[index] = &text;
+    assert!(check(&linear_goal(2), &multipliers).is_err());
 }
 
 #[test]
@@ -314,4 +298,10 @@ fn trusted_base_log_audits_source_drift_and_taint() {
         }
         assert_eq!(TrustedBaseLog { entries }.audit(&current), expected);
     });
+}
+
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
 }

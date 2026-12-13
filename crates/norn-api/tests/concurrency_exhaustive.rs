@@ -14,8 +14,7 @@ use norn_api::{
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{HostStore, InstalledDefinitionInput, Model, compute::mapping_binding_key};
-use norn_ir::ArtifactEnvelope;
+use norn_cell::{HostStore, Model};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(5);

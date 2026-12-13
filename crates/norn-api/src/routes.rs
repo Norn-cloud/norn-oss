@@ -469,6 +469,7 @@ mod tests {
         authz::{AccessRequest, Authorizer},
         scope::CellScope,
     };
+    use hegel::generators as gs;
     use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
     use norn_checker::{EntityArtifactSetContext, ReceiptSources};
     use norn_ir::ResourceLimitProfile;
@@ -528,21 +529,20 @@ mod tests {
             }
         }
     }
-    #[test]
-    #[rustfmt::skip]
-    fn a_workspace_record_page_replaces_the_builtin() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::booleans());
-            let page = crate::builtin_pages::PAGES[0].1;
-            let mut inputs = [SOURCE,page.trim()]; if generated { inputs.reverse(); }
-            let host = host_with(&inputs).with_authorizer(Fixture);
-            let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-            assert_eq!(served.artifacts.len(), 2);
-            let id = crate::builtin_pages::RECORD_PAGE_ID;
-            assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
-            assert!(served.builtins.is_empty());
-        });
+    #[hegel::test(crate::hegel_cases(6))]
+    fn a_workspace_record_page_replaces_the_builtin(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::booleans());
+        let page = crate::builtin_pages::PAGES[0].1;
+        let mut inputs = [SOURCE, page.trim()];
+        if generated {
+            inputs.reverse();
+        }
+        let host = host_with(&inputs).with_authorizer(Fixture);
+        let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
+        assert_eq!(served.artifacts.len(), 2);
+        let id = crate::builtin_pages::RECORD_PAGE_ID;
+        assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
+        assert!(served.builtins.is_empty());
     }
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
@@ -602,71 +602,65 @@ mod tests {
             verify_retained(&self.retained(artifacts), host().scope())
         }
     }
-    #[test]
-    #[rustfmt::skip]
-    fn substituted_replayed_or_missing_base_artifacts_refuse() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(3, |tc| {
-            let generated = tc.draw(gs::from_regex("9[.][1-9][.][1-9]"));
-            let adm = OverBase::admit();
-            let a = adm.position(&adm.base_ids[0]);
-            let b = adm.position(&adm.base_ids[1]);
-            let unavail = "defs.receipt_context_unavailable";
-            let mut sub = adm.artifacts.clone();
-            sub[a]["lifecycle"] = "deprecated".into();
-            assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
-            let mut ver = adm.artifacts.clone();
-            ver[a]["version"] = generated.as_str().into();
-            assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
-            let mut rep = adm.artifacts.clone();
-            rep[a]["version"] = "0.0.1".into();
-            rep[a]["lifecycle"] = "superseded".into();
-            assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
-            let mut dup = adm.artifacts.clone();
-            dup[b] = dup[a].clone();
-            assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
-            let mut part = adm.artifacts.clone();
-            part.remove(b);
-            let r = adm.verify(part).unwrap_err();
-            assert_eq!((r.status, r.code.as_str()), (409, unavail));
-            let got = serde_json::to_string(&r).unwrap();
-            let exp = serde_json::to_string(&context_unavailable()).unwrap();
-            assert_eq!(got, exp);
-        });
+    #[hegel::test(crate::hegel_cases(3))]
+    fn substituted_replayed_or_missing_base_artifacts_refuse(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("9[.][1-9][.][1-9]"));
+        let adm = OverBase::admit();
+        let a = adm.position(&adm.base_ids[0]);
+        let b = adm.position(&adm.base_ids[1]);
+        let unavail = "defs.receipt_context_unavailable";
+        let mut sub = adm.artifacts.clone();
+        sub[a]["lifecycle"] = "deprecated".into();
+        assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
+        let mut ver = adm.artifacts.clone();
+        ver[a]["version"] = generated.as_str().into();
+        assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
+        let mut rep = adm.artifacts.clone();
+        rep[a]["version"] = "0.0.1".into();
+        rep[a]["lifecycle"] = "superseded".into();
+        assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
+        let mut dup = adm.artifacts.clone();
+        dup[b] = dup[a].clone();
+        assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
+        let mut part = adm.artifacts.clone();
+        part.remove(b);
+        let r = adm.verify(part).unwrap_err();
+        assert_eq!((r.status, r.code.as_str()), (409, unavail));
+        let got = serde_json::to_string(&r).unwrap();
+        let exp = serde_json::to_string(&context_unavailable()).unwrap();
+        assert_eq!(got, exp);
     }
-    #[test]
-    #[rustfmt::skip]
-    fn retained_receipt_checks_sources_and_context_without_readmission() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("[a-f0-9]{64}"));
-            let host = host();
-            let inst = installed(&host);
-            let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
-            let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
-                let txt = set.admission_receipt.as_deref().unwrap();
-                let mut r = RuntimeValue::from_json_text(txt).unwrap();
-                let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
-                r.as_object_mut().unwrap().insert(k.into(), v);
-                let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
-                set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
-                set.admission_receipt = Some(out);
-            };
-            assert!(verify(&inst).is_ok());
-            let cases: [(&str, serde_json::Value, &str); 6] =
-            serde_json::from_str(include_str!("../tests/fixtures/retained-receipt-mutations.json")).unwrap();
-            for (k, v, exp) in cases {
-                let mut bad = inst.clone();
-                rewrite(&mut bad, k, v);
-                assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
-            }
-            let mut digest = inst.clone();
-            digest.receipt_sha256 = generated;
-            let mut source = inst;
-            source.canonical_set = "[]".into();
-            for bad in [digest, source] {
-                assert_eq!(verify(&bad).unwrap_err().status, 500);
-            }
-        });
+    #[hegel::test(crate::hegel_cases(6))]
+    fn retained_receipt_checks_sources_and_context_without_readmission(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+        let host = host();
+        let inst = installed(&host);
+        let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
+        let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
+            let txt = set.admission_receipt.as_deref().unwrap();
+            let mut r = RuntimeValue::from_json_text(txt).unwrap();
+            let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
+            r.as_object_mut().unwrap().insert(k.into(), v);
+            let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
+            set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
+            set.admission_receipt = Some(out);
+        };
+        assert!(verify(&inst).is_ok());
+        let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
+            "../tests/fixtures/retained-receipt-mutations.json"
+        ))
+        .unwrap();
+        for (k, v, exp) in cases {
+            let mut bad = inst.clone();
+            rewrite(&mut bad, k, v);
+            assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
+        }
+        let mut digest = inst.clone();
+        digest.receipt_sha256 = generated;
+        let mut source = inst;
+        source.canonical_set = "[]".into();
+        for bad in [digest, source] {
+            assert_eq!(verify(&bad).unwrap_err().status, 500);
+        }
     }
 }

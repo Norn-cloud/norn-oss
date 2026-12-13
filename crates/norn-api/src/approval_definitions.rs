@@ -355,22 +355,19 @@ pub(crate) fn active_approvals_in<E: SqlEngine>(
 mod tests {
     //! APPROVAL-WHEN-1: a narrowed approval is checked and restated.
     use super::*;
+    use hegel::generators as gs;
     use serde_json::json;
 
-    #[test]
-    #[rustfmt::skip]
-    fn a_clock_deriving_action_cannot_be_gated() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("test[.]payout[.]a[a-z]{4,8}"));
-            let id = generated.as_str();
-            let payload = json!({"action":id, "decider":{"roles":["admin"]},
+    #[hegel::test(crate::hegel_cases(6))]
+    fn a_clock_deriving_action_cannot_be_gated(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("test[.]payout[.]a[a-z]{4,8}"));
+        let id = generated.as_str();
+        let payload = json!({"action":id, "decider":{"roles":["admin"]},
                             "question":"Approve payout?", "risk":"high"});
-            let actions = BTreeMap::from([(id.to_owned(), true)]);
-            let found = check_against(&payload, &actions, &["admin"], &BTreeSet::new());
-            assert_eq!(found.len(), 1, "{found:?}");
-            assert_eq!(found[0].code, codes::INVALID);
-            assert!(found[0].message.contains("clock"), "{found:?}");
-        });
+        let actions = BTreeMap::from([(id.to_owned(), true)]);
+        let found = check_against(&payload, &actions, &["admin"], &BTreeSet::new());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, codes::INVALID);
+        assert!(found[0].message.contains("clock"), "{found:?}");
     }
 }

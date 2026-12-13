@@ -583,12 +583,24 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
             | Op::Field { .. }
             | Op::Endorse { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -618,12 +630,24 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                 | Op::Bin { .. }
                 | Op::Div { .. }
                 | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
                 | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Endorse { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::ListConcat { .. }
+                | Op::ScaledBinary { .. }
+                | Op::Tally { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }

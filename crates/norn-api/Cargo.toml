@@ -72,6 +72,7 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], op
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 norn-cell = { path = "../norn-cell", default-features = false, features = ["native", "fault-injection"] }
 norn-testkit = { path = "../norn-testkit" }
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -148,6 +148,7 @@ impl<'de> DeserializeSeed<'de> for NestedPrincipalSeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
     fn pointer(refusal: &Refusal) -> Option<&str> {
         refusal
@@ -157,31 +158,41 @@ mod tests {
             .map(|span| span.pointer.as_str())
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn only_reserved_paths_refuse_without_echoing_input() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let top = tc.draw(gs::booleans());
-            let nested = tc.draw(gs::booleans());
-            let inspect = tc.draw(gs::booleans());
-            let trailing = tc.draw(gs::booleans());
-            let secret = tc.draw(gs::from_regex("private_[a-z]{12}"));
-            let array = tc.draw(gs::booleans());
-            use serde_json::json;
-            let mut input = json!({"loan":{"principal":secret}});
-            if nested { input["principal"] = json!({"actor":secret}); }
-            let mut body = json!({"input":if array { json!([input]) } else { input }});
-            if top { body["principal"] = json!(secret); }
-            let text = body.to_string() + if trailing { "!" } else { "" };
-            let expected = if trailing { None } else if top { Some("/principal") }
-                else if inspect && nested && !array { Some("/input/principal") } else { None };
-            let result = refuse_principal_member(&text, inspect.then_some("input"));
-            assert_eq!(result.is_err(), expected.is_some());
-            if let Err(err) = result {
-                assert_eq!((err.status,err.code.as_str(),pointer(&err)), (400,codes::INVALID_REQUEST,expected));
-                assert!(!serde_json::to_string(&err).expect("wire").contains(&secret));
-            }
-        });
+    #[hegel::test(crate::hegel_cases(256))]
+    fn only_reserved_paths_refuse_without_echoing_input(tc: hegel::TestCase) {
+        use serde_json::json;
+        let top = tc.draw(gs::booleans());
+        let nested = tc.draw(gs::booleans());
+        let inspect = tc.draw(gs::booleans());
+        let trailing = tc.draw(gs::booleans());
+        let secret = tc.draw(gs::from_regex("private_[a-z]{12}"));
+        let array = tc.draw(gs::booleans());
+        let mut input = json!({"loan":{"principal":secret}});
+        if nested {
+            input["principal"] = json!({"actor":secret});
+        }
+        let mut body = json!({"input":if array { json!([input]) } else { input }});
+        if top {
+            body["principal"] = json!(secret);
+        }
+        let text = body.to_string() + if trailing { "!" } else { "" };
+        let expected = if trailing {
+            None
+        } else if top {
+            Some("/principal")
+        } else if inspect && nested && !array {
+            Some("/input/principal")
+        } else {
+            None
+        };
+        let result = refuse_principal_member(&text, inspect.then_some("input"));
+        assert_eq!(result.is_err(), expected.is_some());
+        if let Err(err) = result {
+            assert_eq!(
+                (err.status, err.code.as_str(), pointer(&err)),
+                (400, codes::INVALID_REQUEST, expected)
+            );
+            assert!(!serde_json::to_string(&err).expect("wire").contains(&secret));
+        }
     }
 }

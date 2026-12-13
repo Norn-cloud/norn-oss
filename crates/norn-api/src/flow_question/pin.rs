@@ -1002,6 +1002,7 @@ mod tests {
     use super::super::freshness::capture_run_start_bindings;
     use super::*;
     use crate::flow_question::question_step_codes;
+    use hegel::generators as gs;
     use norn_cell::engine::NativeEngine;
     use norn_cell::flow_run::ConnectionBindingPin;
     use norn_cell::{HostStore, MAIN_WORLD, Model, SqliteCell};
@@ -1069,40 +1070,49 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    #[rustfmt::skip]
-    fn connection_connectors_reads_mapping_id_and_connector_id_and_fails_closed_on_truncation() {
-        use norn_testkit::hegel::generators as gs;
-        crate::assert_hegel(6, |tc| {
-            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-            let mut cell = open_connection_cell();
-            let pin = |id: &str, mapping: &str, connector: Option<&str>| ConnectionBindingPin {
-                connection_id: id.into(),
-                mapping_id: mapping.into(),
-                connector_id: connector.map(str::to_owned),
-            };
-            let mapping = "erpnext.rest.mapping";
-            let bound = "erpnext.bound.connector";
-            let other = "other.connector";
-            put_connection(&mut cell, "conn-1", mapping, bound, 1_000);
-            put_connection(&mut cell, generated.as_str(), "other.mapping", other, 2_000);
-            let empty_configured = BTreeSet::new();
-            let bindings = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10).unwrap();
-            let expected = [pin("conn-1", mapping, Some(bound)), pin(generated.as_str(), "other.mapping", Some(other))];
-            assert_eq!(bindings, BTreeSet::from(expected));
-            assert_eq!(capture_run_start_bindings(&cell.owner().read(), &empty_configured).unwrap(), Some(bindings.clone()));
-            put_connection(&mut cell, "conn-1b", mapping, bound, 3_000);
-            let with_second = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10).unwrap();
-            assert_ne!(with_second, bindings);
-            assert!(with_second.contains(&pin("conn-1b", mapping, Some(bound))));
-            let cfg = pin("cfg-only", mapping, Some("erpnext.cfg.connector"));
-            let configured = BTreeSet::from([cfg.clone(), pin("conn-1", "override.mapping", None)]);
-            let with_configured = effective_connection_bindings_within(&cell.owner().read(), &configured, 10).unwrap();
-            assert!(with_configured.contains(&cfg));
-            assert!(with_configured.contains(&pin("conn-1", "override.mapping", Some(bound))));
-            let err = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 1)
-                .expect_err("truncated connection scan must fail closed");
-            assert_eq!(err.code, question_step_codes::PIN_UNAVAILABLE);
-        });
+    #[hegel::test(crate::hegel_cases(6))]
+    fn connection_connectors_reads_mapping_id_and_connector_id_and_fails_closed_on_truncation(
+        tc: hegel::TestCase,
+    ) {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let mut cell = open_connection_cell();
+        let pin = |id: &str, mapping: &str, connector: Option<&str>| ConnectionBindingPin {
+            connection_id: id.into(),
+            mapping_id: mapping.into(),
+            connector_id: connector.map(str::to_owned),
+        };
+        let mapping = "erpnext.rest.mapping";
+        let bound = "erpnext.bound.connector";
+        let other = "other.connector";
+        put_connection(&mut cell, "conn-1", mapping, bound, 1_000);
+        put_connection(&mut cell, generated.as_str(), "other.mapping", other, 2_000);
+        let empty_configured = BTreeSet::new();
+        let bindings =
+            effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
+                .unwrap();
+        let expected = [
+            pin("conn-1", mapping, Some(bound)),
+            pin(generated.as_str(), "other.mapping", Some(other)),
+        ];
+        assert_eq!(bindings, BTreeSet::from(expected));
+        assert_eq!(
+            capture_run_start_bindings(&cell.owner().read(), &empty_configured).unwrap(),
+            Some(bindings.clone())
+        );
+        put_connection(&mut cell, "conn-1b", mapping, bound, 3_000);
+        let with_second =
+            effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
+                .unwrap();
+        assert_ne!(with_second, bindings);
+        assert!(with_second.contains(&pin("conn-1b", mapping, Some(bound))));
+        let cfg = pin("cfg-only", mapping, Some("erpnext.cfg.connector"));
+        let configured = BTreeSet::from([cfg.clone(), pin("conn-1", "override.mapping", None)]);
+        let with_configured =
+            effective_connection_bindings_within(&cell.owner().read(), &configured, 10).unwrap();
+        assert!(with_configured.contains(&cfg));
+        assert!(with_configured.contains(&pin("conn-1", "override.mapping", Some(bound))));
+        let err = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 1)
+            .expect_err("truncated connection scan must fail closed");
+        assert_eq!(err.code, question_step_codes::PIN_UNAVAILABLE);
     }
 }

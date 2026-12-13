@@ -17,11 +17,10 @@
 mod mapped_cell;
 
 use super::hosted_read::Mapping;
-use crate::cell_fixture::{demo_query as scope, demo_scope};
+use crate::cell_fixture::demo_scope;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
-use norn_api::inbox::{InboxQuery, NornInboxItem, get_inbox};
-use norn_api::object_review::{get_object_findings, get_quarantined_objects};
+use norn_api::inbox::{InboxQuery, get_inbox};
 use norn_api::object_routes::ObjectAccess;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
@@ -31,7 +30,6 @@ use norn_cell::{LINK_HELD_RULE, MappingOutcome, ObjectRecord, SqliteCell};
 use norn_ir::{DataQualityRuleRef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use norn_kernel::{ObservationEvent, ObservationId, Observed};
-use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -179,25 +177,24 @@ impl ObjectAccess for Racing<'_> {
     }
 }
 
-#[test]
-#[rustfmt::skip]
-fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::integers::<u32>().min_value(201).max_value(399));
-        let directory = tempfile::tempdir().expect("directory");
-        let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
-        let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
-        let rows = rows();
-        let (north, south) = (&rows[4], &rows[5]);
-        deliver(&mut cell, south, "1");
-        let host = wrap(cell.into_store());
-        let mut resent = south.clone();
-        resent["record"]["quantity"] = json!(generated);
-        let pages = [raw(north, "1"), raw(&resent, "1")];
-        let report = host.ingest_within(&pages, None).expect("ingest");
-        assert_eq!((report.pages, report.outcomes.len()), (2, 2));
-        assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
-        let conflict = &report.outcomes[1].observation_id;
-        assert!(conflict.starts_with("mapping-conflict:"));
-    });
+#[hegel::test(crate::hegel_cases(6))]
+fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record(
+    tc: hegel::TestCase,
+) {
+    let generated = tc.draw(crate::ints::<u32>(201, 399));
+    let directory = tempfile::tempdir().expect("directory");
+    let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
+    let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
+    let rows = rows();
+    let (north, south) = (&rows[4], &rows[5]);
+    deliver(&mut cell, south, "1");
+    let host = wrap(cell.into_store());
+    let mut resent = south.clone();
+    resent["record"]["quantity"] = json!(generated);
+    let pages = [raw(north, "1"), raw(&resent, "1")];
+    let report = host.ingest_within(&pages, None).expect("ingest");
+    assert_eq!((report.pages, report.outcomes.len()), (2, 2));
+    assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
+    let conflict = &report.outcomes[1].observation_id;
+    assert!(conflict.starts_with("mapping-conflict:"));
 }

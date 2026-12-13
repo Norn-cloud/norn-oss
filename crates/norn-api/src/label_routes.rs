@@ -425,10 +425,3 @@ fn plural_to_map(forms: &PluralForms) -> BTreeMap<String, String> {
     }
     map
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    const LAYERS: &str = include_str!("../tests/fixtures/labels_layers.json");
-}

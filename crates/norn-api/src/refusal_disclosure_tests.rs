@@ -6,11 +6,11 @@
 use super::*;
 use crate::scope::demo_scope as scope;
 use crate::{authz::DenyAll, scope::CellScope};
+use hegel::generators as gs;
 use norn_kernel::authz::{
     ActorKind, AuthzSchema, Binding, CapabilityGrant, Delegation, PrincipalInput, ResourceInput,
     UnboundProfile, VerifiedPrincipal,
 };
-use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 
 fn req(scope: &CellScope) -> RefusalDetailRequest<'_> {
@@ -138,97 +138,103 @@ fn refused() -> norn_kernel::Refusal {
     });
     source
 }
-#[test]
-#[rustfmt::skip]
-fn explicit_grant_preserves_the_complete_shared_reason() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("private [a-z]{1,20}"));
-        let scope = scope();
-        let request = req(&scope);
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        assert!(authorizer.disclose_refusal_detail(&request));
+#[hegel::test(crate::hegel_cases(6))]
+fn explicit_grant_preserves_the_complete_shared_reason(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("private [a-z]{1,20}"));
+    let scope = scope();
+    let request = req(&scope);
+    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+    assert!(authorizer.disclose_refusal_detail(&request));
+    let mut source = refused();
+    source.message.clone_from(&generated);
+    let expected = source.reason.clone();
+    let actual = project_refusal(&authorizer, &request, source);
+    assert_eq!(actual.code, "core.laws.violated");
+    assert_eq!(actual.reason.as_deref(), expected.as_ref());
+    assert_eq!(actual.explanation, generated);
+    for category in [
+        norn_kernel::RefusalCategory::Visibility,
+        norn_kernel::RefusalCategory::Internal,
+    ] {
         let mut source = refused();
-        source.message.clone_from(&generated);
-        let expected = source.reason.clone();
-        let actual = project_refusal(&authorizer, &request, source);
-        assert_eq!(actual.code, "core.laws.violated");
-        assert_eq!(actual.reason.as_deref(), expected.as_ref());
-        assert_eq!(actual.explanation, generated);
-        for category in [norn_kernel::RefusalCategory::Visibility, norn_kernel::RefusalCategory::Internal] {
-            let mut source = refused();
-            source.category = category;
-            assert!(project_refusal(&authorizer, &request, source).reason.is_none());
-        }
-    });
+        source.category = category;
+        assert!(
+            project_refusal(&authorizer, &request, source)
+                .reason
+                .is_none()
+        );
+    }
 }
-#[test]
-#[rustfmt::skip]
-fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let scope = scope();
-        let request = req(&scope);
-        assert!(!DenyAll.disclose_refusal_detail(&request));
-        for (capabilities, declared) in [(&["norn.read"][..], true), (&[DISCLOSE_REFUSAL_DETAIL_ACTION][..], false)] {
-            let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(capabilities, declared), claims);
-            let actual = project_refusal(&authorizer, &request, refused());
-            assert!(actual.reason.is_none());
-            assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
-        }
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        let mut wrong = scope.clone();
-        wrong.environment_id = generated.as_str().into();
-        for (scope, actor, action_id) in [
-            (&wrong, request.actor, request.action_id),
-            (&scope, "unknown", request.action_id),
-            (&scope, request.actor, "inventory.cycle.sell"),
-        ] {
-            let bad = RefusalDetailRequest { scope, actor, action_id };
-            assert!(!authorizer.disclose_refusal_detail(&bad));
-        }
-        let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
+#[hegel::test(crate::hegel_cases(6))]
+fn absent_capability_policy_role_principal_or_scope_stays_redacted(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let scope = scope();
+    let request = req(&scope);
+    assert!(!DenyAll.disclose_refusal_detail(&request));
+    for (capabilities, declared) in [
+        (&["norn.read"][..], true),
+        (&[DISCLOSE_REFUSAL_DETAIL_ACTION][..], false),
+    ] {
+        let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(capabilities, declared), claims);
+        let actual = project_refusal(&authorizer, &request, refused());
+        assert!(actual.reason.is_none());
+        assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
+    }
+    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+    let mut wrong = scope.clone();
+    wrong.environment_id = generated.as_str().into();
+    for (scope, actor, action_id) in [
+        (&wrong, request.actor, request.action_id),
+        (&scope, "unknown", request.action_id),
+        (&scope, request.actor, "inventory.cycle.sell"),
+    ] {
+        let bad = RefusalDetailRequest {
+            scope,
+            actor,
+            action_id,
+        };
+        assert!(!authorizer.disclose_refusal_detail(&bad));
+    }
+    let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
+        let mut access = claim(r)?;
+        access.principal.roles = vec!["Viewer".into()];
+        Some(access.build())
+    });
+    assert!(!viewer.disclose_refusal_detail(&request));
+}
+#[hegel::test(crate::hegel_cases(6))]
+fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("other_[a-z]{4,10}"));
+    let scope = scope();
+    let request = req(&scope);
+    for field in 0..7 {
+        let generated = generated.clone();
+        let authorizer =
+            PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
                 let mut access = claim(r)?;
-                access.principal.roles = vec!["Viewer".into()];
+                match field {
+                    0 => access.principal.subject_id = generated.clone(),
+                    1 => access.action_id = "norn.read".into(),
+                    2 => access.resource.id = "inventory.cycle.transfer".into(),
+                    3 => access.resource.scope.org = generated.clone(),
+                    4 => access.context.clear(),
+                    5 => access.capability = "norn.read".into(),
+                    _ => access.delegation = Delegation::Biscuit("unverified".into()),
+                }
                 Some(access.build())
-        });
-        assert!(!viewer.disclose_refusal_detail(&request));
-    });
-}
-#[test]
-#[rustfmt::skip]
-fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope() {
-    crate::assert_hegel(6, |tc| {
-        let generated = tc.draw(gs::from_regex("other_[a-z]{4,10}"));
-        let scope = scope();
-        let request = req(&scope);
-        for field in 0..7 {
-            let generated = generated.clone();
-            let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
-                    let mut access = claim(r)?;
-                    match field {
-                        0 => access.principal.subject_id = generated.clone(),
-                        1 => access.action_id = "norn.read".into(),
-                        2 => access.resource.id = "inventory.cycle.transfer".into(),
-                        3 => access.resource.scope.org = generated.clone(),
-                        4 => access.context.clear(),
-                        5 => access.capability = "norn.read".into(),
-                        _ => access.delegation = Delegation::Biscuit("unverified".into()),
-                    }
-                    Some(access.build())
             });
-            assert!(!authorizer.disclose_refusal_detail(&request));
-        }
-    });
+        assert!(!authorizer.disclose_refusal_detail(&request));
+    }
 }
 
-#[test]
-#[rustfmt::skip]
-fn generated_foreign_scopes_never_inherit_demo_detail() {
-    crate::assert_hegel(64, |tc| {
-        let foreign = tc.draw(gs::from_regex("[a-z_]{1,12}"));
-        tc.assume(foreign != "org_demo");
-        let scope = CellScope { org_id: foreign, environment_id: "dev".into() };
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
-    });
+#[hegel::test(crate::hegel_cases(64))]
+fn generated_foreign_scopes_never_inherit_demo_detail(tc: hegel::TestCase) {
+    let foreign = tc.draw(gs::from_regex("[a-z_]{1,12}"));
+    tc.assume(foreign != "org_demo");
+    let scope = CellScope {
+        org_id: foreign,
+        environment_id: "dev".into(),
+    };
+    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+    assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
 }
