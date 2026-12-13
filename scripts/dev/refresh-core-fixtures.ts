@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { join } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import type { LawIR } from "../../tools/norn-ts/src/builder/law.ts"
 import { canonicalJson, parseArtifactJson } from "../../tools/norn-ts/src/canonical.ts"
-import { accessSync, constants, lstatSync, statSync } from "../../tools/norn-ts/src/file-system.ts"
+import { accessSync, constants, existsSync, lstatSync, statSync } from "../../tools/norn-ts/src/file-system.ts"
 import { fromStatement, parseStatement, serializeStatement, toStatement } from "../../tools/norn-ts/src/law-statement.ts"
-import { compileDefinitions } from "../../tools/norn-ts/src/native-compiler.ts"
+import { compileDefinitions, runNativeCompilePackJson } from "../../tools/norn-ts/src/native-compiler.ts"
 import { compilePack } from "../../tools/norn-ts/src/pack.ts"
 import { INTRINSICS_PATH, PROFILE_PATH, TOOL_ROOT } from "../../tools/norn-ts/src/profile.ts"
 import { Data, Effect, environment } from "../../tools/norn-ts/src/script-runtime.ts"
@@ -49,12 +49,14 @@ const STOCK_SOURCE = "tools/norn-ts/fixtures/stock/stock.source.ts"
 const DELIVERY_RACE_SOURCE = "tools/norn-ts/fixtures/decisions/delivery-race.source.ts"
 const CUSTODY_TRANSFER_SOURCE = "tools/norn-ts/fixtures/decisions/custody-transfer.source.ts"
 const GOVERNED_CREATE_SOURCE = "tools/norn-ts/fixtures/decisions/governed-create.source.ts"
+const PRINCIPAL_INPUTS_SOURCE = "tools/norn-ts/fixtures/decisions/principal-inputs.source.ts"
 
 export type IdentityFixture = {
   target: string
   source: string
   modules: readonly string[]
   namespace?: string
+  expectedArtifactIds?: readonly string[]
 }
 
 export const IDENTITY_FIXTURES: readonly IdentityFixture[] = [
@@ -69,6 +71,22 @@ export const IDENTITY_FIXTURES: readonly IdentityFixture[] = [
   { target: "crates/norn-cell/tests/fixtures/delivery-race.json", source: DELIVERY_RACE_SOURCE, modules: [DELIVERY_RACE_SOURCE] },
   { target: "crates/norn-cell/tests/fixtures/custody-transfer.json", source: CUSTODY_TRANSFER_SOURCE, modules: [CUSTODY_TRANSFER_SOURCE] },
   { target: "crates/norn-cell/tests/fixtures/governed-create.json", source: GOVERNED_CREATE_SOURCE, modules: [GOVERNED_CREATE_SOURCE] },
+  {
+    target: "crates/norn-cell/tests/fixtures/principal-inputs.json",
+    source: PRINCIPAL_INPUTS_SOURCE,
+    modules: [PRINCIPAL_INPUTS_SOURCE],
+    expectedArtifactIds: [
+      "expense.Expense.entity",
+      "expense.Advance.entity",
+      "expense.Expense.approved_by_approver.law",
+      "expense.Advance.filed_by_approver.law",
+      "expense.approval.decide.rule",
+      "expense.advance.decide.rule",
+      "expense.approve.action",
+      "expense.advance.file.action",
+      "expense.access.policy",
+    ],
+  },
 ]
 
 const REA_BUNDLE_INTERFACES = ["Claim", "Commitment", "EconomicEvent", "Hold", "LedgerEffect", "Resource"] as const
@@ -107,7 +125,11 @@ export function assertGeneratorDependencies(nornBin: string | undefined): string
     "fixtures/packs/single-currency-clearing/clearing.ts",
     "scripts/demo/jewelry.source.ts",
     "scripts/demo/constitution.source.ts",
-    ...IDENTITY_FIXTURES.flatMap(fixture => [fixture.target, fixture.source, ...fixture.modules]),
+    ...IDENTITY_FIXTURES.flatMap(fixture => [
+      ...(fixture.expectedArtifactIds === undefined ? [fixture.target] : []),
+      fixture.source,
+      ...fixture.modules,
+    ]),
     ...BUSINESS_PACKS.flatMap(pack => [
       `registry/packs/${pack}/norn.json`,
       `registry/packs/${pack}/src/${pack.slice("business-".length)}.ts`,
@@ -192,27 +214,79 @@ export function identities(
   })
 }
 
-function compileIdentityCandidate(fixture: IdentityFixture): unknown[] {
-  const pack = compilePack(join(root, fixture.source), {
-    scope: demoScope,
-    root,
-    modules: fixture.modules.map(module => join(root, module)),
-  })
-  if (!pack.ok) assert.fail(`${fixture.target} compile failed: ${JSON.stringify(pack.failures)}`)
+function commonParentDir(paths: readonly string[]): string {
+  const dirs = paths.map(file => resolve(dirname(file)).split(sep))
+  let prefix = dirs[0] ?? []
+  for (const parts of dirs.slice(1)) {
+    let index = 0
+    while (index < prefix.length && index < parts.length && prefix[index] === parts[index]) index++
+    prefix = prefix.slice(0, index)
+  }
+  const joined = prefix.join(sep)
+  return joined.length > 0 ? joined : sep
+}
+
+function verifyIdentityCandidate(fixture: IdentityFixture, rawArtifacts: readonly unknown[]): unknown[] {
   const candidate = fixture.namespace === undefined
-    ? [...pack.artifacts]
-    : pack.artifacts.filter(artifact => isRecord(artifact) && artifact.namespace === fixture.namespace)
-  assert.deepEqual(
-    identities(candidate, `regenerated ${fixture.target}`),
-    identities(read(fixture.target), `baseline ${fixture.target}`),
-    `${fixture.target} must retain exact non-payload envelope and payload identities`,
-  )
+    ? [...rawArtifacts]
+    : rawArtifacts.filter(artifact => isRecord(artifact) && artifact.namespace === fixture.namespace)
+  const targetPath = join(root, fixture.target)
+  const actual = identities(candidate, `regenerated ${fixture.target}`)
+  if (existsSync(targetPath)) {
+    assert.deepEqual(
+      actual,
+      identities(read(fixture.target), `baseline ${fixture.target}`),
+      `${fixture.target} must retain exact non-payload envelope and payload identities`,
+    )
+  } else {
+    assert(fixture.expectedArtifactIds !== undefined, `${fixture.target} baseline missing and no expectedArtifactIds declared`)
+    assert.deepEqual(
+      actual.map(entry => entry.artifactId),
+      [...fixture.expectedArtifactIds],
+      `${fixture.target} bootstrap artifact ids must match declared scenario contract`,
+    )
+  }
   return candidate
 }
 
+export function compileIdentityFixturesOnce(fixtures: readonly IdentityFixture[]): readonly (readonly [string, unknown[]])[] {
+  const singles = fixtures.filter(fixture => fixture.modules.length === 1 && fixture.modules[0] === fixture.source)
+  const compiledByTarget = new Map<string, unknown[]>()
+  if (singles.length > 0) {
+    const absPaths = singles.map(fixture => join(root, fixture.source))
+    const batch = runNativeCompilePackJson({
+      target: commonParentDir(absPaths),
+      root,
+      scope: demoScope,
+      allowEmpty: false,
+      modules: singles.map((fixture, index) => ({
+        path: absPaths[index]!,
+        scope: demoScope,
+        sourcePath: fixture.source,
+      })),
+    })
+    assert.equal(batch.modules.length, singles.length, "compile-once batch module count mismatch")
+    singles.forEach((fixture, index) => {
+      const mod = batch.modules[index]
+      if (!mod || !mod.ok) assert.fail(`${fixture.target} compile failed: ${JSON.stringify(mod?.diagnostics ?? batch)}`)
+      compiledByTarget.set(fixture.target, verifyIdentityCandidate(fixture, mod.artifacts))
+    })
+  }
+  for (const fixture of fixtures) {
+    if (compiledByTarget.has(fixture.target)) continue
+    const pack = compilePack(join(root, fixture.source), {
+      scope: demoScope,
+      root,
+      modules: fixture.modules.map(module => join(root, module)),
+    })
+    if (!pack.ok) assert.fail(`${fixture.target} compile failed: ${JSON.stringify(pack.failures)}`)
+    compiledByTarget.set(fixture.target, verifyIdentityCandidate(fixture, pack.artifacts))
+  }
+  return fixtures.map(fixture => [fixture.target, compiledByTarget.get(fixture.target)!] as const)
+}
+
 export function refreshIdentityFixtures(): void {
-  const candidates = IDENTITY_FIXTURES.map(fixture => [fixture.target, compileIdentityCandidate(fixture)] as const)
-  for (const [target, artifacts] of candidates) writeLike(target, artifacts)
+  for (const [target, artifacts] of compileIdentityFixturesOnce(IDENTITY_FIXTURES)) writeLike(target, artifacts)
 }
 
 export const refreshBusinessPacks = (nornBin: string) => Effect.forEach(BUSINESS_PACKS, pack => Effect.gen(function* () {
