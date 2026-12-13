@@ -2990,17 +2990,27 @@ mod tests {
         )
     }
 
-    proptest::proptest! {
-        #[test]
-        fn action_actor_reserved_schema_names_refuse_under_generated_containers(
-            field in proptest::sample::select(vec!["actor", "approved", "subjectId", "recorded_by"]),
-            arrays in proptest::collection::vec(proptest::bool::ANY, 0..12),
-        ) {
+    #[test]
+    fn action_actor_reserved_schema_names_refuse_under_generated_containers() {
+        crate::hegel(256, |tc| {
+            let field = tc.draw(norn_testkit::hegel::generators::sampled_from(vec![
+                "actor",
+                "approved",
+                "subjectId",
+                "recorded_by",
+            ]));
+            let arrays = tc.draw(
+                norn_testkit::hegel::generators::vecs(norn_testkit::hegel::generators::booleans())
+                    .max_size(11),
+            );
+
             let (action, path) = action_with_nested_input_field(field, &arrays);
             let expected = if matches!(field, "actor" | "approved") {
                 vec![("action.validation.invalid_schema".to_owned(), path)]
-            } else { vec![] };
-            proptest::prop_assert_eq!(findings(action), expected);
-        }
+            } else {
+                vec![]
+            };
+            assert_eq!(findings(action), expected);
+        });
     }
 }

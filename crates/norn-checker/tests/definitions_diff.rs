@@ -7,6 +7,7 @@
 )]
 
 use norn_checker::{DefinitionDiff, decode_artifact_json, diff_definition_sets};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::slice::from_ref;
 
@@ -19,16 +20,15 @@ fn kinds(diff: &DefinitionDiff) -> Vec<&str> {
         .map(|item| item.kind.as_str())
         .collect()
 }
-proptest::proptest! {
+#[test]
+fn endorsement_changes_preserve_authority_boundaries() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let change_rule = tc.draw(gs::booleans());
+        let change_operand = tc.draw(gs::booleans());
+        let add_role = tc.draw(gs::booleans());
+        let remove_marking = tc.draw(gs::booleans());
 
-    #[test]
-    fn endorsement_changes_preserve_authority_boundaries(
-        suffix in "[a-z]{1,10}",
-        change_rule in proptest::bool::ANY,
-        change_operand in proptest::bool::ANY,
-        add_role in proptest::bool::ANY,
-        remove_marking in proptest::bool::ANY,
-    ) {
         const TREASURY: &str = include_str!("fixtures/v2/treasury.json");
         const BODY: &str =
             "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule/program/body";
@@ -114,5 +114,5 @@ proptest::proptest! {
             findings.contains(&"untrusted_marking_removed"),
             remove_marking
         );
-    }
+    });
 }

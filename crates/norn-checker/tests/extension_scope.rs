@@ -7,6 +7,7 @@ use norn_checker::{
     check_artifact_set_entity_model,
 };
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -250,22 +251,21 @@ fn actions_can_only_use_extension_members_in_their_scope(
     }
     Ok(())
 }
-proptest::proptest! {
+#[test]
+fn scope_visibility_matches_dimension_inclusion() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let owner = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let other = tc.draw(gs::optional(gs::from_regex("[a-z]{1,10}")));
+        let same = tc.draw(gs::booleans());
 
-    #[test]
-    fn scope_visibility_matches_dimension_inclusion(
-        owner in "[a-z]{1,10}",
-        other in proptest::option::of("[a-z]{1,10}"),
-        same in proptest::bool::ANY,
-    ) {
         let reader = if same {
             Some(owner.as_str())
         } else {
             other.as_deref()
         };
         entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(&owner, reader)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+            .expect("property fixture");
         actions_can_only_use_extension_members_in_their_scope(&owner, reader)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-    }
+            .expect("property fixture");
+    });
 }

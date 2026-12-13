@@ -19,6 +19,7 @@ use crate::checker_fixture::codes_of;
 use norn_checker::Diagnostic;
 use norn_checker::function::{admit_function_manifest, codes, decode_function_manifest};
 use norn_ir::function::{FunctionManifest, ImplementationFormat};
+use norn_testkit::hegel::generators as gs;
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/function")
@@ -56,17 +57,32 @@ fn pinned_host() -> FunctionManifest {
     host
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn authored_host_refusal_does_not_depend_on_caller_supplied_pins(name in "host_[a-z]{1,10}", version in 0u16..500) {
+#[test]
+fn authored_host_refusal_does_not_depend_on_caller_supplied_pins() {
+    crate::checker_fixture::hegel(32, |tc| {
+        let name = tc.draw(gs::from_regex("host_[a-z]{1,10}"));
+        let version = tc.draw(gs::integers::<u16>().max_value(499));
+
         let mut host = pinned_host();
-        host.runtime.id = name.clone(); host.runtime.version = format!("1.{version}.0");
-        host.implementation.locator = Some(format!("{}/{}@{}",name,host.runtime.version,host.implementation.digest));
+        host.runtime.id = name.clone();
+        host.runtime.version = format!("1.{version}.0");
+        host.implementation.locator = Some(format!(
+            "{}/{}@{}",
+            name, host.runtime.version, host.implementation.digest
+        ));
         let encoded = serde_json::to_string(&host).expect("encode");
-        proptest::prop_assert_eq!(decode_function_manifest(&encoded).expect("decode"),host.clone());
-        proptest::prop_assert_eq!(found_codes(&manifest_findings(&host)),only(codes::AUTHORED_HOST));
+        assert_eq!(
+            decode_function_manifest(&encoded).expect("decode"),
+            host.clone()
+        );
+        assert_eq!(
+            found_codes(&manifest_findings(&host)),
+            only(codes::AUTHORED_HOST)
+        );
         host.runtime.version.push_str("-changed");
-        proptest::prop_assert_eq!(found_codes(&manifest_findings(&host)),only(codes::AUTHORED_HOST));
-    }
+        assert_eq!(
+            found_codes(&manifest_findings(&host)),
+            only(codes::AUTHORED_HOST)
+        );
+    });
 }

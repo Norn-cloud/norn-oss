@@ -427,9 +427,6 @@ impl Walk<'_> {
             Op::Const { .. } | Op::Param { .. } | Op::ReadSetting { as_of: None, .. } => {
                 (Labels::default(), Vec::new())
             }
-            Op::ReadSetting {
-                as_of: Some(value), ..
-            } => (self.labels(*value), vec![*value]),
             Op::Read { path } | Op::Exists { path } => {
                 let read = Sym::read(path);
                 let labels = Labels {
@@ -439,7 +436,10 @@ impl Walk<'_> {
                 };
                 (labels, Vec::new())
             }
-            Op::Un { arg: value, .. }
+            Op::ReadSetting {
+                as_of: Some(value), ..
+            }
+            | Op::Un { arg: value, .. }
             | Op::Unwrap { value }
             | Op::Field { record: value, .. }
             | Op::Take { text: value, .. }

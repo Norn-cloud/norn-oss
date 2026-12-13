@@ -7,7 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{LawIR, LawModality, LawResponse};
+use norn_ir::LawIR;
+
+#[path = "law_lock/core.rs"]
+mod core;
+use self::core::{confirm_core_law_counterexample, effective_law_formula};
 
 use super::agreement::confirm_law_counterexample;
 pub use super::agreement::extract_integer_model;
@@ -372,120 +376,54 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
     if let Some(reason) = domain_reason {
         return LawSetEntryStatus::Unknown { reason };
     }
-    let (old_expr, new_expr) = match (effective_law_expression(old), effective_law_expression(new))
-    {
-        (Ok(o), Ok(n)) => (o, n),
-        (Err(reason), _) | (_, Err(reason)) => return LawSetEntryStatus::Unknown { reason },
-    };
-    if old_expr.contains('/') || new_expr.contains('/') {
-        return LawSetEntryStatus::Unknown {
-            reason: "runtime division is outside exact decimal law comparison".into(),
-        };
-    }
-    if [&old_expr, &new_expr]
-        .iter()
-        .any(|expr| !numeric_law_comparisons(expr))
-    {
-        return LawSetEntryStatus::Unknown {
-            reason: "law comparison lacks numeric type evidence".into(),
-        };
-    }
-    match super::octagon::scaled::check_guard_entailment(&new_expr, &old_expr) {
-        Ok(true) => {
-            return LawSetEntryStatus::Kept {
-                evidence: LockEvidence::CheckedProof,
-            };
-        }
+    let mut vars = BTreeSet::new();
+    let (old_formula, old_scale) = match effective_law_formula(old, &mut vars) {
+        Ok(parsed) => parsed,
         Err(reason) => return LawSetEntryStatus::Unknown { reason },
-        Ok(false) => {}
+    };
+    let (new_formula, new_scale) = match effective_law_formula(new, &mut vars) {
+        Ok(parsed) => parsed,
+        Err(reason) => return LawSetEntryStatus::Unknown { reason },
+    };
+    if old_scale != new_scale {
+        return LawSetEntryStatus::Unknown {
+            reason: "law comparison mixes incompatible numeric scales".into(),
+        };
     }
-    match check_law_weakening(&old_expr, &new_expr, &[]).verdict {
-        LawLockVerdict::Kept { .. } => LawSetEntryStatus::Unknown {
-            reason: "a fractional counterexample prevents preservation".into(),
-        },
-        LawLockVerdict::Weaker {
-            counterexample,
-            runtime_confirmed,
-        } => LawSetEntryStatus::Weaker {
-            counterexample,
-            runtime_confirmed,
-        },
-        LawLockVerdict::Unknown { reason } => LawSetEntryStatus::Unknown { reason },
-    }
-}
-
-/// Without a subject schema, numeric literals supply type evidence only for
-/// their direct comparison operands. Arithmetic on a variable needs its type.
-fn numeric_law_comparisons(source: &str) -> bool {
-    let Some(scaled) = super::octagon::scaled::normalize(source) else {
-        return false;
+    let query = BoolFormula::And(
+        Box::new(new_formula),
+        Box::new(BoolFormula::Not(Box::new(old_formula))),
+    );
+    let branches = match to_dnf(&query, false, MAX_DNF_BRANCHES) {
+        Ok(branches) => branches,
+        Err(reason) => return LawSetEntryStatus::Unknown { reason },
     };
-    let Ok(tokens) = tokenize(&scaled) else {
-        return false;
-    };
-    let boundary = |token: Option<&Token>| {
-        matches!(
-            token,
-            None | Some(Token::And | Token::Or | Token::Not | Token::LParen)
-        )
-    };
-    let rhs_literal = |tail: Option<&[Token]>| {
-        matches!(
-            tail,
-            Some(
-                [Token::Cmp(_), Token::Int(_), ..]
-                    | [Token::Cmp(_), Token::Plus | Token::Minus, Token::Int(_), ..]
-            )
-        )
-    };
-    let lhs_literal = |head: &[Token]| {
-        matches!(
-            head,
-            [.., Token::Int(_), Token::Cmp(_)]
-                if boundary(head.len().checked_sub(3).and_then(|j| head.get(j)))
-        ) || matches!(
-            head,
-            [.., Token::Plus | Token::Minus, Token::Int(_), Token::Cmp(_)]
-                if boundary(head.len().checked_sub(4).and_then(|j| head.get(j)))
-        )
-    };
-    tokens.iter().enumerate().all(|(i, token)| {
-        !matches!(token, Token::Ident(_))
-            || (rhs_literal(tokens.get(i.saturating_add(1)..))
-                && boundary(i.checked_sub(1).and_then(|j| tokens.get(j))))
-            || (tokens.get(..i).is_some_and(lhs_literal)
-                && matches!(
-                    tokens.get(i.saturating_add(1)),
-                    None | Some(Token::And | Token::Or | Token::RParen)
-                ))
-    })
-}
-
-fn effective_law_expression(law: &LawIR) -> Result<String, String> {
-    let LawResponse::Predicate { expression } = &law.response else {
-        return Err("non-predicate law response is outside the octagon law lock".to_owned());
-    };
-    let mut allowed = match law.modality {
-        LawModality::Always {} => format!("({})", expression.as_str()),
-        LawModality::Never {} => format!("not ({})", expression.as_str()),
-        LawModality::Eventually {} | LawModality::Until { .. } => {
-            return Err("progress modality cannot be compared pointwise".to_owned());
+    let var_refs: Vec<&str> = vars.iter().map(String::as_str).collect();
+    for branch in &branches {
+        match solve_branch(branch, &var_refs) {
+            Ok(Some(model)) => {
+                if old_scale != 0 {
+                    return LawSetEntryStatus::Unknown {
+                        reason: "a fractional counterexample prevents preservation".into(),
+                    };
+                }
+                let runtime_confirmed = confirm_core_law_counterexample(old, new, &model);
+                return LawSetEntryStatus::Weaker {
+                    counterexample: model,
+                    runtime_confirmed,
+                };
+            }
+            Ok(None) => {}
+            Err(reason) => return LawSetEntryStatus::Unknown { reason },
         }
-    };
-    for exc in &law.exceptions {
-        if exc.overrides != law.id {
-            return Err("nested exception override trees fail closed".to_owned());
-        }
-        allowed = format!("({allowed}) or ({})", exc.condition.as_str());
     }
-    if let Some(cond) = &law.condition {
-        allowed = format!("(not ({})) or ({allowed})", cond.as_str());
+    LawSetEntryStatus::Kept {
+        evidence: LockEvidence::CheckedProof,
     }
-    Ok(allowed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CmpOp {
+pub(super) enum CmpOp {
     Le,
     Lt,
     Ge,
@@ -508,7 +446,7 @@ impl CmpOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OctTerm {
+pub(super) enum OctTerm {
     Zero,
     Unary(String, bool),
     Binary(String, bool, String, bool),
@@ -545,7 +483,7 @@ struct OctLeAtom {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BoolFormula {
+pub(super) enum BoolFormula {
     Bool(bool),
     Atom(OctTerm, CmpOp, i128),
     Not(Box<Self>),

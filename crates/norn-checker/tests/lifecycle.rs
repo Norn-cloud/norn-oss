@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 
 use norn_checker::{EntityContext, EntityModel, check_entity_model, lifecycles::codes};
 use norn_ir::{ExtensionNamespace, ObjectTypeDef, PropertyTypeName};
+use norn_testkit::hegel::generators as gs;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/ir/entity-v2");
 
@@ -84,14 +85,13 @@ fn submit_guards(guards: &serde_json::Value) -> Vec<(String, String)> {
     .expect("decodes");
     run(&[subtype], &[purchase_order()], None)
 }
-proptest::proptest! {
+#[test]
+fn subtype_guards_are_monotone() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let retain = tc.draw(gs::booleans());
+        let extra = tc.draw(gs::booleans());
+        let reverse = tc.draw(gs::booleans());
 
-    #[test]
-    fn subtype_guards_are_monotone(
-        retain in proptest::bool::ANY,
-        extra in proptest::bool::ANY,
-        reverse in proptest::bool::ANY,
-    ) {
         let mut guards = Vec::new();
         if retain {
             guards.push(typed_guard("po-number-nonempty"));
@@ -107,5 +107,5 @@ proptest::proptest! {
             findings.iter().any(|(code, _)| code == codes::DROPS_GUARD),
             !retain
         );
-    }
+    });
 }

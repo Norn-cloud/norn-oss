@@ -73,9 +73,10 @@ pub(crate) fn core_type_matches_zen(
         | (CoreType::Date, Type::Date)
         | (CoreType::Duration, Type::Duration)
         | (CoreType::Instant, Type::Timestamp { .. })
-        | (CoreType::Text { .. } | CoreType::Currency, Type::Text { .. }) => true,
-        (CoreType::Int(_), Type::Integer) => true,
-        (CoreType::Int(_) | CoreType::Decimal(_), Type::Number) => true,
+        | (CoreType::Text { .. } | CoreType::Currency, Type::Text { .. })
+        | (CoreType::Int(_), Type::Integer)
+        | (CoreType::Int(_) | CoreType::Decimal(_), Type::Number)
+        | (CoreType::Decimal(_) | CoreType::Quantity(_), Type::DecimalBinding { .. }) => true,
         (
             CoreType::Decimal(dec),
             Type::Decimal {
@@ -90,7 +91,6 @@ pub(crate) fn core_type_matches_zen(
                 ..
             },
         ) => u64::from(qty.amount.scale) == *scale && qty.unit == *unit,
-        (CoreType::Decimal(_) | CoreType::Quantity(_), Type::DecimalBinding { .. }) => true,
         (CoreType::Enum { values }, Type::Enum { values: actual }) => {
             actual.iter().all(|item| values.contains(item))
         }
@@ -235,8 +235,7 @@ fn admit_program_with_mode(
             Op::Exists { path } => {
                 if path.alias != "self" || !path.hops.is_empty() {
                     op_error = Some(format!(
-                        "Exists path {:?} must name a direct `self` member without hops",
-                        path
+                        "Exists path {path:?} must name a direct `self` member without hops"
                     ));
                     return;
                 }
@@ -376,8 +375,8 @@ fn admit_program_with_mode(
                     return Err(format!("unsupported field source for `self.{name}`"));
                 }
             }
-        } else if path.hops.len() == 1 {
-            let link_name = path.hops[0].as_str();
+        } else if let [link] = path.hops.as_slice() {
+            let link_name = link.as_str();
             let prop_name = path.property.as_str();
             let Some(link_field) = record.fields.get(link_name) else {
                 return Err(format!(

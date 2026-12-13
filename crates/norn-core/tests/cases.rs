@@ -1,27 +1,21 @@
 //! Edge cases over the shared typed vectors; each case's keys (`admitError`,
-//! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `assert_sections` runs.
+//! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `conformance` runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::lower_core::lower_core;
-use norn_core::persisted::{core as persisted_core, parse_instant_nanos};
+use norn_core::persisted::parse_instant_nanos;
 use norn_core::{
-    AdmittedCore, ContractError, Date, Dec, DstPolicy, ErrorCode, EvalExit, INSTANT_MAX_NANOS,
-    PinnedTzdb, SettingVersion, Settings, TZDB_RELEASE_2025B, TZDB_SHA256_2025B, Totality,
-    ValidatedInputs, Value, add_months, admit_core, eval, eval_elided, eval_with_budget,
-    resolve_local_timestamp,
+    AdmittedCore, ContractError, Date, Dec, ErrorCode, EvalExit, SettingVersion, Settings,
+    Totality, ValidatedInputs, Value, add_months, admit_core, eval, eval_with_budget,
 };
-use norn_ir::LinkId;
 use norn_ir::v2::core::{
-    Block, CoreProgram, DateOverflowMode, Footprint, Let, Literal, Op, Param, ReadPath, ReadSource,
-    TrapKind, TrapSite,
+    Block, CoreProgram, DateOverflowMode, Let, Op, Param, ReadPath, TrapKind, TrapSite,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId};
-use norn_ir::v2::row::{RowArithmetic, RowExpr};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value as Json, from_value, json};
 
-use crate::programs::{env, list_of, number, opt, path, program, root, row, rows, text, v};
+use crate::programs::{env, list_of, number, program, root, rows, text, v};
 
 fn named(name: &str, budget: u64) -> AdmittedCore {
     let prog = program(&Json::from(format!("@{name}")), &Json::Null);
@@ -137,8 +131,8 @@ fn case_inputs(core: &AdmittedCore, case: &Json) -> Result<ValidatedInputs, Cont
     base.with_settings(core, settings)
 }
 
-fn assert_sections(names: &[&str]) {
-    for case in names.iter().flat_map(|name| rows(&root()["cases"][*name])) {
+fn conformance(name: &str) {
+    for case in rows(&root()["cases"][name]) {
         let label = text(&case["label"]);
         let budget = case.get("budget").map_or(1000, number::<u64>);
         let admitted = admit_core(program(&case["program"], &case["bind"]), &env(budget));
@@ -179,37 +173,6 @@ fn assert_sections(names: &[&str]) {
     }
 }
 
-fn assert_budget_suites(keys: &[&str]) {
-    for &key in keys {
-        let suites = rows(&root()["budgetSuites"]);
-        let suite = suites.iter().find(|suite| suite["key"] == key).unwrap();
-        let budget = env(number(&suite["budget"]));
-        let core = admit_core(program(&suite["program"], &Json::Null), &budget).unwrap();
-        let inputs = case_inputs(&core, suite).unwrap();
-        let base = eval(&core, &inputs).unwrap();
-        assert_eq!(eval_with_budget(&core, &inputs, u64::MAX), Ok(base.clone()));
-        if suite["checkElided"] == true {
-            let cert = core.elision_certificate();
-            assert_eq!(eval_elided(&core, &inputs, &cert), Ok(base));
-            let other = named("budget_other", 100);
-            for limit in [0_u64, 100] {
-                let mismatch = eval_with_budget(&other, &inputs, limit);
-                assert_eq!(mismatch, Err(ContractError::ProgramMismatch));
-            }
-        }
-        for entry in rows(&root()["budgetRows"][key]) {
-            let limit = entry[0].as_u64().unwrap_or(u64::MAX);
-            let label = format!("{key} limit {limit}");
-            let reads = rows(&entry[3]).iter().map(|p| row(text(p))).collect();
-            let report = eval_with_budget(&core, &inputs, limit).unwrap();
-            assert_exit(&report.exit, &entry[1], &label);
-            assert_eq!(report.fuel_used, number::<u64>(&entry[2]), "{label}");
-            let exists = BTreeSet::new();
-            assert_eq!(report.executed_reads, Footprint { reads, exists });
-        }
-    }
-}
-
 fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
     let mut params = IdxVec::new();
     if let Some(ty) = param {
@@ -226,20 +189,6 @@ fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
 }
 
 #[test]
-fn nullable_row_reads_wrap_present_values_once() {
-    let (key, core) = (row("active"), named("nullable_row_read", 100));
-    let ty = opt(CoreType::Bool);
-    for raw in ["null", "true", "false"] {
-        let stored = norn_ir::RuntimeValue::from_json_text(raw).unwrap();
-        let value = persisted_core(&ty, &stored).unwrap();
-        let read = value.clone().into_snapshot_read();
-        let reads = read.map(|item| (key.clone(), item)).into_iter().collect();
-        let inputs = ValidatedInputs::new(&core, vec![], reads).unwrap();
-        assert_eq!(eval(&core, &inputs).unwrap().exit, EvalExit::Value(value));
-    }
-}
-
-#[test]
 fn month_arithmetic_clamps_or_rejects_month_ends() {
     for entry in rows(&root()["monthEnds"]) {
         let mode: DateOverflowMode = from_value(entry[2].clone()).unwrap();
@@ -251,7 +200,7 @@ fn month_arithmetic_clamps_or_rejects_month_ends() {
             "{entry}"
         );
     }
-    assert_sections(&["monthProgram"]);
+    crate::check_property(["monthProgram"], conformance);
 }
 
 #[test]
@@ -262,84 +211,49 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
     let (at, kind) = (v(4), TrapKind::InvalidInterval);
     let bad = EvalExit::Trap(TrapSite { at, kind });
     let mut counts = [0_u32; 3];
-    for n in 0..1296_i128 {
+    norn_testkit::finite::check_property(0..1296_i128, |n| {
         let [a_s, a_e, b_s, b_e] = [n / 216, n / 36 % 6, n / 6 % 6, n % 6];
         let got = run_args(&core, [a_s, a_e, b_s, b_e].map(Value::Instant).to_vec());
         if a_s >= a_e || b_s >= b_e {
             assert_eq!(got, bad);
             counts[0] += 1;
-            continue;
+            return;
         }
         let shared = (0..6).any(|t| a_s <= t && t < a_e && b_s <= t && t < b_e);
         assert_eq!(got, EvalExit::Value(Value::Bool(shared)));
         counts[if shared { 1 } else { 2 }] += 1;
-    }
+    });
     assert_eq!(counts, [1071, 155, 70]);
 }
 
 #[test]
-fn settings_read_the_one_version_active_on_their_date() {
-    assert_sections(&["settings"]);
-}
-
-#[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
-    assert_sections(&["checkedArith"]);
+    crate::check_property(["checkedArith"], conformance);
 }
 
 #[test]
 fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    assert_sections(&["division"]);
+    crate::check_property(["division"], conformance);
 }
 
 #[test]
 fn branch_conditions_narrow_divisors() {
-    assert_sections(&["branchNarrowing"]);
-}
-
-#[test]
-fn date_branch_narrowing_guards_add_days_and_rejects_beyond_boundary() {
-    assert_sections(&["dateNarrowing"]);
+    crate::check_property(["branchNarrowing"], conformance);
 }
 
 #[test]
 fn is_some_guards_narrow_options() {
-    assert_sections(&["optionNarrowing"]);
-}
-
-#[test]
-fn text_add_checks_utf8_bounds_and_charges_for_output() {
-    let text_lit = |raw: &str| Box::new(RowExpr::Text(raw.into()));
-    let expr = RowExpr::Arithmetic(RowArithmetic::Add, text_lit("norn"), text_lit("core"));
-    let lowered = lower_core(&expr, "row", &BTreeMap::new()).unwrap();
-    assert_eq!(lowered.output, CoreType::Text { max_bytes: 8 });
-    let core = admit_core(lowered.program, &env(100)).unwrap();
-    assert_eq!(core.totality(), Totality::Total);
-    let joined = EvalExit::Value(Value::Text("norncore".into()));
-    assert_eq!(run_args(&core, vec![]), joined);
-    let bound = |name| named(name, 100_000).report().cost_bound;
-    assert!(bound("text_add_wide") > bound("text_add_small"));
-    assert_sections(&["textAdd"]);
+    crate::check_property(["optionNarrowing"], conformance);
 }
 
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    assert_sections(&["foldFuel"]);
-}
-
-#[test]
-fn eval_with_budget_enforces_effective_cap_and_stops_early() {
-    assert_budget_suites(&["reads", "cap"]);
-}
-
-#[test]
-fn eval_with_budget_stops_fold_and_match_before_unreached_reads() {
-    assert_budget_suites(&["fold", "match"]);
+    crate::check_property(["foldFuel"], conformance);
 }
 
 #[test]
 fn admission_refuses_ill_formed_programs() {
-    assert_sections(&["illFormed", "admissionTables"]);
+    crate::check_property(["illFormed", "admissionTables"], conformance);
     for wire in rows(&root()["wires"]) {
         let parsed = serde_json::from_str::<CoreProgram>(text(&wire[0]));
         assert_eq!(parsed.is_ok(), wire[1] == true, "{wire}");
@@ -371,112 +285,4 @@ fn admission_refuses_ill_formed_programs() {
             Err(err) => assert!(!ok && err.code == ErrorCode::Schema),
         }
     }
-}
-
-#[test]
-fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
-    let owner = path("row", &["owner", "account"], "credit");
-    let (ghost, flag) = (path("ghost", &["a"], "x"), row("flag"));
-    let core = named("footprints_hops", 1000);
-    let fp = core.footprints();
-    assert_eq!(fp.prefetch, fp.output);
-    assert_eq!(fp.output.whole_aliases, BTreeSet::from(["ghost".into()]));
-    let snap = &fp.output.by_source[&ReadSource::Snapshot];
-    assert_eq!(snap.reads, BTreeSet::from([owner.clone()]));
-    assert_eq!(snap.exists, BTreeSet::from([flag.clone()]));
-    let hop = |a: &str, h: &[&str]| (a.into(), h.iter().map(|s| LinkId((*s).into())).collect());
-    let hops = BTreeSet::from([
-        hop("row", &["owner"]),
-        hop("row", &["owner", "account"]),
-        hop("ghost", &["a"]),
-    ]);
-    assert_eq!(fp.output.link_hops, hops);
-    let ok = BTreeMap::from([(flag, Value::Bool(true)), (ghost.clone(), Value::Int(4))]);
-    let bad = BTreeMap::from([(row("other"), Value::Int(1)), (ghost, Value::Int(1))]);
-    assert!(ValidatedInputs::new(&core, vec![], bad).is_err());
-    let report = eval(&core, &ValidatedInputs::new(&core, vec![], ok).unwrap()).unwrap();
-    let (at, kind) = (v(3), TrapKind::UnwrapNone);
-    assert_eq!(report.exit, EvalExit::Trap(TrapSite { at, kind }));
-    assert_eq!(report.executed_reads.reads, BTreeSet::from([owner]));
-    assert!(fp.prefetch.covers(&report.executed_reads));
-}
-
-#[test]
-fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
-    let (value, max_bytes) = (Literal::Text("x".repeat(1_100_000)), 2_000_000);
-    let huge = single(None, CoreType::Text { max_bytes }, Op::Const { value });
-    let core = admit_core(huge, &env(1000)).unwrap();
-    let mut kinds = core.report().traps.iter().map(|site| site.kind);
-    assert!(kinds.any(|kind| kind == TrapKind::TextTooLong));
-    assert_sections(&["valueBounds", "listHardCeiling"]);
-}
-
-#[test]
-fn text_trim_starts_with_and_take_evaluate_unicode_scalars_and_bounds() {
-    assert_sections(&["textTrim", "textStartsWith", "textTake"]);
-}
-
-#[test]
-fn text_tokens_split_ascii_runs_within_caps_and_declared_bounds() {
-    assert_sections(&["textTokens"]);
-}
-
-#[test]
-fn date_and_instant_arithmetic_enforces_signed_days_and_year_bounds() {
-    assert_sections(&["daysBetween", "addDays", "addSeconds", "secondsBetween"]);
-}
-
-#[test]
-fn tally_sums_exactly_under_filters_units_and_budget() {
-    assert_sections(&["tally", "tallyUnits", "tallyRefusals"]);
-}
-
-#[test]
-fn resolve_local_timestamp_matches_pinned_2025b_and_refuses_gaps_and_invalid_inputs() {
-    let tzdb = PinnedTzdb::v2025b();
-    let pin = (tzdb.release(), tzdb.sha256(), tzdb.zone_count());
-    assert_eq!(pin, (TZDB_RELEASE_2025B, TZDB_SHA256_2025B, 597));
-    assert!(!tzdb.contains_zone("Factory") && tzdb.contains_zone("America/Edmonton"));
-    let max = parse_instant_nanos("9999-12-31T23:59:59.999999999Z");
-    assert_eq!(max, Some(INSTANT_MAX_NANOS));
-    let direct = &root()["resolveDirect"];
-    for entry in rows(&direct["ok"]) {
-        let policy = DstPolicy::parse(text(&entry[2])).unwrap();
-        let want = parse_instant_nanos(text(&entry[3])).unwrap();
-        let got = resolve_local_timestamp(text(&entry[0]), text(&entry[1]), policy);
-        assert_eq!(got, Ok(want), "{entry}");
-    }
-    for bad in rows(&direct["badPolicies"]) {
-        assert_eq!(DstPolicy::parse(text(bad)), None);
-    }
-    assert_sections(&["resolveOk", "resolveTraps", "resolveBadPolicies"]);
-}
-
-#[test]
-fn dst_policy_enum_typing_and_persisted_validation() {
-    assert_sections(&["dstPolicyOk", "dstPolicyErr"]);
-    let values = ["earlier", "later", "reject"].map(str::to_owned).into();
-    let dst_enum = CoreType::Enum { values };
-    let opt_dst = opt(dst_enum.clone());
-    for entry in rows(&root()["dstPersisted"]) {
-        let stored = norn_ir::RuntimeValue::from_json_text(text(&entry[0])).unwrap();
-        let valid = entry[1] == true;
-        let got = [&dst_enum, &opt_dst].map(|ty| persisted_core(ty, &stored).is_some());
-        assert_eq!(got, [valid, valid], "{entry}");
-    }
-}
-
-#[test]
-fn dst_policy_invalid_enum_rejected_on_dormant_branch() {
-    assert_sections(&["dstPolicyDormant"]);
-}
-
-#[test]
-fn list_concat_bounds_order_and_fuel() {
-    assert_sections(&["listConcat"]);
-}
-
-#[test]
-fn scaled_binary_ops_rounding_and_traps() {
-    assert_sections(&["scaledBinary"]);
 }

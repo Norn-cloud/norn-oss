@@ -17,6 +17,7 @@ use norn_checker::{
     check_artifact_set_with_receipt,
 };
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const CATALOG: &str =
@@ -135,15 +136,14 @@ fn verify_admission_receipt(
     )
 }
 
-proptest::proptest! {
+#[test]
+fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let historical = tc.draw(gs::integers::<u16>().min_value(3u16).max_value(5));
+        let profile = tc.draw(gs::integers::<u16>().min_value(100u16).max_value(999));
+        let description = tc.draw(gs::from_regex("[a-z]{1,32}"));
+        let turn = tc.draw(gs::integers::<usize>().max_value(3));
 
-    #[test]
-    fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift(
-        historical in 3u16..=5,
-        profile in 100u16..1000,
-        description in "[a-z]{1,32}",
-        turn in 0usize..4,
-    ) {
         let artifacts = registry_layer();
         let stored_envelopes = envelopes(&artifacts);
         let limits = ResourceLimitProfile::norn_limits_v1();
@@ -185,5 +185,5 @@ proptest::proptest! {
             verify_admission_receipt(&stored, &sha256, &changed, &[], &limits),
             Err(norn_checker::ReceiptError::InvalidStoredReceipt { .. })
         ));
-    }
+    });
 }

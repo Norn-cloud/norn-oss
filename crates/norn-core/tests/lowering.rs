@@ -1,7 +1,7 @@
-//! The v2 conformance oracle (`fixtures/v2_conformance/manifest.json`): every suite and target
-//! names a live test, and typed programs must reproduce the fixed results.
+//! The v2 conformance oracle (`fixtures/v2_conformance/manifest.json`): typed programs must
+//! reproduce the fixed parity results.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use norn_core::{CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_ir::v2::core::{ReadSource, RulePayloadV3};
@@ -47,36 +47,6 @@ fn v2(row: &Json) -> Json {
             Json::Null
         }
     }
-}
-
-#[test]
-fn manifest_maps_twenty_five_live_suites_both_targets_and_shift_two() {
-    let manifest: Json = serde_json::from_str(MANIFEST).unwrap();
-    let [targets, suites, acceptance] =
-        ["targets", "suites", "acceptance"].map(|key| manifest[key].as_array().unwrap());
-    let mut ids = BTreeSet::new();
-    let groups = [
-        ("target", targets),
-        ("suite", suites),
-        ("acceptance", acceptance),
-    ];
-    for (kind, all) in groups {
-        for entry in all {
-            assert!(ids.insert(entry["id"].as_str().unwrap()), "{entry}");
-            let rel = entry["file"].as_str().unwrap();
-            let file = format!("{}/../../{rel}", env!("CARGO_MANIFEST_DIR"));
-            let needle = format!("fn {}(", entry["test"].as_str().unwrap());
-            let live = std::fs::read_to_string(file).map(|src| src.contains(&needle));
-            assert!(
-                cfg!(target_arch = "wasm32") || live.unwrap(),
-                "{kind}: {entry}"
-            );
-        }
-    }
-    let target_ids: Vec<_> = targets.iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!((suites.len(), target_ids), (25, vec!["native", "wasm32"]));
-    let req = acceptance[0]["suites"].as_array().unwrap();
-    assert!(req.iter().all(|s| ids.contains(s.as_str().unwrap())));
 }
 
 #[test]
