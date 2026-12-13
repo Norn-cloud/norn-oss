@@ -23,9 +23,11 @@ use unicode_normalization::UnicodeNormalization;
 mod byte_len;
 pub mod hex;
 pub mod number;
+mod pretty;
 
 use byte_len::CanonicalSink;
 pub use byte_len::canonical_json_byte_len;
+pub use pretty::{canonical_json_pretty, canonical_json_pretty_of};
 
 /// Deterministic per-thread work counters for the commit path.
 ///

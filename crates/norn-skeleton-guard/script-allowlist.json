@@ -43,6 +43,5 @@
   "verification/exact-arith-v1/compare_exact_sum_ir.py",
   "verification/ontology/scripts/build_company_commerce_pack.py",
   "verification/ontology/scripts/semantic_check.py",
-  "verification/ontology/scripts/validate.py",
   "verification/ontology/scripts/validate_semantics.py"
 ]

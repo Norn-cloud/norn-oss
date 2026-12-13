@@ -1,52 +1,43 @@
 {
-  "irVersion": "0.1",
   "artifactId": "roles.profile",
-  "kind": "business_pack",
-  "namespace": "org",
-  "name": "Roles L2 profile pin",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [
     {
       "artifactId": "norn.ontology-pack.workforce",
       "kind": "business_pack",
-      "version": "0.2.0",
-      "required": false
+      "required": false,
+      "version": "0.2.0"
     },
     {
       "artifactId": "org.Membership.valid_date_range.law",
       "kind": "law",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "org.OrgUnit.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "org.OrgUnit.kind_is_organization.law",
       "kind": "law",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "org.Post.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     }
   ],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "business_pack",
+  "lifecycle": "active",
+  "name": "Roles L2 profile pin",
+  "namespace": "org",
   "payload": {
-    "packId": "norn.profile.roles",
-    "packVersion": "0.1.0",
-    "packKind": "composition",
     "artifacts": [
       {
         "artifactId": "org.Membership.entity",
@@ -56,44 +47,53 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "members": [
-          {
-            "artifactId": "norn.ontology-pack.workforce",
-            "version": "0.2.0",
-            "digest": "cc6832717250eeed687a3909fadbe2a9ea9ccba6a51bc9dbfa0b00e74fddd363"
-          },
-          {
-            "artifactId": "org.Membership.entity",
-            "version": "0.1.0",
-            "digest": "171d7834bef34d329364ce0da94c9475cf217ca763699cb1aa687f8d1e681a70"
-          },
-          {
-            "artifactId": "org.Membership.valid_date_range.law",
-            "version": "0.1.0",
-            "digest": "389f88d1e08354cf6cea3fb5e2317999cfc3889c0e7a33d8e0c08dfa8b286525"
-          },
-          {
-            "artifactId": "org.OrgUnit.entity",
-            "version": "0.1.0",
-            "digest": "3851974d00f824aa520d87295109fa0b2e81cd07ed6b18eba56e70e569b3902d"
-          },
-          {
-            "artifactId": "org.OrgUnit.kind_is_organization.law",
-            "version": "0.1.0",
-            "digest": "9d17848f3cb7d21918bfb2eea67475620a6f4f32d47435bb27924d3888fb2918"
-          },
-          {
-            "artifactId": "org.Post.entity",
-            "version": "0.1.0",
-            "digest": "e0f31fbf9f040d0cd77c0e8be1176aa68d6fb7d9d62fe2e3f0af7d659b317aa7"
-          }
-        ],
+        "digest": "f3a8532e77af8fb1c3328dc632e1e68cd4ee1e98fd5e18c494ccf63b3b407bd2",
         "laws": [
           "org.Membership.valid_date_range",
           "org.OrgUnit.kind_is_organization"
         ],
-        "digest": "f3a8532e77af8fb1c3328dc632e1e68cd4ee1e98fd5e18c494ccf63b3b407bd2"
+        "members": [
+          {
+            "artifactId": "norn.ontology-pack.workforce",
+            "digest": "cc6832717250eeed687a3909fadbe2a9ea9ccba6a51bc9dbfa0b00e74fddd363",
+            "version": "0.2.0"
+          },
+          {
+            "artifactId": "org.Membership.entity",
+            "digest": "171d7834bef34d329364ce0da94c9475cf217ca763699cb1aa687f8d1e681a70",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "org.Membership.valid_date_range.law",
+            "digest": "389f88d1e08354cf6cea3fb5e2317999cfc3889c0e7a33d8e0c08dfa8b286525",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "org.OrgUnit.entity",
+            "digest": "3851974d00f824aa520d87295109fa0b2e81cd07ed6b18eba56e70e569b3902d",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "org.OrgUnit.kind_is_organization.law",
+            "digest": "9d17848f3cb7d21918bfb2eea67475620a6f4f32d47435bb27924d3888fb2918",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "org.Post.entity",
+            "digest": "e0f31fbf9f040d0cd77c0e8be1176aa68d6fb7d9d62fe2e3f0af7d659b317aa7",
+            "version": "0.1.0"
+          }
+        ]
       }
-    }
-  }
+    },
+    "packId": "norn.profile.roles",
+    "packKind": "composition",
+    "packVersion": "0.1.0"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }

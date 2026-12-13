@@ -60,7 +60,7 @@ const TOOLCHAIN_JOBS: [(&str, &str); 3] = [
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const GUARDS: [&str; 62] = [
+const GUARDS: [&str; 63] = [
     "actor-link-read-boundary",
     "alchemy-only-iac",
     "ascent-no-clock",
@@ -80,6 +80,7 @@ const GUARDS: [&str; 62] = [
     "hegel-only-properties",
     "ir-validators",
     "jiff-clock-bans",
+    "json-kinds",
     "laws",
     "lint-pin",
     "loc-cap",

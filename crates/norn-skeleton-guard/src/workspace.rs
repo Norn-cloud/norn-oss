@@ -97,7 +97,8 @@ guards! {
     ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
     NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
     NoWireUsize, crate::no_wire_usize::GUARD, FullScan;
-    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD;
+    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD, WorkspaceFiles;
+    JsonKinds, crate::json_kinds::GUARD, WorkspaceFiles;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
@@ -191,6 +192,7 @@ pub struct GuardReport {
     /// Source scan counters.
     pub scan: ScanStats,
     pub examples: std::collections::BTreeMap<String, usize>,
+    pub json_kinds: std::collections::BTreeMap<String, usize>,
     /// Explanation for using Cargo-free mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_fallback: Option<String>,
@@ -319,6 +321,7 @@ impl Workspace<'_> {
                 | "no-stub-boundary-args"
                 | "no-wire-usize"
                 | "fixture-byte-budget"
+                | "json-kinds"
                 | "actor-link-read-boundary"
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
@@ -705,8 +708,11 @@ impl Workspace<'_> {
                 | Guard::NoHardcodedLocaleMaps
                 | Guard::HegelOnlyProperties
                 | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
-                Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
+                Guard::FixtureByteBudget => {
+                    crate::ci::size_budget::check_directories(root, inputs.files)?
+                }
                 Guard::TypedInputs | Guard::ToolToml => self.check_typed(spec.id, inputs.files)?,
+                Guard::JsonKinds => self.check_json(inputs)?,
                 Guard::Laws
                 | Guard::DevOnlyImport
                 | Guard::GateFunctionLength
@@ -764,6 +770,19 @@ impl Workspace<'_> {
         Ok(findings)
     }
 
+    fn check_json(&self, inputs: &Inputs<'_>) -> Findings {
+        let report = crate::json_kinds::check(
+            self.root,
+            self.options.cache,
+            self.options.jobs,
+            inputs.files,
+        )?;
+        if inputs.json_kinds.set(report.counts).is_err() {
+            return Err("duplicate JSON classification".into());
+        }
+        Ok(report.findings)
+    }
+
     fn check_markdown_budget(
         &self,
         files: &[crate::workspace_files::Entry],
@@ -802,6 +821,7 @@ fn cargo_disabled(stderr: &str) -> bool {
 struct Inputs<'a> {
     metadata: Option<&'a Metadata>,
     examples: OnceLock<crate::examples::Audit>,
+    json_kinds: OnceLock<std::collections::BTreeMap<String, usize>>,
     metrics: OnceLock<Result<SourceMetrics, String>>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
@@ -928,6 +948,7 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         let inputs = Inputs {
             metadata: metadata.cargo.as_ref(),
             examples: OnceLock::new(),
+            json_kinds: OnceLock::new(),
             metrics: OnceLock::new(),
             members: &metadata.members,
             defaults: &metadata.defaults,
@@ -975,6 +996,7 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
             total_violations,
             scan,
             examples: inputs.examples.into_inner().unwrap_or_default().counts,
+            json_kinds: inputs.json_kinds.into_inner().unwrap_or_default(),
             cargo_fallback: metadata.fallback,
             checks,
         })

@@ -40,6 +40,7 @@ mod metric;
 mod object_types;
 mod obligations;
 mod ontology_pack;
+mod ontology_refusals;
 mod ontology_registry;
 mod principal_inputs;
 mod property_types;

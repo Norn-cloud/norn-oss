@@ -1,21 +1,16 @@
 {
-  "irVersion": "0.1",
   "artifactId": "core.Evidence.interface",
-  "kind": "entity",
-  "namespace": "core",
-  "name": "Evidence",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Evidence",
+  "namespace": "core",
   "payload": {
+    "entityVersion": "2.0",
     "interface": {
-      "name": "core.Evidence",
       "description": "L1 constitution: foreign evidence bound to its issuer, issuer source version, content digest and local acceptance frontier (C4). Generated from norn_kernel::constitution::EvidenceRef; read-only.",
+      "name": "core.Evidence",
       "properties": [
         {
           "id": "issuer",
@@ -42,7 +37,12 @@
           }
         }
       ]
-    },
-    "entityVersion": "2.0"
-  }
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }

@@ -21,20 +21,13 @@ mod privacy;
 fn privacy_catalog_matches_typed_source() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../registry/privacy/artifacts/privacy.markings.entity.json");
-    let oracle = serde_json::to_value(privacy::artifact().expect("typed catalog")).expect("JSON");
+    let generated =
+        norn_ir::canonical::canonical_json_pretty_of(&privacy::artifact().expect("typed catalog"))
+            .expect("JSON");
     if std::env::var_os("NORN_PRIVACY_UPDATE").is_some() {
-        std::fs::write(
-            &path,
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&oracle).expect("pretty JSON")
-            ),
-        )
-        .expect("regenerate");
+        std::fs::write(&path, &generated).expect("regenerate");
     }
-    let committed: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("catalog")).expect("JSON");
-    assert_eq!(oracle, committed);
+    assert_eq!(std::fs::read_to_string(path).expect("catalog"), generated);
 }
 
 #[allow(

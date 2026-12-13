@@ -1,7 +1,419 @@
 {
+  "$defs": {
+    "CustomizationApproval": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Approval state of a customization.",
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/CustomizationApprovalState"
+        }
+      },
+      "required": [
+        "state",
+        "required"
+      ],
+      "type": "object"
+    },
+    "CustomizationApprovalState": {
+      "description": "Approval states.",
+      "enum": [
+        "draft",
+        "proposed",
+        "approved",
+        "active",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "CustomizationExecutable": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The capability-scoped executable boundary of a customization.",
+      "properties": {
+        "ambientCredentials": {
+          "description": "Only `false` is admitted.",
+          "type": "boolean"
+        },
+        "boundary": {
+          "$ref": "#/$defs/ExecutableBoundary"
+        },
+        "directDatabaseAccess": {
+          "description": "Only `false` is admitted.",
+          "type": "boolean"
+        },
+        "errorSchema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        "outputSchema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        "requiredServices": {
+          "description": "Services the code needs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceLimits": {
+          "$ref": "#/$defs/ResourceLimits"
+        },
+        "scopeCapabilities": {
+          "description": "Non-empty capability scope.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sourceRef": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "boundary",
+        "inputSchema",
+        "outputSchema",
+        "errorSchema",
+        "scopeCapabilities",
+        "requiredServices",
+        "resourceLimits"
+      ],
+      "type": "object"
+    },
+    "CustomizationIntent": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Why the customization exists and who asked for it.",
+      "properties": {
+        "requestedBy": {
+          "$ref": "#/$defs/CustomizationRequester"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "requestedBy"
+      ],
+      "type": "object"
+    },
+    "CustomizationOverlay": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The overlay applied to the target.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CustomizationOverlayKind"
+        },
+        "operations": {
+          "description": "Non-empty, ordered overlay operations.",
+          "items": {
+            "$ref": "#/$defs/CustomizationOverlayOp"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "operations"
+      ],
+      "type": "object"
+    },
+    "CustomizationOverlayKind": {
+      "description": "What an overlay changes.",
+      "enum": [
+        "field",
+        "validation",
+        "widget",
+        "connector",
+        "rule",
+        "policy",
+        "pack"
+      ],
+      "type": "string"
+    },
+    "CustomizationOverlayOp": {
+      "description": "One overlay operation, tagged by `op`.",
+      "oneOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "definition": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "field": {
+              "type": "string"
+            },
+            "op": {
+              "const": "add_field",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "field",
+            "definition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "definition": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "field": {
+              "type": "string"
+            },
+            "op": {
+              "const": "update_field",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "field",
+            "definition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "op": {
+              "const": "remove_field",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "op": {
+              "const": "add_validation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "op": {
+              "const": "update_validation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "properties": {
+            "op": {
+              "const": "add_widget_binding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Requires the root's `executable` boundary declaration.",
+          "properties": {
+            "op": {
+              "const": "custom_hook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CustomizationRequester": {
+      "description": "Who requested a customization.",
+      "enum": [
+        "user",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "CustomizationTarget": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "The exact artifact a customization overlays.",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CustomizationTargetKind"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifactId",
+        "kind",
+        "version"
+      ],
+      "type": "object"
+    },
+    "CustomizationTargetKind": {
+      "description": "Artifact kinds a customization may target (not `setting` or `derived`).",
+      "enum": [
+        "entity",
+        "relation",
+        "action",
+        "rule",
+        "connector",
+        "widget",
+        "customization",
+        "business_pack",
+        "policy"
+      ],
+      "type": "string"
+    },
+    "ExecutableBoundary": {
+      "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime, and inline custom execution is\nrejected in v1. Custom code is a pool Function invoked through `perform`.\nThe checker reports retired boundaries as\n`customization.validation.retired_boundary`.",
+      "enum": [
+        "trusted_rust",
+        "capability_rpc"
+      ],
+      "type": "string"
+    },
+    "IrVersion01": {
+      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
+      "enum": [
+        "0.1"
+      ],
+      "type": "string"
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        }
+      ]
+    },
+    "ResourceLimits": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Resource ceilings of a customization executable.",
+      "properties": {
+        "maxMemoryMb": {
+          "$ref": "#/$defs/WholeNumber",
+          "description": "At least 1."
+        },
+        "maxNetworkCalls": {
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "maxStorageBytes": {
+          "$ref": "#/$defs/WholeNumber"
+        },
+        "maxWallTimeMs": {
+          "$ref": "#/$defs/WholeNumber",
+          "description": "At least 1."
+        }
+      },
+      "required": [
+        "maxWallTimeMs",
+        "maxMemoryMb",
+        "maxNetworkCalls",
+        "maxStorageBytes"
+      ],
+      "type": "object"
+    },
+    "WholeNumber": {
+      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
+      "format": "uint64",
+      "maximum": 9007199254740992,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CustomizationPayload",
-  "type": "object",
+  "additionalProperties": false,
   "properties": {
     "approval": {
       "$ref": "#/$defs/CustomizationApproval"
@@ -16,11 +428,11 @@
       "$ref": "#/$defs/CustomizationExecutable"
     },
     "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/JsonValue"
-      }
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object"
     },
     "intent": {
       "$ref": "#/$defs/CustomizationIntent"
@@ -29,16 +441,15 @@
       "$ref": "#/$defs/CustomizationOverlay"
     },
     "scopeRequired": {
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "targetArtifact": {
       "$ref": "#/$defs/CustomizationTarget"
     }
   },
-  "additionalProperties": false,
   "required": [
     "customizationVersion",
     "customizationId",
@@ -48,417 +459,6 @@
     "approval",
     "scopeRequired"
   ],
-  "$defs": {
-    "CustomizationApproval": {
-      "description": "Approval state of a customization.",
-      "type": "object",
-      "properties": {
-        "required": {
-          "type": "boolean"
-        },
-        "state": {
-          "$ref": "#/$defs/CustomizationApprovalState"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "state",
-        "required"
-      ]
-    },
-    "CustomizationApprovalState": {
-      "description": "Approval states.",
-      "type": "string",
-      "enum": [
-        "draft",
-        "proposed",
-        "approved",
-        "active",
-        "rejected"
-      ]
-    },
-    "CustomizationExecutable": {
-      "description": "The capability-scoped executable boundary of a customization.",
-      "type": "object",
-      "properties": {
-        "ambientCredentials": {
-          "description": "Only `false` is admitted.",
-          "type": "boolean"
-        },
-        "boundary": {
-          "$ref": "#/$defs/ExecutableBoundary"
-        },
-        "directDatabaseAccess": {
-          "description": "Only `false` is admitted.",
-          "type": "boolean"
-        },
-        "errorSchema": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "inputSchema": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "outputSchema": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        "requiredServices": {
-          "description": "Services the code needs.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "resourceLimits": {
-          "$ref": "#/$defs/ResourceLimits"
-        },
-        "scopeCapabilities": {
-          "description": "Non-empty capability scope.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "sourceRef": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "boundary",
-        "inputSchema",
-        "outputSchema",
-        "errorSchema",
-        "scopeCapabilities",
-        "requiredServices",
-        "resourceLimits"
-      ]
-    },
-    "CustomizationIntent": {
-      "description": "Why the customization exists and who asked for it.",
-      "type": "object",
-      "properties": {
-        "requestedBy": {
-          "$ref": "#/$defs/CustomizationRequester"
-        },
-        "summary": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "summary",
-        "requestedBy"
-      ]
-    },
-    "CustomizationOverlay": {
-      "description": "The overlay applied to the target.",
-      "type": "object",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/CustomizationOverlayKind"
-        },
-        "operations": {
-          "description": "Non-empty, ordered overlay operations.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CustomizationOverlayOp"
-          }
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "kind",
-        "operations"
-      ]
-    },
-    "CustomizationOverlayKind": {
-      "description": "What an overlay changes.",
-      "type": "string",
-      "enum": [
-        "field",
-        "validation",
-        "widget",
-        "connector",
-        "rule",
-        "policy",
-        "pack"
-      ]
-    },
-    "CustomizationOverlayOp": {
-      "description": "One overlay operation, tagged by `op`.",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "definition": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              }
-            },
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "add_field"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op",
-            "field",
-            "definition"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "definition": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              }
-            },
-            "field": {
-              "type": "string"
-            },
-            "op": {
-              "type": "string",
-              "const": "update_field"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op",
-            "field",
-            "definition"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "remove_field"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "add_validation"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "update_validation"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "add_widget_binding"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "description": "Requires the root's `executable` boundary declaration.",
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "custom_hook"
-            }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "required": [
-            "op"
-          ]
-        }
-      ]
-    },
-    "CustomizationRequester": {
-      "description": "Who requested a customization.",
-      "type": "string",
-      "enum": [
-        "user",
-        "agent"
-      ]
-    },
-    "CustomizationTarget": {
-      "description": "The exact artifact a customization overlays.",
-      "type": "object",
-      "properties": {
-        "artifactId": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/CustomizationTargetKind"
-        },
-        "version": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "artifactId",
-        "kind",
-        "version"
-      ]
-    },
-    "CustomizationTargetKind": {
-      "description": "Artifact kinds a customization may target (not `setting` or `derived`).",
-      "type": "string",
-      "enum": [
-        "entity",
-        "relation",
-        "action",
-        "rule",
-        "connector",
-        "widget",
-        "customization",
-        "business_pack",
-        "policy"
-      ]
-    },
-    "ExecutableBoundary": {
-      "description": "Where customization code runs.\n\n`effectful_ts` and `wasm` are retired and do not decode: there is no\nserver-side custom TypeScript runtime, and inline custom execution is\nrejected in v1. Custom code is a pool Function invoked through `perform`.\nThe checker reports retired boundaries as\n`customization.validation.retired_boundary`.",
-      "type": "string",
-      "enum": [
-        "trusted_rust",
-        "capability_rpc"
-      ]
-    },
-    "IrVersion01": {
-      "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
-      "enum": [
-        "0.1"
-      ]
-    },
-    "JsonValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "number",
-          "format": "double"
-        },
-        {
-          "type": "string"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          }
-        }
-      ]
-    },
-    "ResourceLimits": {
-      "description": "Resource ceilings of a customization executable.",
-      "type": "object",
-      "properties": {
-        "maxMemoryMb": {
-          "description": "At least 1.",
-          "$ref": "#/$defs/WholeNumber"
-        },
-        "maxNetworkCalls": {
-          "$ref": "#/$defs/WholeNumber"
-        },
-        "maxStorageBytes": {
-          "$ref": "#/$defs/WholeNumber"
-        },
-        "maxWallTimeMs": {
-          "description": "At least 1.",
-          "$ref": "#/$defs/WholeNumber"
-        }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
-      "required": [
-        "maxWallTimeMs",
-        "maxMemoryMb",
-        "maxNetworkCalls",
-        "maxStorageBytes"
-      ]
-    },
-    "WholeNumber": {
-      "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
-      "format": "uint64",
-      "maximum": 9007199254740992,
-      "minimum": 0
-    }
-  }
+  "title": "CustomizationPayload",
+  "type": "object"
 }

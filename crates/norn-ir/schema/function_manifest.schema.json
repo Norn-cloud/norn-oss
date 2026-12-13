@@ -1,126 +1,23 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "FunctionManifest",
-  "description": "The immutable Function manifest (§2, record 1).",
-  "type": "object",
-  "properties": {
-    "abi": {
-      "description": "The contract/ABI version ([`FUNCTION_ABI_V1`]).",
-      "type": "string"
-    },
-    "bounds": {
-      "description": "Resource bounds.",
-      "$ref": "#/$defs/ResourceBounds"
-    },
-    "cache": {
-      "description": "Cache policy.",
-      "$ref": "#/$defs/CachePolicy"
-    },
-    "capabilities": {
-      "description": "The capability profile; empty for the deterministic profiles.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Capability"
-      }
-    },
-    "dependencyClosure": {
-      "description": "The transitive dependency/asset closure. Required: an absent closure\nis refused at admission.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/DependencyClosure"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "determinism": {
-      "description": "The determinism profile.",
-      "$ref": "#/$defs/DeterminismProfile"
-    },
-    "errorSchema": {
-      "description": "The typed error schema identity.",
-      "$ref": "#/$defs/SchemaRef"
-    },
-    "functionId": {
-      "description": "The Function's id.",
-      "type": "string"
-    },
-    "implementation": {
-      "description": "The implementation.",
-      "$ref": "#/$defs/Implementation"
-    },
-    "inputSchema": {
-      "description": "The input schema identity.",
-      "$ref": "#/$defs/SchemaRef"
-    },
-    "outputSchema": {
-      "description": "The output schema identity.",
-      "$ref": "#/$defs/SchemaRef"
-    },
-    "platform": {
-      "description": "The platform.",
-      "$ref": "#/$defs/Platform"
-    },
-    "retention": {
-      "description": "Retention class.",
-      "$ref": "#/$defs/RetentionClass"
-    },
-    "runtime": {
-      "description": "The runtime.",
-      "$ref": "#/$defs/RuntimeIdentity"
-    },
-    "steps": {
-      "description": "Pipeline step identities (§3); empty for a single step.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/PipelineStep"
-      }
-    },
-    "version": {
-      "description": "Its version. Any change is a new version with a new digest.",
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "abi",
-    "functionId",
-    "version",
-    "inputSchema",
-    "outputSchema",
-    "errorSchema",
-    "implementation",
-    "runtime",
-    "platform",
-    "capabilities",
-    "determinism",
-    "bounds",
-    "cache",
-    "retention",
-    "steps"
-  ],
   "$defs": {
     "CachePolicy": {
       "description": "Whether successful results may be reused by content.",
       "oneOf": [
         {
+          "const": "none",
           "description": "No content-based reuse.",
-          "type": "string",
-          "const": "none"
+          "type": "string"
         },
         {
+          "const": "action_cache",
           "description": "The per-tenant action cache (qualified deterministic profiles only).",
-          "type": "string",
-          "const": "action_cache"
+          "type": "string"
         }
       ]
     },
     "Capability": {
+      "additionalProperties": false,
       "description": "One scoped capability an effectful producer is granted.",
-      "type": "object",
       "properties": {
         "name": {
           "description": "The capability (`net.egress`, `model.invoke`).",
@@ -131,90 +28,90 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "scope"
-      ]
+      ],
+      "type": "object"
     },
     "DependencyClosure": {
+      "additionalProperties": false,
       "description": "The transitive dependency/asset closure and its digest.",
-      "type": "object",
       "properties": {
         "digest": {
-          "description": "The declared closure digest; admission requires it to equal\n[`DependencyClosure::computed_digest`].",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The declared closure digest; admission requires it to equal\n[`DependencyClosure::computed_digest`]."
         },
         "entries": {
           "description": "Every entry, in declaration order (the digest is order-sensitive;\nadmission requires entries sorted by name).",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/DependencyEntry"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "digest",
         "entries"
-      ]
+      ],
+      "type": "object"
     },
     "DependencyEntry": {
+      "additionalProperties": false,
       "description": "One entry of the transitive dependency/asset closure.",
-      "type": "object",
       "properties": {
         "digest": {
-          "description": "Its content digest.",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "Its content digest."
         },
         "kind": {
-          "description": "What it is.",
-          "$ref": "#/$defs/DependencyKind"
+          "$ref": "#/$defs/DependencyKind",
+          "description": "What it is."
         },
         "name": {
           "description": "The dependency's name.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "kind",
         "digest"
-      ]
+      ],
+      "type": "object"
     },
     "DependencyKind": {
       "description": "What a dependency-closure entry is.",
       "oneOf": [
         {
+          "const": "library",
           "description": "A linked or loaded library.",
-          "type": "string",
-          "const": "library"
+          "type": "string"
         },
         {
+          "const": "asset",
           "description": "A static asset (dictionary, lookup table).",
-          "type": "string",
-          "const": "asset"
+          "type": "string"
         },
         {
+          "const": "model",
           "description": "Model weights.",
-          "type": "string",
-          "const": "model"
+          "type": "string"
         },
         {
+          "const": "font",
           "description": "A font.",
-          "type": "string",
-          "const": "font"
+          "type": "string"
         },
         {
+          "const": "codec",
           "description": "A codec.",
-          "type": "string",
-          "const": "codec"
+          "type": "string"
         },
         {
+          "const": "base_image",
           "description": "An OCI base image layer set.",
-          "type": "string",
-          "const": "base_image"
+          "type": "string"
         }
       ]
     },
@@ -222,104 +119,104 @@
       "description": "The determinism profile, one of the three ruled profiles. Capability is\nthe separate [`FunctionManifest::capabilities`] axis.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Qualified capability-free deterministic WASM.",
-          "type": "object",
           "properties": {
             "qualified_wasm": {
               "$ref": "#/$defs/WasmQualification"
             }
           },
-          "additionalProperties": false,
           "required": [
             "qualified_wasm"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A hermetic container transform.",
-          "type": "object",
           "properties": {
             "hermetic_container": {
               "$ref": "#/$defs/HermeticEvidence"
             }
           },
-          "additionalProperties": false,
           "required": [
             "hermetic_container"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An effectful or unqualified producer.",
-          "type": "object",
           "properties": {
             "effectful": {
               "$ref": "#/$defs/EffectfulPolicy"
             }
           },
-          "additionalProperties": false,
           "required": [
             "effectful"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "Digest": {
       "description": "A content digest, `sha256:<64 lower-case hex>`.\n\nDecoding accepts any string so that admission can report a mutable\nidentity (a tag, URI, or object key) as a finding;\n[`Digest::is_well_formed`] is the rule.",
-      "type": "string",
-      "pattern": "^sha256:[0-9a-f]{64}$"
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
     },
     "EffectfulPolicy": {
+      "additionalProperties": false,
       "description": "The policy of an effectful or unqualified producer (§2 profile 3).",
-      "type": "object",
       "properties": {
         "maxAttempts": {
           "description": "The bounded attempt ceiling.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "providerIdempotency": {
           "description": "Whether the provider deduplicates on the command's idempotency key.",
           "type": "boolean"
         }
       },
-      "additionalProperties": false,
       "required": [
         "maxAttempts",
         "providerIdempotency"
-      ]
+      ],
+      "type": "object"
     },
     "FloatPolicy": {
       "description": "How a qualified WASM module's float results are made deterministic.",
       "oneOf": [
         {
+          "const": "canonical_nan",
           "description": "NaN results canonicalized (the Wasmtime foundation's setting).",
-          "type": "string",
-          "const": "canonical_nan"
+          "type": "string"
         }
       ]
     },
     "GoldenRun": {
+      "additionalProperties": false,
       "description": "One golden run of a hermetic container transform.",
-      "type": "object",
       "properties": {
         "outputDigest": {
-          "description": "The output digest it produced.",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The output digest it produced."
         },
         "placement": {
           "description": "Where it ran (pool and node class).",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "placement",
         "outputDigest"
-      ]
+      ],
+      "type": "object"
     },
     "HermeticEvidence": {
+      "additionalProperties": false,
       "description": "Evidence for a hermetic container transform (§2 profile 2): *declared*\ndeterministic, with reproducibility evidence and enforced isolation. This\nis evidence, not proof.",
-      "type": "object",
       "properties": {
         "credentials": {
           "description": "Guest credentials present (must be `false`).",
@@ -330,10 +227,10 @@
         },
         "goldenRuns": {
           "description": "Repeated and cross-placement golden runs.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/GoldenRun"
-          }
+          },
+          "type": "array"
         },
         "isolatedScratch": {
           "description": "Isolated scratch storage.",
@@ -368,27 +265,27 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "goldenRuns",
         "qualified"
-      ]
+      ],
+      "type": "object"
     },
     "Implementation": {
+      "additionalProperties": false,
       "description": "The implementation: what runs, by content.",
-      "type": "object",
       "properties": {
         "digest": {
-          "description": "The digest of module bytes, OCI manifest, or host implementation source tree.",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of module bytes, OCI manifest, or host implementation source tree."
         },
         "entryPoint": {
           "description": "The entry point (a WASM export or the image's command).",
           "type": "string"
         },
         "format": {
-          "description": "The packaging.",
-          "$ref": "#/$defs/ImplementationFormat"
+          "$ref": "#/$defs/ImplementationFormat",
+          "description": "The packaging."
         },
         "locator": {
           "description": "Where to fetch it, informational only. If present it must pin\n`digest` (`registry/name@sha256:…`); a tag or bare URI is never an\nidentity.",
@@ -398,60 +295,60 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "format",
         "digest",
         "entryPoint"
-      ]
+      ],
+      "type": "object"
     },
     "ImplementationFormat": {
       "description": "How the implementation's bytes are packaged.",
       "oneOf": [
         {
+          "const": "wasm_module",
           "description": "A core WebAssembly module.",
-          "type": "string",
-          "const": "wasm_module"
+          "type": "string"
         },
         {
+          "const": "oci_image",
           "description": "An OCI image.",
-          "type": "string",
-          "const": "oci_image"
+          "type": "string"
         },
         {
+          "const": "host",
           "description": "FUNCTION-HOST-1: host-provided code, pinned by crate/version/source tree.\nThis is neither a WASM sandbox nor a container isolation claim.",
-          "type": "string",
-          "const": "host"
+          "type": "string"
         }
       ]
     },
     "PipelineStep": {
+      "additionalProperties": false,
       "description": "One step of a packaged pipeline (§3): recorded identities only; the\npipeline runs as one Function and one pool job.",
-      "type": "object",
       "properties": {
         "id": {
           "description": "The step id.",
           "type": "string"
         },
         "inputSchema": {
-          "description": "Its input schema.",
-          "$ref": "#/$defs/SchemaRef"
+          "$ref": "#/$defs/SchemaRef",
+          "description": "Its input schema."
         },
         "outputSchema": {
-          "description": "Its output schema.",
-          "$ref": "#/$defs/SchemaRef"
+          "$ref": "#/$defs/SchemaRef",
+          "description": "Its output schema."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "inputSchema",
         "outputSchema"
-      ]
+      ],
+      "type": "object"
     },
     "Platform": {
+      "additionalProperties": false,
       "description": "The supported platform. Part of the execution identity unless\ncross-platform equivalence is qualified.",
-      "type": "object",
       "properties": {
         "arch": {
           "description": "The architecture (`wasm32`, `amd64`, `arm64`).",
@@ -462,95 +359,95 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "os",
         "arch"
-      ]
+      ],
+      "type": "object"
     },
     "ResourceBounds": {
+      "additionalProperties": false,
       "description": "Resource bounds. Every bound is required and positive; a `null` is an\nunbounded resource and is refused at admission.",
-      "type": "object",
       "properties": {
         "maxCpuMillis": {
           "description": "CPU time, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxDecodedBytes": {
           "description": "Decoded working size (for example a decoded image), in bytes.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxInputBytes": {
           "description": "Staged input bytes (canonical scalar inputs plus blobs).",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxMemoryBytes": {
           "description": "Memory, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxOutputBytes": {
           "description": "Output bytes (every output object together).",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxWallMillis": {
           "description": "Wall time, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "RetentionClass": {
       "description": "How long outputs are kept. Outputs referenced by an authoritative receipt\nare always kept under ledger retention, independently of this class and of\ncache eviction.",
       "oneOf": [
         {
+          "const": "ledger",
           "description": "Ledger retention.",
-          "type": "string",
-          "const": "ledger"
+          "type": "string"
         },
         {
+          "const": "transient",
           "description": "Unreferenced outputs may be evicted.",
-          "type": "string",
-          "const": "transient"
+          "type": "string"
         }
       ]
     },
     "RuntimeIdentity": {
+      "additionalProperties": false,
       "description": "The runtime the implementation is executed by.",
-      "type": "object",
       "properties": {
         "digest": {
-          "description": "The digest of its build and engine configuration.",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of its build and engine configuration."
         },
         "id": {
           "description": "The runtime (`wasmtime`, `docker`, `cloudflare-containers`).",
@@ -561,20 +458,20 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "version",
         "digest"
-      ]
+      ],
+      "type": "object"
     },
     "SchemaRef": {
+      "additionalProperties": false,
       "description": "The identity of one schema (input, output, error, or a pipeline step's).",
-      "type": "object",
       "properties": {
         "digest": {
-          "description": "The content digest of the schema document\n([`Digest::of_json_document`]).",
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The content digest of the schema document\n([`Digest::of_json_document`])."
         },
         "id": {
           "description": "The schema's id.",
@@ -582,24 +479,23 @@
         },
         "version": {
           "description": "Its version.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "version",
         "digest"
-      ]
+      ],
+      "type": "object"
     },
     "WasmQualification": {
+      "additionalProperties": false,
       "description": "Evidence for the qualified capability-free deterministic WASM profile\n(§2 profile 1). Every member is required evidence; a `null` is a missing\nclaim and is refused at admission.",
-      "type": "object",
       "properties": {
         "floatPolicy": {
-          "description": "The float/NaN policy.",
           "anyOf": [
             {
               "$ref": "#/$defs/FloatPolicy"
@@ -607,7 +503,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The float/NaN policy."
         },
         "freshInstance": {
           "description": "A fresh or reset instance per invocation.",
@@ -618,40 +515,40 @@
         },
         "fuel": {
           "description": "The deterministic fuel budget.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "importClosure": {
           "description": "The module's whole import/link closure (not merely \"no WASI\"); every\nentry must be in [`ADMITTED_WASM_IMPORTS`].",
+          "items": {
+            "type": "string"
+          },
           "type": [
             "array",
             "null"
-          ],
-          "items": {
-            "type": "string"
-          }
+          ]
         },
         "maxModuleBytes": {
           "description": "The maximum module size, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "maxStackBytes": {
           "description": "The maximum guest stack, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
           "type": [
             "integer",
             "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          ]
         },
         "simd": {
           "description": "SIMD enabled (permitted only with a defined float policy).",
@@ -668,7 +565,110 @@
           ]
         }
       },
-      "additionalProperties": false
+      "type": "object"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The immutable Function manifest (§2, record 1).",
+  "properties": {
+    "abi": {
+      "description": "The contract/ABI version ([`FUNCTION_ABI_V1`]).",
+      "type": "string"
+    },
+    "bounds": {
+      "$ref": "#/$defs/ResourceBounds",
+      "description": "Resource bounds."
+    },
+    "cache": {
+      "$ref": "#/$defs/CachePolicy",
+      "description": "Cache policy."
+    },
+    "capabilities": {
+      "description": "The capability profile; empty for the deterministic profiles.",
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
+      "type": "array"
+    },
+    "dependencyClosure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DependencyClosure"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The transitive dependency/asset closure. Required: an absent closure\nis refused at admission."
+    },
+    "determinism": {
+      "$ref": "#/$defs/DeterminismProfile",
+      "description": "The determinism profile."
+    },
+    "errorSchema": {
+      "$ref": "#/$defs/SchemaRef",
+      "description": "The typed error schema identity."
+    },
+    "functionId": {
+      "description": "The Function's id.",
+      "type": "string"
+    },
+    "implementation": {
+      "$ref": "#/$defs/Implementation",
+      "description": "The implementation."
+    },
+    "inputSchema": {
+      "$ref": "#/$defs/SchemaRef",
+      "description": "The input schema identity."
+    },
+    "outputSchema": {
+      "$ref": "#/$defs/SchemaRef",
+      "description": "The output schema identity."
+    },
+    "platform": {
+      "$ref": "#/$defs/Platform",
+      "description": "The platform."
+    },
+    "retention": {
+      "$ref": "#/$defs/RetentionClass",
+      "description": "Retention class."
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeIdentity",
+      "description": "The runtime."
+    },
+    "steps": {
+      "description": "Pipeline step identities (§3); empty for a single step.",
+      "items": {
+        "$ref": "#/$defs/PipelineStep"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "Its version. Any change is a new version with a new digest.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "abi",
+    "functionId",
+    "version",
+    "inputSchema",
+    "outputSchema",
+    "errorSchema",
+    "implementation",
+    "runtime",
+    "platform",
+    "capabilities",
+    "determinism",
+    "bounds",
+    "cache",
+    "retention",
+    "steps"
+  ],
+  "title": "FunctionManifest",
+  "type": "object"
 }

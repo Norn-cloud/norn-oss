@@ -16,9 +16,16 @@ const guidance = new Map((JSON.parse(readFileSync(resolve(conformance, "diagnost
   .map(entry => [entry.code, entry] as const))
 const expected = records.map(record => ({ code: record.code, tier: record.tier, severity: record.severity, message: record.message,
   fix: guidance.get(record.code)?.fix ?? null, no_fix: guidance.get(record.code)?.no_fix ?? null }))
+const sorted = (value: unknown): unknown => Array.isArray(value)
+  ? value.map(sorted)
+  : value !== null && typeof value === "object"
+    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right))).map(([key, item]) => [key, sorted(item)]))
+    : value
 const snapshotPath = resolve(TOOL_ROOT, "generated/diagnostics.json")
-if (settings.NORN_BLESS === "1") writeFileSync(snapshotPath, `${JSON.stringify({ codes: expected }, null, 2)}\n`)
-const snapshot = (JSON.parse(readFileSync(snapshotPath, "utf8")) as { codes: unknown[] }).codes
+const rendered = `${JSON.stringify(sorted({ codes: expected }), null, 2)}\n`
+if (settings.NORN_BLESS === "1") writeFileSync(snapshotPath, rendered)
+const snapshotText = readFileSync(snapshotPath, "utf8")
+const snapshot = (JSON.parse(snapshotText) as { codes: unknown[] }).codes
 const registered = new Set(records.map(record => record.code))
 const emitted = toolEmissions()
 
@@ -29,9 +36,12 @@ test("the CLI emits exactly the cli codes the Rust conformance registry declares
 )))
 
 test("the diagnostics snapshot is the Rust registry joined with its guidance", () => Effect.runPromise(checkOracle(
-  "each snapshot row equals the conformance record at the same position",
+  "the diagnostics snapshot bytes and rows equal the sorted conformance registry",
   Array.from({ length: Math.max(expected.length, snapshot.length) }, (_, index) => index),
-  { oracle: index => Effect.succeed(expected[index]), subject: index => Effect.succeed(snapshot[index]) },
+  {
+    oracle: index => Effect.succeed({ bytes: rendered, row: expected[index] }),
+    subject: index => Effect.succeed({ bytes: snapshotText, row: snapshot[index] }),
+  },
 )))
 
 test("every emitted code carries fix guidance or an explicit no-fix reason", () => Effect.runPromise(checkProperty(

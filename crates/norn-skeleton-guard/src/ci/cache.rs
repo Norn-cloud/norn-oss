@@ -7,7 +7,7 @@
 //! concurrent worktree processes never observe partial entries.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -20,15 +20,15 @@ pub(crate) use crate::ci::modules::{
     extract_mod_tree, extract_mod_tree_items, resolve_mod_tree, resolve_module_declarations,
 };
 use crate::ci::source::{SourceMetrics, scan_rust_comments};
+use crate::json_kinds::raw_bytes::raw_json_byte_calls_parsed;
 use crate::lint_pin::{InnerLevels, Level, file_inner_levels};
 use crate::loc_cap::{
     ModDecl, ScannedFile, is_crate_integration_test, is_crate_root, measure_file_loc,
     non_test_counts, normalize,
 };
 use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_both};
-use crate::raw_json::raw_json_byte_calls_parsed;
 use crate::test_loc::count_rust_test_loc;
-use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
+use crate::{ScanError, Violation};
 
 /// Current on-disk schema version for [`FileScanSummary`].
 pub const CACHE_SCHEMA_VERSION: u32 = 19;
@@ -604,20 +604,6 @@ pub(crate) fn cargo_test_target_files(
     Ok(out)
 }
 
-fn is_non_owner_src_file(rel: &Path) -> bool {
-    let parts: Vec<&str> = rel
-        .components()
-        .filter_map(|part| match part {
-            Component::Normal(segment) => segment.to_str(),
-            Component::Prefix(_)
-            | Component::RootDir
-            | Component::CurDir
-            | Component::ParentDir => None,
-        })
-        .collect();
-    matches!(parts.as_slice(), ["crates", krate, "src", ..] if *krate != RAW_JSON_BYTES_OWNER)
-}
-
 pub(crate) fn aggregate_metrics(
     root: &Path,
     summaries: &BTreeMap<PathBuf, FileScanSummary>,
@@ -676,12 +662,11 @@ pub(crate) fn aggregate_metrics(
                 .insert(format!("{key}: {lint}"), *count);
         }
 
-        if is_non_owner_src_file(rel) && !summary.raw_json_calls.is_empty() {
-            let abs = root.join(rel);
-            for call in &summary.raw_json_calls {
-                raw_json_set.insert(format!("{}: {call}", abs.display()));
-            }
-        }
+        raw_json_set.extend(crate::json_kinds::raw_bytes::findings(
+            root,
+            rel,
+            &summary.raw_json_calls,
+        ));
 
         for hit in &summary.non_doc_comments {
             rust_comments.push(Violation {
@@ -766,7 +751,7 @@ pub(crate) fn lint_summaries(
     load_files(
         root,
         &paths,
-        cache,
+        cache.map(|dir| (dir, "")),
         &scan_source_summary,
         &|summary| summary.schema == CACHE_SCHEMA_VERSION,
         &crate::ci::facts::namespace,
@@ -839,7 +824,15 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
         }
     }
 
-    load_files(root, &files, cache_dir, &summarize, &valid, namespace, jobs)
+    load_files(
+        root,
+        &files,
+        cache_dir.map(|dir| (dir, "")),
+        &summarize,
+        &valid,
+        namespace,
+        jobs,
+    )
 }
 
 fn configured_jobs(jobs: Option<usize>) -> Option<usize> {
@@ -854,20 +847,21 @@ pub(crate) fn available_jobs(jobs: Option<usize>) -> usize {
 }
 
 /// A cold scan holds one parser heap by default. Warm scans parallelize cache reads.
-fn load_files<T: DeserializeOwned + Serialize + Send>(
+pub(crate) fn load_files<T: DeserializeOwned + Serialize + Send>(
     root: &Path,
     files: &[PathBuf],
-    cache_dir: Option<&Path>,
+    cache: Option<(&Path, &str)>,
     summarize: &(impl Fn(&Path, &str) -> Result<T, ScanError> + Sync),
     valid: &(impl Fn(&T) -> bool + Sync),
     namespace: &(impl Fn(&Path) -> String + Sync),
     jobs: Option<usize>,
 ) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
+    let (cache_dir, stat) = cache.map_or((None, ""), |(dir, stat)| (Some(dir), stat));
     let total_files = files.len();
     let next_index = AtomicUsize::new(0);
     let stat_path = cache_dir.map(|dir| {
         let hash = hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes()));
-        dir.join(format!("stat-{hash}.json"))
+        dir.join(format!("stat-{stat}{hash}.json"))
     });
     let mut entries: BTreeMap<PathBuf, StatEntry> =
         stat_path.as_deref().and_then(read_json).unwrap_or_default();

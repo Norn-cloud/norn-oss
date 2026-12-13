@@ -464,7 +464,9 @@ guard_tests() {
       crates/norn-skeleton-guard/src/ \
       crates/norn-skeleton-guard/tests/ \
       crates/norn-skeleton-guard/Cargo.toml \
-      crates/norn-skeleton-guard/Cargo.lock)
+      crates/norn-skeleton-guard/Cargo.lock \
+      crates/norn-canonical/src/ \
+      crates/norn-canonical/Cargo.toml)
     if [[ -z $guard_changes ]]; then
       return 0
     fi

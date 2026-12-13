@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import hashlib
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -41,14 +40,14 @@ def check(name: str, status: str, details: dict[str, Any] | None = None) -> dict
 
 def run_closed_validator() -> dict[str, Any]:
     result = subprocess.run(
-        [sys.executable, str(ONTOLOGY_ROOT / "scripts/validate.py")],
+        ["norn-gate", "check", "--no-cargo", "--only", "json-kinds"],
         cwd=ROOT,
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     if result.returncode != 0:
-        raise SemanticCheckFailure("validate.py returned a non-zero status")
+        raise SemanticCheckFailure("norn-gate json-kinds returned a non-zero status")
     return check("closed_registry_validator", "passed")
 
 

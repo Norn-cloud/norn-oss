@@ -1,64 +1,55 @@
 {
-  "irVersion": "0.1",
   "artifactId": "place.profile",
-  "kind": "business_pack",
-  "namespace": "place",
-  "name": "Place L2 profile pin",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [
     {
       "artifactId": "location.GeoLocated.wgs84_bounds.law",
       "kind": "law",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "location.Region.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "location.Site.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "location.Space.entity",
       "kind": "entity",
-      "version": "0.3.0",
-      "required": false
+      "required": false,
+      "version": "0.3.0"
     },
     {
       "artifactId": "location.region.register.action",
       "kind": "action",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "location.site.register.action",
       "kind": "action",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "location.space.register.action",
       "kind": "action",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     }
   ],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "business_pack",
+  "lifecycle": "active",
+  "name": "Place L2 profile pin",
+  "namespace": "place",
   "payload": {
-    "packId": "norn.profile.place",
-    "packVersion": "0.1.0",
-    "packKind": "composition",
     "artifacts": [
       {
         "artifactId": "location.GeoLocated.interface",
@@ -68,53 +59,62 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "members": [
-          {
-            "artifactId": "location.GeoLocated.interface",
-            "version": "0.1.0",
-            "digest": "f7b368039a50aec6e85f24318738da05a9156b8095d4e18cd68fed7ed67c7a80"
-          },
-          {
-            "artifactId": "location.GeoLocated.wgs84_bounds.law",
-            "version": "0.1.0",
-            "digest": "dae6196a2863607adfac0cfb861319593ce6f24f904120b281e5602690e923c1"
-          },
-          {
-            "artifactId": "location.Region.entity",
-            "version": "0.1.0",
-            "digest": "41441cfc7487609982f5e8f53b73a5c626f0f38ef1083bc2a62389c0846a9185"
-          },
-          {
-            "artifactId": "location.Site.entity",
-            "version": "0.1.0",
-            "digest": "f0f84cf0193bbb368b844bdd0e80bf237149b1bf9e38100482a42279a8d69531"
-          },
-          {
-            "artifactId": "location.Space.entity",
-            "version": "0.3.0",
-            "digest": "ad93cb4fe38f9d24ed97955335bc8bec95c8953622d889e4f4c7ea9807fd5ec3"
-          },
-          {
-            "artifactId": "location.region.register.action",
-            "version": "0.1.0",
-            "digest": "4a32a871b101478983333110a4991cd53a7e5fe1961464c32ddd98c87521fecf"
-          },
-          {
-            "artifactId": "location.site.register.action",
-            "version": "0.1.0",
-            "digest": "17a5893ea658a3a4545c3ba3284a340e98eec3565d91f34c2babc22e5f20367f"
-          },
-          {
-            "artifactId": "location.space.register.action",
-            "version": "0.1.0",
-            "digest": "4b96d0aa77e11fe492902f1cb4055d47311bfc39803f0c0d0c05bd77aeb6266c"
-          }
-        ],
+        "digest": "c7d552212c8c0c01894e735f9de25ac63e4d9c0f8a582effb02360bc3bab7101",
         "laws": [
           "location.GeoLocated.wgs84_bounds"
         ],
-        "digest": "c7d552212c8c0c01894e735f9de25ac63e4d9c0f8a582effb02360bc3bab7101"
+        "members": [
+          {
+            "artifactId": "location.GeoLocated.interface",
+            "digest": "f7b368039a50aec6e85f24318738da05a9156b8095d4e18cd68fed7ed67c7a80",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.GeoLocated.wgs84_bounds.law",
+            "digest": "dae6196a2863607adfac0cfb861319593ce6f24f904120b281e5602690e923c1",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.Region.entity",
+            "digest": "41441cfc7487609982f5e8f53b73a5c626f0f38ef1083bc2a62389c0846a9185",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.Site.entity",
+            "digest": "f0f84cf0193bbb368b844bdd0e80bf237149b1bf9e38100482a42279a8d69531",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.Space.entity",
+            "digest": "ad93cb4fe38f9d24ed97955335bc8bec95c8953622d889e4f4c7ea9807fd5ec3",
+            "version": "0.3.0"
+          },
+          {
+            "artifactId": "location.region.register.action",
+            "digest": "4a32a871b101478983333110a4991cd53a7e5fe1961464c32ddd98c87521fecf",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.site.register.action",
+            "digest": "17a5893ea658a3a4545c3ba3284a340e98eec3565d91f34c2babc22e5f20367f",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "location.space.register.action",
+            "digest": "4b96d0aa77e11fe492902f1cb4055d47311bfc39803f0c0d0c05bd77aeb6266c",
+            "version": "0.1.0"
+          }
+        ]
       }
-    }
-  }
+    },
+    "packId": "norn.profile.place",
+    "packKind": "composition",
+    "packVersion": "0.1.0"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }
