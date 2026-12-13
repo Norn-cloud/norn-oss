@@ -116,8 +116,11 @@ guards! {
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
     V2ArtifactParity, crate::v2_artifact_parity::GUARD;
     NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
-    NornStyle, crate::norn_style::GUARD, FullScan, WorkspaceFiles;
+    NornStyle, crate::norn_style::GUARD, FullScan;
+    HegelOnlyProperties, crate::property_tools::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
+    TypeScript, crate::typescript::GUARD, WorkspaceFiles;
+    TsrsOnly, crate::typescript::tsrs_only::GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -183,7 +186,7 @@ pub struct GuardReport {
     pub total_violations: usize,
     /// Source scan counters.
     pub scan: ScanStats,
-    pub examples: std::collections::BTreeMap<String, [usize; 2]>,
+    pub examples: std::collections::BTreeMap<String, usize>,
     /// Explanation for using Cargo-free mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_fallback: Option<String>,
@@ -205,7 +208,11 @@ impl Workspace<'_> {
         queue.sort_by_key(|(_, spec)| {
             !matches!(
                 spec.id,
-                Guard::RustFormat | Guard::DatalogLaws | Guard::NonDocComments | Guard::Quality
+                Guard::TypeScript
+                    | Guard::RustFormat
+                    | Guard::DatalogLaws
+                    | Guard::NonDocComments
+                    | Guard::Quality
             )
         });
         queue
@@ -314,8 +321,12 @@ impl Workspace<'_> {
                 | "verus-manifest"
                 | "v2-artifact-parity"
                 | "no-hardcoded-locale-maps"
+                | "hegel-only-properties"
+                | "example-test"
                 | "guard-function-length"
                 | "rust-format"
+                | "typescript"
+                | "tsrs-only"
                 | "diagnostic-registry"
                 | "spec-links"
                 | "source-baseline-stale"
@@ -481,6 +492,12 @@ impl Workspace<'_> {
                 |path| self.selected(path),
             );
         }
+        if id == Guard::TypeScript {
+            return crate::typescript::check(self.root, self.options.cache, files);
+        }
+        if id == Guard::TsrsOnly {
+            return Ok((crate::typescript::tsrs_only::check(self.root, files)?, None));
+        }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
             return Ok((
@@ -532,7 +549,7 @@ impl Workspace<'_> {
             Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
             Guard::Quality => {
                 let mut out = crate::quality::check(self.root, inputs.graph())?;
-                let mut audit = crate::examples::check(self.root, self.options.base, inputs.files)?;
+                let mut audit = crate::examples::check(self.root, inputs.files)?;
                 out.append(&mut audit.findings);
                 if inputs.examples.set(audit).is_err() {
                     return Err("duplicate test audit".into());
@@ -630,14 +647,16 @@ impl Workspace<'_> {
             out
         } else {
             match spec.id {
-                Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    record(self.check_repo_guard(spec.id, inputs.files)?)
-                }
+                Guard::ScriptHygiene
+                | Guard::BaselineShrink
+                | Guard::RustFormat
+                | Guard::TypeScript
+                | Guard::TsrsOnly => record(self.check_repo_guard(spec.id, inputs.files)?),
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }
                 Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::NornStyle => self.check_style(inputs.summaries, inputs.files)?,
+                Guard::NornStyle => self.check_style(inputs.summaries)?,
                 Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
                 Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
                 Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
@@ -671,9 +690,8 @@ impl Workspace<'_> {
                 | Guard::ObligationsSubtypeWriterMatch
                 | Guard::VerusManifest
                 | Guard::V2ArtifactParity
-                | Guard::NoHardcodedLocaleMaps => {
-                    check_soundness_guard(spec.id, root, inputs.files)?
-                }
+                | Guard::NoHardcodedLocaleMaps
+                | Guard::HegelOnlyProperties => check_soundness_guard(spec.id, root, inputs.files)?,
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::DevOnlyImport
@@ -711,13 +729,10 @@ impl Workspace<'_> {
         Ok(CheckResult::new(spec.name, skipped, started, violations))
     }
 
-    fn check_style(&self, summaries: &Summaries, files: &[workspace_files::Entry]) -> Findings {
-        let mut findings = crate::norn_style::check(
-            self.root,
-            self.config,
-            GUARDS.iter().map(|guard| guard.name),
-        )?;
-        findings.extend(crate::effect::check(self.root, files)?);
+    fn check_style(&self, summaries: &Summaries) -> Findings {
+        let mut findings =
+            crate::norn_style::check(self.root, GUARDS.iter().map(|guard| guard.name))?;
+        findings.extend(crate::effect::check(self.root)?);
         for (path, summary) in summaries {
             if self.selected(path) {
                 findings.extend(

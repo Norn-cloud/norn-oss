@@ -1,7 +1,6 @@
 {
   "editable": {
     "AGENTS.md": 2048,
-    "NORN_STYLE.md": 8192,
     "README.md": 4096,
     "crates/norn-api/README.md": 4096,
     "crates/norn-authoring/README.md": 4096,
@@ -64,11 +63,11 @@
     "registry/packs/tracking/README.md": 1967,
     "registry/privacy/README.md": 1254,
     "registry/standards/README.md": 3327,
-    "sdks/README.md": 1482,
+    "sdks/README.md": 378,
     "sdks/python/README.md": 1849,
     "sdks/python/examples/README.md": 1462,
     "sdks/python/regression/README.md": 3602,
-    "tools/norn-ts/README.md": 4916,
+    "tools/norn-ts/README.md": 4914,
     "tools/norn-ts/fixtures/jewelry/contract.md": 2139,
     "vendor/zen/README.md": 1149,
     "vendor/zen/core/expression/README.md": 1725,

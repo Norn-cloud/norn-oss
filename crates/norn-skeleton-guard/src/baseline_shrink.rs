@@ -620,7 +620,6 @@ impl Comparison<'_> {
     fn new_root_doc(&self, file: &str, bytes: u64) -> Result<bool, String> {
         let max_bytes = match file {
             "AGENTS.md" => 2048,
-            "NORN_STYLE.md" => 8192,
             _ => return Ok(false),
         };
         if bytes > max_bytes || !self.root.join(file).is_file() {
@@ -786,9 +785,9 @@ mod tests {
     }
     #[test]
     fn laws_keep_ids_and_witness_names() -> Result<(), String> {
-        let style = include_str!("../../../NORN_STYLE.toml");
-        for (guard, count) in [("lint-pin", 1), ("rust-format", 1), ("absent", 0)] {
-            let changed = style.replace(guard, "renamed");
+        let style = include_str!("norn_style.rs");
+        for (guard, count) in [("\"lint-pin\"", 1), ("TestMode::Deny", 1), ("absent", 0)] {
+            let changed = style.replace(guard, "\"renamed\"");
             assert_eq!(crate::norn_style::monotonic(style, &changed)?.len(), count);
         }
         let old = include_str!("../../../LAWS.toml");
@@ -816,9 +815,9 @@ mod tests {
         std::fs::create_dir_all(root.join("registry/packs/existing"))?; std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
         git(root, &["add", "."])?; git(root, &["commit", "-q", "-m", "base"])?;
         std::fs::create_dir_all(root.join("registry/packs/crm/nested"))?;
-        for path in ["AGENTS.md", "NORN_STYLE.md", "registry/README.md", "registry/packs/crm/README.md", "registry/packs/crm/nested/README.md"] { std::fs::write(root.join(path), "doc\n")?; }
+        for path in ["AGENTS.md", "registry/README.md", "registry/packs/crm/README.md", "registry/packs/crm/nested/README.md"] { std::fs::write(root.join(path), "doc\n")?; }
         let check = Comparison { root, commit: "HEAD", blobs: &BTreeMap::new() };
-        for (root_doc, path, bytes, want) in [(false, "registry/README.md", 4096, true), (false, "registry/packs/crm/README.md", 128, true), (false, "registry/packs/crm/README.md", 4097, false), (false, "registry/packs/crm/nested/README.md", 16, false), (false, "registry/packs/existing/README.md", 16, false), (false, "registry/packs/missing/README.md", 16, false), (true, "AGENTS.md", 2048, true), (true, "AGENTS.md", 2049, false), (true, "NORN_STYLE.md", 8192, true), (true, "NORN_STYLE.md", 8193, false), (true, "registry/README.md", 64, false)] {
+        for (root_doc, path, bytes, want) in [(false, "registry/README.md", 4096, true), (false, "registry/packs/crm/README.md", 128, true), (false, "registry/packs/crm/README.md", 4097, false), (false, "registry/packs/crm/nested/README.md", 16, false), (false, "registry/packs/existing/README.md", 16, false), (false, "registry/packs/missing/README.md", 16, false), (true, "AGENTS.md", 2048, true), (true, "AGENTS.md", 2049, false), (true, "registry/README.md", 64, false)] {
             assert_eq!(if root_doc { check.new_root_doc(path, bytes)? } else { check.new_registry_readme(path, bytes)? }, want, "{path}:{bytes}");
         }
         Ok(())

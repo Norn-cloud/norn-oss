@@ -1,5 +1,4 @@
 import { spawnSync } from "../src/runtime-process.ts"
-import { Effect } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
@@ -10,6 +9,7 @@ import { gzipSync } from "node:zlib"
 import { detectPlatform } from "../src/runtime-cache.ts"
 import { extractArchive, fetchBounded, isFetchableUrl, setupLocalRuntime } from "../src/setup.ts"
 import { credentialsAllowed, normalizeTargetUrl } from "../src/apply.ts"
+import { Arbitrary, Effect, Schema, between, checkProperty, constantFrom, literals, matching, oneOf } from "./property.ts"
 const enc = new TextEncoder()
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
@@ -130,66 +130,85 @@ function startReleaseServer(platform: string, overrides: {
   return { baseUrl: `http://127.0.0.1:${server.port}`, close: () => server.stop(true), digests }
 }
 
-test("every redirect and credential destination preserves transport policy and secret redaction", () => Effect.runPromise(Effect.gen(function* () {
-    for (const host of ["localhost", "[::1]", "127.0.0.1", "localhost.example", "studio.example"]) {
-      for (const protocol of ["https", "http", "ftp"]) for (const auth of ["", "alice:pwsecret@"]) {
-        const url = `${protocol}://${auth}${host}/path`
-        const safe = !auth && (protocol === "https" || (protocol === "http" && !host.endsWith(".example")))
-        assert(isFetchableUrl(url) === safe, url)
-        for (const suffix of ["", "?", "#", "?querysecret#fragsecret"]) {
-          assert.equal(credentialsAllowed(url + suffix), safe && !suffix)
-          if (auth || suffix || protocol === "ftp") assert.throws(() => normalizeTargetUrl(url + suffix), error =>
-            error instanceof Error && !/pwsecret|querysecret|fragsecret/.test(error.message))
-        }
-        for (const hops of [1, 2]) {
-          let calls = 0
-          const result = fetchBounded("https://mirror.example/", 1024, 5000, () => Promise.resolve().then(() => {
-            calls++
-            return calls > hops ? new Response("ok") : new Response(null, { status: 302, headers: { location: calls === hops ? url : "/next" } })
-          }))
-          if (protocol === "https" && safe) assert.equal(new TextDecoder().decode((yield* Effect.promise(() => result))), "ok")
-          else {
-            ;(yield* Effect.promise(() => assert.rejects(result, error => error instanceof Error && /refusing redirect/.test(error.message) && !error.message.includes("pwsecret"))))
-            assert.equal(calls, hops)
-          }
-        }
-      }
-    }
-  })))
+const LOOPBACK = ["localhost", "[::1]", "127.0.0.1"]
+const destinations = Arbitrary.all({
+  host: oneOf(literals(LOOPBACK), matching(/^[a-z][a-z0-9-]{0,10}\.example$/)),
+  protocol: literals(["https", "http", "ftp"]),
+  auth: oneOf(Arbitrary.Constant(""), Arbitrary.map(matching(/^[a-z]{1,8}:pwsecret[a-z0-9]{0,6}$/), user => `${user}@`)),
+  suffix: oneOf(literals(["", "?", "#", "?querysecret#fragsecret"]), matching(/^\?querysecret[a-z0-9=&]{0,10}(#fragsecret[a-z]{0,4})?$/)),
+  hops: between(1, 4),
+})
 
-test("corruption or missing integrity for any release member prevents cache publication", () => withScratch((root) => Effect.runPromise(Effect.gen(function* () {
-    const platform = detectPlatform()
-    for (const asset of ["norn-checker-wasm.tar.gz", `norn-dev-host-${platform}.tar.gz`, `norn-${platform}.tar.gz`]) {
-      for (const fault of ["corruptAsset", "omitSumFor"]) {
-        const server = startReleaseServer(platform, { [fault]: asset })
-        const cacheDir = join(root, asset + fault)
-        ;(yield* Effect.ensuring(Effect.gen(function* () {
-            ;(yield* Effect.promise(() => assert.rejects(setupLocalRuntime({ baseUrl: server.baseUrl, cacheDir, platform }), /checksum/)))
-            assert(!existsSync(cacheDir))
-          }), Effect.sync(() => { server.close() })))
-      }
+test("every redirect and credential destination preserves transport policy and secret redaction", () => Effect.runPromise(checkProperty(
+  "only credential-free https or loopback http destinations are fetchable and no error echoes a secret",
+  destinations,
+  ({ host, protocol, auth, suffix, hops }) => Effect.gen(function* () {
+    const url = `${protocol}://${auth}${host}/path`
+    const safe = !auth && (protocol === "https" || (protocol === "http" && LOOPBACK.includes(host)))
+    assert(isFetchableUrl(url) === safe, url)
+    assert.equal(credentialsAllowed(url + suffix), safe && !suffix)
+    if (auth || suffix || protocol === "ftp") assert.throws(() => normalizeTargetUrl(url + suffix), error =>
+      error instanceof Error && !/pwsecret|querysecret|fragsecret/.test(error.message))
+    let calls = 0
+    const result = fetchBounded("https://mirror.example/", 1024, 5000, () => Promise.resolve().then(() => {
+      calls++
+      return calls > hops ? new Response("ok") : new Response(null, { status: 302, headers: { location: calls === hops ? url : "/next" } })
+    }))
+    if (protocol === "https" && safe) assert.equal(new TextDecoder().decode(yield* Effect.promise(() => result)), "ok")
+    else {
+      yield* Effect.promise(() => assert.rejects(result, error => error instanceof Error && /refusing redirect/.test(error.message) && !error.message.includes("pwsecret")))
+      assert.equal(calls, hops)
     }
-  }))), 30_000)
+  }),
+  { runs: 150 },
+)))
 
-test("unsafe entries and ambiguous headers fail before any file is extracted", () => withScratch(root => {
-  const file = { name: "safe.txt", typeflag: "0", content: enc.encode("ok") }
-  const pax = { name: "PaxHeaders/a", typeflag: "x", content: encodePax([["path", file.name]]) }
-  const gnu = { name: "././@LongLink", typeflag: "L", content: enc.encode("../escape.txt\0") }
-  const attacks: RawEntry[][] = [
-    [pax, gnu, file], [gnu, pax, file], [gnu, gnu, file], [pax, pax, file],
-    [{ ...pax, content: encodePax([["path", "a"], ["path", "b"]]) }, file],
-    [{ ...pax, typeflag: "g" }, file], [pax], [{ ...file, declaredSize: 300 * 1024 * 1024 }],
-    [{ ...pax, content: encodePax([["size", "1024"]]) }, file],
-  ]
-  for (const name of ["../escape", "/absolute", "sub/../../escape"]) {
-    attacks.push([{ ...file, name }], [pax, { ...file, name }])
-  }
-  for (const typeflag of ["1", "2", "6"]) attacks.push([{ name: "link", typeflag, linkname: file.name }])
-  for (const prefix of [[], [file]]) for (const attack of attacks) {
+test("corruption or missing integrity for any release member prevents cache publication", () => withScratch(root => Effect.runPromise(checkProperty(
+  "a release with any corrupt or unsummed member never reaches the cache",
+  ["norn-checker-wasm.tar.gz", `norn-dev-host-${detectPlatform()}.tar.gz`, `norn-${detectPlatform()}.tar.gz`]
+    .flatMap(asset => ["corruptAsset", "omitSumFor"].map(fault => ({ asset, fault }))),
+  ({ asset, fault }) => Effect.acquireUseRelease(
+    Effect.sync(() => startReleaseServer(detectPlatform(), { [fault]: asset })),
+    server => Effect.promise(() => {
+      const cacheDir = join(root, asset + fault)
+      return assert.rejects(setupLocalRuntime({ baseUrl: server.baseUrl, cacheDir, platform: detectPlatform() }), /checksum/)
+        .then(() => assert(!existsSync(cacheDir)))
+    }),
+    server => Effect.sync(() => server.close()),
+  ),
+))), 30_000)
+
+const file = { name: "safe.txt", typeflag: "0", content: enc.encode("ok") }
+const pax = { name: "PaxHeaders/a", typeflag: "x", content: encodePax([["path", file.name]]) }
+const gnu = { name: "././@LongLink", typeflag: "L", content: enc.encode("../escape.txt\0") }
+const KNOWN: RawEntry[][] = [
+  [pax, gnu, file], [gnu, pax, file], [gnu, gnu, file], [pax, pax, file],
+  [{ ...pax, content: encodePax([["path", "a"], ["path", "b"]]) }, file],
+  [{ ...pax, typeflag: "g" }, file], [pax],
+  [{ ...pax, content: encodePax([["size", "1024"]]) }, file],
+]
+const segment = matching(/^[a-z][a-z0-9._-]{0,8}$/)
+const escaping = oneOf(
+  Arbitrary.map(Arbitrary.all({ depth: between(1, 4), name: segment }), ({ depth, name }) => "../".repeat(depth) + name),
+  Arbitrary.map(segment, name => "/" + name),
+  Arbitrary.map(Arbitrary.all({ inner: segment, name: segment, depth: between(2, 4) }), ({ inner, name, depth }) => `${inner}/${"../".repeat(depth)}${name}`),
+)
+const attacks = oneOf<RawEntry[]>(
+  constantFrom(KNOWN),
+  Arbitrary.map(Arbitrary.all({ name: escaping, wrapped: Arbitrary.schema(Schema.Boolean) }), ({ name, wrapped }) => wrapped ? [pax, { ...file, name }] : [{ ...file, name }]),
+  Arbitrary.map(Arbitrary.all({ typeflag: literals(["1", "2", "6"]), linkname: oneOf(Arbitrary.Constant(file.name), escaping) }), ({ typeflag, linkname }) => [{ name: "link", typeflag, linkname }]),
+  Arbitrary.map(between(300, 4000), megabytes => [{ ...file, declaredSize: megabytes * 1024 * 1024 }]),
+)
+
+test("unsafe entries and ambiguous headers fail before any file is extracted", () => withScratch(root => Effect.runPromise(checkProperty(
+  "an archive holding any unsafe entry extracts nothing",
+  Arbitrary.all({ prefix: Arbitrary.schema(Schema.Boolean), attack: attacks }),
+  ({ prefix, attack }) => Effect.sync(() => {
     const path = join(root, "attack.tar.gz")
     const dest = join(root, "dest")
-    writeFileSync(path, makeRawTarGz([...prefix, ...attack]))
+    writeFileSync(path, makeRawTarGz([...(prefix ? [file] : []), ...attack]))
     assert.throws(() => extractArchive(path, dest, "attack.tar.gz"), /refusing|exceeds|PAX|GNU|orphaned/)
     assert(!existsSync(dest))
-  }
-}))
+  }),
+  { runs: 120 },
+))))

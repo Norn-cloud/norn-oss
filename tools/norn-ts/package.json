@@ -31,18 +31,14 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsrs -p tsconfig.json",
-    "lint:effect": "bun ./node_modules/.bin/effect-language-service diagnostics --project tsconfig.json --strict --format text && bun ./node_modules/.bin/effect-language-service diagnostics --project ../../tsconfig.json --strict --format text && bun lint-effect.ts",
     "check": "bun src/cli.ts",
     "norn-ts": "bun src/cli.ts"
   },
   "dependencies": {
     "effect": "4.2.0",
-    "tsrs": "7.1.0-rc.4"
+    "tsrs": "7.1.0-rc.3"
   },
   "devDependencies": {
-    "@effect/language-service": "0.87.5",
-    "@types/bun": "1.4.5",
-    "typescript": "6.0.3"
+    "@types/bun": "1.4.5"
   }
 }

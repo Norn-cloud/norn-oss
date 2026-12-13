@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { compileModule } from "../src/native-compiler.ts"
 import { checkPack } from "../src/pack.ts"
 import { checker } from "./checker.ts"
+import { Arbitrary, Effect, Schema, checkContract, checkOracle, literals, matching } from "./property.ts"
 
 const scope = { orgId: "o", environmentId: "e" }
 const header = `import { Norn } from "@norn/authoring"; import { Schema } from "effect";`
@@ -61,37 +62,57 @@ const Policy = domain.access({id: "dx.policy", title: "Policy", rules: [
 ]})
 `
 
-test("domain actions, identity, links and expressions preserve native artifact bytes", () => {
-  const original = build(verbose), ergonomic = build(concise)
-  if (!original.ok || !ergonomic.ok) assert.fail(JSON.stringify({ original, ergonomic }))
-  assert.equal(ergonomic.artifacts?.length, 5)
-  assert.equal(JSON.stringify(ergonomic.artifacts), JSON.stringify(original.artifacts))
-  if (checker) {
-    const report = checkPack(checker, ergonomic.artifacts)
-    assert.match(report.receiptSha256 ?? "", /^[a-f0-9]{64}$/)
-    assert.equal(report.receiptSha256, checkPack(checker, original.artifacts).receiptSha256)
-  }
-  for (const effect of ["console.log", "Math.random", "Date.now"]) {
-    const callback = build(concise.replace("ctx.input.title", `(${effect}(), ctx.input.title)`))
-    assert(!callback.ok && callback.diagnostics.some(d => d.code.startsWith("NORN-FLOW-")))
-  }
-}, 30_000)
-
-test("source dataset and ontology defaults preserve native artifact bytes", () => {
-  const source = `const Import = Norn.sourceSchema({id: "dx.source", title: "Sheet", version: "1.0.0",
-    source: {system: "example", instance: "local"}, observedAt: "2026-01-01T00:00:00Z",
-    adapter: {name: "example", version: "1"}, rawMetadata: {uri: "file:sheet", sha256: "${"0".repeat(64)}"}, DATASET })
-    const Ontology = Norn.ontologyPack({id: "norn.ontology-pack.dx", title: "DX", version: "1.0.0",
-      sources: [], shapes: [], mappings: [], terms: [{termId: "dx.project", label: "Project", definition: "A project.",
-        termKind: "class", status: "active", AUTHORITY }]})`
-  const readable = build(source.replace("DATASET", 'datasets: {projects: {fields: {id: "string", amount: "integer?", title: "text"}}}').replace("AUTHORITY", ""))
-  const fields = ["string", "integer", "text"].map((type, ordinal) => ({
-    dataset: "projects", name: ["id", "amount", "title"][ordinal], ordinal, nativeType: type,
-    typeCandidate: { type, origin: "declared" }, required: ordinal !== 1,
-  }))
-  const full = build(source.replace("DATASET", `datasets: [{id: "projects", nativeName: "projects", kind: "table"}], fields: ${JSON.stringify(fields)}`)
-    .replace("AUTHORITY", 'semanticAuthority: "semantic_only"'))
-  if (!readable.ok || !full.ok) assert.fail(JSON.stringify({ readable, full }))
-  assert.equal(JSON.stringify(readable.artifacts), JSON.stringify(full.artifacts))
-  assert.equal(build(source.replace("DATASET", `datasets: {projects: {fields: {id: JSON.parse('"string"')}}}`).replace("AUTHORITY", "")).ok, false)
+const domain = (source: string, ns: string, version: string) => source.replaceAll("dx.", `${ns}.`).replaceAll('"1.0.0"', `"${version}"`)
+const naming = Arbitrary.all({ ns: matching(/^x[a-z]{1,7}$/), version: matching(/^[1-9]\.[0-9]\.[0-9]$/) })
+const artifactsOf = (input: string) => Effect.sync(() => {
+  const result = build(input)
+  if (!result.ok) assert.fail(JSON.stringify(result.diagnostics))
+  return { bytes: JSON.stringify(result.artifacts), receipt: checker ? checkPack(checker, result.artifacts).receiptSha256 : null, count: result.artifacts.length }
 })
+
+test("domain sugar and verbose actions, identity, links and expressions emit identical artifact bytes", () => Effect.runPromise(checkOracle(
+  "the concise domain surface lowers to the verbose surface's artifacts and receipt",
+  naming,
+  { oracle: ({ ns, version }) => artifactsOf(domain(verbose, ns, version)), subject: ({ ns, version }) => artifactsOf(domain(concise, ns, version)) },
+  { runs: 6, maxShrinks: 3 },
+)), 120_000)
+
+test("host effects inside an authored expression are refused", () => Effect.runPromise(checkContract(
+  "an expression calling a host effect does not compile",
+  Arbitrary.all({ naming, effect: literals(["console.log", "Math.random", "Date.now"]) }),
+  ({ naming: { ns, version }, effect }) => Effect.sync(() => build(domain(concise, ns, version).replace("ctx.input.title", `(${effect}(), ctx.input.title)`))),
+  (_input, callback) => Effect.sync(() => assert(!callback.ok && callback.diagnostics.some(d => d.code.startsWith("NORN-FLOW-")))),
+  { runs: 6, maxShrinks: 3 },
+)), 120_000)
+
+const source = `const Import = Norn.sourceSchema({id: "dx.source", title: "Sheet", version: "1.0.0",
+  source: {system: "example", instance: "local"}, observedAt: "2026-01-01T00:00:00Z",
+  adapter: {name: "example", version: "1"}, rawMetadata: {uri: "file:sheet", sha256: "${"0".repeat(64)}"}, DATASET })
+  const Ontology = Norn.ontologyPack({id: "norn.ontology-pack.dx", title: "DX", version: "1.0.0",
+    sources: [], shapes: [], mappings: [], terms: [{termId: "dx.project", label: "Project", definition: "A project.",
+      termKind: "class", status: "active", AUTHORITY }]})`
+const datasets = Arbitrary.all({
+  dataset: matching(/^[a-z][a-z_]{0,10}$/),
+  fields: Arbitrary.map(Arbitrary.array(Arbitrary.all({ name: matching(/^[a-z][a-z0-9_]{0,10}$/), type: literals(["string", "integer", "text"]), optional: Arbitrary.schema(Schema.Boolean) }), { minLength: 1, maxLength: 6 }),
+    fields => fields.filter((field, index) => fields.findIndex(other => other.name === field.name) === index)),
+})
+
+test("readable source datasets and ontology defaults equal the full declaration", () => Effect.runPromise(checkOracle(
+  "the readable dataset map lowers to the explicit dataset and field lists",
+  datasets,
+  {
+    oracle: ({ dataset, fields }) => artifactsOf(source.replace("DATASET", `datasets: [{id: "${dataset}", nativeName: "${dataset}", kind: "table"}], fields: ${JSON.stringify(fields.map((field, ordinal) => ({
+      dataset, name: field.name, ordinal, nativeType: field.type, typeCandidate: { type: field.type, origin: "declared" }, required: !field.optional,
+    })))}`).replace("AUTHORITY", 'semanticAuthority: "semantic_only"')),
+    subject: ({ dataset, fields }) => artifactsOf(source.replace("DATASET", `datasets: {${dataset}: {fields: {${fields.map(field => `${field.name}: "${field.type}${field.optional ? "?" : ""}"`).join(", ")}}}}`).replace("AUTHORITY", "")),
+  },
+  { runs: 8, maxShrinks: 4 },
+)), 120_000)
+
+test("a computed dataset field type is refused", () => Effect.runPromise(checkContract(
+  "dataset field types must be literal",
+  datasets,
+  ({ dataset, fields }) => Effect.sync(() => build(source.replace("DATASET", `datasets: {${dataset}: {fields: {${fields[0]!.name}: JSON.parse('"${fields[0]!.type}"')}}}`).replace("AUTHORITY", ""))),
+  (_input, result) => Effect.sync(() => assert.equal(result.ok, false)),
+  { runs: 4, maxShrinks: 2 },
+)), 60_000)

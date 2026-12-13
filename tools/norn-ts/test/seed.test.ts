@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect"
+import { Result } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "../src/file-system.ts"
@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ProjectError } from "../src/project.ts"
 import { plannedCalls, seedSession } from "../src/seed.ts"
+import { Arbitrary, Effect, Schema, checkProperty, literals, matching, oneOf } from "./property.ts"
 
 const DESCRIPTOR = {
   format: "norn-dev/1", url: "http://127.0.0.1:4174", tokenFile: ".norn/dev.token",
@@ -32,63 +33,65 @@ const refusal = (run: () => unknown): ProjectError => {
   return failure.failure
 }
 
-test("all seed principals require a readable in-project token after symlink resolution", () => {
-  for (const file of [DESCRIPTOR.tokenFile, DESCRIPTOR.reviewer.tokenFile, DESCRIPTOR.principals[0]!.tokenFile]) {
-    for (const mode of ["missing", "directory", "link", "parent", "escape", "valid"]) {
-      const lab = project()
-      return Effect.runSync(Effect.ensuring(Effect.sync(() => {
-        const path = join(lab.root, file)
-        if (mode === "valid") {
-          assert.deepEqual([...seedSession(lab.root).tokens.values()].sort(), ["dev.principal.1.token-bearer", "dev.reviewer.token-bearer", "dev.token-bearer"])
-          return
-        }
-        rmSync(path)
-        if (mode === "directory") mkdirSync(path)
-        if (mode === "link") symlinkSync(join(lab.outside, "secret"), path)
-        if (mode === "parent" || mode === "escape") {
-          symlinkSync(lab.outside, join(lab.root, "linked"))
-          writeFileSync(join(lab.root, ".norn/dev.json"), JSON.stringify(DESCRIPTOR).replace(file, mode === "parent" ? "linked/secret" : "../outside/secret"))
-        }
-        const error = refusal(() => seedSession(lab.root))
-        assert(!error.message.includes("outside-secret"))
-        if (["link", "parent", "escape"].includes(mode)) assert.match(error.message, /outside the project/)
-      }), Effect.sync(() => { lab.done() })))
-    }
-  }
-})
+const TOKEN_FILES = [DESCRIPTOR.tokenFile, DESCRIPTOR.reviewer.tokenFile, DESCRIPTOR.principals[0]!.tokenFile]
 
-test("seed_session_refuses_a_malformed_descriptor_as_a_project_error", () => {
-  const malformed: unknown[] = [
-    "not json",
-    [],
-    { ...DESCRIPTOR, scope: undefined },
-    { ...DESCRIPTOR, scope: { orgId: "local" } },
-    { ...DESCRIPTOR, scope: "local/dev" },
-    { ...DESCRIPTOR, actor: undefined },
-    { ...DESCRIPTOR, actor: 7 },
-    { ...DESCRIPTOR, reviewer: "local:developer+reviewer" },
-    { ...DESCRIPTOR, principals: {} },
-    { ...DESCRIPTOR, principals: [null] },
-    { ...DESCRIPTOR, principals: [{ tokenFile: ".norn/dev.principal.1.token" }] },
-    { ...DESCRIPTOR, principals: [{ actor: "clerk:hana" }] },
-  ]
-  for (const descriptor of malformed) {
-    const lab = project(descriptor)
-    Effect.runSync(Effect.ensuring(Effect.sync(() => {
-      assert.equal(refusal(() => seedSession(lab.root)).code, "cli.project.io")
-    }), Effect.sync(() => { lab.done() })))
-  }
-})
-
-test.each(["config", "master", "transactional"])("catalog dispatch preserves commitments only for admitted nontransactional writes for %s", tier => {
-  for (const op of ["create", "update", "uncontrolledDrift"]) {
-    for (const key of ["qa", "other"]) {
-      const row = { objectType: "ops.Role", key: "qa" }
-      const call = { action: "ops.save", idempotencyKey: "k", input: { ...row, key, fields: { label: "QA" } } }
-      const plan = { format: "norn.apply.plan/1", steps: [{ ...row, op, tier, call }] }
-      const allowed = tier !== "transactional" && op !== "uncontrolledDrift" && key === row.key
-      if (allowed) assert.deepEqual(plannedCalls(plan, "owner"), [{ ...call, actor: "owner" }])
-      else assert.throws(() => plannedCalls(plan, "owner"), ProjectError)
+test("all seed principals require a readable in-project token after symlink resolution", () => Effect.runPromise(checkProperty(
+  "a token is read only from a regular file inside the project",
+  Arbitrary.all({ file: literals(TOKEN_FILES), mode: literals(["missing", "directory", "link", "parent", "escape", "valid"]) }),
+  ({ file, mode }) => Effect.acquireUseRelease(Effect.sync(() => project()), lab => Effect.sync(() => {
+    const path = join(lab.root, file)
+    if (mode === "valid") {
+      assert.deepEqual([...seedSession(lab.root).tokens.values()].sort(), ["dev.principal.1.token-bearer", "dev.reviewer.token-bearer", "dev.token-bearer"])
+      return
     }
-  }
-})
+    rmSync(path)
+    if (mode === "directory") mkdirSync(path)
+    if (mode === "link") symlinkSync(join(lab.outside, "secret"), path)
+    if (mode === "parent" || mode === "escape") {
+      symlinkSync(lab.outside, join(lab.root, "linked"))
+      writeFileSync(join(lab.root, ".norn/dev.json"), JSON.stringify(DESCRIPTOR).replace(file, mode === "parent" ? "linked/secret" : "../outside/secret"))
+    }
+    const error = refusal(() => seedSession(lab.root))
+    assert(!error.message.includes("outside-secret"))
+    if (["link", "parent", "escape"].includes(mode)) assert.match(error.message, /outside the project/)
+  }), lab => Effect.sync(() => lab.done())),
+  { runs: 40 },
+)))
+
+const REQUIRED = ["format", "url", "scope", "scope.orgId", "scope.environmentId", "actor", "tokenFile", "reviewer.actor", "reviewer.tokenFile", "principals.0", "principals.0.actor", "principals.0.tokenFile"]
+const corrupt = (path: string, value: unknown) => {
+  const copy: Record<string, unknown> = structuredClone(DESCRIPTOR)
+  const keys = path.split(".")
+  const last = keys.pop()!
+  const parent = keys.reduce<Record<string, unknown>>((node, key) => node[key] as Record<string, unknown>, copy)
+  if (value === undefined) delete parent[last]
+  else parent[last] = value
+  return JSON.stringify(copy)
+}
+const junk = oneOf<unknown>(Arbitrary.schema(Schema.Finite), Arbitrary.schema(Schema.Boolean), Arbitrary.Constant({}))
+
+test("seed_session_refuses_a_malformed_descriptor_as_a_project_error", () => Effect.runPromise(checkProperty(
+  "any missing, mistyped or unparsable descriptor member is a cli.project.io refusal",
+  oneOf<string>(
+    Arbitrary.map(Arbitrary.all({ path: literals([...REQUIRED, "reviewer", "principals"]), value: junk }), ({ path, value }) => corrupt(path, value)),
+    Arbitrary.map(literals(REQUIRED), path => corrupt(path, undefined)),
+    matching(/^[a-z {[,:]{0,24}$/),
+    Arbitrary.map(Arbitrary.schema(Schema.Array(Schema.Finite)), value => JSON.stringify(value)),
+  ),
+  descriptor => Effect.acquireUseRelease(Effect.sync(() => project(descriptor)), lab => Effect.sync(() => {
+    assert.equal(refusal(() => seedSession(lab.root)).code, "cli.project.io")
+  }), lab => Effect.sync(() => lab.done())),
+  { runs: 80 },
+)))
+
+test("catalog dispatch preserves commitments only for admitted nontransactional writes", () => Effect.runPromise(checkProperty(
+  "only an unchanged-key config or master create or update becomes a call",
+  Arbitrary.all({ tier: literals(["config", "master", "transactional"]), op: literals(["create", "update", "uncontrolledDrift"]), key: oneOf(Arbitrary.Constant("qa"), matching(/^[a-z]{1,6}$/)), actor: matching(/^[a-z]{1,8}$/) }),
+  ({ tier, op, key, actor }) => Effect.sync(() => {
+    const row = { objectType: "ops.Role", key: "qa" }
+    const call = { action: "ops.save", idempotencyKey: "k", input: { ...row, key, fields: { label: "QA" } } }
+    const plan = { format: "norn.apply.plan/1", steps: [{ ...row, op, tier, call }] }
+    if (tier !== "transactional" && op !== "uncontrolledDrift" && key === row.key) assert.deepEqual(plannedCalls(plan, actor), [{ ...call, actor }])
+    else assert.throws(() => plannedCalls(plan, actor), ProjectError)
+  }),
+)))

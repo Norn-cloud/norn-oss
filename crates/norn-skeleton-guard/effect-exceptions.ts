@@ -11,7 +11,7 @@ export const limits: Limits = {
   "tools/norn-ts/src/builder/budget.ts": {"throw": 11, "try": 2},
   "tools/norn-ts/src/builder/builtins.ts": {"throw": 9},
   "tools/norn-ts/src/builder/deontic.ts": {"throw": 1},
-  "tools/norn-ts/src/builder/expr.ts": {"throw": 46, "try": 1},
+  "tools/norn-ts/src/builder/expr.ts": {"throw": 43, "try": 1},
   "tools/norn-ts/src/builder/goals.ts": {"throw": 2},
   "tools/norn-ts/src/builder/labels.ts": {"throw": 1},
   "tools/norn-ts/src/builder/law.ts": {"throw": 1},

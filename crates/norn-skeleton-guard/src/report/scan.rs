@@ -136,6 +136,7 @@ impl<'ast> Visit<'ast> for Functions<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn test_functions(source: &str) -> syn::Result<Vec<TestFunction>> {
     Ok(parsed_tests(source, &syn::parse_file(source)?))
 }

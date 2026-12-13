@@ -287,6 +287,18 @@ for visibility, expected in [("pub(crate)", 1), ("pub", 0)]:
 
 if any(run(0).values()):
     raise SystemExit("corrected inputs were rejected")
+seeded = root / "seeded/package.json"
+seeded.parent.mkdir()
+for manifest, expected in json.loads(Path("crates/norn-skeleton-guard/tests/fixtures/tsrs-only.json").read_text()):
+    seeded.write_text(json.dumps(manifest))
+    result = subprocess.run([binary, "check", "--root", str(root), "--no-cargo", "--json", "--only", "tsrs-only"],
+                            stdout=subprocess.PIPE, text=True, check=False)
+    found = [v["message"] for c in json.loads(result.stdout)["checks"] for v in c["violations"]
+             if v["message"].startswith("seeded/")]
+    if len(found) != expected:
+        raise SystemExit(f"tsrs-only missed a seeded type checker: {found}")
+seeded.unlink()
+seeded.parent.rmdir()
 subprocess.run(["git", "-C", str(root), "-c", "user.name=Replay", "-c",
                 "user.email=replay@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"],
                check=True)
@@ -427,7 +439,7 @@ source_reports() {
   "$norn_guard" zen-dependency-tree --root "$PWD"
   "$norn_guard" moon-crates --root "$PWD" --check
   "$norn_guard" size-budget --root "$PWD"
-  "$norn_guard" report --root "$PWD" --base "$base_sha" --tests
+  "$norn_guard" report --root "$PWD" --tests
 }
 
 public_api_boundary() {

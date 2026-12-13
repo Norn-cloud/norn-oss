@@ -19,7 +19,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::ci::cache::ScanStats;
-use crate::config::{CloneMode, Config, TestMode};
+use crate::config::{CloneMode, Config};
 
 /// Which reports to run. When no section is selected, all sections run.
 #[derive(Clone, Copy, Default)]
@@ -61,8 +61,6 @@ pub struct Options<'a> {
     pub cache: Option<&'a Path>,
     /// Optional LCOV coverage file.
     pub lcov: Option<&'a Path>,
-    /// Base Git ref used for the test ratchet.
-    pub base: &'a str,
     /// Treat findings in every selected report as failures.
     pub strict: bool,
     /// Number of clone pairs to retain, or zero for all.
@@ -186,11 +184,6 @@ impl Report {
             .then(|| shape::Shape::measure(root, &loc, &config.workspace_shape))
             .transpose()
             .map_err(|err| err.to_string())?;
-        if config.tests.mode == TestMode::Ratchet
-            && let Some(audit) = &mut tests
-        {
-            audit.apply_ratchet(root, options.base, &config.tests)?;
-        }
         let ok = !((options.strict || config.clones.mode == CloneMode::Deny)
             && clones
                 .as_ref()
@@ -200,9 +193,7 @@ impl Report {
                     .as_ref()
                     .is_some_and(complexity::Complexity::has_findings)
             || options.strict && shape.as_ref().is_some_and(shape::Shape::has_findings)
-            || tests
-                .as_ref()
-                .is_some_and(|report| report.fails(options.strict, config.tests.mode)));
+            || tests.as_ref().is_some_and(test_audit::TestAudit::fails));
         Ok(Self {
             ok,
             elapsed_ms: started.elapsed().as_millis(),

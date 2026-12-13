@@ -371,7 +371,7 @@ export function post(target: Target, path: string, body?: unknown): Promise<{ st
     const fetchImpl = target.fetchImpl ?? fetch
     const deadline = (yield* Clock.currentTimeMillis) + timeout
     const query = new URLSearchParams({ orgId: target.org, environmentId: target.env })
-    const response = yield* Effect.promise(() => fetchImpl(`${baseUrl}${path}?${query}`, {
+    const response = yield* Effect.promise(() => fetchImpl(`${baseUrl}${path}?${query.toString()}`, {
       redirect: "manual",
       signal: AbortSignal.timeout(timeout),
       ...(body === undefined

@@ -4,7 +4,7 @@ use std::path::Path;
 use regex::Regex;
 use syn::visit::{self, Visit};
 
-use crate::baseline_shrink::git;
+use crate::norn_style::{TEST_MODE, TestMode};
 use crate::workspace_files::{Entry, source};
 use crate::{Violation, violation};
 
@@ -12,7 +12,7 @@ type Names = BTreeMap<String, usize>;
 
 #[derive(Default)]
 pub(crate) struct Audit {
-    pub(crate) counts: BTreeMap<String, [usize; 2]>,
+    pub(crate) counts: BTreeMap<String, usize>,
     pub(crate) findings: Vec<Violation>,
 }
 
@@ -129,7 +129,7 @@ impl TypeScript {
                 r#"(?s)//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]"#,
             )?,
             pillar: regex(
-                r"\b(?:(?:fc|FastCheck)\.(?:asyncProperty|property)|hegel|assertOracle|checkOracle|assertDifferential|checkDifferential|datafox|assertLint)\(",
+                r"\b(?:checkProperty|checkOracle|checkContract)\(",
             )?,
         })
     }
@@ -224,62 +224,33 @@ fn included(path: &str) -> bool {
         )
 }
 
-impl Audit {
-    fn compare(&mut self, path: &str, old: &Names, now: &Names) {
-        let package = path.split('/').take(2).collect::<Vec<_>>().join("/");
-        let [before, after] = self.counts.entry(package).or_default();
-        *before = before.saturating_add(old.values().sum());
-        *after = after.saturating_add(now.values().sum());
-        for (name, count) in now {
-            if *count > old.get(name).copied().unwrap_or_default() {
-                self.findings.push(violation(
-                    "new-example-test",
-                    format!("{path}: {name} has no approved test pillar"),
-                ));
-            }
-        }
-    }
+fn package(path: &str) -> String {
+    path.split('/').take(2).collect::<Vec<_>>().join("/")
 }
 
-pub(crate) fn check(root: &Path, base: Option<&str>, entries: &[Entry]) -> Result<Audit, String> {
-    let base = base.unwrap_or("HEAD");
-    let tracked = git(root, &["ls-tree", "-r", "--name-only", "-z", base])?;
-    let changed = git(
-        root,
-        &["diff", "--no-renames", "--name-only", "-z", base, "--"],
-    )?;
-    let changed: BTreeSet<_> = changed.split_terminator('\0').collect();
-    let tracked: BTreeSet<_> = tracked
-        .split_terminator('\0')
-        .filter(|p| included(p))
-        .collect();
-    let mut paths = tracked.clone();
-    paths.extend(
-        entries
-            .iter()
-            .map(|e| e.path.as_str())
-            .filter(|p| included(p)),
-    );
+pub(crate) fn check(root: &Path, entries: &[Entry]) -> Result<Audit, String> {
     let ts = TypeScript::new()?;
     let mut audit = Audit::default();
+    let paths: BTreeSet<_> = entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .filter(|p| included(p))
+        .collect();
     for path in paths {
-        let current = source(root, path)?.unwrap_or_default();
-        let now = examples(&ts, path, &current)?;
-        if !tracked.contains(path) {
-            audit.compare(path, &Names::new(), &now);
-        } else if changed.contains(path) {
-            let prior = git(root, &["show", &format!("{base}:{path}")])?;
-            audit.compare(path, &examples(&ts, path, &prior)?, &now);
-        } else {
-            audit.compare(path, &now, &now);
+        let Some(text) = source(root, path)? else {
+            continue;
+        };
+        let names = examples(&ts, path, &text)?;
+        if names.is_empty() {
+            continue;
         }
-    }
-    audit.counts.retain(|_, counts| counts != &[0, 0]);
-    for (package, [before, after]) in &audit.counts {
-        if after > before {
+        let total = audit.counts.entry(package(path)).or_default();
+        *total = total.saturating_add(names.values().sum());
+        let TestMode::Deny = TEST_MODE;
+        for (name, count) in names {
             audit.findings.push(violation(
-                "example-test-count",
-                format!("{package}: {after} exceeds {before} examples"),
+                "example-test",
+                format!("{path}: {name} has no approved test pillar ({count})"),
             ));
         }
     }

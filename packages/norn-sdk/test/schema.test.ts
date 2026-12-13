@@ -1,6 +1,7 @@
 import type {} from "../../../tools/norn-ts/fixtures/codegen/usage.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
+import { Effect, checkContract } from "../../../tools/norn-ts/test/property.ts"
 import document from "../../../sdks/openapi/norn-api.openapi.json"
 import type { Schemas } from "../src/index.ts"
 import type { FileRoute, GetRoute, Operation, RouteCall } from "../src/client.ts"
@@ -21,22 +22,20 @@ export type Contract = [
   Require<{ orgId: string } extends RunRead["query"] ? false : true>,
 ]
 
-test("every generated local schema reference resolves in the retained contract", () => {
-  const value: unknown = document
-  function walk(node: unknown): void {
-    if (typeof node !== "object" || node === null) return
-    if (Array.isArray(node)) { node.forEach(walk); return }
-    for (const [key, child] of Object.entries(node)) {
-      if (key === "$ref" && typeof child === "string" && child.startsWith("#/")) {
-        let target: unknown = value
-        for (const token of child.slice(2).split("/")) {
-          if (typeof target !== "object" || target === null || !(token in target)) assert.fail(`unresolved schema reference ${child}`)
-          target = Reflect.get(target, token)
-        }
-        assert.notEqual(target, undefined)
-      }
-      walk(child)
-    }
+const refs: string[] = []
+const collect = (node: unknown): void => {
+  if (typeof node !== "object" || node === null) return
+  for (const [key, child] of Object.entries(node)) {
+    if (key === "$ref" && typeof child === "string" && child.startsWith("#/")) refs.push(child)
+    collect(child)
   }
-  walk(value)
-})
+}
+collect(document)
+
+test("every generated local schema reference resolves in the retained contract", () => Effect.runPromise(checkContract(
+  "each local $ref names a defined node of the OpenAPI document",
+  [...new Set(refs)].sort(),
+  ref => Effect.sync(() => ref.slice(2).split("/").reduce<unknown>((target, token) =>
+    typeof target === "object" && target !== null && Object.hasOwn(target, token) ? Reflect.get(target, token) : undefined, document)),
+  (ref, target) => Effect.sync(() => assert.notEqual(target, undefined, ref)),
+)))

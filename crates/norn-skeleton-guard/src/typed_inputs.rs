@@ -36,9 +36,6 @@ fn permitted(path: &str, target: &str) -> bool {
             ) | (
                 "tools/norn-ts/test/runnable-docs.test.ts",
                 "docs/authoring/runnable/README.md"
-            ) | (
-                "tools/norn-ts/test/init.test.ts",
-                "../../docs/authoring/agent-handbook.md"
             )
         )
 }

@@ -119,19 +119,6 @@ impl Default for Clones {
     }
 }
 
-/// Enforcement policy for tests outside the allowed paradigms.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TestMode {
-    /// Report findings without failing.
-    #[default]
-    Advisory,
-    /// Fail if a file adds findings relative to the selected Git base.
-    Ratchet,
-    /// Fail if any test lacks an allowed paradigm.
-    Deny,
-}
-
 /// Structured test markers understood by the audit.
 #[derive(Clone, Copy, Debug, Deserialize, Ord, PartialOrd, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,15 +155,12 @@ impl Paradigm {
 pub struct Tests {
     /// Markers that qualify a test as structured.
     pub allowed_paradigms: Vec<Paradigm>,
-    /// Enforcement policy for tests without an allowed marker.
-    pub mode: TestMode,
 }
 
 impl Default for Tests {
     fn default() -> Self {
         Self {
             allowed_paradigms: Paradigm::ALL.to_vec(),
-            mode: TestMode::Advisory,
         }
     }
 }
@@ -280,14 +264,14 @@ mod tests {
         assert!((defaults.limits.max_crap - 30.0).abs() < f64::EPSILON && (defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
         assert_eq!((defaults.workspace_shape.min_crate_loc, defaults.workspace_shape.max_crate_loc, defaults.workspace_shape.loc_per_crate_band), (500, 25_000, [2000, 20_000]));
         assert_eq!((defaults.clones.min_tokens, defaults.clones.min_lines, defaults.clones.cross_file, defaults.clones.mode), (50, 5, true, CloneMode::Advisory));
-        assert_eq!((defaults.tests.mode, defaults.tests.allowed_paradigms.as_slice()), (TestMode::Advisory, Paradigm::ALL.as_slice()));
+        assert_eq!(defaults.tests.allowed_paradigms.as_slice(), Paradigm::ALL.as_slice());
         let other = root.path().join("other.toml");
         assert!(Config::load(root.path(), Some(&other)).is_err());
         std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
-        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table', 'proptest', 'expect_test', 'insta']")?;
+        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nallowed_paradigms = ['table', 'proptest', 'expect_test', 'insta']")?;
         assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
         let explicit = Config::load(root.path(), Some(&other))?;
-        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, TestMode::Ratchet, [Table, Proptest, ExpectTest, ExpectTest].as_slice()));
+        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, [Table, Proptest, ExpectTest, ExpectTest].as_slice()));
         Ok(())
     }
 

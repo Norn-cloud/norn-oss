@@ -2,23 +2,36 @@ import { Result } from "effect"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { parseExactJson } from "../src/exact-json.ts"
+import { Arbitrary, Effect, Schema, checkOracle, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 
-test("exact documents follow JSON.parse with source-preserving numeric leaves", () => {
-  for (const key of ["__proto__", "constructor", "n", "é", "quoted\"key"]) {
-    for (const sign of ["", "-"]) for (const integer of ["0", "1", "9007199254740993", "01"]) {
-      for (const fraction of ["", ".500", "."]) for (const exponent of ["", "e400", "E-5", "e"]) {
-        const token = sign + integer + fraction + exponent
-        const wire = `{${JSON.stringify(key)}:[${token},null,true,{"text":${JSON.stringify(token)}}]}`
-        let model: unknown
-        const modelResult = Result.try(() => JSON.parse(wire, (_key: string, value: unknown, ctx: { source?: string }) => typeof value === "number" ? ctx.source : value))
-        if (Result.isFailure(modelResult)) {
-          const error = modelResult.failure
-          assert(error instanceof SyntaxError)
-        } else { model = modelResult.success }
-        const value = parseExactJson(wire)
-        assert.deepEqual(value, model, wire)
-        if (value) assert(typeof value === "object" && Object.hasOwn(value, key) && Object.getPrototypeOf(value) === Object.prototype)
-      }
-    }
-  }
-})
+const sourceNumbers = (wire: string) => {
+  const model = Result.try(() => JSON.parse(wire, (_key: string, value: unknown, ctx: { source?: string }) => typeof value === "number" ? ctx.source : value))
+  if (Result.isFailure(model)) assert(model.failure instanceof SyntaxError)
+  return Result.isSuccess(model) ? model.success : undefined
+}
+
+const token = Arbitrary.map(Arbitrary.all({
+  sign: literals(["", "-", "+"]),
+  integer: oneOf(literals(["0", "01", "9007199254740993"]), matching(/^[0-9]{1,24}$/)),
+  fraction: oneOf(literals(["", ".", ".500"]), matching(/^\.[0-9]{1,20}$/)),
+  exponent: oneOf(literals(["", "e", "e400", "E-5"]), matching(/^[eE][+-]?[0-9]{1,4}$/)),
+}), ({ sign, integer, fraction, exponent }) => sign + integer + fraction + exponent)
+
+const documents = Arbitrary.map(Arbitrary.all({
+  key: oneOf(literals(["__proto__", "constructor", "n", "é", "quoted\"key"]), Arbitrary.schema(Schema.String)),
+  token,
+  json: Arbitrary.schema(Schema.Json),
+}), ({ key, token, json }) => ({ key, wire: `{${JSON.stringify(key)}:[${token},null,true,{"text":${JSON.stringify(token)}},${JSON.stringify(json)}]}` }))
+
+test("exact documents follow JSON.parse with source-preserving numeric leaves", () => Effect.runPromise(checkOracle(
+  "parseExactJson equals JSON.parse with a source-text reviver and builds own plain-object keys",
+  documents,
+  {
+    oracle: ({ wire }) => Effect.sync(() => ({ value: sourceNumbers(wire), own: true })),
+    subject: ({ key, wire }) => Effect.sync(() => {
+      const value = parseExactJson(wire)
+      return { value, own: value === undefined || (typeof value === "object" && value !== null && Object.hasOwn(value, key) && Object.getPrototypeOf(value) === Object.prototype) }
+    }),
+  },
+  { runs: 400 },
+)))

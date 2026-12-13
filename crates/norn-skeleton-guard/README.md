@@ -50,16 +50,16 @@ TOML reads. Move structured inputs to typed code and delete their entries
 from `src/typed_inputs/backlog.rs`. Generate the release page with
 `norn-gate runnable-status --write`.
 
-Run `norn-gate check --only quality --no-cargo --base REF --verbose` for
-base and current example counts per package. The base supplies the ceiling.
-A new file, module, name or additional occurrence needs evidence even when
-another example disappears. Tables and loops alone receive no credit.
+Run `norn-gate check --only quality --no-cargo --verbose` for unclassified
+test counts per package. The test mode is deny: every unclassified test fails.
+Tables and loops receive no credit. `hegel-only-properties` rejects proptest,
+proptest-state-machine and quickcheck dependencies.
 
 Rust tests inside `proptest!` are properties. For attributed tests the guard
 recognizes calls to Hegel, property runners, Verus,
 Spock, datafox and guard helpers. Use `assert_oracle` or `check_differential`
 for helpers comparing independent implementations. Reserve insta
 `assert_*snapshot!` for results with no other possible check. TypeScript
-`test` and `it` bodies can call `fc.property`, `fc.asyncProperty`, `hegel`,
-`assertOracle`, `checkDifferential`, `datafox` or `assertLint`.
+`test` and `it` bodies must call `checkProperty`, `checkOracle` or
+`checkContract` from `tools/norn-ts/test/property.ts`.
 These structural checks cannot prove what a helper does.

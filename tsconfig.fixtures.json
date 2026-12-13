@@ -1,0 +1,63 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "paths": {
+      "effect": [
+        "./tools/norn-ts/node_modules/effect/dist/index.d.ts"
+      ],
+      "effect/*": [
+        "./tools/norn-ts/node_modules/effect/dist/*"
+      ],
+      "@norn/authoring": [
+        "./tools/norn-ts/profile/norn-authoring.d.ts"
+      ],
+      "@norn/authoring/v2": [
+        "./tools/norn-ts/src/v2/index.ts"
+      ],
+      "@norn/authoring/client": [
+        "./tools/norn-ts/src/client/index.ts"
+      ]
+    },
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "catchUnfailableEffect": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "floatingEffect": "error",
+          "globalConsoleInEffect": "error",
+          "globalDateInEffect": "error",
+          "globalFetchInEffect": "error",
+          "globalRandomInEffect": "error",
+          "globalTimersInEffect": "error",
+          "leakingRequirements": "error",
+          "missingEffectContext": "error",
+          "missingEffectError": "error",
+          "missingEffectServiceDependency": "error",
+          "nestedEffectGenYield": "error",
+          "processEnvInEffect": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
+          "tryCatchInEffectGen": "error",
+          "unnecessaryEffectGen": "off",
+          "unsafeEffectTypeAssertion": "error",
+          "missingReturnYieldStar": "off"
+        }
+      }
+    ]
+  },
+  "include": [
+    "tools/norn-ts/fixtures/**/*.ts",
+    "tools/norn-ts/corpus/**/*.ts",
+    "tools/lint/corpus/**/*.ts"
+  ],
+  "files": [],
+  "exclude": [
+    "**/invalid/**",
+    "**/reject/**"
+  ]
+}

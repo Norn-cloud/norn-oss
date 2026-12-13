@@ -166,7 +166,7 @@ function schemaType(
     const type = schema["type"]
     if (Array.isArray(type)) return unionType(schema, type, at, depth, mode)
     const baseAllowed = typeof type === "string" ? ADMITTED.get(type) : undefined
-    if (baseAllowed === undefined) return yield* Result.fail(new CodegenError(at, `schema type ${JSON.stringify(type)} is not in the closed dialect`))
+    if (baseAllowed === undefined || typeof type !== "string") return yield* Result.fail(new CodegenError(at, `schema type ${JSON.stringify(type)} is not in the closed dialect`))
     const allowed = [...baseAllowed, ...(mode === "input" ? LABELS : []), ...(root && mode === "input" && type === "object" ? ["x-norn"] : [])]
     const unknown = Object.keys(schema).find((member) => !allowed.includes(member))
     if (unknown !== undefined) return yield* Result.fail(new CodegenError(at, `\`${unknown}\` is not admitted in a closed \`${type}\` schema`))

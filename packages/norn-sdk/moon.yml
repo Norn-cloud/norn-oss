@@ -6,18 +6,6 @@ tasks:
       - "bun.lock"
     options:
       cache: false
-  typecheck:
-    command: "bun run typecheck"
-    inputs:
-      - "group://typescript"
-    deps:
-      - "~:install"
-  lint-effect:
-    command: "bun run lint:effect"
-    inputs:
-      - "group://typescript"
-    deps:
-      - "~:install"
   test:
     command: "bun test --timeout 60000"
     inputs:

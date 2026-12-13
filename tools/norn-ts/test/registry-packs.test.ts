@@ -9,6 +9,7 @@ import { compileDefinitionFiles } from "../src/native-compiler.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
+import { Effect, checkContract, checkOracle } from "./property.ts"
 
 const REPO = join(TOOL_ROOT, "../..")
 const PACK_ROOTS = [join(REPO, "registry/packs"), join(REPO, "fixtures/packs")]
@@ -39,26 +40,36 @@ describe("compile registry and fixture packs", () => {
     compiledPacks = packs.map(dir => ({ dir, ...compiledPack(dir) }))
   }, 80_000)
 
-  test("registry packs are generated from their typed sources", () => {
-    for (const { dir, artifacts } of compiledPacks) {
-      const out = join(dir, "artifacts")
-      if (update) {
-        mkdirSync(out, { recursive: true })
-        for (const file of readdirSync(out)) {
-          if (!file.endsWith(".profile.json")) rmSync(join(out, file), { force: true })
+  test("registry packs are generated from their typed sources", () => Effect.runPromise(checkOracle(
+    "each committed artifact directory is exactly its pack's compiled output",
+    compiledPacks.map(pack => ({ ...pack, out: join(pack.dir, "artifacts") })),
+    {
+      oracle: ({ artifacts }) => Effect.succeed(Object.fromEntries(artifacts.map(artifact => [`${artifact.artifactId}.json`, artifact]))),
+      subject: ({ out, artifacts }) => Effect.sync(() => {
+        if (update) {
+          mkdirSync(out, { recursive: true })
+          for (const file of readdirSync(out)) if (!file.endsWith(".profile.json")) rmSync(join(out, file), { force: true })
+          for (const artifact of artifacts) writeFileSync(join(out, `${artifact.artifactId}.json`), `${JSON.stringify(artifact, null, 2)}\n`)
         }
-        for (const artifact of artifacts) writeFileSync(join(out, `${artifact.artifactId}.json`), `${JSON.stringify(artifact, null, 2)}\n`)
-      }
-      const committed = readdirSync(out).filter(f => !f.endsWith(".profile.json")).sort()
-      assert.deepEqual(committed, artifacts.map(a => `${a.artifactId}.json`).sort())
-      for (const artifact of artifacts) assert.deepEqual(parseArtifactJson(readFileSync(join(out, `${artifact.artifactId}.json`), "utf8")), artifact)
-    }
-    for (const dir of projectPacks) assert(JSON.parse(readFileSync(join(dir, "compiled/artifacts.json"), "utf8")).length > 0)
-  })
+        return Object.fromEntries(readdirSync(out).filter(file => !file.endsWith(".profile.json")).sort()
+          .map(file => [file, parseArtifactJson(readFileSync(join(out, file), "utf8"))]))
+      }),
+    },
+  )))
 
-  test.skipIf(!checker)("the Rust checker admits every registry pack and link", () => {
-    const artifacts = compiledPacks.flatMap(pack => pack.artifacts)
-    const examples = compiledPacks.flatMap(pack => pack.examples)
+  test("project packs ship a non-empty compiled artifact set", () => Effect.runPromise(checkContract(
+    "every norn.json pack carries compiled artifacts",
+    projectPacks,
+    dir => Effect.sync(() => JSON.parse(readFileSync(join(dir, "compiled/artifacts.json"), "utf8")) as unknown[]),
+    (dir, artifacts) => Effect.sync(() => assert(artifacts.length > 0, dir)),
+  )))
+
+  test.skipIf(!checker)("the Rust checker admits every registry pack and link", () => Effect.runPromise(checkContract(
+    "the registry and fixture packs admit together over the core base with law-clean diagnostics and passing examples",
+    [compiledPacks],
+    packs => Effect.sync(() => {
+    const artifacts = packs.flatMap(pack => pack.artifacts)
+    const examples = packs.flatMap(pack => pack.examples)
     const core = join(REPO, "registry/core/artifacts")
     const base = [
       "core.Change.interface.json",
@@ -79,11 +90,14 @@ describe("compile registry and fixture packs", () => {
       "core.units.json",
       "core.time.json",
     ].map(name => JSON.parse(readFileSync(join(core, name), "utf8")))
-    const checked = checker!.checkArtifactSet(artifacts, { base })
+    return { artifacts, examples, checked: checker!.checkArtifactSet(artifacts, { base }) }
+    }),
+    (_packs, { artifacts, examples, checked }) => Effect.sync(() => {
     if (!checked.admitted) assert.fail(JSON.stringify(checked.diagnostics))
     const laws = new Set(artifacts.filter(a => a.kind === "law").map(a => a.artifactId as string))
     assert(laws.size > 0)
     assert.deepEqual(checked.diagnostics.diagnostics.filter(d => laws.has(d.artifactId ?? "")), [])
     if (examples.length > 0) assert.deepEqual(runExamples(checker!, artifacts, examples), [])
-  }, 30_000)
+    }),
+  )), 30_000)
 })
