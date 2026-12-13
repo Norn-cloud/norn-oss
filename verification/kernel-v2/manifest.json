@@ -202,10 +202,10 @@
       "crates/norn-cell-rivet/src/actor/federation.rs": "c28fd513467e2b90661cc14c9863b8332c7d4879d581c07696a7c1833a63df8e",
       "crates/norn-cell-do/tests/federation.rs": "5a9af7a27469646fed3d984d2e676b3d6cb8701fbae48e219bfa014ed38ae86c",
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
-      "crates/norn-cell/examples/commitment_trace.rs": "92de48a71912c026a47c747a0ef031f730ba0b84c933e64dc7ad35b75da21f90",
+      "crates/norn-cell/examples/commitment_trace.rs": "e48cc7ab2ad8d1f5db6044879bba77e613520333ded042f45f11566dfa2df524",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
-      "formal/spock/native.mjs": "763f51bea5e015089e5052d4e3324b74620c7505752a44cd0bab2c6c30df8a8c",
-      "formal/spock/validate_traces.mjs": "720861d24fefd9aeedfb9980663a4236481dd416a39e2073edf3e03f90557780",
+      "formal/spock/native.mjs": "ca4ca33d8c13768992a07c7a658f8fabc5a256c6fa768f2416359f6239bd023f",
+      "formal/spock/validate_traces.mjs": "23368ed1ebc5d741e7e05cea920ccf199bf1d35a1f229da771ed5397f10d65dc",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },

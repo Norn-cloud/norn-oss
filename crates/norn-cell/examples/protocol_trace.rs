@@ -59,6 +59,7 @@ impl Fork {
         let mut served = "Nothing";
         let mut returned = Vec::new();
         let mut outcome = if action == "init" { "Ready" } else { "Applied" };
+        let mut refusal = None;
         let phase = if let Some(cell) = branch {
             match cell.fork_state()? {
                 Some(ForkState::Open) => {
@@ -85,6 +86,7 @@ impl Fork {
                             Err(CellError::ForkClosed { .. })
                         ));
                         outcome = "ForkClosed";
+                        refusal = Some("fork_closed");
                     }
                     if state == ForkState::Discarded {
                         "Discarded"
@@ -103,7 +105,7 @@ impl Fork {
             _ => "fork",
         };
         self.history.push(
-            json!({"actor":actor,"action":action,"args":args,"outcome":outcome,"after":{
+            json!({"actor":actor,"action":action,"args":args,"outcome":outcome,"refusal":refusal,"after":{
                 "phase":phase,"live":rows(live)?,"prefix":self.prefix,"fork_writes":self.suffix,
                 "ticket":"NoTicket","compacted":0,"served":served,"rows":returned
             }}),
@@ -154,7 +156,11 @@ fn fork(seed: u8) -> Run<Vec<Value>> {
 
 /// Publish one more object per version so installed catalog and effective
 /// schema can be observed independently of the active-version pointer.
-fn install(cell: &mut Cell, expected: u64, count: u64) -> Run<&'static str> {
+fn install(
+    cell: &mut Cell,
+    expected: u64,
+    count: u64,
+) -> Run<(&'static str, Option<&'static str>)> {
     let mut objects = Vec::<ObjectTypeDef>::new();
     let mut artifacts = Vec::new();
     for i in 1..=count {
@@ -184,9 +190,11 @@ fn install(cell: &mut Cell, expected: u64, count: u64) -> Run<&'static str> {
     ) {
         Ok(installed) => {
             assert_eq!(installed.version, count);
-            Ok("Installed")
+            Ok(("Installed", None))
         }
-        Err(CellError::DefinitionVersionConflict { .. }) => Ok("StaleApply"),
+        Err(CellError::DefinitionVersionConflict { .. }) => {
+            Ok(("StaleApply", Some("definition_version_conflict")))
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -206,7 +214,14 @@ struct Definitions {
 }
 
 impl Definitions {
-    fn record(&mut self, cell: &Cell, action: &str, expected: u64, outcome: &str) -> Run<()> {
+    fn record(
+        &mut self,
+        cell: &Cell,
+        action: &str,
+        expected: u64,
+        outcome: &str,
+        refusal: Option<&str>,
+    ) -> Run<()> {
         let reader = cell.owner().read();
         let installed = reader
             .installed_definitions(None)?
@@ -254,6 +269,7 @@ impl Definitions {
             _ => ("cell", json!([])),
         };
         self.history.push(json!({"actor":actor,"action":action,"args":args,"outcome":outcome,
+            "refusal":refusal,
             "after":{"version":version(cell)?,"catalog":catalog.len(),"schema":schema,"calls":self.calls,
             "receipts":[observed,null],"effects":effects.len(),"slot":self.slot,"expected":expected,"result":result}}));
         Ok(())
@@ -263,7 +279,7 @@ impl Definitions {
         self.slot = slot;
         *self.calls.get_mut(slot).ok_or("invalid slot")? =
             Some(json!({"version":v,"payload":payload}));
-        self.record(cell, "begin", 0, "Began")?;
+        self.record(cell, "begin", 0, "Began", None)?;
         Ok(v)
     }
 }
@@ -290,15 +306,15 @@ fn definitions(payload: u8) -> Run<Vec<Value>> {
         &[],
     )?)?)?;
     let mut trace = Definitions::default();
-    assert_eq!(install(&mut cell, 0, 1)?, "Installed");
-    trace.record(&cell, "init", 0, "Ready")?;
+    assert_eq!(install(&mut cell, 0, 1)?, ("Installed", None));
+    trace.record(&cell, "init", 0, "Ready", None)?;
     let first = trace.begin(&cell, 0, payload)?;
     publish(&mut cell, first, payload)?;
-    trace.record(&cell, "finish", 0, "Committed")?;
+    trace.record(&cell, "finish", 0, "Committed", None)?;
     let stale = trace.begin(&cell, 1, payload)?;
     for expected in [0, 1] {
-        let outcome = install(&mut cell, expected, 2)?;
-        trace.record(&cell, "apply", expected, outcome)?;
+        let (outcome, refusal) = install(&mut cell, expected, 2)?;
+        trace.record(&cell, "apply", expected, outcome, refusal)?;
     }
     let refused = cell.with_definitions_version(stale, |c| {
         c.commit_host_events_idempotently("second", vec![json!({"result":99})])
@@ -313,10 +329,16 @@ fn definitions(payload: u8) -> Run<Vec<Value>> {
         ),
         "{refused:?}"
     );
-    trace.record(&cell, "finish", 0, "StaleAction")?;
+    trace.record(
+        &cell,
+        "finish",
+        0,
+        "StaleAction",
+        Some("definition_version_conflict"),
+    )?;
     let retry = trace.begin(&cell, 0, payload)?;
     publish(&mut cell, retry, payload)?;
-    trace.record(&cell, "finish", 0, "Replayed")?;
+    trace.record(&cell, "finish", 0, "Replayed", None)?;
     Ok(trace.history)
 }
 

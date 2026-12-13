@@ -285,16 +285,17 @@ function selfTest(bin, requireSpock) {
 
 // Native SQLite histories are already in Spock JSONL step shape.
 // Reject truncated scenarios and wildcard observations before matching.
-export function nativeTransfer(bin, file, retain) {
+export function nativeTransfer(bin, file, retain, report) {
   if (!bin || !file) throw new Error("native transfer needs Spock and a history file");
   const histories = JSON.parse(readFileSync(file, "utf8"));
   const spec = join(HERE, "commitment.spock");
   const replay = (name, steps) => {
-    const text = steps.map((step) => JSON.stringify(step)).join("\n") + "\n";
+    const text = steps.map(({ refusal, ...step }) => JSON.stringify(step)).join("\n") + "\n";
     retain?.(name + ".ndjson", text);
     return runSpock(bin, ["trace", spec, "-", "--model", "transfer"], text);
   };
   const schedules = ["Accepted", "Expired", "Released"];
+  const refusalEvidence = {};
   if (!eq(Object.keys(histories).sort(), schedules)) throw new Error("unexpected transfer schedules");
   for (const result of schedules) {
     const steps = histories[result];
@@ -316,6 +317,25 @@ export function nativeTransfer(bin, file, retain) {
           : state.pending && state.source === result)) {
       throw new Error(`missing ${result} handoff control`);
     }
+    const refusalIndex = steps.findIndex((step) => step.refusal !== undefined && step.refusal !== null);
+    if (refusalIndex < 0) throw new Error(`missing native refusal in ${result} history`);
+    const firstRefusal = steps[refusalIndex];
+    if (firstRefusal.action !== "premature" || firstRefusal.refusal !== "unknown_commitment"
+        || firstRefusal.state.outcome !== "TooEarly") {
+      throw new Error(`unexpected first ${result} refusal at step ${refusalIndex}`);
+    }
+    const before = steps[refusalIndex - 1]?.state;
+    const beforeData = { ...before };
+    const afterData = { ...firstRefusal.state };
+    delete beforeData.outcome;
+    delete afterData.outcome;
+    if (!before || !eq(beforeData, afterData)) throw new Error(`native refusal mutated ${result} state`);
+    const first = replay(`transfer.${result}.first-refusal`, steps.slice(0, refusalIndex + 1));
+    if (first.status !== 0) throw new Error(`first native refusal disagrees for ${result}: ${first.output}`);
+    refusalEvidence[result] = {
+      seq: refusalIndex, action: firstRefusal.action, outcome: firstRefusal.state.outcome,
+      code: firstRefusal.refusal,
+    };
     const original = replay("transfer." + result, steps);
     if (original.status !== 0) throw new Error(original.output);
     const retry = steps.findIndex((s) => s.action === "settle" && s.state.outcome === "Duplicate");
@@ -326,8 +346,9 @@ export function nativeTransfer(bin, file, retain) {
     if (mutant.status !== 14 || !mutant.output.includes(`line ${retry + 1} of`)) {
       throw new Error(`expected duplicate credit rejection on line ${retry + 1}: ${mutant.output}`);
     }
-    console.log(`PASS  native transfer ${result}, ${steps.length} observations, rejected duplicate credit`);
+    console.log(`PASS  native transfer ${result}, first refusal at ${refusalIndex + 1}, ${steps.length} observations, rejected duplicate credit`);
   }
+  report?.(refusalEvidence);
   return 0;
 }
 

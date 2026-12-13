@@ -77,6 +77,15 @@ impl Trace {
             ("Hidden", -1, false)
         };
         let target = status(dst.commitment(&self.id)?.value);
+        let refusal = match (action, outcome) {
+            ("premature", "TooEarly") => Some("unknown_commitment"),
+            ("stale_sender", "Stale") => Some("stale_sender"),
+            ("fence", "Pending") => Some("in_flight"),
+            ("old_owner", "Stale") => Some("stale_ownership"),
+            ("spend", "Closed") => Some("fenced"),
+            ("spend", "Redirected") => Some("redirect"),
+            _ => None,
+        };
         let state = json!({
             "source": source, "target": target, "left": left,
             "right": dst.allocation(&self.budget)?.value.allocated(),
@@ -84,14 +93,14 @@ impl Trace {
             "epoch": src.ownership().generation.0, "outcome": outcome
         });
         self.steps.push(if action == "init" {
-            json!({"state":state})
+            json!({"state":state,"refusal":refusal})
         } else {
             let args = if action == "resolve" {
                 vec![target]
             } else {
                 vec![]
             };
-            json!({"state":state,"action":action,"args":args})
+            json!({"state":state,"action":action,"args":args,"refusal":refusal})
         });
         Ok(())
     }

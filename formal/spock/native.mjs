@@ -14,6 +14,10 @@ const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
 assert.equal(version, "spock 0.17.0");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
+const firstRefusals = {
+  cell_fork: { action: "fork_write", outcome: "ForkClosed", code: "fork_closed" },
+  definitions_apply: { action: "apply", outcome: "StaleApply", code: "definition_version_conflict" },
+};
 const digest = Object.fromEntries([...models, "commitment"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
@@ -41,7 +45,7 @@ function compare(protocol, events, reject) {
 }
 
 function check(protocol, seed, rows) {
-  const events = rows.map((row, seq) => ({
+  const events = rows.map(({ refusal, ...row }, seq) => ({
     ...row, seq, protocol, before: seq === 0 ? null : rows[seq - 1].after,
   }));
   if (protocol === "commit_reactivity") {
@@ -54,7 +58,7 @@ function check(protocol, seed, rows) {
     adverse.at(-1).after.subs[0].dirty = 1;
     archive(name + ".adverse.ndjson", compare(protocol, adverse, "no_lost_invalidations"));
     console.log(mode, name, events.length, "steps, rejected no_lost_invalidations at", adverse.length);
-    return;
+    return null;
   }
   if (protocol === "upload_worker") {
     const name = protocol + "." + seed;
@@ -87,7 +91,7 @@ function check(protocol, seed, rows) {
     last.after.jobs[last.args[0]].applied = 2;
     archive(name + ".adverse.ndjson", compare(protocol, adverse, "single_effect"));
     console.log(mode, name, events.length, "steps, rejected single_effect at", adverse.length);
-    return;
+    return null;
   }
   const fork = protocol === "cell_fork";
   const close = seed === 1 ? "discard" : "expire";
@@ -100,6 +104,25 @@ function check(protocol, seed, rows) {
     : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed"]);
   assert.equal(events[1].args.at(-1), seed);
   const name = protocol + "." + seed;
+  const expectedRefusal = firstRefusals[protocol];
+  let firstRefusal = null;
+  if (expectedRefusal) {
+    const refusalIndex = rows.findIndex((event) => event.refusal !== undefined && event.refusal !== null);
+    assert.notEqual(refusalIndex, -1, `${name}: native trace has no refused event`);
+    const event = events[refusalIndex];
+    assert.equal(event.action, expectedRefusal.action);
+    assert.equal(event.outcome, expectedRefusal.outcome);
+    const code = rows[refusalIndex].refusal;
+    assert.equal(code, expectedRefusal.code);
+    assert.deepEqual(event.before, event.after, `${name}: refused native event changed state`);
+    const prefix = events.slice(0, refusalIndex + 1);
+    const bytes = compare(protocol, prefix);
+    archive(name + ".first-refusal.ndjson", bytes);
+    firstRefusal = {
+      seq: event.seq, action: event.action, outcome: event.outcome, code,
+      sha256: hash(bytes),
+    };
+  }
   archive(name + ".ndjson", compare(protocol, events));
   // Retain only the prefix through the first injected divergence.
   const adverse = structuredClone(events.slice(0, fork ? 5 : 6));
@@ -109,6 +132,7 @@ function check(protocol, seed, rows) {
   const rule = fork ? "monotonic_head" : "no_torn_reads";
   archive(name + ".adverse.ndjson", compare(protocol, adverse, rule));
   console.log(mode, name, events.length, "steps, rejected", rule, "at", adverse.length);
+  return firstRefusal;
 }
 
 const transfer = join(dir, "transfer.json");
@@ -116,12 +140,21 @@ evidence.transfer = { sha256: hash(readFileSync(transfer)), histories: {} };
 nativeTransfer(bin, transfer, (file, bytes) => {
   archive(file, bytes);
   evidence.transfer.histories[file] = hash(bytes);
+}, (refusals) => {
+  evidence.transfer.firstRefusals = refusals;
 });
 for (const seed of [1, 2]) {
   const raw = readFileSync(join(dir, seed + ".json"));
   const histories = JSON.parse(raw);
   assert.deepEqual(Object.keys(histories).sort(), [...models].sort());
-  evidence.captures.push({ seed, sha256: hash(raw) });
-  for (const protocol of models) check(protocol, seed, histories[protocol]);
+  const refusals = Object.fromEntries(models.map((protocol) =>
+    [protocol, check(protocol, seed, histories[protocol])]).filter(([, refusal]) => refusal !== null));
+  for (const [protocol, expected] of Object.entries(firstRefusals)) {
+    if (!refusals[protocol]) throw new Error(`${protocol}.${seed}: first refusal was not captured`);
+    assert.equal(refusals[protocol].action, expected.action);
+    assert.equal(refusals[protocol].outcome, expected.outcome);
+    assert.equal(refusals[protocol].code, expected.code);
+  }
+  evidence.captures.push({ seed, sha256: hash(raw), firstRefusals: refusals });
 }
 archive("manifest.json", JSON.stringify(evidence, null, 2) + "\n");
