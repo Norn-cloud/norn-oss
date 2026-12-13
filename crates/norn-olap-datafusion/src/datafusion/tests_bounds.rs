@@ -114,35 +114,52 @@ fn check_missing_row_number(first: u64) {
 }
 
 #[test]
-#[rustfmt::skip]
-fn load_bounds_survive_skew() { norn_testkit::assert_hegel(6, |tc| {
-    use norn_testkit::hegel::generators as gs;
-    check_skewed_pages(tc.draw(gs::integers::<usize>().min_value(1).max_value(3_999)));
-    check_dictionary_bound(tc.draw(gs::integers::<usize>().min_value(8).max_value(11)));
-    check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
-    check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
-    check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
-    check_field_bound(tc.draw(gs::integers::<usize>().min_value(MAX_FIELDS.saturating_sub(2)).max_value(MAX_FIELDS.saturating_add(2))));
-    let pool = [Some(9_007_199_254_740_993_i128), Some(9_007_199_254_740_992), Some(-1), None];
-    let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
-    let stamps = std::array::from_fn(|_| tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1))));
-    let mut ids = [4_u64, 3, 2, 1, 5];
-    ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
-    check_scan_order(values, stamps, ids);
-}); }
+fn load_bounds_survive_skew() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        check_skewed_pages(tc.draw(gs::integers::<usize>().min_value(1).max_value(3_999)));
+        check_dictionary_bound(tc.draw(gs::integers::<usize>().min_value(8).max_value(11)));
+        check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
+        check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
+        check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
+        check_field_bound(
+            tc.draw(
+                gs::integers::<usize>()
+                    .min_value(MAX_FIELDS.saturating_sub(2))
+                    .max_value(MAX_FIELDS.saturating_add(2)),
+            ),
+        );
+        let pool = [
+            Some(9_007_199_254_740_993_i128),
+            Some(9_007_199_254_740_992),
+            Some(-1),
+            None,
+        ];
+        let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
+        let stamps = std::array::from_fn(|_| {
+            tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1)))
+        });
+        let mut ids = [4_u64, 3, 2, 1, 5];
+        ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
+        check_scan_order(values, stamps, ids);
+    });
+}
 
 #[test]
-#[rustfmt::skip]
-fn an_unreadable_field_type_refuses_before_any_batch_decodes() { norn_testkit::assert_hegel(6, |tc| {
-    use datafusion::arrow::array::ListArray;
-    use datafusion::arrow::datatypes::Int32Type;
-    use norn_testkit::hegel::generators as gs; let generated = tc.draw(gs::integers::<i32>());
+fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use datafusion::arrow::array::ListArray;
+        use datafusion::arrow::datatypes::Int32Type;
+        use norn_testkit::hegel::generators as gs;
+        let generated = tc.draw(gs::integers::<i32>());
         let (_dir, engine) = engine("32MB");
         let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
-        let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
+        let values =
+            ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
         let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
         for column in [array_ref(binary), array_ref(values)] {
-            let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)]).expect("unreadable column");
+            let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
+                .expect("unreadable column");
             let properties = WriterProperties::builder()
                 .set_column_encoding("text".into(), encoding)
                 .set_dictionary_enabled(false)
@@ -153,36 +170,45 @@ fn an_unreadable_field_type_refuses_before_any_batch_decodes() { norn_testkit::a
             assert_eq!(refused.code, ENCODING);
             assert_eq!(refused.detail, "text is of a type this load does not read");
         }
-    
-}); }
+    });
+}
 
 #[test]
-#[rustfmt::skip]
-fn staged_parts_are_written_without_dictionaries() { norn_testkit::assert_hegel(6, |tc| {
-    use norn_testkit::hegel::generators as gs; let generated = tc.draw(gs::integers::<usize>().min_value(4_096).max_value(8_191));
+fn staged_parts_are_written_without_dictionaries() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let generated = tc.draw(gs::integers::<usize>().min_value(4_096).max_value(8_191));
         let dir = tempfile::tempdir().expect("dir");
         let batch = text_batch(&vec!["r".repeat(generated); 256]);
         let schema = batch.schema();
         let mut uses_dictionary = Vec::new();
         for (name, staged) in [("staged.parquet", true), ("final.parquet", false)] {
             let path = dir.path().join(name);
-            let mut sink =
-            if staged { Sink::staged(&path, &schema) } else { Sink::create(&path, &schema) }.expect("sink");
+            let mut sink = if staged {
+                Sink::staged(&path, &schema)
+            } else {
+                Sink::create(&path, &schema)
+            }
+            .expect("sink");
             sink.write(&batch).expect("write");
             sink.finish().expect("finish");
             let file = std::fs::File::open(&path).expect("open");
-            let reader = parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
+            let reader =
+                parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
             let group = parquet::file::reader::FileReader::metadata(&reader).row_group(0);
             uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
             if staged {
                 let bytes = group.total_byte_size();
                 let avg = bytes.checked_div(group.num_rows()).unwrap_or(0);
-                assert!(avg >= i64::try_from(generated).expect("bounded width"), "{avg}");
+                assert!(
+                    avg >= i64::try_from(generated).expect("bounded width"),
+                    "{avg}"
+                );
             }
         }
         assert_eq!(uses_dictionary, vec![false, true]);
-    
-}); }
+    });
+}
 
 fn held(row: u64, bytes: usize) -> HeldRow {
     HeldRow {
