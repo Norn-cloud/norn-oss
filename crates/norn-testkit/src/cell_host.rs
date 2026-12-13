@@ -3027,7 +3027,7 @@ fn fault_op(model: &CellModel, kind: FaultKind, tc: &TestCase) -> CellOp {
     };
     match draw::pick(tc, choices) {
         0 => {
-            let transaction = if draw::pick(tc, &[4, 1]) == 0 { 0 } else { 1 };
+            let transaction = u8::from(draw::pick(tc, &[4, 1]) != 0);
             let at_statement = statement(tc);
             let commit = if draw::pick(tc, &[1, 1]) == 0 {
                 model.admissible_commit(tc)

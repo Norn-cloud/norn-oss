@@ -357,7 +357,7 @@ pub fn run_property<T: Clone, E: fmt::Display>(
         let value = tc.draw_silent(generator);
         recording.borrow_mut().transitions.push(value.clone());
         if let Err(error) = test(value) {
-            std::panic::panic_any(error.to_string());
+            std::panic::resume_unwind(Box::new(error.to_string()));
         }
     })
 }

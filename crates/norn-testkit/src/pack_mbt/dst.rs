@@ -271,7 +271,7 @@ where
                 Ok(())
             });
         if let Err(reason) = outcome {
-            std::panic::panic_any(reason);
+            std::panic::resume_unwind(Box::new(reason));
         }
     });
 

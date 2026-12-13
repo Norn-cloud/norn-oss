@@ -262,7 +262,7 @@ fn page_bounds() {
                 patches(&mut doc, &format!("{query}/maxRows = {rows}"));
             }
             let found = widget_findings(doc);
-            assert_eq!(found.is_empty(), valid, "{:?}", found);
+            assert_eq!(found.is_empty(), valid, "{found:?}");
         }
     });
 }
@@ -278,7 +278,7 @@ fn integer_literals() {
         let mut doc = widget();
         let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
         patches(&mut doc, &format!("{pointer} = \"{whole}\""));
-        assert!(widget_findings(doc.clone()).is_empty());
+        assert_eq!(widget_findings(doc.clone()), Vec::new());
         patches(
             &mut doc,
             &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""),
@@ -288,8 +288,7 @@ fn integer_literals() {
             found
                 .iter()
                 .any(|d| self::pointer(d) == pointer && d.message.contains("integer")),
-            "{:?}",
-            found
+            "{found:?}"
         );
     });
 }
