@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { canonicalJson, type Json } from "./canonical.ts"
 import { CodegenError, collectIslands } from "./codegen-islands.ts"
 import { isArtifact, readArtifacts } from "./pack.ts"
+import { isCoreProgram } from "./builder/core-program.ts"
 import { mayReadActor } from "./zen-reads.ts"
 
 export { CodegenError }
@@ -248,7 +249,7 @@ function callerInput(payload: Node, at: string): string {
     if (
       !record(step)
       || typeof step["field"] !== "string"
-      || typeof step["expression"] !== "string"
+      || !isCoreProgram(step["expression"])
       || (inputRequired !== undefined && typeof inputRequired !== "boolean")
     ) {
       throw new CodegenError(`${at}#/derive/${index}`, "a derivation is not `{ field, expression, inputRequired }`")

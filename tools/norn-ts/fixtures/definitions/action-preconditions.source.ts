@@ -19,12 +19,12 @@ export const CreateSeason = Norn.action({
   input: Schema.Struct({ code: Schema.String, brand: Schema.String }),
   output: Schema.Struct({ code: Schema.String }),
   derive: [
-    { field: "code", expression: Norn.unsafeZen("trim(input.code)") },
-    { field: "code", expression: Norn.unsafeZen("upper(input.code)"), inputRequired: true },
-    { field: "brand", expression: Norn.unsafeZen('input.brand ?? "NORN"'), inputRequired: false },
+    { field: "code", expression: (ctx) => ctx.input.code.trim() },
+    { field: "code", expression: (ctx) => Norn.take(ctx.input.code, 16), inputRequired: true },
+    { field: "brand", expression: (ctx) => ctx.input.brand ?? "NORN", inputRequired: false },
   ],
   slice: [{ name: "existing", type: Season, key: { property: { from: "input", property: "code" } } }],
-  preconditions: [Norn.unsafeZen<boolean>("slice.existing.brand == input.brand")],
+  preconditions: [(ctx) => ctx.slice.existing.brand === ctx.input.brand],
   writes: [{ type: Season, change: "created" }],
   effect: { kind: "upsert_input_object", type: Season, objectIdField: "code", writeMode: { kind: "create_only" } },
 })

@@ -1,4 +1,5 @@
 export { assignable } from "./assignable.ts"
+export * as CPWire from "./core-program.ts"
 export * as S from "./schema.ts"
 export * as X from "./expr.ts"
 export * from "./flow.ts"

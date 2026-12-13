@@ -1,11 +1,9 @@
-//! Typed expression AST, type inference, contextual assignability, and ZEN rendering.
+//! Typed expression AST, type inference, contextual assignability, and CoreProgram lowering.
 //!
-//! ZEN is Norn's general-purpose expression language. [`Expr`] is not a second
-//! one: it is a typed builder AST that the compiler reads from authored
-//! TypeScript, type-checks against value schemas, and renders to a ZEN source
-//! string (`expr_render.rs`). Only that string reaches IR, and `Expr` never
-//! crosses this crate's boundary. See the `norn-expr` crate doc for where that
-//! ZEN is evaluated.
+//! [`Expr`] is the typed authoring AST that the compiler reads from authored
+//! TypeScript, type-checks against closed value schemas, and lowers directly to
+//! typed [`norn_ir::v2::core::CoreProgram`] values (`expr_render.rs` and
+//! `zen_parser.rs`). Only typed `CoreProgram` IR reaches emitted artifacts.
 //!
 //! The TS builder counterpart is `tools/norn-ts/src/builder/expr.ts`.
 
@@ -17,7 +15,10 @@ use serde_json::{Map, Value};
 use super::value_schema::{ValueSchema, assignable};
 
 pub(crate) use super::expr_render::{
-    assert_expression_budget, narrow_subject_schema, parsed_temporal, render, zen_key, zen_string,
+    action_stamp_core_program, assert_expression_budget, core_program_to_json,
+    lower_core_if_chain_json, lower_expr_to_core, lower_expr_to_core_bool_json,
+    lower_expr_to_core_json, narrow_subject_schema, parsed_temporal, value_schema_to_core_type,
+    zen_key,
 };
 pub(crate) use super::expr_type::type_of;
 

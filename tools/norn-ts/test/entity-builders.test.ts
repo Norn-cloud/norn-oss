@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { A, E, M, P, S } from "../src/builder/index.ts"
+import { A, CPWire, E, M, P, S, X } from "../src/builder/index.ts"
 import { type Json, canonicalJson } from "../src/canonical.ts"
 import { compileDefinitions } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -20,12 +20,12 @@ test("action slices and ordered derivations survive syntax compilation and canon
   expect(action).toMatchObject({
     payload: {
       derive: [
-        { field: "code", expression: "trim(input.code)" },
-        { field: "code", expression: "upper(input.code)" },
-        { field: "brand", expression: 'input.brand ?? "NORN"', inputRequired: false },
+        { field: "code", expression: expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "un", fun: "trim", arg: 0 } })]) }) }) },
+        { field: "code", expression: expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "take", text: 0, count: 16 } })]) }) }) },
+        { field: "brand", expression: expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "un", fun: "is-some", arg: 0 } })]) }) }), inputRequired: false },
       ],
       slice: [{ name: "existing", objectType: "fashion.Season", key: { property: { from: "input", property: "code" } } }],
-      preconditions: ["slice.existing.brand == input.brand"],
+      preconditions: [expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } })]) }) })],
     },
   })
   const again = compileDefinitions(file, options)
@@ -87,7 +87,8 @@ describe("Norn.type / action / access goldens", () => {
     const contactDep = { artifactId: "crm.Contact.entity", version: "0.1.0", kind: "entity" as const }
     const upsert = A.action({ ...common, id: "crm.contact.upsert", title: "Upsert contact", idempotent: true, dependencies: [contactDep], input: S.record({ contact_id: S.text(), email: S.text() }, ["email"]), writes: [{ entityKind: contact.name, change: "created" }, { entityKind: contact.name, change: "modified" }], effect: A.upsertInputObject(contact, "contact_id") })
     const restore = A.action({ ...common, id: "crm.contact.restore", title: "Restore contact", idempotent: false, dependencies: [contactDep], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "restore") })
-    const archive = A.action({ ...common, id: "crm.contact.archive", title: "Archive contact", description: "Archive a contact; restoring it compensates.", idempotent: false, dependencies: [contactDep, { artifactId: "crm.contact.restore.action", version: "0.1.0", kind: "action" }], ledgerCategory: "crm.contact", preconditions: ["len(contact_id) > 0"], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "archive"), compensation: restore.id })
+    const archivePre = X.lowerCore(X.gt(X.len(X.input("input", "contact_id")), X.lit(0)), X.scope({ input: ref }))
+    const archive = A.action({ ...common, id: "crm.contact.archive", title: "Archive contact", description: "Archive a contact; restoring it compensates.", idempotent: false, dependencies: [contactDep, { artifactId: "crm.contact.restore.action", version: "0.1.0", kind: "action" }], ledgerCategory: "crm.contact", preconditions: [archivePre], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "archive"), compensation: restore.id })
     const tenant = { dimensions: ["org", "environment"] } as const
     const policy = P.access({
       id: "crm.contact.access", title: "Contact access", version: "0.1.0",
@@ -198,8 +199,8 @@ describe("definition reference errors", () => {
           id: "sales_order",
           source: { dataset: "Sales Order" },
           target: { entity: { artifactId: "commerce.SalesOrder.entity", version: "0.1.0" }, interface: pin("0.2.0") },
-          subject: "input.name",
-          sourceRecord: "input.name",
+          subject: CPWire.coreRead("input", "name"),
+          sourceRecord: CPWire.coreRead("input", "name"),
         },
       ],
     })
@@ -289,6 +290,6 @@ test("path equations compile from concept declarations to typed EntityIR extensi
 test("parameter slices and typed context expressions retain their shared contract", () => {
   const compiled = compileDefinitions(join(TOOL_ROOT, "fixtures/parameters/binding.source.ts"), { scope, sourcePath: "tools/norn-ts/fixtures/parameters/binding.source.ts" })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
-  expect(compiled.artifacts).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ preconditions: ["input.value == slice.selected.value"], slice: expect.arrayContaining([expect.objectContaining({ key: { parameter: { from: "settings", settingKey: "example.rate", effectiveAt: "effective_at", precedence: [{ orgId: "org_demo", environmentId: "dev" }, { orgId: "org_demo" }, {}] } } })]) }) }))
+  expect(compiled.artifacts).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ preconditions: [expect.objectContaining({ params: [], body: expect.objectContaining({ lets: expect.arrayContaining([expect.objectContaining({ op: { kind: "bin", fun: "eq", lhs: 0, rhs: 1 } })]) }) })], slice: expect.arrayContaining([expect.objectContaining({ key: { parameter: { from: "settings", settingKey: "example.rate", effectiveAt: "effective_at", precedence: [{ orgId: "org_demo", environmentId: "dev" }, { orgId: "org_demo" }, {}] } } })]) }) }))
   if (checker) expect(checker.checkArtifactSet(compiled.artifacts).admitted).toBe(false)
 }, 30_000)

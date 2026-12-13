@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { X, flow, lowerFlow, perform, retry, succeed } from "../src/builder/index.ts"
+import { CPWire, X, flow, lowerFlow, perform, retry, succeed } from "../src/builder/index.ts"
 import { typeOf } from "../src/builder/expr.ts"
 import type { FlowDef } from "../src/builder/index.ts"
 import { NonJsonValue, canonicalJson, toJson } from "../src/canonical.ts"
@@ -52,11 +52,13 @@ function build(name: string) {
 
 interface RuleRow {
   readonly _id: string
-  readonly c_when: string
-  readonly o_commands: string
-  readonly o_facts: string
-  readonly o_timers: string
+  readonly c_when?: CPWire.CoreWireProgram
+  readonly o_commands: CPWire.CoreWireProgram
+  readonly o_facts: CPWire.CoreWireProgram
+  readonly o_timers: CPWire.CoreWireProgram
 }
+
+const wireText = (program: CPWire.CoreWireProgram | undefined): string => JSON.stringify(program ?? null)
 
 function decisionRows(artifacts: ReadonlyArray<unknown>): ReadonlyArray<RuleRow> {
   const rule = artifacts[1] as {
@@ -135,47 +137,42 @@ describe("event correlation", () => {
 
   test("each retry receipt and timer is fenced to its expected run, step, and attempt", () => {
     const rows = retryRows()
+    const checkFence = (p: CPWire.CoreWireProgram | undefined, step: string, attempt: number) => {
+      const s = wireText(p)
+      expect(s).toContain('"alias":"event","property":"runId"')
+      expect(s).toContain('"alias":"slice","hops":["run"],"property":"run_id"')
+      expect(s).toContain(`"value":"${step}"`)
+      expect(s).toContain(`"kind":"int","value":${attempt}`)
+    }
     for (const attempt of [1, 2, 3, 4]) {
-      const result = rows.find((row) => row._id === `awaiting_retry_charge_attempt_${attempt}/result/1`)
-      expect(result?.c_when).toContain(`event.attempt == ${attempt}`)
-      expect(result?.c_when).toContain("event.runId == slice.run.run_id")
-      expect(result?.c_when).toContain("event.step == 'charge'")
-
+      checkFence(rows.find((row) => row._id === `awaiting_retry_charge_attempt_${attempt}/result/1`)?.c_when, "charge", attempt)
       const failures = rows.filter((row) => row._id.startsWith(`awaiting_retry_charge_attempt_${attempt}/failure/`))
       expect(failures.length).toBe(2)
-      for (const row of failures) {
-        expect(row.c_when).toContain(`event.attempt == ${attempt}`)
-        expect(row.c_when).toContain("event.runId == slice.run.run_id")
-        expect(row.c_when).toContain("event.step == 'charge'")
-      }
+      for (const row of failures) checkFence(row.c_when, "charge", attempt)
     }
-
     const sleep = rows.find((row) => row._id === "sleeping_settle/timer/1")
-    expect(sleep?.c_when).toContain("event.runId == slice.run.run_id")
-    expect(sleep?.c_when).toContain("event.step == 'settle'")
-    expect(sleep?.c_when).toContain("event.attempt == 0")
-    expect(sleep?.c_when).toContain("event.timerId == slice.run.run_id + ':settle'")
-
+    checkFence(sleep?.c_when, "settle", 0)
+    expect(wireText(sleep?.c_when)).toContain('":settle"')
     for (const attempt of [2, 3, 4]) {
       const timer = rows.find((row) => row._id === `retrying_charge_attempt_${attempt}/timer/1`)
-      expect(timer?.c_when).toContain(`event.attempt == ${attempt}`)
-      expect(timer?.c_when).toContain("event.runId == slice.run.run_id")
-      expect(timer?.c_when).toContain("event.step == 'charge'")
-      expect(timer?.c_when).toContain(`event.timerId == slice.run.run_id + ':charge:attempt:${attempt}'`)
-      expect(timer?.o_commands).toContain(`attempt: ${attempt}`)
+      checkFence(timer?.c_when, "charge", attempt)
+      expect(wireText(timer?.c_when)).toContain(`":charge:attempt:${attempt}"`)
+      expect(wireText(timer?.o_commands)).toContain(`"kind":"int","value":${attempt}`)
     }
-    expect(rows.find((row) => row._id === "awaiting_retry_charge_attempt_4/failure/1")?.o_timers).toBe("[]")
+    expect(rows.find((row) => row._id === "awaiting_retry_charge_attempt_4/failure/1")?.o_timers).toEqual(CPWire.coreEmptyList())
   })
 
   test("one-shot result and failure receipts are fenced to their run and attempt", () => {
     const receipts = decisionRows(build("sequence").artifacts).filter((row) =>
-      row.c_when.includes("event.kind == 'result'") || row.c_when.includes("event.kind == 'failure'"),
+      wireText(row.c_when).includes('"value":"result"') || wireText(row.c_when).includes('"value":"failure"'),
     )
     expect(receipts.length).toBeGreaterThan(0)
     for (const row of receipts) {
-      expect(row.c_when).toContain("event.runId == slice.run.run_id")
-      expect(row.c_when).toContain("event.step ==")
-      expect(row.c_when).toContain("event.attempt == 1")
+      const s = wireText(row.c_when)
+      expect(s).toContain('"alias":"event","property":"runId"')
+      expect(s).toContain('"alias":"slice","hops":["run"],"property":"run_id"')
+      expect(s).toContain('"alias":"event","property":"step"')
+      expect(s).toContain('"kind":"int","value":1')
     }
   })
 
@@ -198,7 +195,7 @@ describe("event correlation", () => {
       const rows = decisionRows(built.artifacts)
       expect(rows.some((row) => row._id.startsWith("awaiting_retry_charge_attempt_1/result/"))).toBe(true)
       expect(rows.some((row) => row._id.startsWith("awaiting_perform_charge_attempt_1/result/"))).toBe(true)
-      expect(rows.some((row) => row.o_facts.includes("transition: 'to_completed'"))).toBe(true)
+      expect(rows.some((row) => wireText(row.o_facts).includes('"value":"to_completed"'))).toBe(true)
     }
   })
 })

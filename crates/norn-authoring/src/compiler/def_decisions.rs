@@ -12,7 +12,9 @@ use super::canonical::is_dotted_lower_id;
 use super::def_decision_cb::CallbackGraphSpec;
 use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::{build_label_entries, build_labels_artifact};
-use super::expr::{Binding, Expr, Scope, render, type_of};
+use super::expr::{
+    Binding, Expr, Scope, lower_expr_to_core_bool_json, lower_expr_to_core_json, type_of,
+};
 use super::flow_syntax::{DecisionHooks, SyntaxCompiler};
 use super::schema::NullableMode;
 use super::types::{
@@ -20,6 +22,7 @@ use super::types::{
     pinned_dependencies, push_pin_if_absent,
 };
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::zen_reads::validate_jdm_graph_core;
 
 const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
 
@@ -290,13 +293,7 @@ impl DefinitionCompiler<'_> {
         let Some(body_node) = spec.body else {
             let g_node = Self::member(spec.members, "graph", spec.call)?;
             let g = self.json(checker, expansion, g_node, 0)?;
-            if !g.is_object() {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "a decision graph is a JDM object { nodes, edges }",
-                    g_node,
-                ));
-            }
+            validate_jdm_graph_core(&g, g_node)?;
             return Ok(g);
         };
         let deref = self.deref(checker, body_node)?;
@@ -527,10 +524,7 @@ impl DefinitionCompiler<'_> {
         cells.insert("_id".to_owned(), Value::String(format!("row_{index}")));
         cells.insert(
             "condition".to_owned(),
-            Value::String(
-                render(&cond, scope)
-                    .map_err(|err| CompileError::new(err.code, err.message, element))?,
-            ),
+            lower_expr_to_core_bool_json(&cond, scope, element)?,
         );
         for &field in outputs {
             let Some((_, cell)) = fields.iter().find(|(k, _)| k == field) else {
@@ -542,10 +536,7 @@ impl DefinitionCompiler<'_> {
             };
             cells.insert(
                 format!("out_{field}"),
-                Value::String(
-                    render(cell, scope)
-                        .map_err(|err| CompileError::new(err.code, err.message, element))?,
-                ),
+                lower_expr_to_core_json(cell, scope, element)?,
             );
         }
         Ok(cells)

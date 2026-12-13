@@ -168,7 +168,7 @@ export function printDecision(artifact: unknown, exportName = "Decision"): strin
     `  input: ${printSchema(p.inputSchema, 1, "inputSchema")},`,
     `  output: ${printSchema(p.outputSchema, 1, "outputSchema")},`,
     `  scopeRequired: ${JSON.stringify(p.scopeRequired)},`,
-    `  graph: Norn.unsafeZen(${printJson(p.graph, 1, "graph")}),`,
+    `  graph: ${printJson(p.graph, 1, "graph")},`,
     `})`,
     ``,
   )

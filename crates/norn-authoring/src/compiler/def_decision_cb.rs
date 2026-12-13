@@ -9,12 +9,16 @@ use tsrs_core::P;
 use super::canonical::to_canonical_json;
 use super::def_decisions::{build_decision_table_graph, build_exact_expression_graph};
 use super::def_helpers::{DECISIONS, DefinitionCompiler, DefinitionSource, Members};
-use super::expr::{Binding, Expr, Scope, assignment_error, render, type_of};
+use super::expr::{
+    Binding, Expr, Scope, assignment_error, lower_core_if_chain_json, lower_expr_to_core_bool_json,
+    lower_expr_to_core_json, type_of,
+};
+use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::flow_syntax::{DecisionHooks, DecisionRow, SyntaxCompiler};
 use super::schema::NullableMode;
 use super::types::{CompileError, DependencyPin};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
-use super::zen_reads::lexical_bounds;
+use super::zen_reads::validate_core_program_value;
 
 pub(super) struct CallbackGraphSpec<'a> {
     pub(super) body: P<Node>,
@@ -98,10 +102,8 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
             self.compiler
                 .schemas
                 .closed(&out_read, NullableMode::Any, false, expansion)?;
-        let mut input_field = render(&input, self.scope)
-            .map_err(|err| CompileError::new(err.code, err.message, site))?;
         let mut ordered_fold: Option<Value> = None;
-        if self.compiler.call_id(checker, site).as_deref()
+        let input_field = if self.compiler.call_id(checker, site).as_deref()
             == Some("@norn/authoring#Norn.orderedFold")
         {
             let target = OrderedFoldTarget {
@@ -112,10 +114,12 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
                 output: &output,
             };
             let (fold_input_field, fold_val) =
-                self.build_ordered_fold(&target, checker, expansion)?;
-            input_field = fold_input_field;
+                self.build_ordered_fold(&target, &name, checker, expansion)?;
             ordered_fold = Some(fold_val);
-        }
+            fold_input_field
+        } else {
+            self.resolve_or_stage_input_field(&input, &name, site)?
+        };
         self.push_sub_decision_node(
             pin.artifact_id,
             name.clone(),
@@ -128,23 +132,65 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
 
     fn on_escape(
         &mut self,
-        _node: P<Node>,
-        text: &str,
-        schema: ValueSchema,
+        node: P<Node>,
+        _text: &str,
+        _schema: ValueSchema,
     ) -> Result<Expr, CompileError> {
-        let name = format!("@escape:{}", self.scope.len());
-        self.scope.insert(
-            name.clone(),
-            Binding::Zen {
-                zen: format!("({text})"),
-                schema,
-            },
-        );
-        Ok(Expr::input(name, Vec::new()))
+        Err(CompileError::new(
+            "NORN-AUTHORING-UNSAFE-ZEN",
+            "unsafeZen is removed; use typed TypeScript expressions",
+            node,
+        ))
+    }
+
+    fn supports_escape(&self) -> bool {
+        false
     }
 }
 
 impl CallbackDecisionHooks<'_, '_> {
+    /// Returns a pure dotted path string for `expr` when it directly references
+    /// a bound input path, or stages a preceding `expressionNode` computing a
+    /// typed `CoreProgram` into `<name>_in` and returns that path string.
+    fn resolve_or_stage_input_field(
+        &mut self,
+        expr: &Expr,
+        name: &str,
+        site: P<Node>,
+    ) -> Result<String, CompileError> {
+        if let Expr::Input {
+            name: root_name,
+            path,
+        } = expr
+            && let Ok((ResolvedBinding::Path { segments }, _)) =
+                resolve_binding(self.scope.get(root_name), root_name, path)
+            && !segments.is_empty()
+        {
+            return Ok(segments.join("."));
+        }
+        let staged_key = format!("{name}_in");
+        let core_val = lower_expr_to_core_json(expr, self.scope, site)?;
+        let mut expr_entry = Map::new();
+        expr_entry.insert("id".to_owned(), Value::String(format!("expr_{staged_key}")));
+        expr_entry.insert("key".to_owned(), Value::String(staged_key.clone()));
+        expr_entry.insert("value".to_owned(), core_val);
+        let mut content = Map::new();
+        content.insert(
+            "expressions".to_owned(),
+            Value::Array(vec![Value::Object(expr_entry)]),
+        );
+        content.insert("passThrough".to_owned(), Value::Bool(true));
+        let mut node_obj = Map::new();
+        node_obj.insert("id".to_owned(), Value::String(staged_key.clone()));
+        node_obj.insert("name".to_owned(), Value::String(staged_key.clone()));
+        node_obj.insert(
+            "type".to_owned(),
+            Value::String("expressionNode".to_owned()),
+        );
+        node_obj.insert("content".to_owned(), Value::Object(content));
+        self.calls.push(Value::Object(node_obj));
+        Ok(staged_key)
+    }
     fn push_sub_decision_node(
         &mut self,
         artifact_id: String,
@@ -219,6 +265,7 @@ impl CallbackDecisionHooks<'_, '_> {
     fn build_ordered_fold(
         &mut self,
         target: &OrderedFoldTarget<'_>,
+        name: &str,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<(String, Value), CompileError> {
@@ -256,19 +303,17 @@ impl CallbackDecisionHooks<'_, '_> {
         let policy = self.validate_ordered_fold_policy(checker, policy_arg)?;
         let item_schema =
             self.validate_ordered_fold_schemas(target, items, initial, checker, expansion)?;
-        let items_zen = render(items, self.scope)
-            .map_err(|err| CompileError::new(err.code, err.message, target.site))?;
-        let init_zen = render(initial, self.scope)
-            .map_err(|err| CompileError::new(err.code, err.message, target.site))?;
+        let items_path = self.resolve_or_stage_input_field(items, name, target.site)?;
+        let init_core = lower_expr_to_core_json(initial, self.scope, target.site)?;
         let fold = self.build_ordered_fold_json(
             checker,
             expansion,
             &policy,
             policy_arg,
             (&item_schema, target.output),
-            init_zen,
+            init_core,
         )?;
-        Ok((items_zen, fold))
+        Ok((items_path, fold))
     }
 
     fn validate_ordered_fold_policy(
@@ -376,7 +421,7 @@ impl CallbackDecisionHooks<'_, '_> {
         policy: &Members,
         policy_arg: P<Node>,
         schemas: (&ValueSchema, &ValueSchema),
-        init_zen: String,
+        init_core: Value,
     ) -> Result<Value, CompileError> {
         let (item_schema, output) = schemas;
         let mut fold = Map::new();
@@ -409,7 +454,7 @@ impl CallbackDecisionHooks<'_, '_> {
             .map_err(|err| CompileError::new("NORN-FLOW-LITERAL", err.to_string(), policy_arg))?;
         fold.insert("itemSchema".to_owned(), item_canon);
         fold.insert("accumulatorSchema".to_owned(), acc_canon);
-        fold.insert("initial".to_owned(), Value::String(init_zen));
+        fold.insert("initial".to_owned(), init_core);
         Ok(Value::Object(fold))
     }
 }
@@ -471,8 +516,6 @@ impl DefinitionCompiler<'_> {
         }
         let outputs: Vec<&str> = spec.output_schema.ordered_keys().collect();
         let table_idx = calls.len().saturating_add(1);
-        let rules =
-            self.render_callback_rows(&syntax, &rows, &scope, &outputs, spec, (table_idx, exact))?;
         if spec.hit == "unique" {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -481,8 +524,9 @@ impl DefinitionCompiler<'_> {
             ));
         }
         if exact {
-            return self.lower_exact_callback(&outputs, &rules, spec.artifact_id, spec.body);
+            return self.lower_exact_callback(&rows, &scope, &outputs, spec.artifact_id, spec.body);
         }
+        let rules = self.render_callback_rows(&syntax, &rows, &scope, &outputs, spec, table_idx)?;
         let rule_vals = rules.into_iter().map(Value::Object).collect();
         Ok(build_decision_table_graph(
             spec.hit, &outputs, calls, rule_vals,
@@ -496,11 +540,12 @@ impl DefinitionCompiler<'_> {
         scope: &Scope,
         outputs: &[&str],
         spec: &CallbackGraphSpec<'_>,
-        target: (usize, bool),
+        table_idx: usize,
     ) -> Result<Vec<Map<String, Value>>, CompileError> {
-        let (table_idx, exact) = target;
         let mut rules: Vec<Map<String, Value>> = Vec::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
+            let mut cells = Map::new();
+            cells.insert("_id".to_owned(), Value::String(format!("row_{i}")));
             if let Some(cond) = &row.condition {
                 let cond_ty = type_of(cond, scope)
                     .map_err(|err| CompileError::new(err.code, err.message, spec.body))?;
@@ -511,25 +556,19 @@ impl DefinitionCompiler<'_> {
                         spec.body,
                     ));
                 }
-                if !exact {
-                    let node = syntax.find_expression_source(cond).unwrap_or(spec.body);
-                    self.source_map.push(DefinitionSource {
-                        artifact_id: spec.artifact_id.to_owned(),
-                        pointer: format!(
-                            "/payload/graph/nodes/{table_idx}/content/rules/{i}/condition"
-                        ),
-                        at: self.at(node),
-                    });
-                }
+                let node = syntax.find_expression_source(cond).unwrap_or(spec.body);
+                self.source_map.push(DefinitionSource {
+                    artifact_id: spec.artifact_id.to_owned(),
+                    pointer: format!(
+                        "/payload/graph/nodes/{table_idx}/content/rules/{i}/condition"
+                    ),
+                    at: self.at(node),
+                });
+                cells.insert(
+                    "condition".to_owned(),
+                    lower_expr_to_core_bool_json(cond, scope, spec.body)?,
+                );
             }
-            let mut cells = Map::new();
-            cells.insert("_id".to_owned(), Value::String(format!("row_{i}")));
-            let cond_text = match &row.condition {
-                Some(cond) => render(cond, scope)
-                    .map_err(|err| CompileError::new(err.code, err.message, spec.body))?,
-                None => String::new(),
-            };
-            cells.insert("condition".to_owned(), Value::String(cond_text));
             for &field in outputs {
                 let Some(projected) = project_field(&row.value, field) else {
                     return Err(CompileError::new(
@@ -538,22 +577,19 @@ impl DefinitionCompiler<'_> {
                         spec.body,
                     ));
                 };
-                if !exact {
-                    let escaped = field.replace('~', "~0").replace('/', "~1");
-                    let node = syntax
-                        .find_expression_source(&projected)
-                        .unwrap_or(spec.body);
-                    self.source_map.push(DefinitionSource {
-                        artifact_id: spec.artifact_id.to_owned(),
-                        pointer: format!(
-                            "/payload/graph/nodes/{table_idx}/content/rules/{i}/out_{escaped}"
-                        ),
-                        at: self.at(node),
-                    });
-                }
-                let rendered = render(&projected, scope)
-                    .map_err(|err| CompileError::new(err.code, err.message, spec.body))?;
-                cells.insert(format!("out_{field}"), Value::String(rendered));
+                let escaped = field.replace('~', "~0").replace('/', "~1");
+                let node = syntax
+                    .find_expression_source(&projected)
+                    .unwrap_or(spec.body);
+                self.source_map.push(DefinitionSource {
+                    artifact_id: spec.artifact_id.to_owned(),
+                    pointer: format!(
+                        "/payload/graph/nodes/{table_idx}/content/rules/{i}/out_{escaped}"
+                    ),
+                    at: self.at(node),
+                });
+                let lowered = lower_expr_to_core_json(&projected, scope, spec.body)?;
+                cells.insert(format!("out_{field}"), lowered);
             }
             rules.push(cells);
         }
@@ -562,43 +598,40 @@ impl DefinitionCompiler<'_> {
 
     fn lower_exact_callback(
         &mut self,
+        rows: &[DecisionRow],
+        scope: &Scope,
         outputs: &[&str],
-        rules: &[Map<String, Value>],
         artifact_id: &str,
         body: P<Node>,
     ) -> Result<Value, CompileError> {
-        let mut expressions = Vec::with_capacity(outputs.len());
-        for (index, &key) in outputs.iter().enumerate() {
-            let out_col = format!("out_{key}");
-            let mut value = rules
-                .last()
-                .and_then(|r| r.get(&out_col))
-                .and_then(Value::as_str)
-                .unwrap_or("null")
-                .to_owned();
-            let mut row_idx = rules.len().saturating_sub(1);
-            while row_idx > 0 {
-                row_idx = row_idx.saturating_sub(1);
-                if let Some(cells) = rules.get(row_idx) {
-                    let cond = cells.get("condition").and_then(Value::as_str).unwrap_or("");
-                    let cell = cells
-                        .get(&out_col)
-                        .and_then(Value::as_str)
-                        .unwrap_or("null");
-                    value = if cond.is_empty() {
-                        cell.to_owned()
-                    } else {
-                        format!("({cond}) ? ({cell}) : ({value})")
-                    };
+        for row in rows {
+            if let Some(cond) = &row.condition {
+                let cond_ty = type_of(cond, scope)
+                    .map_err(|err| CompileError::new(err.code, err.message, body))?;
+                if !matches!(cond_ty, ValueSchema::Boolean { .. }) {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "expected a boolean row condition",
+                        body,
+                    ));
                 }
             }
-            if !lexical_bounds(&value) {
-                return Err(CompileError::new(
-                    "NORN-FLOW-UNBOUNDED",
-                    "exact decision output exceeds norn-expr/4 source bounds (16384 UTF-8 bytes, 128 bracket levels, 4096 recursion-opening tokens)",
-                    body,
-                ));
+        }
+        let mut expressions = Vec::with_capacity(outputs.len());
+        for (index, &key) in outputs.iter().enumerate() {
+            let mut chain: Vec<(Option<Expr>, Expr)> = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Some(projected) = project_field(&row.value, key) else {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-RESULT",
+                        format!("expected output field {key}; return every declared output"),
+                        body,
+                    ));
+                };
+                chain.push((row.condition.clone(), projected));
             }
+            let value = lower_core_if_chain_json(&chain, scope, body)?;
+            let _ = validate_core_program_value(&value, body, false)?;
             self.source_map.push(DefinitionSource {
                 artifact_id: artifact_id.to_owned(),
                 pointer: format!("/payload/graph/nodes/1/content/expressions/{index}/value"),
@@ -607,7 +640,7 @@ impl DefinitionCompiler<'_> {
             let mut ex = Map::new();
             ex.insert("id".to_owned(), Value::String(format!("out_{key}")));
             ex.insert("key".to_owned(), Value::String(key.to_owned()));
-            ex.insert("value".to_owned(), Value::String(value));
+            ex.insert("value".to_owned(), value);
             expressions.push(Value::Object(ex));
         }
         Ok(build_exact_expression_graph(expressions))

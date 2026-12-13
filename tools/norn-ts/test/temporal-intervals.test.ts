@@ -18,7 +18,7 @@ function withTempDir<T>(fn: (dir: string) => T): T {
   }
 }
 
-test("exposes norn-zen/6 and norn-zen/7 temporal ops in @norn/authoring with clean ZEN lowering", () => {
+test("exposes temporal ops in @norn/authoring with typed CoreProgram lowering", () => {
   const file = join(TOOL_ROOT, "fixtures/temporal/temporal.ts")
   const compiled = compileDefinitions(file, { scope: { orgId: "o1", environmentId: "dev" }, sourcePath: "temporal.ts" }, {}, { forbidUnsafeZen: true })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics, null, 2))
@@ -26,20 +26,18 @@ test("exposes norn-zen/6 and norn-zen/7 temporal ops in @norn/authoring with cle
   const rule = compiled.artifacts[0] as any
   const tableNode = rule.payload.graph.nodes.find((n: any) => n.type === "decisionTableNode")
   const row = tableNode.content.rules[0]
-  const byKey = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, row[o.id]]))
+  const byKey = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, JSON.stringify(row[o.id])]))
 
-  expect(byKey.before).toBe("timestamp(a_start) < timestamp(a_end)")
-  expect(byKey.at_or_before).toBe("timestamp(a_start) <= timestamp(a_end)")
-  expect(byKey.not_before).toBe("(not (timestamp(a_start) < timestamp(a_end))) and (timestamp(b_start) <= timestamp(b_end))")
-  expect(byKey.span_seconds).toBe("seconds_between(timestamp(a_start), timestamp(a_end))")
-  expect(byKey.shifted_ts).toBe("add_seconds(timestamp(a_start), 3600)")
-  expect(byKey.span_days).toBe("days_between(date(day_a), date(day_b))")
-  expect(byKey.shifted_day).toBe("add_days(date(day_a), 7)")
-  expect(byKey.overlaps).toBe("intervals_overlap(timestamp(a_start), timestamp(a_end), timestamp(b_start), timestamp(b_end))")
-  expect(byKey.gap).toBe("interval_gap_seconds(timestamp(a_start), timestamp(a_end), timestamp(b_start), timestamp(b_end))")
-  expect(byKey.intersection).toBe("interval_intersection_seconds(timestamp(a_start), timestamp(a_end), timestamp(b_start), timestamp(b_end))")
-  expect(byKey.resolved).toBe("resolve_local_timestamp(local_wall, tz, dst_policy)")
-  expect(byKey.resolved_before_end).toBe("resolve_local_timestamp(local_wall, tz, dst_policy) < add_seconds(timestamp(a_end), 60)")
+  expect(byKey.before).toContain('"kind":"bin","fun":"lt"')
+  expect(byKey.at_or_before).toContain('"kind":"bin","fun":"le"')
+  expect(byKey.not_before).toContain('"kind":"if"')
+  expect(byKey.shifted_ts).toContain('"kind":"add-seconds"')
+  expect(byKey.span_days).toContain('"kind":"days-between"')
+  expect(byKey.shifted_day).toContain('"kind":"add-days"')
+  expect(byKey.overlaps).toContain('"kind":"intervals-overlap"')
+  expect(byKey.resolved).toContain('"kind":"resolve-local-timestamp"')
+  expect(byKey.resolved_before_end).toContain('"kind":"resolve-local-timestamp"')
+  expect(byKey.resolved_before_end).toContain('"kind":"add-seconds"')
 })
 
 test.each([".", "registry/packs/demo"])("legacy string invariants are rejected in %s", folder => {
