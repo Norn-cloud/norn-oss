@@ -336,19 +336,11 @@ fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
     let mut work = u64::MAX;
     let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
     assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
-    let entity = json!({"irVersion":"0.1","artifactId":"test.Tiny.entity","kind":"entity",
-        "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"entityVersion":"2.0","objectType":{"name":"test.Tiny",
-            "identity":[{"name":"primary","properties":["id"]}],
-            "properties":[{"id":"id","type":{"kind":"text"}},
-                {"id":"x","type":{"kind":"decimal","scale":18},"constraints":{"max":"0"}},
-                {"id":"status","default":"open","type":{"kind":"enum","values":[
-                    {"value":"open"},{"value":"closed"}]}}],
-            "lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],
-                "transitions":[{"id":"close","from":["open"],"to":"closed",
-                    "guards":guards("tiny")}]}]}}});
+    let mut entity = entity(&guards("tiny"));
+    let properties = &mut entity["payload"]["objectType"]["properties"];
+    properties[1] =
+        json!({"id":"x","type":{"kind":"decimal","scale":18},"constraints":{"max":"0"}});
+    properties.as_array_mut().expect("properties").remove(2);
     let checks = run(&[entity]);
     let guard = find(&checks, "status.close guard 0");
     assert_eq!(guard.grade, Grade::Unknown);

@@ -78,6 +78,8 @@ pub struct PartitionConstraints {
 pub enum PlacementViolation {
     /// A type has an absent or incomplete placement.
     MissingSubject(ObjectTypeName),
+    /// A placement review cannot retire an installed offline pin or local-only rule.
+    WeakenedBoundary(AuthorityBoundary),
     /// An action's complete execution footprint could not be established.
     IncompleteAction(String),
     /// A cut action lacks an admitted commitment or crosses a local/offline boundary.
@@ -239,6 +241,21 @@ pub fn validate_topology_approval(
     }
     if scope != &approval.scope || !graph.admits_scope(scope) {
         return Err(TopologyApprovalError::ScopeMismatch);
+    }
+    for (boundary, installed) in from.placements() {
+        if installed.offline_pinned.is_none() && !installed.local_only {
+            continue;
+        }
+        let retained = proposed.placements().get(boundary).is_some_and(|next| {
+            (!installed.local_only || next.local_only)
+                && (installed.offline_pinned.is_none()
+                    || installed.offline_pinned == next.offline_pinned)
+        });
+        if !retained {
+            return Err(TopologyApprovalError::UnsafeProposal(vec![
+                PlacementViolation::WeakenedBoundary(boundary.clone()),
+            ]));
+        }
     }
     if approval.approval_id.trim().is_empty() {
         return Err(TopologyApprovalError::InvalidApprovalId);

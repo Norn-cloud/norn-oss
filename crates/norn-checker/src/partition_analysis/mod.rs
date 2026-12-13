@@ -32,17 +32,18 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
 
+    fn build(data: &Value) -> Result<PartitionGraph, String> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(data.clone()).unwrap();
+        let types: Vec<_> = serde_json::from_value(json!([
+                {"name":"Stock","properties":[{"id":"used","type":{"kind":"integer"}}]}, {"name":"Quota"}
+            ])).unwrap();
+        PartitionGraph::from_artifacts(types, &artifacts)
+    }
+
     #[test]
     fn scoped_splits_require_complete_evidence_and_fresh_review() -> Result<(), String> {
         let data = include_str!("../../tests/fixtures/partition_placement.json");
         let mut inputs: Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
-        let build = |data: &Value| {
-            let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(data.clone()).unwrap();
-            let types: Vec<_> = serde_json::from_value(json!([
-                {"name":"Stock","properties":[{"id":"used","type":{"kind":"integer"}}]}, {"name":"Quota"}
-            ])).unwrap();
-            PartitionGraph::from_artifacts(types, &artifacts)
-        };
         let graph = build(&inputs)?;
         let scope =
             serde_json::from_value(inputs[0]["scope"].clone()).map_err(|e| e.to_string())?;
@@ -97,12 +98,8 @@ mod tests {
             |a: Option<&TopologyApproval>| evaluate_reviewed(&graph, &from, to, &scope, &rules, a);
         assert_eq!(review(None), Err(Missing));
         assert_eq!(review(Some(&approval)), Ok(cut.clone()));
-        for error in [
-            StaleGraph,
-            StaleProposal,
-            StaleSourceTopology,
-            ScopeMismatch,
-        ] {
+        let stale_pins = [StaleGraph, StaleProposal, StaleSourceTopology];
+        for error in stale_pins.into_iter().chain([ScopeMismatch]) {
             let mut stale = approval.clone();
             match error {
                 StaleGraph => stale.graph_digest.clear(),
@@ -111,6 +108,20 @@ mod tests {
                 _ => stale.scope.tenant_id = Some("other".into()),
             }
             assert_eq!(review(Some(&stale)), Err(error));
+        }
+        for local in [true, false] {
+            let mut pinned = from.placements().clone();
+            for host in pinned.values_mut() {
+                host.local_only = local;
+                host.offline_pinned = (!local).then(|| cell(1));
+            }
+            let source = PartitionTopology::new(pinned).unwrap();
+            let mut fresh = approval.clone();
+            fresh.from_topology_digest = source.digest()?;
+            let result = evaluate_reviewed(&graph, &source, to, &scope, &rules, Some(&fresh));
+            assert!(
+                matches!(result, Err(UnsafeProposal(v)) if matches!(v.as_slice(), [PlacementViolation::WeakenedBoundary(_)]))
+            );
         }
         rules.action_weights.insert("spend".into(), 2);
         let check = |t: &PartitionTopology| {
