@@ -6,160 +6,169 @@ fn raw_engine(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).expect("engine opens")
 }
 
-#[test]
-fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl() {
-    let directory = tempfile::tempdir().expect("temp directory");
-    let path = directory.path().join("cell.sqlite");
-    let original = model(false);
-    let candidate = model_from_json(vec![
-        item_type(vec![json!({"id":"name", "type":{"kind":"integer"}})]),
-        json!({"name":"defs.Added"}),
-    ]);
-    let added_table = candidate
-        .schema()
-        .object_table("defs.Added")
-        .expect("new type table")
-        .table
-        .clone();
-    let mut store = open_at(&path, original.clone());
-    store.inst(&original, "v1", 1, Some(0));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn failed_migration_rolls_back_new_table_pointer_receipt_and_ddl(name in "defs.Added[A-Za-z]{1,20}") {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("cell.sqlite");
+        let original = model(false);
+        let candidate = model_from_json(vec![
+            item_type(vec![json!({"id":"name", "type":{"kind":"integer"}})]),
+            json!({"name":name}),
+        ]);
+        let added_table = candidate
+            .schema()
+            .object_table(&name)
+            .expect("new type table")
+            .table
+            .clone();
+        let mut store = open_at(&path, original.clone());
+        store.inst(&original, "v1", 1, Some(0));
 
-    assert_mig_refused(store.try_inst(&candidate, "v2", 2, Some(1)));
-    assert_eq!(store.defs(None).map(|set| set.version), Some(1));
-    assert_eq!(store.ledger_ok().commits, 1);
-    let table_exists = raw_engine(&path)
-        .query_optional(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            &[SqlValue::from(added_table)],
-            |row| row.get::<i64>(0),
-        )
-        .expect("query schema")
-        .is_some();
-    assert!(
-        !table_exists,
-        "the failed install rolled back its new table"
-    );
+        assert_mig_refused(store.try_inst(&candidate, "v2", 2, Some(1)));
+        assert_eq!(store.defs(None).map(|set| set.version), Some(1));
+        assert_eq!(store.ledger_ok().commits, 1);
+        let table_exists = raw_engine(&path)
+            .query_optional(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                &[SqlValue::from(added_table)],
+                |row| row.get::<i64>(0),
+            )
+            .expect("query schema")
+            .is_some();
+        assert!(
+            !table_exists,
+            "the failed install rolled back its new table"
+        );
+    }
 }
 
 fn assert_corrupt<T>(result: &Result<T, CellError>) {
     assert!(matches!(result, Err(CellError::LedgerCorrupt { .. })));
 }
 
-#[test]
-fn tampered_definition_history_fails_closed_on_reopen() {
-    let directory = tempfile::tempdir().expect("temp directory");
-    let original = model(false);
-    let path = directory.path().join("cell.sqlite");
-    let mut store = open_at(&path, original.clone());
-    store.inst(&original, "v1", 1, Some(0));
-    drop(store);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn tampered_definition_history_fails_closed_on_reopen(tamper_value in "[a-z]{1,30}") {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let original = model(false);
+        let path = directory.path().join("cell.sqlite");
+        let mut store = open_at(&path, original.clone());
+        store.inst(&original, "v1", 1, Some(0));
+        drop(store);
 
-    let tamper = raw_engine(&path);
-    tamper
-        .definition_writes(|| {
-            tamper.execute(
-                "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
-                &[SqlValue::from("[]")],
-            )
-        })
-        .expect("tamper retained artifact bytes");
-    drop(tamper);
-    assert_corrupt(&HostStore::open(&path, original, StoreOptions::default()));
+        let tamper = raw_engine(&path);
+        tamper
+            .definition_writes(|| {
+                tamper.execute(
+                    "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
+                    &[SqlValue::from(format!(r#"["{tamper_value}"]"#))],
+                )
+            })
+            .expect("tamper retained artifact bytes");
+        drop(tamper);
+        assert_corrupt(&HostStore::open(&path, original, StoreOptions::default()));
+    }
 }
 
-#[test]
-fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal() {
-    let directory = tempfile::tempdir().expect("temp directory");
-    let original = model(false);
-    let pin = "a".repeat(64);
-    let sealed_input = |diff: Json, at: u64| InstalledDefinitionInput {
-        diff,
-        ..install_input("seal", at, &original)
-    };
-    for bad_diff in [
-        json!({"packSealPolicy": "A".repeat(64)}),
-        json!({"packSealPolicy": pin, "packSealOverride": {"reason": "x"}}),
-        json!({"packSealOverride": {"reason": "x"}}),
-    ] {
-        let err = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().expect("mem"),
-            original.clone(),
-            &sealed_input(bad_diff, 1),
-            SCOPE,
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn pack_seal_binding_verifies_committed_receipt_and_rejects_forged_journal(pin in "[0-9a-f]{64}") {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let original = model(false);
+
+        let sealed_input = |diff: Json, at: u64| InstalledDefinitionInput {
+            diff,
+            ..install_input("seal", at, &original)
+        };
+        for bad_diff in [
+            json!({"packSealPolicy": "A".repeat(64)}),
+            json!({"packSealPolicy": pin, "packSealOverride": {"reason": "x"}}),
+            json!({"packSealOverride": {"reason": "x"}}),
+        ] {
+            let err = HostStore::provision_definitions(
+                NativeEngine::open_in_memory().expect("mem"),
+                original.clone(),
+                &sealed_input(bad_diff, 1),
+                SCOPE,
+            );
+            assert!(matches!(err, Err(CellError::DefinitionMigrationRefused(_))));
+        }
+
+        let sealed_path = directory.path().join("sealed.sqlite");
+        let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
+        let mut v1_in = sealed_input(json!({"packSealPolicy": pin}), 1);
+        (v1_in.receipt_sha256, v1_in.admission_receipt) = (old_hash.clone(), Some(old_receipt));
+        let mut store =
+            HostStore::provision_definitions(raw_engine(&sealed_path), original.clone(), &v1_in, SCOPE)
+                .expect("sealed provision");
+
+        let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
+        let mut v2_in = sealed_input(json!({"packSealPolicy": pin}), 2);
+        (v2_in.receipt_sha256, v2_in.admission_receipt) = (new_hash, Some(new_receipt));
+        v2_in.readmission = Some(DefinitionReadmission {
+            previous_receipt_sha256: old_hash,
+            previous_checker_version: "0.1.0".to_owned(),
+            previous_expr_profile: "norn-zen/4".to_owned(),
+            checker_version: "0.1.0".to_owned(),
+            expr_profile: "norn-zen/6".to_owned(),
+            layout_migration: false,
+        });
+        let active = store
+            .install_definitions(original.clone(), v2_in, Some(1), SCOPE)
+            .expect("sealed readmission");
+        let raw = raw_engine(&sealed_path);
+        assert_eq!(
+            HostStore::read_pack_seal(&raw, &active).expect("sealed readmission verifies"),
+            Some(pin.clone())
         );
-        assert!(matches!(err, Err(CellError::DefinitionMigrationRefused(_))));
+        assert_eq!(
+            open_at(&sealed_path, original.clone())
+                .pack_seal_binding()
+                .expect("reopen binding"),
+            Some(pin)
+        );
+
+        let mut forged = store
+            .export_record(active.commit_seq)
+            .expect("journal")
+            .expect("record");
+        raw.definition_writes(|| {
+            raw.execute(
+                r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
+                &[],
+            )
+        })
+        .expect("delete seal binding");
+        let open_sealed = || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
+        assert_corrupt(&open_sealed());
+
+        forged.bindings.remove("packSealPolicy");
+        if let Some(install) = forged.definition_install.as_mut()
+            && let Some(diff) = install.diff.as_object_mut()
+        {
+            diff.remove("packSealPolicy");
+        }
+        let params = [
+            SqlValue::Text(forged.hash().expect("forged hash")),
+            SqlValue::Text(serde_json::to_string(&forged).expect("forged json")),
+            SqlValue::Integer(i64::try_from(active.commit_seq).expect("seq")),
+        ];
+        raw.definition_writes(|| {
+            raw.execute(
+                r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
+                &params,
+            )
+        })
+        .expect("overwrite journal");
+        let unsealed = sealed_input(json!({}), 3);
+        assert_corrupt(&HostStore::read_pack_seal(&raw, &active));
+        assert_corrupt(&open_sealed());
+        assert_corrupt(&store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
     }
-
-    let sealed_path = directory.path().join("sealed.sqlite");
-    let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
-    let mut v1_in = sealed_input(json!({"packSealPolicy": pin}), 1);
-    (v1_in.receipt_sha256, v1_in.admission_receipt) = (old_hash.clone(), Some(old_receipt));
-    let mut store =
-        HostStore::provision_definitions(raw_engine(&sealed_path), original.clone(), &v1_in, SCOPE)
-            .expect("sealed provision");
-
-    let (new_receipt, new_hash) = admission_receipt("0.1.0", "norn-zen/6");
-    let mut v2_in = sealed_input(json!({"packSealPolicy": pin}), 2);
-    (v2_in.receipt_sha256, v2_in.admission_receipt) = (new_hash, Some(new_receipt));
-    v2_in.readmission = Some(DefinitionReadmission {
-        previous_receipt_sha256: old_hash,
-        previous_checker_version: "0.1.0".to_owned(),
-        previous_expr_profile: "norn-zen/4".to_owned(),
-        checker_version: "0.1.0".to_owned(),
-        expr_profile: "norn-zen/6".to_owned(),
-        layout_migration: false,
-    });
-    let active = store
-        .install_definitions(original.clone(), v2_in, Some(1), SCOPE)
-        .expect("sealed readmission");
-    let raw = raw_engine(&sealed_path);
-    assert_eq!(
-        HostStore::read_pack_seal(&raw, &active).expect("sealed readmission verifies"),
-        Some(pin.clone())
-    );
-    assert_eq!(
-        open_at(&sealed_path, original.clone())
-            .pack_seal_binding()
-            .expect("reopen binding"),
-        Some(pin)
-    );
-
-    let mut forged = store
-        .export_record(active.commit_seq)
-        .expect("journal")
-        .expect("record");
-    raw.definition_writes(|| {
-        raw.execute(
-            r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:packSealPolicy'"#,
-            &[],
-        )
-    })
-    .expect("delete seal binding");
-    let open_sealed = || HostStore::open(&sealed_path, original.clone(), StoreOptions::default());
-    assert_corrupt(&open_sealed());
-
-    forged.bindings.remove("packSealPolicy");
-    if let Some(install) = forged.definition_install.as_mut()
-        && let Some(diff) = install.diff.as_object_mut()
-    {
-        diff.remove("packSealPolicy");
-    }
-    let params = [
-        SqlValue::Text(forged.hash().expect("forged hash")),
-        SqlValue::Text(serde_json::to_string(&forged).expect("forged json")),
-        SqlValue::Integer(i64::try_from(active.commit_seq).expect("seq")),
-    ];
-    raw.definition_writes(|| {
-        raw.execute(
-            r#"UPDATE "_norn_export_journal" SET "hash" = ?1, "record" = ?2 WHERE "commit_seq" = ?3"#,
-            &params,
-        )
-    })
-    .expect("overwrite journal");
-    let unsealed = sealed_input(json!({}), 3);
-    assert_corrupt(&HostStore::read_pack_seal(&raw, &active));
-    assert_corrupt(&open_sealed());
-    assert_corrupt(&store.install_definitions(original.clone(), unsealed, Some(2), SCOPE));
 }
 #[derive(Clone, Default)]
 pub(super) struct WriteCounter {
@@ -298,46 +307,49 @@ impl SqlEngine for ExplainEngine {
         self.inner.query(sql, params)
     }
 }
-#[test]
-fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit() {
-    let original = model_from_json(vec![
-        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}] }),
-    ]);
-    let candidate = model_from_json(vec![
-        json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":"by_name", "properties":["name"]}] }),
-    ]);
-    let grouped_query = GroupedQueryPlan::default();
-    let engine = ExplainEngine {
-        inner: NativeEngine::open_in_memory().expect("engine opens"),
-        grouped_query: grouped_query.clone(),
-    };
-    let mut store = HostStore::from_engine(engine, original.clone()).expect("store opens");
-    store.inst(&original, "identity-plan-v1", 1, Some(0));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit(identity in "by_name_[a-z]{1,10}") {
+        let original = model_from_json(vec![
+            json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}] }),
+        ]);
+        let candidate = model_from_json(vec![
+            json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"rowid", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":identity, "properties":["name"]}] }),
+        ]);
+        let grouped_query = GroupedQueryPlan::default();
+        let engine = ExplainEngine {
+            inner: NativeEngine::open_in_memory().expect("engine opens"),
+            grouped_query: grouped_query.clone(),
+        };
+        let mut store = HostStore::from_engine(engine, original.clone()).expect("store opens");
+        store.inst(&original, "identity-plan-v1", 1, Some(0));
 
-    store
-        .check_definitions_in_scope(
-            &candidate,
-            &install_input("identity-plan-v2", 3, &candidate),
-            Some(1),
-            "org_demo/dev",
-        )
-        .expect("empty identity scan passes");
-    let (sql, plan) = grouped_query
-        .0
-        .borrow()
-        .clone()
-        .expect("identity grouping query was captured");
-    assert!(
-        sql.contains("SELECT \"rowid\" AS _migration_rowid")
-            && sql.contains("ORDER BY \"rowid\" LIMIT ?1"),
-        "a `rowid` property column (`p:rowid`) must not shadow the hidden rowid: {sql}"
-    );
-    assert!(
-        !plan
-            .iter()
-            .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
-        "bounded identity query sorted before its limit: {plan:?}"
-    );
+        store
+            .check_definitions_in_scope(
+                &candidate,
+                &install_input("identity-plan-v2", 3, &candidate),
+                Some(1),
+                "org_demo/dev",
+            )
+            .expect("empty identity scan passes");
+        let (sql, plan) = grouped_query
+            .0
+            .borrow()
+            .clone()
+            .expect("identity grouping query was captured");
+        assert!(
+            sql.contains("SELECT \"rowid\" AS _migration_rowid")
+                && sql.contains("ORDER BY \"rowid\" LIMIT ?1"),
+            "a `rowid` property column (`p:rowid`) must not shadow the hidden rowid: {sql}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|detail| detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+            "bounded identity query sorted before its limit: {plan:?}"
+        );
+    }
 }
 const RESERVED_PROPERTY_IDS: &str =
     "rowid oid _rowid_ _world _id _type _version _scope _overflow _source _target";
@@ -392,88 +404,94 @@ fn table_columns(engine: &NativeEngine, table: &str) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() {
-    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":"by_code", "properties":["code"]}] }))
-    .expect("object type decodes");
-    let model = Model::from_definitions(&[definition], &[]).expect("model projects");
-    let directory = tempfile::tempdir().expect("temp directory");
-    let cases: [(&str, &[&str]); 2] = [
-        (
-            "mixed",
-            &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""],
-        ),
-        (
-            "incomplete",
-            &[
-                "ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\"",
-                "ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:code\" TO \"code\"",
-                "ALTER TABLE \"o:defs.Item\" DROP COLUMN \"p:note\"",
-            ],
-        ),
-    ];
-    for (case, edits) in cases {
-        let path = directory.path().join(format!("{case}.sqlite"));
-        drop(open_at(&path, model.clone()));
-        let engine = raw_engine(&path);
-        for edit in edits {
-            engine.execute_batch(edit).expect("edits the layout");
-        }
-        engine
-            .execute_batch("DELETE FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'")
-            .expect("drops the layout marker");
-        let before = table_columns(&engine, "o:defs.Item");
-        drop(engine);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched(identity in "by_code_[a-z]{1,10}") {
+        let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":[{"id":"name", "type":{"kind":"text"}}, {"id":"code", "type":{"kind":"text"}}, {"id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true}}], "identity":[{"name":identity, "properties":["code"]}] }))
+        .expect("object type decodes");
+        let model = Model::from_definitions(&[definition], &[]).expect("model projects");
+        let directory = tempfile::tempdir().expect("temp directory");
+        let cases: [(&str, &[&str]); 2] = [
+            (
+                "mixed",
+                &["ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\""],
+            ),
+            (
+                "incomplete",
+                &[
+                    "ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:name\" TO \"name\"",
+                    "ALTER TABLE \"o:defs.Item\" RENAME COLUMN \"p:code\" TO \"code\"",
+                    "ALTER TABLE \"o:defs.Item\" DROP COLUMN \"p:note\"",
+                ],
+            ),
+        ];
+        for (case, edits) in cases {
+            let path = directory.path().join(format!("{case}.sqlite"));
+            drop(open_at(&path, model.clone()));
+            let engine = raw_engine(&path);
+            for edit in edits {
+                engine.execute_batch(edit).expect("edits the layout");
+            }
+            engine
+                .execute_batch("DELETE FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'")
+                .expect("drops the layout marker");
+            let before = table_columns(&engine, "o:defs.Item");
+            drop(engine);
 
-        let refused = HostStore::open(&path, model.clone(), StoreOptions::default());
-        assert!(
-            matches!(refused, Err(CellError::SchemaMismatch { .. })),
-            "{case}: {:?}",
-            refused.err()
-        );
-        let engine = raw_engine(&path);
-        assert_eq!(
-            table_columns(&engine, "o:defs.Item"),
-            before,
-            "{case}: no rename kept"
-        );
-        let marker = engine
-            .query(
-                "SELECT \"value\" FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'",
-                &[],
-            )
-            .expect("reads meta");
-        assert_eq!(marker.len(), 0, "{case}: the layout marker is not written");
+            let refused = HostStore::open(&path, model.clone(), StoreOptions::default());
+            assert!(
+                matches!(refused, Err(CellError::SchemaMismatch { .. })),
+                "{case}: {:?}",
+                refused.err()
+            );
+            let engine = raw_engine(&path);
+            assert_eq!(
+                table_columns(&engine, "o:defs.Item"),
+                before,
+                "{case}: no rename kept"
+            );
+            let marker = engine
+                .query(
+                    "SELECT \"value\" FROM \"_norn_meta\" WHERE \"key\" = 'property_columns'",
+                    &[],
+                )
+                .expect("reads meta");
+            assert_eq!(marker.len(), 0, "{case}: the layout marker is not written");
+        }
     }
 }
 
-#[test]
-fn active_definition_pointer_and_latest_version_share_one_snapshot_during_install() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let initial = model(false);
-    let counter = WriteCounter::default();
-    let engine = CountedEngine {
-        inner: raw_engine(&path),
-        counter: counter.clone(),
-    };
-    let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
-    reader.inst(&initial, "v1", 1, Some(0));
-    let mut writer = open_at(&path, initial.clone());
-    *counter.after_active_read.borrow_mut() = Some(Box::new(move || {
-        writer.try_inst(&initial, "v2", 2, Some(1))?;
-        Ok(())
-    }));
-    let before = reader.defs(None).expect("v1");
-    assert!(
-        counter.after_active_read.borrow().is_none(),
-        "install was interleaved"
-    );
-    assert_eq!(before.version, 1);
-    assert_eq!(before.receipt_sha256, "receipt-v1");
-    let after = reader.defs(None).expect("v2");
-    assert_eq!(after.version, 2);
-    assert_eq!(after.receipt_sha256, "receipt-v2");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn active_definition_pointer_and_latest_version_share_one_snapshot_during_install(at in 2u64..100_000) {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let initial = model(false);
+        let counter = WriteCounter::default();
+        let engine = CountedEngine {
+            inner: raw_engine(&path),
+            counter: counter.clone(),
+        };
+        let mut reader = HostStore::from_engine(engine, initial.clone()).expect("reader store");
+        reader.inst(&initial, "v1", 1, Some(0));
+        let mut writer = open_at(&path, initial.clone());
+        *counter.after_active_read.borrow_mut() = Some(Box::new(move || {
+            writer.try_inst(&initial, "v2", at, Some(1))?;
+            Ok(())
+        }));
+        let before = reader.defs(None).expect("v1");
+        assert!(
+            counter.after_active_read.borrow().is_none(),
+            "install was interleaved"
+        );
+        assert_eq!(before.version, 1);
+        assert_eq!(before.receipt_sha256, "receipt-v1");
+        let after = reader.defs(None).expect("v2");
+        assert_eq!(after.version, 2);
+        assert_eq!(after.receipt_sha256, "receipt-v2");
+    }
 }
 
 #[test]
@@ -547,42 +565,45 @@ fn without_overflow_field(original: &Model, property: &str) -> Model {
     Model::from_snapshot(&snapshot).expect("removal model")
 }
 
-#[test]
-fn migration_row_scan_admits_the_boundary_and_refuses_incomplete_proofs() {
-    let overflow = overflow_model(false);
-    let by_name = keyed_item("name", "by_name");
-    for (original, candidate, rows, distinct, allowed) in [
-        (model(false), by_name.clone(), 4096, true, true),
-        (model(false), by_name, 4097, true, false),
-        (overflow.clone(), overflow_model(true), 4097, false, false),
-        (
-            overflow.clone(),
-            without_overflow_field(&overflow, "field_109"),
-            4097,
-            false,
-            false,
-        ),
-    ] {
-        let mut store = seeded(&original, "before");
-        let writes = (0..rows)
-            .map(|i| {
-                let key = format!("row-{i}");
-                put_type(ITEM, &key, if distinct { &key } else { "same" }, None)
-            })
-            .collect();
-        seed_batch(&mut store, 2, MAIN_WORLD, writes, vec![]);
-        let before = store.read().dump().expect("before proof");
-        let result = check_and_install(&mut store, &candidate, 1, 3);
-        if allowed {
-            assert_eq!(result.expect("row boundary admits").version, 2);
-        } else {
-            assert!(
-                matches!(result, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit"))
-            );
-            assert_eq!(
-                store.read().dump().expect("incomplete proof rolls back"),
-                before
-            );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn migration_row_scan_admits_the_boundary_and_refuses_incomplete_proofs(excess in 4097usize..4110) {
+        let overflow = overflow_model(false);
+        let by_name = keyed_item("name", "by_name");
+        for (original, candidate, rows, distinct, allowed) in [
+            (model(false), by_name.clone(), 4096, true, true),
+            (model(false), by_name, excess, true, false),
+            (overflow.clone(), overflow_model(true), excess, false, false),
+            (
+                overflow.clone(),
+                without_overflow_field(&overflow, "field_109"),
+                excess,
+                false,
+                false,
+            ),
+        ] {
+            let mut store = seeded(&original, "before");
+            let writes = (0..rows)
+                .map(|i| {
+                    let key = format!("row-{i}");
+                    put_type(ITEM, &key, if distinct { &key } else { "same" }, None)
+                })
+                .collect();
+            seed_batch(&mut store, 2, MAIN_WORLD, writes, vec![]);
+            let before = store.read().dump().expect("before proof");
+            let result = check_and_install(&mut store, &candidate, 1, 3);
+            if allowed {
+                assert_eq!(result.expect("row boundary admits").version, 2);
+            } else {
+                assert!(
+                    matches!(result, Err(CellError::DefinitionMigrationRefused(message)) if message.contains("4,096-row migration scan limit"))
+                );
+                assert_eq!(
+                    store.read().dump().expect("incomplete proof rolls back"),
+                    before
+                );
+            }
         }
     }
 }
@@ -595,86 +616,92 @@ fn assert_byte_limit(result: Result<InstalledDefinitionSet, CellError>) {
     );
 }
 
-#[test]
-fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit() {
-    let properties = || item_fields(93);
-    let original = model_from_json(vec![item_type(properties().collect())]);
-    let candidate = model_from_json(vec![item_type(
-        properties()
-            .chain([
-                json!({"id":"enabled","type":{"kind":"boolean"},"default":true}),
-                json!({"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}),
-            ])
-            .collect(),
-    )]);
-    assert!(!original.schema().object_tables[0].has_overflow);
-    assert!(candidate.schema().object_tables[0].has_overflow);
-    let mut store = seeded(&original, "before");
-    let suffix = "x".repeat(1948);
-    let rows = (0..4096)
-        .map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None))
-        .collect();
-    seed_batch(&mut store, 2, MAIN_WORLD, rows, vec![]);
-    assert_byte_limit(check_and_install(&mut store, &candidate, 1, 3));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit(width in 1948usize..1980) {
+        let properties = || item_fields(93);
+        let original = model_from_json(vec![item_type(properties().collect())]);
+        let candidate = model_from_json(vec![item_type(
+            properties()
+                .chain([
+                    json!({"id":"enabled","type":{"kind":"boolean"},"default":true}),
+                    json!({"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}),
+                ])
+                .collect(),
+        )]);
+        assert!(!original.schema().object_tables[0].has_overflow);
+        assert!(candidate.schema().object_tables[0].has_overflow);
+        let mut store = seeded(&original, "before");
+        let suffix = "x".repeat(width);
+        let rows = (0..4096)
+            .map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None))
+            .collect();
+        seed_batch(&mut store, 2, MAIN_WORLD, rows, vec![]);
+        assert_byte_limit(check_and_install(&mut store, &candidate, 1, 3));
+    }
 }
 
-#[test]
-fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
-    let keywords = SQLITE_KEYWORDS.split_whitespace().collect::<Vec<_>>();
-    assert_eq!(keywords.len(), 147);
-    let reserved: Vec<_> = RESERVED_PROPERTY_IDS.split_whitespace().collect();
-    let keyword_cases = keywords
-        .chunks(50)
-        .map(|ids| (ids, [ids[0], ids[1]], ids[2]));
-    for (ids, key, sort) in
-        std::iter::once((reserved.as_slice(), ["rowid", "_id"], "oid")).chain(keyword_cases)
-    {
-        let properties: Vec<_> = ids
-            .iter()
-            .map(|id| json!({"id":id, "type":{"kind":"text"}}))
-            .collect();
-        let definition = serde_json::from_value(json!({"name":ITEM, "properties":properties,
-            "identity":[{"name":"lookup", "properties":key}]}))
-        .expect("definition");
-        let model = Model::from_definitions_with_binding_indexes(
-            &[definition],
-            &[],
-            &[],
-            &[BindingIndexSpec::sort_and_filter(ITEM, sort)],
-        )
-        .expect("indexed reserved names");
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("columns.sqlite");
-        let mut store =
-            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-        for generation in [1, 2] {
-            store.put_at(
-                put_row(
-                    ITEM,
-                    "item-1",
-                    ids.iter()
-                        .map(|id| ((*id).into(), reserved_value(id, generation)))
-                        .collect(),
-                ),
-                u64::from(generation),
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes(key_id in "item-[a-z0-9]{1,30}") {
+        let keywords = SQLITE_KEYWORDS.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(keywords.len(), 147);
+        let reserved: Vec<_> = RESERVED_PROPERTY_IDS.split_whitespace().collect();
+        let keyword_cases = keywords
+            .chunks(50)
+            .map(|ids| (ids, [ids[0], ids[1]], ids[2]));
+        for (ids, key, sort) in
+            std::iter::once((reserved.as_slice(), ["rowid", "_id"], "oid")).chain(keyword_cases)
+        {
+            let properties: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"id":id, "type":{"kind":"text"}}))
+                .collect();
+            let definition = serde_json::from_value(json!({"name":ITEM, "properties":properties,
+                "identity":[{"name":"lookup", "properties":key}]}))
+            .expect("definition");
+            let model = Model::from_definitions_with_binding_indexes(
+                &[definition],
+                &[],
+                &[],
+                &[BindingIndexSpec::sort_and_filter(ITEM, sort)],
+            )
+            .expect("indexed reserved names");
+            let dir = tempfile::tempdir().expect("directory");
+            let path = dir.path().join("columns.sqlite");
+            let mut store =
+                HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+            for generation in [1, 2] {
+                store.put_at(
+                    put_row(
+                        ITEM,
+                        key_id.as_str(),
+                        ids.iter()
+                            .map(|id| ((*id).into(), reserved_value(id, generation)))
+                            .collect(),
+                    ),
+                    u64::from(generation),
+                );
+            }
+            drop(store);
+            let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
+            let row = store.obj(MAIN_WORLD, ITEM, key_id.as_str()).expect("row");
+            for id in ids {
+                assert_eq!(row.values.get(*id), Some(&reserved_value(id, 2)), "{id}");
+            }
+            binding_lookups(
+                &store,
+                &key.map(|id| (id.into(), reserved_value(id, 2))),
+                sort,
             );
+            let engine = NativeEngine::open(&path, StoreOptions::default()).expect("column reader");
+            let mut expected = ["_world", "_id", "_type", "_scope", "_version"]
+                .map(str::to_owned)
+                .to_vec();
+            expected.extend(ids.iter().map(|id| format!("p:{id}")));
+            assert_eq!(table_columns(&engine, "o:defs.Item"), expected);
         }
-        drop(store);
-        let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
-        let row = store.obj(MAIN_WORLD, ITEM, "item-1").expect("row");
-        for id in ids {
-            assert_eq!(row.values.get(*id), Some(&reserved_value(id, 2)), "{id}");
-        }
-        binding_lookups(
-            &store,
-            &key.map(|id| (id.into(), reserved_value(id, 2))),
-            sort,
-        );
-        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("column reader");
-        let mut expected = ["_world", "_id", "_type", "_scope", "_version"]
-            .map(str::to_owned)
-            .to_vec();
-        expected.extend(ids.iter().map(|id| format!("p:{id}")));
-        assert_eq!(table_columns(&engine, "o:defs.Item"), expected);
     }
 }
