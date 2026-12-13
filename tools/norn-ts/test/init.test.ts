@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { ProfileChecker, compileFile, compileQuestions } from "../src/native-compiler.ts"
 import { compilePack, checkPack } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { parseProject, readProject } from "../src/project.ts"
-import { assertNoCiScaffoldFiles, normalizeScaffoldPath, projectDependencies, validateScaffoldFiles } from "../src/init.ts"
+import { STARTER_AGENTS, assertNoCiScaffoldFiles, normalizeScaffoldPath, projectDependencies, validateScaffoldFiles } from "../src/init.ts"
 import { checker } from "./checker.ts"
 
 async function run(args: string[]) {
@@ -27,7 +27,7 @@ test("init_writes_exact_tree", async () => {
     expect(readdirSync(dir, { recursive: true }).sort()).toEqual([".agents", ".agents/traits", ".agents/traits/index.json", ...traits, ".gitignore", "AGENTS.md", "norn.json", "package.json", "src", "src/product.ts", "tsconfig.json"].sort())
     expect(readFileSync(join(dir, ".gitignore"), "utf8")).toBe(".norn/\nnode_modules/\n")
     expect(readFileSync(join(dir, "src/product.ts"), "utf8")).toBe(readFileSync(join(TOOL_ROOT, "templates/starter/src/product.ts"), "utf8").replaceAll("__NAMESPACE__", "shop"))
-    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe(readFileSync(join(TOOL_ROOT, "templates/starter/AGENTS.md"), "utf8"))
+    for (const [path, content] of Object.entries({ "AGENTS.md": STARTER_AGENTS })) expect(readFileSync(join(dir, path), "utf8")).toBe(content)
     expect(() => assertNoCiScaffoldFiles({ "norn.json": "{}" })).not.toThrow()
     expect(() => assertNoCiScaffoldFiles({ ".github/workflows/ci.yml": "name: ci" })).toThrow("zero CI")
     expect(() => assertNoCiScaffoldFiles({ "src/../.github/workflows/ci.yml": "name: ci" })).toThrow("zero CI")
@@ -143,13 +143,10 @@ test("init_three_systems_lays_out_the_hosted_packs_and_their_exports", async () 
 })
 
 test("agent-handbook TypeScript recipes compile and pass Rust checker admission", () => {
-  const handbook = resolve(TOOL_ROOT, "../../docs/authoring/agent-handbook.md")
+  const handbook = join(TOOL_ROOT, "fixtures/handbook")
   const scope = { orgId: "example", environmentId: "local" }
-  const markdown = readFileSync(handbook, "utf8")
-  const blocks: Array<{ readonly kind: "check" | "flow" | "question"; readonly code: string }> = []
-  for (const match of markdown.matchAll(/^```ts (check|flow|question)\r?\n([\s\S]*?)^```$/gm)) {
-    blocks.push({ kind: match[1] as "check" | "flow" | "question", code: match[2] ?? "" })
-  }
+  const recipes = [["check", "actions/recipe.ts"], ["check", "decisions/recipe.ts"], ["flow", "flow.source.ts"], ["question", "question.ts"]] as const
+  const blocks = recipes.map(([kind, path]) => ({ kind, code: readFileSync(join(handbook, path), "utf8") }))
   const checkBlocks = blocks.filter((b) => b.kind === "check")
   const flowBlocks = blocks.filter((b) => b.kind === "flow")
   const questionBlocks = blocks.filter((b) => b.kind === "question")

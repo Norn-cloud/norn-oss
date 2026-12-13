@@ -792,6 +792,28 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
     )
 }
 
+pub(crate) fn scan_listed_files<T: DeserializeOwned + Serialize + Send>(
+    root: &Path,
+    files: &[&str],
+    cache_dir: Option<&Path>,
+    summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
+    valid: impl Fn(&T) -> bool + Sync,
+    namespace: &str,
+    jobs: Option<usize>,
+) -> Result<BTreeMap<PathBuf, T>, ScanError> {
+    let paths: Vec<_> = files.iter().map(|path| root.join(path)).collect();
+    load_files(
+        root,
+        &paths,
+        cache_dir,
+        &summarize,
+        &valid,
+        &|_| namespace.to_owned(),
+        jobs,
+    )
+    .map(|(files, _)| files)
+}
+
 fn scan_files<T: DeserializeOwned + Serialize + Send>(
     root: &Path,
     cache_dir: Option<&Path>,

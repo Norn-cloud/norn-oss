@@ -2,7 +2,7 @@
 
 Norn is an embedded Rust engine for typed definitions, checked decisions and transactional cells. The checker issues content-addressed admission receipts. The kernel admits effects, and SQLite cells record ordered commits.
 
-Start with the [quickstart](QUICK_START.md) and [checked TypeScript recipes](docs/authoring/agent-handbook.md). The [release matrix](docs/authoring/runnable/status.md) lists the behaviors covered by executable examples and the remaining gaps.
+Start with the [quickstart](QUICK_START.md) and [checked TypeScript recipes](docs/authoring/agent-handbook.md). The [release registry](crates/norn-skeleton-guard/src/release.rs) lists the behaviors covered by executable examples and the remaining gaps.
 
 ## Working in the repository
 

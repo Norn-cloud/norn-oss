@@ -17,10 +17,10 @@ if ! { [[ -f $archive ]] && printf '%s  %s\n' "$digest" "$archive" | sha256sum -
 fi
 tar -xzf "$archive" -C "$work" gitleaks
 # Select the embedded stock rules. Gitleaks also reads a source-root ignore file automatically.
-printf '[extend]\nuseDefault = true\n' > "$work/stock.toml"
+printf '[extend]\nuseDefault = true\n' > "$work/.gitleaks.toml"
 if [[ -e $repo/.gitleaksignore || -L $repo/.gitleaksignore ]]; then
   printf 'secret scan: checkout-root .gitleaksignore is forbidden\n' >&2
   exit 1
 fi
-"$work/gitleaks" dir "$repo" --config "$work/stock.toml" --gitleaks-ignore-path "$work" \
+"$work/gitleaks" dir "$repo" --config "$work/.gitleaks.toml" --gitleaks-ignore-path "$work" \
   --no-banner --redact --ignore-gitleaks-allow

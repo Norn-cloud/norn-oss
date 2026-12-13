@@ -1,14 +1,74 @@
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use regex::Regex;
+use serde::{Deserialize, Serialize};
 
-use crate::workspace_files::{Entry, source};
-use crate::{Violation, violation};
+use crate::workspace_files::Entry;
+use crate::{ScanError, Violation, violation};
 
-mod backlog;
+mod permitted;
+mod rust;
+mod script;
+mod typescript;
 
-const BACKLOG: &str = "typed_inputs/backlog.rs";
-const GUARD: &str = "typed-inputs";
+pub(crate) use permitted::ToolFile;
+
+pub(crate) const GUARD: &str = "typed-inputs";
+pub(crate) const FILES_GUARD: &str = "tool-toml-only";
+const PARSERS: &str = "syn-2.0.119+oxc-0.160.0";
+
+fn tool() -> &'static str {
+    use sha2::{Digest as _, Sha256};
+    static TOOL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOOL.get_or_init(|| {
+        let mut hash = Sha256::new();
+        for source in [
+            include_str!("typed_inputs.rs"),
+            include_str!("typed_inputs/rust.rs"),
+            include_str!("typed_inputs/typescript.rs"),
+            include_str!("typed_inputs/script.rs"),
+        ] {
+            hash.update(source.as_bytes());
+        }
+        format!("{PARSERS}+{}", hex::encode(hash.finalize()))
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum Target {
+    Literal(String),
+    Name(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Read {
+    line: usize,
+    target: Target,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Facts {
+    tool: String,
+    reads: Vec<Read>,
+    consts: Vec<(String, Vec<String>)>,
+    error: Option<String>,
+}
+
+impl Facts {
+    fn failed(error: String) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+}
+
+pub(crate) fn data_file(value: &str) -> bool {
+    Path::new(value)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("toml"))
+}
 
 pub(crate) fn first_party(path: &str) -> bool {
     !path.starts_with("vendor/")
@@ -16,196 +76,168 @@ pub(crate) fn first_party(path: &str) -> bool {
         && !path.split('/').any(|dir| dir == "node_modules")
 }
 
-fn permitted(path: &str, target: &str) -> bool {
-    let name = target.rsplit('/').next().unwrap_or(target);
-    matches!(
-        name,
-        "Cargo.toml"
-            | "rust-toolchain.toml"
-            | "boundary.toml"
-            | "clippy.toml"
-            | "rustfmt.toml"
-            | "deny.toml"
-            | "nextest.toml"
-    ) || target.ends_with(".cargo/config.toml")
-        || matches!(
-            (path, target),
-            (
-                "crates/norn-cli/src/local/mount.rs" | "crates/norn-api/src/nornfs.rs",
-                "SKILL.md"
-            ) | (
-                "tools/norn-ts/test/runnable-docs.test.ts",
-                "docs/authoring/runnable/README.md"
-            ) | (
-                "tools/norn-ts/test/init.test.ts",
-                "../../docs/authoring/agent-handbook.md"
-            )
-        )
+#[derive(Clone, Copy)]
+enum Language {
+    Rust,
+    TypeScript,
+    Python,
+    Shell,
 }
 
-struct Reads {
-    literal: Regex,
-    call: Regex,
-    binding: Regex,
-    shell: Regex,
+fn language(path: &str) -> Option<Language> {
+    match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs") => Some(Language::Rust),
+        Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts") => {
+            Some(Language::TypeScript)
+        }
+        Some("py") => Some(Language::Python),
+        Some("sh") => Some(Language::Shell),
+        _ => None,
+    }
 }
 
-impl Reads {
-    fn new() -> Result<Self, String> {
-        let regex = |s| Regex::new(s).map_err(|err| err.to_string());
-        Ok(Self {
-            literal: regex(r#"(?i)["'`]([^"'`\n]*\.(?:md|toml))["'`]"#)?,
-            call: regex(
-                r"\b(?:include_str!|include_bytes!|read_to_string|read|readFileSync|readFile|readTextFile|readTextFileSync|open|file|load|manifest|read_text|read_bytes)\s*\(",
-            )?,
-            shell: regex(
-                r#"(?m)^[ \t]*(?:cat|source|grep|rg|awk|sed|head|tail)\s+[^\n;|]*?["']?([\w./-]+\.(?:toml|md))\b"#,
-            )?,
-            binding: regex(
-                r"(?m)(?:let|const|static|var)\s+(?:mut\s+)?(\w+)[^;=\n]*=|^\s*(\w+)\s*=",
-            )?,
-        })
-    }
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the shared cached scanner signature"
+)]
+fn summarize(path: &Path, text: &str) -> Result<Facts, ScanError> {
+    let facts = match path.to_str().and_then(language) {
+        Some(Language::Rust) => rust::scan(text),
+        Some(Language::TypeScript) => typescript::scan(path, text),
+        Some(Language::Python) => script::python(text),
+        Some(Language::Shell) => script::shell(text),
+        None => Facts::default(),
+    };
+    Ok(Facts {
+        tool: tool().to_owned(),
+        ..facts
+    })
+}
 
-    fn input(&self, before: &str, after: &str, target: &str) -> bool {
-        if before.trim_end().ends_with(".ok_or(")
-            || after
-                .trim_start_matches([')', ' '])
-                .starts_with(".write_text(")
-        {
-            return false;
-        }
-        let prefix = before.rsplit([';', '{', '}']).next().unwrap_or_default();
-        let suffix = after.split(';').next().unwrap_or_default();
-        if self.call.find_iter(prefix).any(|call| {
-            let args = prefix.get(call.end()..).unwrap_or_default();
-            args.chars()
-                .try_fold(0usize, |depth, ch| match ch {
-                    '(' => Some(depth.saturating_add(1)),
-                    ')' => depth.checked_sub(1),
-                    _ => Some(depth),
-                })
-                .is_some()
-        }) || suffix
-            .trim_start_matches([')', ' ', '\n'])
-            .starts_with(".read_")
-            || prefix.contains("for manifest in [") && suffix.contains("read(&root.join(manifest)")
-        {
-            return true;
-        }
-        let Some(name) = self
-            .binding
-            .captures_iter(prefix)
-            .last()
-            .and_then(|caps| caps.get(1).or_else(|| caps.get(2)))
-        else {
-            return false;
-        };
-        if Path::new(target)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-            && prefix.trim_end().ends_with("&str =")
-        {
-            return true;
-        }
-        self.call.find_iter(after).any(|call| {
-            after
-                .get(call.end()..)
-                .and_then(|s| s.split([';', '\n']).next())
-                .is_some_and(|args| {
-                    args.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .any(|arg| arg == name.as_str())
-                })
-        })
+fn crate_of(path: &Path) -> Option<&std::ffi::OsStr> {
+    let mut parts = path.iter();
+    (parts.next()? == "crates").then(|| parts.next()).flatten()
+}
+
+fn module(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    if stem == "mod" {
+        path.parent()?.file_name()?.to_str()
+    } else {
+        Some(stem)
     }
+}
+
+fn resolve<'a>(
+    facts: &'a BTreeMap<PathBuf, Facts>,
+    from: &Path,
+    segments: &[String],
+) -> BTreeSet<&'a str> {
+    let (Some(name), Some(owner)) = (segments.last(), segments.iter().rev().nth(1)) else {
+        return BTreeSet::new();
+    };
+    let relative = matches!(owner.as_str(), "crate" | "super" | "self");
+    facts
+        .iter()
+        .filter(|(path, _)| {
+            if relative {
+                crate_of(path) == crate_of(from)
+            } else {
+                module(path) == Some(owner.as_str())
+            }
+        })
+        .flat_map(|(_, facts)| facts.consts.iter())
+        .filter(|(constant, _)| constant == name)
+        .flat_map(|(_, values)| values.iter().map(String::as_str))
+        .collect()
 }
 
 pub(crate) fn check(
     root: &Path,
-    base: Option<&str>,
     entries: &[Entry],
+    cache: Option<&Path>,
+    jobs: Option<usize>,
 ) -> Result<Vec<Violation>, String> {
-    crate::baseline_shrink::frozen_lines(root, base, BACKLOG)?;
-    let reads = Reads::new()?;
-    let mut remaining = backlog::READS.to_vec();
+    let files: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| first_party(path) && language(path).is_some())
+        .filter(|path| root.join(path).is_file())
+        .collect();
+    let facts = crate::ci::cache::scan_listed_files(
+        root,
+        &files,
+        cache,
+        summarize,
+        |facts: &Facts| facts.tool == tool(),
+        tool(),
+        jobs,
+    )
+    .map_err(|err| err.to_string())?;
     let mut findings = Vec::new();
-    for entry in entries {
-        let path = entry.path.as_str();
-        if !first_party(path)
-            || !matches!(
-                path.rsplit('.').next(),
-                Some(
-                    "rs" | "ts"
-                        | "tsx"
-                        | "js"
-                        | "jsx"
-                        | "mjs"
-                        | "cjs"
-                        | "mts"
-                        | "cts"
-                        | "py"
-                        | "sh"
-                )
-            )
-        {
-            continue;
+    for (path, file) in &facts {
+        let display = path.display().to_string();
+        if let Some(error) = &file.error {
+            findings.push(violation(
+                GUARD,
+                format!("{display}: cannot parse: {error}"),
+            ));
         }
-        let Some(text) = source(root, path)? else {
-            continue;
-        };
-        if !text.contains('.') {
-            continue;
-        }
-        if path.rsplit('.').next() == Some("sh") {
-            for target in reads
-                .shell
-                .captures_iter(&text)
-                .filter_map(|caps| caps.get(1))
-            {
-                if !permitted(path, target.as_str()) {
+        for read in &file.reads {
+            let targets = match &read.target {
+                Target::Literal(value) => BTreeSet::from([value.as_str()]),
+                Target::Name(segments) => resolve(&facts, path, segments),
+            };
+            for target in targets {
+                if data_file(target) && !permitted::allowed(target) {
                     findings.push(violation(
                         GUARD,
-                        format!("{path}: move {} to typed code", target.as_str()),
+                        format!(
+                            "{display}:{}: reads {target}; move its data to typed code",
+                            read.line
+                        ),
                     ));
                 }
             }
         }
-        for caps in reads.literal.captures_iter(&text) {
-            let (Some(full), Some(target)) = (caps.get(0), caps.get(1)) else {
-                continue;
-            };
-            let target = target.as_str();
-            let before = text.get(..full.start()).unwrap_or_default();
-            let after = text.get(full.end()..).unwrap_or_default();
-            if !permitted(path, target) && reads.input(before, after, target) {
-                if let Some(pos) = remaining
-                    .iter()
-                    .position(|&(file, input)| file == path && input == target)
-                {
-                    remaining.swap_remove(pos);
-                    continue;
-                }
-                findings.push(violation(
-                    GUARD,
-                    format!(
-                        "{path}:{}: move {target} to typed code",
-                        before.lines().count()
-                    ),
-                ));
-            }
-        }
-    }
-    if root
-        .join("crates/norn-skeleton-guard/src")
-        .join(BACKLOG)
-        .is_file()
-    {
-        for (path, target) in remaining {
-            findings.push(violation(
-                GUARD,
-                format!("{path}: remove stale exception for {target}"),
-            ));
-        }
     }
     Ok(findings)
+}
+
+pub(crate) fn tool_files(root: &Path, entries: &[Entry]) -> Vec<Violation> {
+    entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| {
+            first_party(path)
+                && Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                && ToolFile::find(path).is_none()
+                && root.join(path).is_file()
+        })
+        .map(|path| {
+            violation(
+                FILES_GUARD,
+                format!("{path}: only tool-mandated TOML may exist; move this data into typed code owned by its reader"),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_are_found_through_syntax_and_bindings() {
+        let targets = |path: &str, text: &str| -> Vec<String> { summarize(Path::new(path), text).unwrap_or_default().reads.into_iter().map(|read| match read.target { Target::Literal(value) => value, Target::Name(path) => path.join("::") }).collect() };
+        let rust = "const DOC: &str = \"docs/a.md\";\nfn f(root: &Path) { let path = root.join(DOC); let _ = std::fs::read_to_string(&path); let _ = include_str!(\"../b.toml\"); let _ = read(&root.join(crate::laws::MANIFEST)); let note = \"c.md\"; println!(\"{note}\"); }";
+        assert_eq!(targets("crates/a/src/lib.rs", rust), ["docs/a.md", "../b.toml", "crate::laws::MANIFEST"]);
+        let ts = "import x from \"./a.md\"\nconst guide = join(root, \"docs/b.md\")\nreadFileSync(guide, \"utf8\")\nwriteFileSync(\"c.md\", x)\nawait import(`./d.toml`)";
+        assert_eq!(targets("tools/a.ts", ts), ["./a.md", "docs/b.md", "./d.toml"]);
+        assert_eq!(targets("scripts/a.py", "DOC = ROOT / \"docs/a.md\"\ntext = DOC.read_text()\nopen('b.toml').read()\nPath('c.md').write_text('x')\n"), ["docs/a.md", "b.toml"]);
+        assert_eq!(targets("scripts/a.sh", "cfg=docs/a.toml\ncat \"$cfg\"\necho x.md > out.md\npython3 tool.py b.md\ncat <<EOF > c.md\nd.md\nEOF\ngrep x < e.md\n"), ["docs/a.toml", "b.md", "e.md"]);
+        assert!(permitted::allowed("crates/a/Cargo.toml") && permitted::allowed("skills/x/SKILL.md") && !permitted::allowed("LAWS.toml") && summarize(Path::new("a.rs"), "fn (").is_ok_and(|facts| facts.error.is_some()));
+    }
 }

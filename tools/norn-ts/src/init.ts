@@ -5,6 +5,8 @@ import { buildInfo, type BuildInfo } from "./build-info.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError, parseProject, type DevPrincipal, type Project } from "./project.ts"
 
+export const STARTER_AGENTS = "# Norn authoring\n\nState the business invariant and its scope. Report unsupported behavior and evidence at the strength actually established.\n\nBefore editing definitions, load the rules listed in `.agents/traits/index.json`; verify with `norn check --source src`.\n"
+
 /** Whether this tool runs from the Norn repository (a checkout) or from a released package. */
 export function distribution(root: string = TOOL_ROOT): "repository" | "published" {
   return existsSync(join(root, "../../crates/norn-checker")) ? "repository" : "published"
@@ -186,7 +188,7 @@ async function initProject(args: readonly string[]): Promise<void> {
     "norn.json": json(manifest),
     "package.json": json({ name, private: true, type: "module", dependencies: projectDependencies() }),
     "tsconfig.json": json({ extends: "@norn/cli/tsconfig.authoring.json", include: ["src/**/*.ts"] }),
-    "AGENTS.md": readFileSync(join(TOOL_ROOT, "templates/starter/AGENTS.md"), "utf8"),
+    "AGENTS.md": STARTER_AGENTS,
     ".gitignore": ".norn/\nnode_modules/\n",
     ...traitFiles(),
   }

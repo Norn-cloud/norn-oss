@@ -45,10 +45,9 @@ the underlying findings are resolved.
 
 ## Typed inputs and test evidence
 
-The `toml-first` check reports `typed-inputs` for Markdown and non-manifest
-TOML reads. Move structured inputs to typed code and delete their entries
-from `src/typed_inputs/backlog.rs`. Generate the release page with
-`norn-gate runnable-status --write`.
+`typed-inputs` parses Rust, TypeScript, Python and shell reads of Markdown and
+TOML files. `tool-toml-only` admits only TOML that a tool requires. Move other
+data into typed code and delete its entry from `src/typed_inputs/`.
 
 Run `norn-gate check --only quality --no-cargo --verbose` for unclassified
 test counts per package. The test mode is deny: every unclassified test fails.

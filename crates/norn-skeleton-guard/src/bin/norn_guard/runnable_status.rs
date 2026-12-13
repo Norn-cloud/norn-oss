@@ -13,7 +13,6 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Default)]
 pub(super) struct Args {
     pub(super) root: Option<PathBuf>,
-    pub(super) write: bool,
     pub(super) junit: Option<PathBuf>,
 }
 
@@ -227,7 +226,7 @@ fn build_and_run(root: &Path, rows: &[Row]) -> Result<(), String> {
 }
 
 fn verify(root: &Path, junit: Option<&Path>) -> Result<(), String> {
-    let rows = release::check(root, false)?;
+    let rows = release::check(root)?;
     if let Some(path) = junit {
         verify_junit(path, &rows)
     } else {
@@ -238,13 +237,6 @@ fn verify(root: &Path, junit: Option<&Path>) -> Result<(), String> {
 pub(super) fn run(args: &Args) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
     let (root, _) = super::workspace_paths(args.root.as_deref(), &cwd)?;
-    if args.write && args.junit.is_some() {
-        return Err("--write and --junit are mutually exclusive".into());
-    }
-    if args.write {
-        release::check(&root, true)?;
-        return Ok(true);
-    }
     let junit = args
         .junit
         .clone()

@@ -29,6 +29,11 @@ regex = "1"
 roxmltree = "0.20"
 wait-timeout = "0.2"
 datafox = "0.8.0"
+oxc_allocator = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_ast_visit = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_span = "=0.160.0"
 
 [dev-dependencies]
 tempfile = "3"

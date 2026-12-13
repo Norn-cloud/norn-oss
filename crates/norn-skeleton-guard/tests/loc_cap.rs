@@ -158,10 +158,14 @@ const EDITABLE_DOC: &str = "README.md";
 
 #[test]
 fn first_toml_allowlist_only_grandfathers_paths_from_the_base() {
-    let allowlist = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+    let allowlist = "crates/norn-skeleton-guard/src/workspace_files/non_toml.rs";
     let dir = init_shrink_repo(&[("legacy.yml", "{}")]);
     for (paths, expected) in [(r#"["legacy.yml"]"#, true), (r#"["new.json"]"#, false)] {
-        write_file(dir.path(), allowlist, &format!("paths = {paths}"));
+        write_file(
+            dir.path(),
+            allowlist,
+            &format!("const PATHS: &[&str] = &{paths};"),
+        );
         let (ok, out) = run_shrink_gate(dir.path());
         assert_eq!(ok, expected, "{out}");
     }
@@ -282,12 +286,6 @@ fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
     let shared = "fn demo() { crate::absent::scope(); crate::present::scope(); }";
     let verus = "verus! { proof fn sample() { assume(false); } }";
     let lean = "-- axiom ignored\n/- /- sorry -/ admit -/\naxiom missing : True";
-    let contract = "verification/ordered-fold-v1/contract.toml";
-    let reads = "verification/ordered-fold-v1/partition-reads.toml";
-    let stale = "crates/norn-testkit/tests/decision/evaluate.rs";
-    let bad_c = format!("[[rule]]\nevidence = [\"crates/a/src/lib.rs\", \"{stale}\"]\n");
-    let bad_r = "[[invariant]]\nevidence = [\"crates/a/src/lib.rs\", \"crates/missing.rs\"]\n";
-    let allow = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
     let dir = init_shrink_repo(&[
         ("crates/a/src/lib.rs", verus),
         ("crates/a/tests/suites.rs", suite),
@@ -302,20 +300,13 @@ fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
             "package.json",
             r#"{"scripts":{"deploy":"wrangler pages deploy dist"}}"#,
         ),
-        (allow, "paths = []"),
         ("fixtures/allowed.yaml", "{}"),
-        ("registry/standards/coverage.toml", ""),
-        ("registry/packs/projection.toml", ""),
-        ("docs/repo-settings.toml", ""),
-        ("LAWS.toml", ""),
-        (contract, bad_c.as_str()),
-        (reads, bad_r),
     ]);
     let root = dir.path();
     let cache = root.join(".git/scan");
-    let (proof, iac, links) = ("proof-hygiene", "alchemy-only-iac", "spec-links");
+    let (proof, iac) = ("proof-hygiene", "alchemy-only-iac");
     let opts = Options {
-        only: &[proof, iac, links, "toml-first", "shared-fixture-root"],
+        only: &[proof, iac, "toml-first", "shared-fixture-root"],
         cache: Some(&cache),
         ..Options::default()
     };
@@ -323,30 +314,15 @@ fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
     for hits in [0, 3] {
         let report = run(root, &Config::default(), &opts)?;
         for check in &report.checks {
-            let expected = if [proof, iac, links].contains(&check.name) {
+            let expected = if [proof, iac].contains(&check.name) {
                 2
             } else {
                 1
             };
             assert_eq!(check.violations.len(), expected, "{}", check.name);
-            if check.name == links {
-                let text = render(&check.violations);
-                for needle in [contract, stale, reads, "crates/missing.rs"] {
-                    assert!(text.contains(needle), "{text}");
-                }
-            }
         }
         assert_eq!(report.scan.cache_hits, hits);
     }
-    let valid = "[[rule]]\nevidence = [\"crates/a/src/lib.rs\"]\n";
-    for manifest in [contract, reads] {
-        write_file(root, manifest, valid);
-    }
-    let clean = Options {
-        only: &[links],
-        ..Options::default()
-    };
-    assert!(run(root, &Config::default(), &clean)?.ok);
     Ok(())
 }
 

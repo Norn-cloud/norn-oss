@@ -1,7 +1,7 @@
 //! The only place Norn values meet zen `Variable`s.
 //!
 //! The engine's decimal type is never named: it is reached through
-//! `Variable::Number` inference, so `norn-expr` stays within its boundary.toml
+//! `Variable::Number` inference, so `norn-expr` stays within its boundary registry entry
 //! dependency list (`zen-expression`, `norn-ir`).
 
 use zen_expression::Variable;

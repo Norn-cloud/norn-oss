@@ -4,7 +4,7 @@
 //!
 //! Vertices are `usize` indices; `edges` maps a vertex to the vertices it
 //! points at. Hand-rolled on purpose: ring-0 `norn-checker` may not take a
-//! graph crate (boundary.toml), and these are the three textbook routines the
+//! graph crate (boundary registry), and these are the three textbook routines the
 //! checks need, over graphs of at most a few thousand vertices.
 
 use std::collections::{BTreeMap, BTreeSet};

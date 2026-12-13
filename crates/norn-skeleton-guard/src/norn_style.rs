@@ -48,7 +48,7 @@ const SOURCES: [(Source, &str); 6] = [
     (Source::Lints, crate::lint_pin::PIN),
     (Source::Laws, crate::laws::MANIFEST),
     (Source::Budgets, crate::ci::size_budget::MANIFEST),
-    (Source::Tests, crate::config::CONFIG_FILE),
+    (Source::Tests, crate::config::SOURCE),
     (Source::Proofs, crate::soundness_guards::VERUS_MANIFEST_PATH),
     (Source::Documentation, crate::markdown::MARKDOWN_BASELINE),
 ];
@@ -61,7 +61,7 @@ const TOOLCHAIN_JOBS: [(&str, &str); 3] = [
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const GUARDS: [&str; 56] = [
+const GUARDS: [&str; 58] = [
     "actor-link-read-boundary",
     "alchemy-only-iac",
     "ascent-no-clock",
@@ -112,6 +112,8 @@ const GUARDS: [&str; 56] = [
     "spec-links",
     "test-loc",
     "toml-first",
+    "tool-toml-only",
+    "typed-inputs",
     "tzdb-pin",
     "v2-artifact-parity",
     "v2-runtime-reachability",

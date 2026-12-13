@@ -1,18 +1,16 @@
 //! Configuration shared by the check and report commands.
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::loc_cap::MAX_NON_TEST_LOC;
 
-/// The optional configuration file in the workspace root.
-pub const CONFIG_FILE: &str = "norn-guard.toml";
+/// Repository path of the typed guard settings.
+pub const SOURCE: &str = "crates/norn-skeleton-guard/src/config.rs";
 
 /// Guard settings with defaults for omitted sections and keys.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Default)]
 pub struct Config {
     /// Source and function limits.
     pub limits: Limits,
@@ -31,8 +29,7 @@ pub struct Config {
 }
 
 /// Source and function limits.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Limits {
     /// Maximum non-test lines per file.
     pub max_file_loc: usize,
@@ -59,8 +56,7 @@ impl Default for Limits {
 }
 
 /// Size thresholds for first-party crates.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct WorkspaceShape {
     /// Minimum non-test LOC per crate.
     pub min_crate_loc: usize,
@@ -92,8 +88,7 @@ pub enum CloneMode {
 }
 
 /// Clone matching settings.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Clones {
     /// Minimum non-whitespace, non-comment tokens in the function body.
     pub min_tokens: usize,
@@ -128,7 +123,6 @@ pub enum Paradigm {
     /// Property-based tests using proptest or `norn_testkit` runners.
     Proptest,
     /// Snapshot tests using `insta` or `expect-test`.
-    #[serde(alias = "insta", alias = "snapshot")]
     ExpectTest,
     /// Dynamic partial-order reduction tests.
     Dpor,
@@ -153,8 +147,7 @@ impl Paradigm {
 }
 
 /// Structured test audit settings.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Tests {
     /// Markers that qualify a test as structured.
     pub allowed_paradigms: Vec<Paradigm>,
@@ -169,8 +162,7 @@ impl Default for Tests {
 }
 
 /// Settings for the mandatory script hygiene guard.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct ScriptHygiene {
     /// Repository-relative path to the script allowlist.
     pub allowlist: PathBuf,
@@ -185,8 +177,7 @@ impl Default for ScriptHygiene {
 }
 
 /// Settings for the mandatory runtime reachability guard.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct RuntimeReachability {
     /// Repository-relative path to the shelfware baseline.
     pub baseline: PathBuf,
@@ -201,8 +192,7 @@ impl Default for RuntimeReachability {
 }
 
 /// Repository-relative baseline locations for the production AST guards.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct ProductionAst {
     /// Per-file and per-rule loop findings.
     pub perf_baseline: PathBuf,
@@ -218,70 +208,6 @@ impl Default for ProductionAst {
             perf_baseline: crate::perf_antipatterns::BASELINE.into(),
             money_baseline: crate::no_float_money::BASELINE.into(),
             variant_baseline: crate::dead_enum_variants::BASELINE.into(),
-        }
-    }
-}
-
-impl Config {
-    /// Load the explicit path or the optional workspace configuration.
-    pub fn load(root: &Path, explicit: Option<&Path>) -> Result<Self, String> {
-        let default_path = root.join(CONFIG_FILE);
-        let path = explicit.unwrap_or(&default_path);
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map_err(|err| format!("{}: {err}", path.display())),
-            Err(err) if err.kind() == ErrorKind::NotFound && explicit.is_none() => {
-                Ok(Self::default())
-            }
-            Err(err) => Err(format!("read {}: {err}", path.display())),
-        }
-    }
-
-    fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|err| err.to_string())?;
-        let shape = &config.workspace_shape;
-        let [lower, upper] = shape.loc_per_crate_band;
-        if shape.min_crate_loc > shape.max_crate_loc || lower > upper {
-            return Err("workspace shape minimums must be at most their maximums".into());
-        }
-        if !config.limits.max_crap.is_finite() || config.limits.max_crap < 0.0 {
-            return Err("limits.max_crap must be finite and non-negative".into());
-        }
-        if !(0.0..=1.0).contains(&config.clones.similarity_threshold) {
-            return Err("clones.similarity_threshold must be between 0 and 1".into());
-        }
-        Ok(config)
-    }
-}
-
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    use super::*;
-    use Paradigm::{ExpectTest, Proptest, Stateright, Table};
-
-    #[test]
-    fn missing_config_defaults_and_explicit_path_wins() -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let defaults = Config::load(root.path(), None)?;
-        assert_eq!((defaults.limits.max_file_loc, defaults.limits.max_fn_loc, defaults.limits.max_fn_complexity, defaults.limits.allow_non_doc_comments), (1000, 100, 15, false));
-        assert!((defaults.limits.max_crap - 30.0).abs() < f64::EPSILON && (defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
-        assert_eq!((defaults.workspace_shape.min_crate_loc, defaults.workspace_shape.max_crate_loc, defaults.workspace_shape.loc_per_crate_band), (500, 25_000, [2000, 20_000]));
-        assert_eq!((defaults.clones.min_tokens, defaults.clones.min_lines, defaults.clones.cross_file, defaults.clones.mode), (50, 5, true, CloneMode::Advisory));
-        assert_eq!(defaults.tests.allowed_paradigms.as_slice(), Paradigm::ALL.as_slice());
-        let other = root.path().join("other.toml");
-        assert!(Config::load(root.path(), Some(&other)).is_err());
-        std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
-        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nallowed_paradigms = ['table', 'proptest', 'stateright', 'expect_test', 'insta']")?;
-        assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
-        let explicit = Config::load(root.path(), Some(&other))?;
-        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, [Table, Proptest, Stateright, ExpectTest, ExpectTest].as_slice()));
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_config_fails() {
-        for text in ["[limits]\nmax_crap = nan", "[clones]\nsimilarity_threshold = 1.1", "[workspace_shape]\nloc_per_crate_band = [2, 1]", "[limits]\nmax_fn_lines = 20", "[tests]\nallowed_paradigms = ['unknown']"] {
-            assert!(Config::parse(text).is_err(), "{text}");
         }
     }
 }

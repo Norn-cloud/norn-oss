@@ -16,10 +16,10 @@ another contributor. GitHub records your account, agreement version and assent.
 ## Changing workflows and CI gates
 
 Changes to `.github/`, `scripts/ci/`, the Moon configuration and
-`crates/norn-skeleton-guard/` need an approving review from a code owner
+`crates/norn-skeleton-guard/` need approval from a code owner
 (`.github/CODEOWNERS`). Workflows of pull requests from forks run on
 GitHub-hosted runners only, and only after a maintainer approves the run.
-`docs/repo-settings.toml` lists the backing repository settings.
+`norn-gate registry repo-settings` lists the repository settings.
 
 ## Contributor licence agreement — version 1
 

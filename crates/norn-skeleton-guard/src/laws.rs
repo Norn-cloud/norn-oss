@@ -7,49 +7,46 @@ use std::{
 
 use crate::ci::cache::Summaries;
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind};
-use serde::Deserialize;
+use serde::Serialize;
 use syn::visit::{self, Visit};
 
 use crate::workspace_policy::{Findings, read};
 use crate::{Violation, violation};
 
-pub(crate) const MANIFEST: &str = "LAWS.toml";
+mod registry;
+
+pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/src/laws/registry.rs";
 /// Existing Rust admission APIs share the spelling of the proof primitive.
 pub(crate) const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-admit-baseline.json";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Manifest {
     law: Vec<Law>,
-    #[serde(default)]
     pub(crate) datalog_law: Vec<DatalogLaw>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Serialize)]
 pub(crate) struct DatalogLaw {
-    pub(crate) id: String,
-    pub(crate) rule: String,
-    pub(crate) predicate: String,
-    pub(crate) statement: String,
-    pub(crate) program: String,
+    pub(crate) id: &'static str,
+    pub(crate) rule: &'static str,
+    pub(crate) predicate: &'static str,
+    pub(crate) statement: &'static str,
+    pub(crate) program: &'static str,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Serialize)]
 struct Law {
-    id: String,
-    statement: String,
-    production_symbol: String,
-    enforced_by: Vec<Evidence>,
+    id: &'static str,
+    statement: &'static str,
+    production_symbol: &'static str,
+    enforced_by: &'static [Evidence],
     max_escapes: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct Evidence {
-    path: String,
-    symbol: String,
+    path: &'static str,
+    symbol: &'static str,
 }
 
 #[derive(Default)]
@@ -206,7 +203,7 @@ fn check_evidence(
     evidence: &Evidence,
     registrations: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 ) -> Result<(), String> {
-    let path = Path::new(&evidence.path);
+    let path = Path::new(evidence.path);
     if evidence.symbol.trim().is_empty()
         || !path
             .components()
@@ -246,7 +243,10 @@ fn check_evidence(
         scanned = scan_evidence(&tree);
         (&scanned.0, scanned.1)
     };
-    if evidence_names.binary_search(&evidence.symbol).is_err() {
+    if evidence_names
+        .binary_search_by(|name| name.as_str().cmp(evidence.symbol))
+        .is_err()
+    {
         return Err("enabled test or proof function not found".to_owned());
     }
     if evidence.path.starts_with("crates/norn-cell-do/") && mocks_policy {
@@ -373,8 +373,11 @@ fn check_escapes(
     Ok(())
 }
 
-pub(crate) fn load(root: &Path) -> Result<Manifest, String> {
-    toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))
+pub(crate) fn load() -> Manifest {
+    Manifest {
+        law: registry::LAWS.to_vec(),
+        datalog_law: registry::DATALOG_LAWS.to_vec(),
+    }
 }
 
 pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> Findings {
@@ -388,14 +391,14 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
             || law.production_symbol.trim().is_empty()
             || law.enforced_by.is_empty()
             || law.max_escapes != 0
-            || !ids.insert(law.id.as_str())
+            || !ids.insert(law.id)
         {
             findings.push(violation("law-manifest", format!(
                 "{MANIFEST}: {:?} needs a unique non-empty ID, statement, production symbol, evidence and zero escapes",
                 law.id
             )));
         }
-        for evidence in &law.enforced_by {
+        for evidence in law.enforced_by {
             if let Err(err) = check_evidence(&root, summaries, evidence, &mut registrations) {
                 findings.push(violation(
                     "law-evidence",
@@ -410,7 +413,7 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
             || dl.predicate.trim().is_empty()
             || dl.statement.trim().is_empty()
             || dl.program.trim().is_empty()
-            || !ids.insert(dl.id.as_str())
+            || !ids.insert(dl.id)
         {
             findings.push(violation(
                 "law-manifest",
@@ -440,56 +443,114 @@ fn waivers(program: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+type Parsed = (Vec<(String, Vec<String>)>, Vec<(String, String)>);
+
+fn text(expr: &syn::Expr) -> Option<String> {
+    if let syn::Expr::Reference(reference) = expr {
+        return text(&reference.expr);
+    }
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(value),
+        ..
+    }) = expr
+    else {
+        return None;
+    };
+    Some(value.value())
+}
+
+fn field<'a>(expr: &'a syn::Expr, name: &str) -> Option<&'a syn::Expr> {
+    let syn::Expr::Struct(item) = expr else {
+        return None;
+    };
+    item.fields.iter().find_map(|value| match &value.member {
+        syn::Member::Named(ident) if ident == name => Some(&value.expr),
+        syn::Member::Named(_) | syn::Member::Unnamed(_) => None,
+    })
+}
+
+fn elements(expr: &syn::Expr) -> Vec<&syn::Expr> {
+    if let syn::Expr::Reference(reference) = expr {
+        return elements(&reference.expr);
+    }
+    let syn::Expr::Array(array) = expr else {
+        return Vec::new();
+    };
+    array.elems.iter().collect()
+}
+
+fn parse(source: &str) -> Result<Parsed, String> {
+    let file = syn::parse_file(source).map_err(|err| format!("{MANIFEST}: {err}"))?;
+    let (mut laws, mut programs) = (Vec::new(), Vec::new());
+    for item in &file.items {
+        let syn::Item::Const(item) = item else {
+            continue;
+        };
+        for law in elements(&item.expr) {
+            let id = field(law, "id")
+                .and_then(text)
+                .ok_or_else(|| format!("{MANIFEST}: {} needs string IDs", item.ident))?;
+            if item.ident == "LAWS" {
+                let witnesses = field(law, "enforced_by")
+                    .map(elements)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|evidence| field(evidence, "symbol").and_then(text))
+                    .collect();
+                laws.push((id, witnesses));
+            } else if item.ident == "DATALOG_LAWS" {
+                let program = field(law, "program")
+                    .and_then(text)
+                    .ok_or_else(|| format!("{MANIFEST}: datalog_law {id} needs a program"))?;
+                programs.push((id, program));
+            }
+        }
+    }
+    Ok((laws, programs))
+}
+
 pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
-    let parse = |text| toml::from_str::<Manifest>(text).map_err(|err| format!("{MANIFEST}: {err}"));
-    let old = parse(old)?;
-    let current = parse(current)?;
-    let by_id: BTreeMap<_, _> = current
-        .law
+    let (old_laws, old_programs) = parse(old)?;
+    let (laws, programs) = parse(current)?;
+    let by_id: BTreeMap<_, _> = laws
         .iter()
-        .map(|law| (law.id.as_str(), law))
+        .map(|(id, witnesses)| (id.as_str(), witnesses))
         .collect();
     let mut findings = Vec::new();
-    for law in old.law {
-        let Some(now) = by_id.get(law.id.as_str()) else {
+    for (id, old_witnesses) in &old_laws {
+        let Some(witnesses) = by_id.get(id.as_str()) else {
             findings.push(violation(
                 "law-removed",
-                format!("{MANIFEST}: {} was removed", law.id),
+                format!("{MANIFEST}: {id} was removed"),
             ));
             continue;
         };
-        let witnesses: BTreeSet<_> = now
-            .enforced_by
-            .iter()
-            .map(|item| item.symbol.as_str())
-            .collect();
-        for witness in law.enforced_by {
-            if !witnesses.contains(witness.symbol.as_str()) {
+        for witness in old_witnesses {
+            if !witnesses.contains(witness) {
                 findings.push(violation(
                     "law-witness-removed",
-                    format!("{MANIFEST}: {} lost witness {}", law.id, witness.symbol),
+                    format!("{MANIFEST}: {id} lost witness {witness}"),
                 ));
             }
         }
     }
-    let programs: BTreeMap<_, _> = current
-        .datalog_law
+    let programs: BTreeMap<_, _> = programs
         .iter()
-        .map(|law| (law.id.as_str(), law.program.as_str()))
+        .map(|(id, program)| (id.as_str(), program.as_str()))
         .collect();
-    for law in old.datalog_law {
-        let Some(program) = programs.get(law.id.as_str()) else {
+    for (id, old_program) in &old_programs {
+        let Some(program) = programs.get(id.as_str()) else {
             findings.push(violation(
                 "law-removed",
-                format!("{MANIFEST}: datalog_law {} was removed", law.id),
+                format!("{MANIFEST}: datalog_law {id} was removed"),
             ));
             continue;
         };
-        let before = waivers(&law.program);
+        let before = waivers(old_program);
         for added in waivers(program).difference(&before) {
             findings.push(violation(
                 "law-waiver-added",
-                format!("{MANIFEST}: datalog_law {} gained waiver {added}", law.id),
+                format!("{MANIFEST}: datalog_law {id} gained waiver {added}"),
             ));
         }
     }
@@ -501,5 +562,13 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
 mod tests {
     #[test] fn cell_do_law_witness_rejects_mock_policy_or_authorizer() -> Result<(), Box<dyn std::error::Error>> {
         for (src, want) in [("#[test] fn real() { let _ = ActionPolicy::compile(); }", false), ("struct Policy; #[test] fn f() {}", true), ("struct M; impl Authorizer for M {} #[test] fn f() {}", true), ("struct M; impl norn_api::authz::Authorizer for M {} #[test] fn f() {}", true), ("#[test] fn f() { struct Policy; }", true), ("#[test] fn f() { struct M; impl Authorizer for M {} }", true), ("#[ignore] #[test] fn f() { struct Policy; }", false)] { assert_eq!(super::summarize(src, &syn::parse_file(src)?).mocks_policy, want, "{src}"); }
+        let dir = tempfile::tempdir()?; let (root, cargo) = (dir.path().canonicalize()?, "[package]\nname=\"norn-cell-do\"\nautotests=false\n[[test]]\nname=\"suites\"\npath=\"tests/suites.rs\"\n"); let package = root.join("crates/norn-cell-do");
+        std::fs::create_dir_all(package.join("tests"))?; std::fs::create_dir_all(package.join("src"))?; std::fs::write(package.join("tests/delivery.rs"), "#[test] fn durable() {}")?; std::fs::write(package.join("src/suites.rs"), "#[path=\"../tests/delivery.rs\"] mod delivery;")?;
+        for (suite, lib, targets, ok) in [("mod delivery;", "", "", true), ("#[path=\"delivery.rs\"] mod renamed;", "", "", true), ("// mod delivery;", "", "", false), ("#[cfg(any())] mod delivery;", "", "", false), ("mod delivery {}", "", "", false), ("#[path=\"other.rs\"] mod delivery;", "", "", false), ("", "#[cfg(test)] mod suites;", "", true), ("", "mod suites {}", "", false), ("", "", "[[test]]\nname=\"delivery\"\n", true)] {
+            for (file, text) in [("tests/suites.rs", suite.to_owned()), ("src/lib.rs", lib.to_owned()), ("Cargo.toml", format!("{cargo}{targets}"))] { std::fs::write(package.join(file), text)?; }
+            let found = super::check_evidence(&root, &super::Summaries::new(), &super::Evidence { path: "crates/norn-cell-do/tests/delivery.rs", symbol: "durable" }, &mut super::BTreeMap::new());
+            assert_eq!(found.map_err(|err| err.contains("missing from the test targets")), if ok { Ok(()) } else { Err(true) }, "{suite} {lib} {targets}"); }
+        assert!(crate::specs::spec_links(&root)?.iter().any(|v| v.message.contains("ordered_fold.rs: missing repository file \"crates/norn-expr/src/decision/fold.rs\"")));
+        assert_eq!(crate::specs::spec_links(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?.len(), 0);
         Ok(()) }
 }

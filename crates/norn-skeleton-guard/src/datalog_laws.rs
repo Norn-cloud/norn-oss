@@ -1,7 +1,7 @@
-//! Declarative Datalog architectural & state-machine laws compiled from `LAWS.toml` via `datafox`.
+//! Declarative Datalog architectural & state-machine laws compiled from the typed law registry via `datafox`.
 //!
 //! Feeds structured facts extracted from:
-//! 1. `crates/*/boundary.toml` + `crates/*/Cargo.toml` (`crate_dep`, `norn_crate`,
+//! 1. the typed boundary registry + `crates/*/Cargo.toml` (`crate_dep`, `norn_crate`,
 //!    `crate_ring`, `non_zero_ring`, `allowed_norn`), and
 //! 2. Auto-extracted Rust state-machine enums (`sm_state`, `sm_initial`,
 //!    `sm_terminal`, `sm_edge`) from production `crates/*/src/**/*.rs` files
@@ -10,10 +10,9 @@
 //!    trait hooks and overrides, cross-crate references)
 //!
 //! into `datafox::InMemoryStorage`, then compiles and evaluates every
-//! `[[datalog_law]]` declared in `LAWS.toml`.
+//! Datalog law declared in the typed law registry.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use datafox::{InMemoryStorage, Value, parse_program};
@@ -28,14 +27,6 @@ use crate::production_ast::{
 };
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
-
-#[derive(Deserialize)]
-struct BoundaryManifest {
-    name: String,
-    ring: String,
-    #[serde(default)]
-    allowed_norn: Vec<String>,
-}
 
 fn direct_deps(manifest: &toml::Value) -> Vec<String> {
     let mut deps = BTreeSet::new();
@@ -89,69 +80,46 @@ fn load_crate_facts(
     root: &Path,
     storage: &mut InMemoryStorage,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let crates_dir = root.join("crates");
-    let entries =
-        fs::read_dir(&crates_dir).map_err(|err| format!("read {}: {err}", crates_dir.display()))?;
-
-    let mut dirs = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("read {}: {err}", crates_dir.display()))?;
-        let path = entry.path();
-        if path.is_dir()
-            && path.join("boundary.toml").is_file()
-            && path.join("Cargo.toml").is_file()
-        {
-            dirs.push(path);
-        }
-    }
-    dirs.sort();
-
     let mut normal_deps = BTreeMap::new();
-    for dir in dirs {
-        let boundary_path = dir.join("boundary.toml");
-        let boundary: BoundaryManifest = toml::from_str(&read(&boundary_path)?)
-            .map_err(|err| format!("parse {}: {err}", boundary_path.display()))?;
+    for boundary in crate::boundaries::all() {
+        let dir = root.join("crates").join(boundary.name);
+        if !dir.join("Cargo.toml").is_file() {
+            continue;
+        }
         let cargo_path = dir.join("Cargo.toml");
         let manifest: toml::Value = toml::from_str(&read(&cargo_path)?)
             .map_err(|err| format!("parse {}: {err}", cargo_path.display()))?;
 
         let name = boundary.name;
-        storage.insert("norn_crate", vec![Value::string(name.as_str())]);
+        let ring = format!("{:?}", boundary.ring);
+        storage.insert("norn_crate", vec![Value::string(name)]);
         storage.insert(
             "crate_ring",
-            vec![
-                Value::string(name.as_str()),
-                Value::string(boundary.ring.as_str()),
-            ],
+            vec![Value::string(name), Value::string(ring.as_str())],
         );
-        if boundary.ring != "Zero" {
-            storage.insert("non_zero_ring", vec![Value::string(name.as_str())]);
+        if boundary.ring != crate::Ring::Zero {
+            storage.insert("non_zero_ring", vec![Value::string(name)]);
         }
-        for allowed in boundary.allowed_norn {
+        for &allowed in boundary.allowed_norn {
             storage.insert(
                 "allowed_norn",
-                vec![
-                    Value::string(name.as_str()),
-                    Value::string(allowed.as_str()),
-                ],
+                vec![Value::string(name), Value::string(allowed)],
             );
         }
         for dep in direct_deps(&manifest) {
             storage.insert(
                 "crate_dep",
-                vec![Value::string(name.as_str()), Value::string(dep.as_str())],
+                vec![Value::string(name), Value::string(dep.as_str())],
             );
         }
         let keys = normal_dep_keys(&manifest);
         for key in &keys {
             storage.insert(
                 "crate_normal_dep",
-                vec![Value::string(name.as_str()), Value::string(key.as_str())],
+                vec![Value::string(name), Value::string(key.as_str())],
             );
         }
-        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
-            normal_deps.insert(dir_name.to_owned(), keys);
-        }
+        normal_deps.insert(name.to_owned(), keys);
     }
     Ok(normal_deps)
 }
@@ -717,11 +685,11 @@ fn leak_rule_name(rule: &str) -> &'static str {
     }
 }
 
-/// Compile and evaluate all `[[datalog_law]]` rules from `LAWS.toml` via `datafox`.
+/// Compile and evaluate all typed Datalog laws via `datafox`.
 ///
 /// # Errors
 ///
-/// Returns an error if `LAWS.toml`, a manifest, or a Datalog program fails to parse/evaluate.
+/// Returns an error if a Cargo manifest or a Datalog program fails to parse/evaluate.
 pub(crate) fn check(
     root: &Path,
     graph: &ModuleGraph<'_>,
@@ -772,7 +740,7 @@ fn scanner_arity(name: &str) -> Option<usize> {
     }
 }
 
-/// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
+/// Evaluate every Datalog law of `manifest` over `storage`.
 /// A law must never shadow or augment scanned facts, even indirectly via
 /// rule heads. Only negated shrink-only waivers may have zero definitions.
 /// Reject ambiguity before delegating to the engine.
@@ -783,7 +751,7 @@ pub(crate) fn evaluate(
     let scanned: BTreeSet<_> = storage.predicates().collect();
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {
-        let program = parse_program(&law.program)
+        let program = parse_program(law.program)
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
         let defined = program.defined();
         if let Some(name) = defined
@@ -825,11 +793,11 @@ pub(crate) fn evaluate(
                 return Err(format!("{MANIFEST}: datalog_law {} reads unknown input {name}", law.id));
             }
         }
-        let wanted = [law.predicate.as_str()];
+        let wanted = [law.predicate];
         let derived = datafox::evaluate(&program, storage, Some(&wanted))
             .map_err(|err| format!("{MANIFEST}: datalog_law `{}` eval error: {err}", law.id))?;
-        let rule = leak_rule_name(&law.rule);
-        for tuple in derived.tuples(&law.predicate) {
+        let rule = leak_rule_name(law.rule);
+        for tuple in derived.tuples(law.predicate) {
             violations.push(violation(
                 rule,
                 format!(
@@ -850,7 +818,8 @@ mod tests {
     fn laws_cannot_replace_scanned_inputs() -> Result<(), Box<dyn std::error::Error>> {
         let facts = super::InMemoryStorage::from_facts([("crate_dep".into(), vec![vec![super::Value::string("a"); 2]])]);
         for [old, new, diagnostic] in serde_json::from_str::<[[&str; 3]; 6]>(include_str!("../tests/fixtures/datalog-inputs.json"))? {
-            let laws = toml::from_str(&include_str!("../../../LAWS.toml").replacen(old, new, 1))?;
+            let mut laws = crate::laws::load();
+            if let Some(law) = laws.datalog_law.iter_mut().find(|law| law.program.contains(old)) { law.program = law.program.replacen(old, new, 1).leak(); }
             for storage in [&super::InMemoryStorage::new(), &facts] {
                 assert!(matches!(super::evaluate(&laws, storage), Err(e) if e.contains(diagnostic)), "{new}"); }
         }

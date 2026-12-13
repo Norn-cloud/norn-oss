@@ -1,3 +1,0 @@
-imports = ["checker-wasm-abi", "effect@4.2.0", "tsrs@7.1.0-rc.4"]
-definitions_io = false
-dependency_pins = "exact"

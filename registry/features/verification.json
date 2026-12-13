@@ -59,7 +59,7 @@
       "title": "Workspace law registry and proof escape checks",
       "domain": "verification",
       "specContracts": [
-        "LAWS.toml"
+        "crates/norn-skeleton-guard/src/laws/registry.rs"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",

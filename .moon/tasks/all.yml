@@ -140,7 +140,6 @@ fileGroups:
     - "/packages/norn-sdk/src/**/*"
     - "/registry/**/*"
     - "!/registry/catalog.json"
-    - "!/registry/packs/projection.toml"
     - "!/registry/packs/goals/**/*"
     - "!/registry/packs/governance/**/*"
     - "!/registry/packs/agreements/**/*"

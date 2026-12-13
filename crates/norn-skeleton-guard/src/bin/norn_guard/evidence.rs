@@ -27,7 +27,6 @@ pub(super) fn run(root: &Path, mode: Mode) -> Result<bool, String> {
     };
     args.workspace.root = Some(root.to_owned());
     if !super::run(super::Cli {
-        config: None,
         command: super::CliCommand::Check(args),
     })? {
         return Ok(false);

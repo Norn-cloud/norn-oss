@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// The five core Ring-0 crates explicitly pinned by (all must remain
-/// classified as [`Ring::Zero`] by their `boundary.toml`).
+/// classified as [`Ring::Zero`] by the boundary registry).
 pub const RING0_CORE_CRATES: &[&str] = &[
     "norn-canonical",
     "norn-ir",
@@ -203,7 +203,7 @@ pub fn check_ring0_dependencies(metadata: &Metadata) -> Vec<Violation> {
         if !is_ring0(core) {
             out.push(violation(
                 "ring0-core-misclassified",
-                format!("core crate `{core}` must be Ring::Zero in its boundary.toml"),
+                format!("core crate `{core}` must be Ring::Zero in the boundary registry"),
             ));
         }
         if !member_names.contains(core) {
