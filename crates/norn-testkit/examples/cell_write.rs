@@ -2,16 +2,13 @@ use std::io::{self, Write as _};
 
 use norn_cell::engine::{DoEngine, DoStorageEmulator, NativeEngine, SqlEngine};
 use norn_cell::{HostStore, Model, SqliteCell};
-use norn_ir::RuntimeValue as V;
+use norn_ir::{ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::{CellCommit, CellHost, CommitError, FactMutation, FactVersion, FactWrite};
-use norn_testkit::cell_host::{MemoryCell, law_key, law_object_types, law_values, record_write};
+use norn_testkit::cell_host::{MemoryCell, law_key, law_values, record_write};
 
 type Run = Result<(), Box<dyn std::error::Error>>;
 
-fn drive<H: CellHost<Event = u8, Command = u8, Input = u8>>(mut host: H, steps: &[(u8, u8)]) -> Run
-where
-    H::Error: 'static,
-{
+fn drive<H: CellHost<Error: 'static>>(mut host: H, steps: &[(u8, u8)]) -> Run {
     let key = law_key(0);
     let mut out = io::stdout().lock();
     let mut emit = |host: &H, action, outcome: &str| -> Run {
@@ -21,8 +18,7 @@ where
             observed.insert("outcome".into(), V::from(outcome));
             observed
         })?;
-        out.write_all(&line.canonical_json()?)?;
-        out.write_all(b"\n")?;
+        writeln!(out, "{}", String::from_utf8(line.canonical_json()?)?)?;
         Ok(())
     };
     emit(&host, None, "Ready")?;
@@ -54,16 +50,20 @@ where
     Ok(())
 }
 
-fn sql<S: SqlEngine>(engine: S, steps: &[(u8, u8)]) -> Run {
-    let store = HostStore::from_engine(engine, Model::from_definitions(&law_object_types(), &[])?)?;
-    drive(SqliteCell::new(store, "law", |cmd| cmd.payload)?, steps)
+fn sql(engine: impl SqlEngine, types: &[ObjectTypeDef], steps: &[(u8, u8)]) -> Run {
+    let store = HostStore::from_engine(engine, Model::from_definitions(types, &[])?)?;
+    let cell = SqliteCell::<u8, u8, u8, _>::new(store, "law", |cmd| cmd.payload)?;
+    drive(cell, steps)
 }
 
 fn main() -> Run {
+    const MODEL: &str =
+        r#"[{"name":"law.Thing","properties":[{"id":"v","type":{"kind":"integer"}}]}]"#;
     let steps: Vec<(u8, u8)> = serde_json::from_reader(io::stdin().lock())?;
-    let memory = MemoryCell::new(|cmd| cmd.payload).with_types(law_object_types());
+    let types: Vec<ObjectTypeDef> = serde_json::from_str(MODEL)?;
+    let memory = MemoryCell::<u8, u8, u8>::new(|cmd| cmd.payload).with_types(types.clone());
     drive(memory, &steps)?;
-    sql(NativeEngine::open_in_memory()?, &steps)?;
+    sql(NativeEngine::open_in_memory()?, &types, &steps)?;
     let storage = DoStorageEmulator::new(NativeEngine::open_in_memory()?);
-    sql(DoEngine::new(storage), &steps)
+    sql(DoEngine::new(storage), &types, &steps)
 }
