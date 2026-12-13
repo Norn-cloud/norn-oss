@@ -34,9 +34,6 @@ use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "stateright_approval.rs"]
-mod stateright_approval;
 const CHANGED: &str = "action.approved_intent_changed";
 const ORDER: &str = "commerce.SalesOrder";
 const NAMED: &str = "commerce.NamedOrder";
@@ -1105,5 +1102,51 @@ fn synchronous_writer_projects_declared_slice_across_extensions() {
             rec(case["result"].clone()),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn approval_requires_independent_people_and_current_intent() {
+    let valid = [Some("person:alice"), Some("person:bob")];
+    let ids = valid.into_iter().chain([
+        None,
+        Some(""),
+        Some(" person:alice"),
+        Some("person:e\u{301}"),
+        Some("person:\u{202e}x"),
+    ]);
+    for a in ids.clone() {
+        for b in ids.clone() {
+            assert_eq!(validate_accountable_person(a).is_some(), valid.contains(&a));
+            assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
+            assert_eq!(
+                independent_accountable_people(a, b),
+                valid.contains(&a) && valid.contains(&b) && a != b
+            );
+        }
+    }
+    let defs = order_types();
+    let cat = TypeCatalog::new(&defs);
+    let action = approve_cmd("input.so_number");
+    for revisions in 0..=4 {
+        let mut req = call(&action, "SO-1", "a1");
+        let (mut cell, key) = draft_order("SO-1");
+        grant(&cell, &cat, &mut req, &AllowWithNamingSeries);
+        assert_eq!(cell.ledger().len(), 1);
+        for version in 1..=revisions {
+            let row = fact_values(&cell, &key);
+            cell.commit(put_commit(key.clone(), FV(version), row))
+                .unwrap();
+            let before = cell.ledger().len();
+            assert!(matches!(
+                commit_action(&mut cell, &cat, &req, &AllowWithNamingSeries),
+                Err(AR::ApprovedIntentChanged)
+            ));
+            assert_eq!(cell.ledger().len(), before);
+            let old = req.approved_intent.take();
+            grant(&cell, &cat, &mut req, &AllowWithNamingSeries);
+            assert_ne!(old, req.approved_intent);
+        }
+        assert!(matches!(ca(&mut cell, &cat, &req), AO::Committed { .. }));
     }
 }

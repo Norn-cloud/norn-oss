@@ -67,6 +67,18 @@ verus! {
             deadline_spec(later_sample, floor, delay, Some(later_due)),
         ensures earlier_due <= later_due,
     {}
+
+    proof fn due_survives_clock_rollback(due: u64, previous: u64, sample: u64, floor: u64)
+        requires due <= previous, previous <= floor,
+        ensures due <= effective_now_spec(sample, floor),
+    {}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (due <= sample || due <= floor),
+))]
+const fn eligible(due: u64, sample: u64, floor: u64) -> bool {
+    due <= effective_now(sample, floor)
 }
 
 /// The durable ordering fields of a pending timer. One incarnation per id is live.
@@ -231,9 +243,8 @@ pub fn next_due<'a, 'id>(
     sample: u64,
     floor: u64,
 ) -> Option<&'a TimerDeadline<'id>> {
-    let now = effective_now(sample, floor);
     timers
         .iter()
-        .filter(|timer| timer.due <= now)
+        .filter(|timer| eligible(timer.due, sample, floor))
         .min_by_key(|timer| (timer.due, timer.id))
 }

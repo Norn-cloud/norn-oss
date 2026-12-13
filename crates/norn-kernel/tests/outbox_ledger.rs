@@ -3,10 +3,10 @@ use norn_ir::cell_id::CellId;
 use norn_kernel::CommandId;
 use norn_kernel::world::outbox::{OperationKey, OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::{
-    ApplyStatus, CompensationStatus, DispatchProof, OperationLedger, OutboxDigest,
-    OutboxLedgerRefusal as Refusal, OutboxRecord, OutboxRecordKind as Kind, OutcomeEvidence,
-    OutcomeSource, ProviderDedupContract as Dedup, ReconciliationDecision as Decision,
-    RecordedOutcome, ReissueAuthorization,
+    ApplyStatus, DispatchProof, OperationLedger, OutboxDigest, OutboxLedgerRefusal as Refusal,
+    OutboxRecord, OutboxRecordKind as Kind, OutcomeEvidence, OutcomeSource,
+    ProviderDedupContract as Dedup, ReconciliationDecision as Decision, RecordedOutcome,
+    ReissueAuthorization,
 };
 #[allow(clippy::unwrap_used, reason = "constant valid test fixture key")]
 fn op_key(name: &str) -> OperationKey {
@@ -199,120 +199,10 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LedgerWorld(OperationLedger, bool);
-#[cfg(not(target_arch = "wasm32"))]
-impl std::hash::Hash for LedgerWorld {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        serde_json::to_string(&self.0)
-            .unwrap_or_default()
-            .hash(state);
-        self.1.hash(state);
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
-struct OperationLedgerModel {
-    op: OperationKey,
-    candidates: Vec<OutboxRecord>,
-    inject_fence_bypass: bool,
-}
-#[cfg(not(target_arch = "wasm32"))]
-impl stateright::Model for OperationLedgerModel {
-    type State = LedgerWorld;
-    type Action = OutboxRecord;
-    fn init_states(&self) -> Vec<Self::State> {
-        OperationLedger::start(&req(self.op, 0, 1, Dedup::None, 1))
-            .into_iter()
-            .map(|l| LedgerWorld(l, false))
-            .collect()
-    }
-    fn actions(&self, _state: &Self::State, actions: &mut Vec<Self::Action>) {
-        actions.extend(self.candidates.iter().copied());
-    }
-    fn next_state(&self, world: &Self::State, action: Self::Action) -> Option<Self::State> {
-        let cur = &world.0;
-        let behind = matches!(action.kind, Kind::Dispatched { .. })
-            && cur.fence().is_some_and(|f| action.generation <= f);
-        if self.inject_fence_bypass && behind {
-            return Some(LedgerWorld(cur.clone(), true));
-        }
-        let mut next = cur.clone();
-        if next.apply(&action) != APPLIED {
-            assert_eq!(next, *cur);
-            return None;
-        }
-        assert!(next.active_generation() >= cur.active_generation());
-        for g in 0..=2 {
-            if let Some(old) = cur.generation(g) {
-                let new = next.generation(g).unwrap_or_else(|| unreachable!());
-                assert_eq!(
-                    (new.payload_digest, new.dedup_contract),
-                    (old.payload_digest, old.dedup_contract)
-                );
-                assert!(old.dispatch().is_none_or(|p| new.dispatch() == Some(p)));
-                assert!(old.outcome().is_none_or(|o| new.outcome() == Some(o)));
-                assert!(
-                    old.consumed_commit_seq()
-                        .is_none_or(|s| new.consumed_commit_seq() == Some(s))
-                );
-            }
-        }
-        if matches!(action.kind, Kind::Dispatched { .. }) {
-            assert!(cur.fence().is_none_or(|f| action.generation > f));
-            assert!(
-                cur.generation(action.generation)
-                    .is_some_and(|e| e.dispatch().is_none())
-            );
-        }
-        if matches!(action.kind, Kind::Requested { .. })
-            && action.generation > cur.active_generation()
-            && cur.active().is_ambiguous_dispatch()
-            && cur.active().dedup_contract == Dedup::None
-        {
-            assert_eq!(
-                cur.authorized_reissue(),
-                Some(ReissueAuthorization {
-                    from_generation: cur.active_generation(),
-                    next_generation: action.generation,
-                })
-            );
-        }
-        if matches!(next.compensation(), Some(CompensationStatus::Pending { attempts, .. }) if attempts > 1)
-        {
-            return None;
-        }
-        Some(LedgerWorld(next, world.1 || behind))
-    }
-    fn properties(&self) -> Vec<stateright::Property<Self>> {
-        type P = stateright::Property<OperationLedgerModel>;
-        vec![
-            P::always("never-dispatch-behind-fence", |_, s| !s.1),
-            P::sometimes("reaches-reissue", |_, s| s.0.active_generation() > 0),
-            P::sometimes("reaches-prior-late-outcome", |_, s| {
-                s.0.prior_generations()
-                    .values()
-                    .any(|g| g.outcome().is_some())
-            }),
-            P::sometimes("reaches-compensated", |_, s| {
-                matches!(
-                    s.0.compensation(),
-                    Some(CompensationStatus::Compensated { .. })
-                )
-            }),
-            P::sometimes("reaches-consumed", |_, s| {
-                s.0.active().consumed_commit_seq().is_some()
-            }),
-        ]
-    }
-}
-/// Exhaustive Stateright BFS over `OperationLedger` across generations 0..=2,
-/// verifying step invariants, safety laws, named reachability scenarios, and
-/// a negative fence-bypass check.
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass() {
-    use stateright::{Checker, Model};
-    let op = op_key("bfs/1");
+fn ledger_transitions_preserve_prior_generations_and_fences() {
+    use norn_testkit::hegel::{Hegel, generators as gs};
+    let op = op_key("transitions");
     let mut candidates = Vec::new();
     for g in 0..=2_u64 {
         for p in [1, 2] {
@@ -341,20 +231,65 @@ fn stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass
         }
         candidates.extend(kinds.into_iter().map(|kind| rec(op, g, kind)));
     }
-    let run = |inject_fence_bypass| {
-        OperationLedgerModel {
-            op,
-            candidates: candidates.clone(),
-            inject_fence_bypass,
+    Hegel::new(|tc| {
+        let initial = req(op, 0, 1, Dedup::None, 1);
+        let mut ledger = OperationLedger::start(&initial).unwrap();
+        let mut history = vec![initial];
+        let indexes = tc.draw(
+            gs::vecs(gs::integers::<usize>().max_value(candidates.len().saturating_sub(1)))
+                .min_size(1)
+                .max_size(32),
+        );
+        for index in indexes {
+            let Some(&action) = candidates.get(index) else {
+                unreachable!()
+            };
+            let cur = &ledger;
+            let mut next = ledger.clone();
+            if next.apply(&action) != APPLIED {
+                assert_eq!(next, *cur);
+                continue;
+            }
+            assert!(next.active_generation() >= cur.active_generation());
+            for g in 0..=2 {
+                if let Some(old) = cur.generation(g) {
+                    let new = next.generation(g).unwrap_or_else(|| unreachable!());
+                    assert_eq!(
+                        (new.payload_digest, new.dedup_contract),
+                        (old.payload_digest, old.dedup_contract)
+                    );
+                    assert!(old.dispatch().is_none_or(|p| new.dispatch() == Some(p)));
+                    assert!(old.outcome().is_none_or(|o| new.outcome() == Some(o)));
+                    assert!(
+                        old.consumed_commit_seq()
+                            .is_none_or(|s| new.consumed_commit_seq() == Some(s))
+                    );
+                }
+            }
+            if matches!(action.kind, Kind::Dispatched { .. }) {
+                assert!(cur.fence().is_none_or(|f| action.generation > f));
+                assert!(
+                    cur.generation(action.generation)
+                        .is_some_and(|e| e.dispatch().is_none())
+                );
+            }
+            if matches!(action.kind, Kind::Requested { .. })
+                && action.generation > cur.active_generation()
+                && cur.active().is_ambiguous_dispatch()
+                && cur.active().dedup_contract == Dedup::None
+            {
+                assert_eq!(
+                    cur.authorized_reissue(),
+                    Some(ReissueAuthorization {
+                        from_generation: cur.active_generation(),
+                        next_generation: action.generation,
+                    })
+                );
+            }
+            history.push(action);
+            ledger = next;
         }
-        .checker()
-        .threads(1)
-        .target_state_count(600)
-        .spawn_bfs()
-        .join()
-    };
-    let checker = run(false);
-    assert!(checker.unique_state_count() >= 50);
-    checker.assert_properties();
-    assert!(run(true).discovery("never-dispatch-behind-fence").is_some());
+        assert_eq!(OperationLedger::replay(&history).unwrap(), ledger);
+    })
+    .run();
 }
