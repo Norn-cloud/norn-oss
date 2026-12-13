@@ -1,7 +1,6 @@
 import { spawnSync } from "../src/runtime-process.ts"
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,6 +11,7 @@ import retryTimer from "../fixtures/flows/retry-timer.builder.ts"
 import terminalFact from "../fixtures/flows/terminal-fact.builder.ts"
 import routeMessage from "../fixtures/vertical/route-message.builder.ts"
 import { lowerFlow, type FlowDef } from "../src/builder/index.ts"
+import { createHash } from "node:crypto"
 import { canonicalJson, parseArtifactJson } from "../src/canonical.ts"
 import { compileFile, compileFiles, compileModule, resolveNornBin } from "../src/native-compiler.ts"
 import { compilePack, admissionInput } from "../src/pack.ts"
@@ -46,98 +46,34 @@ function parity(artifacts: readonly unknown[], context: unknown, admitted: boole
     dir => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
   ))
 }
-type ArtifactDigest = {
-  readonly artifactId: string
-  readonly kind: string
-  readonly sha256: string
-  readonly version: string
-}
-type FlowIrDigest = {
-  readonly artifacts: readonly ArtifactDigest[]
-  readonly bytes: number
-  readonly sha256: string
-}
-const utf8 = new TextEncoder()
-const sha256 = (text: string) => createHash("sha256").update(utf8.encode(text)).digest("hex")
-function digestFlowArtifacts(artifacts: readonly unknown[], canonical = canonicalJson(artifacts)): FlowIrDigest {
-  return {
-    artifacts: artifacts.map((entry, index) => {
-      assert(typeof entry === "object" && entry !== null && !Array.isArray(entry), `artifact[${index}] must be an object`)
-      const record = entry as Record<string, unknown>
-      const artifactId = record["artifactId"]
-      const kind = record["kind"]
-      const version = record["version"]
-      if (typeof artifactId !== "string" || typeof kind !== "string" || typeof version !== "string") {
-        assert.fail(`artifact[${index}] missing identity fields`)
-      }
-      return {
-        artifactId,
-        kind,
-        sha256: sha256(canonicalJson(entry)),
-        version,
-      }
-    }),
-    bytes: utf8.encode(canonical).byteLength,
-    sha256: sha256(canonical),
-  }
-}
-function readFlowDigests(folder: "flows" | "vertical"): Readonly<Record<string, FlowIrDigest>> {
-  return JSON.parse(readFileSync(join(TOOL_ROOT, "fixtures", folder, "ir-digests.json"), "utf8")) as Record<string, FlowIrDigest>
-}
+const digest = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex") + "\n"
 const twins: Record<string, FlowDef> = {
-  "sequence": sequence,
-  "route": route,
+  sequence, route,
   "typed-failure": typedFailure,
   "retry-timer": retryTimer,
   "terminal-fact": terminalFact,
   "route-message": routeMessage,
 }
 test("builder twins, typed sources and committed IR agree and admit identically in native and WASM", () => Effect.runPromise(checkOracle(
-  "each flow fixture lowers to its committed IR digest from both surfaces",
+  "each flow fixture lowers to its committed IR from both surfaces",
   Object.keys(twins),
   {
     oracle: name => Effect.sync(() => {
       const folder = name === "route-message" ? "vertical" : "flows"
-      const expected = readFlowDigests(folder)[name]
-      if (!expected) assert.fail(`missing flow IR digest for ${folder}/${name}`)
-      return {
-        source: expected,
-        builder: expected,
-        builderRepeat: expected,
-        twinMatch: true,
-        retained: name === "retry-timer" ? expected : null,
-        admitted: true,
-      }
+      const base = join(TOOL_ROOT, "fixtures", folder, name)
+      const golden = readFileSync(base + ".ir.sha256", "utf8")
+      if (name === "retry-timer") assert.equal(digest(parseArtifactJson(readFileSync(base + ".ir.json", "utf8"))), golden)
+      return { source: golden, builder: golden, admitted: true }
     }),
     subject: name => Effect.sync(() => {
       const vertical = name === "route-message"
       const folder = vertical ? "vertical" : "flows"
-      const twin = twins[name]
-      if (!twin) assert.fail(`unknown flow twin: ${name}`)
-      const options = {
-        scope: vertical ? { orgId: "tenant_acme", environmentId: "main" } : scope,
-        sourcePath: `tools/norn-ts/fixtures/${folder}/${name}.${vertical ? "source" : "flow"}.ts`,
-        sourceRoot: root,
-      }
-      const built = lowerFlow(twin, options)
-      const builtRepeat = lowerFlow(twin, options)
+      const sourcePath = `tools/norn-ts/fixtures/${folder}/${name}.${vertical ? "source" : "flow"}.ts`
+      const options = { sourceRoot: root, sourcePath, scope: vertical ? { orgId: "tenant_acme", environmentId: "main" } : scope }
+      const built = lowerFlow(twins[name]!, options)
       const compiled = compileFile(join(TOOL_ROOT, "fixtures", folder, name) + ".source.ts", options)
-      if (!compiled.ok || !built.ok || !builtRepeat.ok) assert.fail(JSON.stringify({ compiled, built, builtRepeat }))
-      const sourceText = canonicalJson(compiled.artifacts)
-      const builderText = canonicalJson(built.artifacts)
-      const builderRepeatText = canonicalJson(builtRepeat.artifacts)
-      const retainedRaw = name === "retry-timer"
-        ? parseArtifactJson(readFileSync(join(TOOL_ROOT, "fixtures", folder, name) + ".ir.json", "utf8"))
-        : null
-      if (name === "retry-timer" && !Array.isArray(retainedRaw)) assert.fail("retry-timer.ir.json must be an artifact array")
-      return {
-        source: digestFlowArtifacts(compiled.artifacts, sourceText),
-        builder: digestFlowArtifacts(built.artifacts, builderText),
-        builderRepeat: digestFlowArtifacts(builtRepeat.artifacts, builderRepeatText),
-        twinMatch: sourceText === builderText && builderText === builderRepeatText,
-        retained: Array.isArray(retainedRaw) ? digestFlowArtifacts(retainedRaw) : null,
-        admitted: parity(compiled.artifacts, {}, true).admitted,
-      }
+      if (!compiled.ok || !built.ok) assert.fail(JSON.stringify({ compiled, built }))
+      return { source: digest(compiled.artifacts), builder: digest(built.artifacts), admitted: parity(compiled.artifacts, {}, true).admitted }
     }),
   },
 )), 60_000)

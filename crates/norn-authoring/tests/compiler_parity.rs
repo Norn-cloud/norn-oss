@@ -15,8 +15,11 @@ use norn_authoring::{
     ValueSchemasCompileOutcome as VsOut, canonical_json, compact_canonical_json,
 };
 use norn_testkit::hegel::generators::{from_regex, integers, permutations};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
+fn digest(text: &str) -> String {
+    format!("{:x}\n", Sha256::digest(text.as_bytes()))
+}
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 fn env_opts(env: &str, org: &str, src: &str) -> EnvelopeOptions {
@@ -65,35 +68,6 @@ fn one_flow(
 }
 fn assert_code(diags: &[ProfileDiagnostic], code: &str, label: &str) {
     assert!(diags.iter().any(|d| d.code == code), "{label}: {diags:?}");
-}
-fn ir_digest(artifacts: &[Value], canonical: &str) -> Res<Value> {
-    let sha = |text: &str| {
-        let digest = Sha256::digest(text.as_bytes());
-        format!("{digest:x}")
-    };
-    let items = artifacts
-        .iter()
-        .map(|artifact| -> Res<Value> {
-            let text = canonical_json(artifact)?;
-            let field = |key| {
-                artifact
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| format!("missing `{key}`"))
-            };
-            Ok(json!({
-                "artifactId": field("artifactId")?,
-                "kind": field("kind")?,
-                "sha256": sha(&text),
-                "version": field("version")?,
-            }))
-        })
-        .collect::<Res<Vec<_>>>()?;
-    Ok(json!({
-        "artifacts": items,
-        "bytes": canonical.len(),
-        "sha256": sha(canonical),
-    }))
 }
 #[test]
 fn standalone_definitions_and_source_schema_binding_without_effect_package() {
@@ -180,7 +154,6 @@ fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
             version: 1,
             envelope,
         };
-        let flow_digests: Value = serde_json::from_str(&golden("flows/ir-digests.json")?)?;
         for name in flows {
             let src = format!("tools/norn-ts/fixtures/flows/{name}.flow.ts");
             let opts = FlowOpts {
@@ -195,14 +168,8 @@ fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
             let repeat = canonical_json(&Value::Array(
                 one_flow(&checker, &program, &vp, &opts)?.artifacts,
             ))?;
-            let expected = flow_digests
-                .get(name)
-                .ok_or_else(|| format!("missing digest for `{name}`"))?;
-            assert_eq!(&ir_digest(&out.artifacts, &actual)?, expected, "{name}");
-            if name == "retry-timer" {
-                let retained: Value = serde_json::from_str(&golden("flows/retry-timer.ir.json")?)?;
-                assert_eq!(canonical_json(&retained)?, actual, "{name} retained");
-            }
+            let pin = golden(&format!("flows/{name}.ir.sha256"))?;
+            assert_eq!(digest(&actual), pin, "{name}");
             assert_eq!(repeat, actual, "{name}");
             let limits = na::flow_limits(&out.definition, &out.artifacts, &budget);
             assert!(
@@ -231,18 +198,12 @@ fn assert_report_goldens(
         tool_root: t.to_owned(),
         ..FlowOpts::default()
     };
-    let vert = one_flow(
-        checker,
-        program,
-        &at("vertical/route-message.source.ts"),
-        &vopts,
-    )?;
-    let vert_digests: Value = serde_json::from_str(&golden("vertical/ir-digests.json")?)?;
-    let vert_actual = canonical_json(&Value::Array(vert.artifacts.clone()))?;
-    let vert_expected = vert_digests
-        .get("route-message")
-        .ok_or("missing digest for `route-message`")?;
-    assert_eq!(&ir_digest(&vert.artifacts, &vert_actual)?, vert_expected);
+    let source = at("vertical/route-message.source.ts");
+    let vert = one_flow(checker, program, &source, &vopts)?;
+    assert_eq!(
+        digest(&canonical_json(&Value::Array(vert.artifacts))?),
+        golden("vertical/route-message.ir.sha256")?
+    );
     for stem in defs {
         let mut opts = def_opts(&format!("tools/norn-ts/fixtures/{stem}.source.ts"));
         t.clone_into(&mut opts.tool_root);
