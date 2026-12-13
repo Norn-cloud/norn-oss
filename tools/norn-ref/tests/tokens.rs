@@ -121,6 +121,7 @@ fn refuses_caps_operands_outputs_and_wire_shapes_in_live_and_dormant_branches() 
         (&out, 6, (1, 1), Err("unbound")),
         (&out, 1, (1, 1), Err("type")),
         (&list(&int(), 8), 0, (1, 1), Err("type")),
+        (&list(&support::dec(2), 8), 0, (1, 1), Err("type")),
         (&text(8), 0, (1, 1), Err("type")),
         (&opt, 0, (1, 1), Err("type")),
     ];
