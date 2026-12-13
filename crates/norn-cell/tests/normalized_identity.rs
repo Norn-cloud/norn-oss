@@ -103,63 +103,66 @@ fn identity_proposal(
 }
 
 /// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
-#[test]
-fn authored_identity_reuse_refuses_before_writes_and_after_reopen() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("authored.sqlite");
-    let mut cell = identity_cell(&path);
-    cell.commit(identity_proposal(&cell, Some("original")))
-        .expect("create");
-    cell.commit(identity_proposal(&cell, None)).expect("delete");
-    let proposal = identity_proposal(&cell, Some("changed business key"));
-    let before = cell.owner().read().dump().expect("before");
-    for _ in 0..2 {
-        let refusal = cell.commit(proposal.clone()).expect_err("restore required");
-        assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-        assert_eq!(refusal.to_string(), norn_checker::IDENTITY_REUSE_MESSAGE);
-        assert_eq!(cell.owner().read().dump().expect("unchanged"), before);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn authored_identity_reuse_refuses_before_writes_and_after_reopen(value in "alt-[a-z]{1,20}") {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("authored.sqlite");
+        let mut cell = identity_cell(&path);
+        cell.commit(identity_proposal(&cell, Some(value.as_str())))
+            .expect("create");
+        cell.commit(identity_proposal(&cell, None)).expect("delete");
+        let proposal = identity_proposal(&cell, Some("changed business key"));
+        let before = cell.owner().read().dump().expect("before");
+        for _ in 0..2 {
+            let refusal = cell.commit(proposal.clone()).expect_err("restore required");
+            assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
+            assert_eq!(refusal.to_string(), norn_checker::IDENTITY_REUSE_MESSAGE);
+            assert_eq!(cell.owner().read().dump().expect("unchanged"), before);
+            drop(cell);
+            cell = identity_cell(&path);
+        }
         drop(cell);
-        cell = identity_cell(&path);
+        let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("raw store");
+        let mut canonical = batch("org_a", "main", Vec::new());
+        canonical.facts = ["fresh", "stable"]
+            .into_iter()
+            .map(|key| norn_ir::FactChange::Create {
+                object_type: ObjectTypeName("identity.Child".into()),
+                key: key.into(),
+                values: BTreeMap::from([("code".into(), RuntimeValue::from(key))]),
+            })
+            .collect();
+        let refusal = store.commit(&canonical).expect_err("canonical recreation");
+        assert!(matches!(refusal, CellError::IdentityReuse));
+        assert_eq!(store.read().dump().expect("canonical refusal"), before);
+        let embedding = put("identity.Child", "stable", "embedding");
+        store
+            .commit(&batch("org_a", "main", vec![embedding]))
+            .expect("embedding");
+        let committed = store.read().dump().expect("raw committed");
+        let records = (1..=3)
+            .map(|seq| store.export_record(seq).expect("export").expect("record"))
+            .collect::<Vec<_>>();
+        let engine = norn_cell::engine::NativeEngine::open_in_memory().expect("engine");
+        let head = records[2].hash().expect("retained head");
+        let rebuilt = HostStore::rebuild_export_history(engine, &records, &head).expect("rebuild");
+        assert_eq!(rebuilt.read().dump().expect("replayed"), committed);
+        let mut rebuilt = IdentityCell::new(rebuilt, "org_a", |_| JsonObject::new()).expect("host");
+        rebuilt
+            .commit(identity_proposal(&rebuilt, None))
+            .expect("new authored delete");
+        let replayed = rebuilt.owner().read().dump().expect("after delete");
+        let refusal = rebuilt
+            .commit(identity_proposal(&rebuilt, Some("new")))
+            .expect_err("reuse");
+        assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
+        assert_eq!(rebuilt.owner().read().dump().expect("unchanged"), replayed);
+        drop(store);
+        let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen raw");
+        assert_eq!(store.read().dump().expect("raw semantics"), committed);
     }
-    drop(cell);
-    let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("raw store");
-    let mut canonical = batch("org_a", "main", Vec::new());
-    canonical.facts = ["fresh", "stable"]
-        .into_iter()
-        .map(|key| norn_ir::FactChange::Create {
-            object_type: ObjectTypeName("identity.Child".into()),
-            key: key.into(),
-            values: BTreeMap::from([("code".into(), RuntimeValue::from(key))]),
-        })
-        .collect();
-    let refusal = store.commit(&canonical).expect_err("canonical recreation");
-    assert!(matches!(refusal, CellError::IdentityReuse));
-    assert_eq!(store.read().dump().expect("canonical refusal"), before);
-    let embedding = put("identity.Child", "stable", "embedding");
-    store
-        .commit(&batch("org_a", "main", vec![embedding]))
-        .expect("embedding");
-    let committed = store.read().dump().expect("raw committed");
-    let records = (1..=3)
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let engine = norn_cell::engine::NativeEngine::open_in_memory().expect("engine");
-    let head = records[2].hash().expect("retained head");
-    let rebuilt = HostStore::rebuild_export_history(engine, &records, &head).expect("rebuild");
-    assert_eq!(rebuilt.read().dump().expect("replayed"), committed);
-    let mut rebuilt = IdentityCell::new(rebuilt, "org_a", |_| JsonObject::new()).expect("host");
-    rebuilt
-        .commit(identity_proposal(&rebuilt, None))
-        .expect("new authored delete");
-    let replayed = rebuilt.owner().read().dump().expect("after delete");
-    let refusal = rebuilt
-        .commit(identity_proposal(&rebuilt, Some("new")))
-        .expect_err("reuse");
-    assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-    assert_eq!(rebuilt.owner().read().dump().expect("unchanged"), replayed);
-    drop(store);
-    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen raw");
-    assert_eq!(store.read().dump().expect("raw semantics"), committed);
 }
 
 fn identity_observation(
@@ -411,73 +414,76 @@ fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
 }
 
 /// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
-#[test]
-fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("history.sqlite");
-    let mut cell = identity_history_cell(&path);
-    cell.commit(identity_proposal(&cell, Some("original")))
-        .expect("create A");
-    let posted = post_identity_reference(&mut cell);
-    let posted_hash = posted.hash().expect("posted hash");
-    rename_identity_and_reuse_business_key(&mut cell);
-    let key = FactKey::new("identity.Child", "stable");
-    delete_identity_retaining_reference(&mut cell);
-    let deleted = cell.load(&key).expect("deleted identity");
-    assert!(!deleted.exists());
-    for _ in 0..2 {
-        assert_original_identity_reference(cell.owner(), &posted);
-        let before = cell.owner().read().dump().expect("before refusal");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay(value in "alt-[a-z]{1,20}") {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("history.sqlite");
+        let mut cell = identity_history_cell(&path);
+        cell.commit(identity_proposal(&cell, Some("original")))
+            .expect("create A");
+        let posted = post_identity_reference(&mut cell);
+        let posted_hash = posted.hash().expect("posted hash");
+        rename_identity_and_reuse_business_key(&mut cell);
+        let key = FactKey::new("identity.Child", "stable");
+        delete_identity_retaining_reference(&mut cell);
+        let deleted = cell.load(&key).expect("deleted identity");
+        assert!(!deleted.exists());
+        for _ in 0..2 {
+            assert_original_identity_reference(cell.owner(), &posted);
+            let before = cell.owner().read().dump().expect("before refusal");
+            let refusal = cell
+                .commit(identity_proposal(&cell, Some(value.as_str())))
+                .expect_err("authored reuse");
+            assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
+            assert_eq!(cell.owner().read().dump().expect("atomic refusal"), before);
+            drop(cell);
+            let foreign = IdentityCell::open(
+                &path,
+                identity_history_model(),
+                StoreOptions::default(),
+                "org_b",
+                |_| JsonObject::new(),
+            );
+            assert!(matches!(foreign, Err(CellError::BindingMismatch { .. })));
+            cell = identity_history_cell(&path);
+            assert_eq!(
+                cell.owner().read().dump().expect("unchanged scope binding"),
+                before
+            );
+        }
+        assert!(matches!(
+            cell.owner()
+                .read()
+                .object_at_version("main", "identity.Sibling", "stable", 1),
+            Err(CellError::HistoricalValueUnproven(_))
+        ));
+        assert!(matches!(
+            cell.owner()
+                .read()
+                .object_at_version("foreign", "identity.Child", "stable", 1),
+            Err(CellError::HistoricalValueUnproven(_))
+        ));
+        let (commit, authority) = identity_observation(&cell, "history-reappearance").into_parts();
+        let before = cell.owner().read().dump().expect("before unsealed write");
         let refusal = cell
-            .commit(identity_proposal(&cell, Some("new identity spelling")))
-            .expect_err("authored reuse");
+            .commit(commit.clone())
+            .expect_err("unsealed reappearance");
         assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-        assert_eq!(cell.owner().read().dump().expect("atomic refusal"), before);
-        drop(cell);
-        let foreign = IdentityCell::open(
-            &path,
-            identity_history_model(),
-            StoreOptions::default(),
-            "org_b",
-            |_| JsonObject::new(),
-        );
-        assert!(matches!(foreign, Err(CellError::BindingMismatch { .. })));
-        cell = identity_history_cell(&path);
         assert_eq!(
-            cell.owner().read().dump().expect("unchanged scope binding"),
+            cell.owner().read().dump().expect("unsealed refusal"),
             before
         );
+        cell.commit_observed(commit, authority)
+            .expect("sealed reappearance");
+        let live = cell.load(&key).expect("same stable identity");
+        assert!(live.exists());
+        assert!(live.version > deleted.version);
+        assert_original_identity_reference(cell.owner(), &posted);
+        assert_eq!(posted.hash().expect("unchanged reference"), posted_hash);
+        assert_replayed_identity_reference(&cell, &posted);
     }
-    assert!(matches!(
-        cell.owner()
-            .read()
-            .object_at_version("main", "identity.Sibling", "stable", 1),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    assert!(matches!(
-        cell.owner()
-            .read()
-            .object_at_version("foreign", "identity.Child", "stable", 1),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    let (commit, authority) = identity_observation(&cell, "history-reappearance").into_parts();
-    let before = cell.owner().read().dump().expect("before unsealed write");
-    let refusal = cell
-        .commit(commit.clone())
-        .expect_err("unsealed reappearance");
-    assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-    assert_eq!(
-        cell.owner().read().dump().expect("unsealed refusal"),
-        before
-    );
-    cell.commit_observed(commit, authority)
-        .expect("sealed reappearance");
-    let live = cell.load(&key).expect("same stable identity");
-    assert!(live.exists());
-    assert!(live.version > deleted.version);
-    assert_original_identity_reference(cell.owner(), &posted);
-    assert_eq!(posted.hash().expect("unchanged reference"), posted_hash);
-    assert_replayed_identity_reference(&cell, &posted);
 }
 
 fn assert_replayed_identity_reference(
@@ -519,216 +525,234 @@ proptest! {
         prop_assert!(!FactVersion::ABSENT.has_committed_deletion(false));
     }
 }
-#[test]
-fn id_collision_between_sibling_types_rolls_back_the_complete_commit() {
-    let mut store = HostStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Child", "first", " abC ")],
-        ))
-        .expect("first identity");
-    let before = store.read().dump().expect("before");
-    let mut same_identity = batch("org_a", "main", Vec::new());
-    same_identity.facts.push(norn_ir::FactChange::Create {
-        object_type: ObjectTypeName("identity.Sibling".into()),
-        key: "first".into(),
-        values: BTreeMap::from([("code".into(), RuntimeValue::from("other"))]),
-    });
-    let collision = store.commit(&same_identity).expect_err("live sibling");
-    assert!(matches!(collision, CellError::Sqlite(_)));
-    assert_eq!(store.read().dump().expect("live sibling refusal"), before);
-    let error = store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![
-                put("identity.Sibling", "other", "other"),
-                put("identity.Sibling", "second", "ＡＢＣ"),
-            ],
-        ))
-        .expect_err("normalized collision");
-    assert!(
-        matches!(error, CellError::IdentityCollision { ref owner, ref key, .. } if owner == "identity.Root" && key == "primary")
-    );
-    assert_eq!(store.read().dump().expect("after"), before);
-    let value = store
-        .read()
-        .object("main", "identity.Root", "first")
-        .expect("read")
-        .expect("object");
-    assert_eq!(value.values.get("code"), Some(&RuntimeValue::from(" abC ")));
-}
-#[test]
-fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound() {
-    let mut store = HostStore::open_in_memory(model()).expect("store");
-    for (scope, world, id) in [
-        ("org_a", "main", "a"),
-        ("org_b", "main", "b"),
-        ("org_a", "fork", "c"),
-    ] {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn id_collision_between_sibling_types_rolls_back_the_complete_commit(value in "alt-[a-z]{1,20}") {
+        let mut store = HostStore::open_in_memory(model()).expect("store");
         store
             .commit(&batch(
-                scope,
-                world,
-                vec![put("identity.Child", id, " abc ")],
-            ))
-            .expect("separate domain");
-    }
-    let before = store
-        .read()
-        .object("main", "identity.Child", "a")
-        .expect("read")
-        .expect("object");
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Child", "a", "renamed")],
-        ))
-        .expect("rename");
-    let after = store
-        .read()
-        .object("main", "identity.Child", "a")
-        .expect("read")
-        .expect("object");
-    assert_eq!(before.id, after.id);
-    assert_eq!(
-        after.values.get("code"),
-        Some(&RuntimeValue::from("renamed"))
-    );
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Sibling", "d", "ABC")],
-        ))
-        .expect("old business key released");
-}
-#[test]
-fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let path = directory.path().join("identity.sqlite");
-    drop(HostStore::open(&path, model(), StoreOptions::default()).expect("initialize"));
-    let barrier = Arc::new(Barrier::new(2));
-    let workers = [("a", " abc "), ("b", "ABC")].map(|(id, code)| {
-        let path = path.clone();
-        let barrier = Arc::clone(&barrier);
-        std::thread::spawn(move || {
-            let mut store =
-                HostStore::open(&path, model(), StoreOptions::default()).expect("open writer");
-            barrier.wait();
-            store.commit(&batch(
                 "org_a",
                 "main",
-                vec![put("identity.Child", id, code)],
+                vec![put("identity.Child", value.as_str(), " abC ")],
             ))
-        })
-    });
-    let outcomes: Vec<_> = workers
-        .into_iter()
-        .map(|worker| worker.join().expect("join"))
-        .collect();
-    assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
-    assert!(
-        outcomes
-            .iter()
-            .filter_map(|outcome| outcome.as_ref().err())
-            .all(|error| matches!(error, CellError::IdentityCollision { .. }))
-    );
-    let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen");
-    let (rows, complete) = store
-        .read()
-        .root_rows("main", "identity.Root", 10)
-        .expect("rows");
-    assert!(complete);
-    assert_eq!(rows.len(), 1);
+            .expect("first identity");
+        let before = store.read().dump().expect("before");
+        let mut same_identity = batch("org_a", "main", Vec::new());
+        same_identity.facts.push(norn_ir::FactChange::Create {
+            object_type: ObjectTypeName("identity.Sibling".into()),
+            key: value.as_str().into(),
+            values: BTreeMap::from([("code".into(), RuntimeValue::from("other"))]),
+        });
+        let collision = store.commit(&same_identity).expect_err("live sibling");
+        assert!(matches!(collision, CellError::Sqlite(_)));
+        assert_eq!(store.read().dump().expect("live sibling refusal"), before);
+        let error = store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![
+                    put("identity.Sibling", "other", "other"),
+                    put("identity.Sibling", "second", "ＡＢＣ"),
+                ],
+            ))
+            .expect_err("normalized collision");
+        assert!(
+            matches!(error, CellError::IdentityCollision { ref owner, ref key, .. } if owner == "identity.Root" && key == "primary")
+        );
+        assert_eq!(store.read().dump().expect("after"), before);
+        let value = store
+            .read()
+            .object("main", "identity.Root", value.as_str())
+            .expect("read")
+            .expect("object");
+        assert_eq!(value.values.get("code"), Some(&RuntimeValue::from(" abC ")));
+    }
 }
-#[test]
-fn normalized_scan_row_limit_refuses_atomically() {
-    let mut store = HostStore::open_in_memory(model()).expect("store");
-    let before = store.read().dump().expect("before");
-    let writes = (0..4097)
-        .map(|n| put("identity.Child", &format!("id{n}"), &format!("code{n}")))
-        .collect();
-    let error = store
-        .commit(&batch("org_a", "main", writes))
-        .expect_err("row limit");
-    assert!(matches!(
-        error,
-        CellError::OutOfRange("normalized identity scan rows")
-    ));
-    assert_eq!(store.read().dump().expect("after"), before);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn identity_key_changes_keep_ids_and_remain_scoped_and_world_bound(value in "alt-[a-z]{1,20}") {
+        let mut store = HostStore::open_in_memory(model()).expect("store");
+        for (scope, world, id) in [
+            ("org_a", "main", "a"),
+            (value.as_str(), "main", "b"),
+            ("org_a", "fork", "c"),
+        ] {
+            store
+                .commit(&batch(
+                    scope,
+                    world,
+                    vec![put("identity.Child", id, " abc ")],
+                ))
+                .expect("separate domain");
+        }
+        let before = store
+            .read()
+            .object("main", "identity.Child", "a")
+            .expect("read")
+            .expect("object");
+        store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Child", "a", "renamed")],
+            ))
+            .expect("rename");
+        let after = store
+            .read()
+            .object("main", "identity.Child", "a")
+            .expect("read")
+            .expect("object");
+        assert_eq!(before.id, after.id);
+        assert_eq!(
+            after.values.get("code"),
+            Some(&RuntimeValue::from("renamed"))
+        );
+        store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![put("identity.Sibling", "d", "ABC")],
+            ))
+            .expect("old business key released");
+    }
+}
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn concurrent_normalized_creates_have_one_winner_and_reopen_keeps_it(word in "[a-z]{1,20}") {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("identity.sqlite");
+        drop(HostStore::open(&path, model(), StoreOptions::default()).expect("initialize"));
+        let barrier = Arc::new(Barrier::new(2));
+        let workers = [("a", format!(" {word} ")), ("b",word.to_uppercase())].map(|(id, code)| {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let mut store =
+                    HostStore::open(&path, model(), StoreOptions::default()).expect("open writer");
+                barrier.wait();
+                store.commit(&batch(
+                    "org_a",
+                    "main",
+                    vec![put("identity.Child", id, &code)],
+                ))
+            })
+        });
+        let outcomes: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("join"))
+            .collect();
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+        assert!(
+            outcomes
+                .iter()
+                .filter_map(|outcome| outcome.as_ref().err())
+                .all(|error| matches!(error, CellError::IdentityCollision { .. }))
+        );
+        let store = HostStore::open(&path, model(), StoreOptions::default()).expect("reopen");
+        let (rows, complete) = store
+            .read()
+            .root_rows("main", "identity.Root", 10)
+            .expect("rows");
+        assert!(complete);
+        assert_eq!(rows.len(), 1);
+    }
+}
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn normalized_scan_row_limit_refuses_atomically(rows in 4097usize..4160) {
+        let mut store = HostStore::open_in_memory(model()).expect("store");
+        let before = store.read().dump().expect("before");
+        let writes = (0..rows)
+            .map(|n| put("identity.Child", &format!("id{n}"), &format!("code{n}")))
+            .collect();
+        let error = store
+            .commit(&batch("org_a", "main", writes))
+            .expect_err("row limit");
+        assert!(matches!(
+            error,
+            CellError::OutOfRange("normalized identity scan rows")
+        ));
+        assert_eq!(store.read().dump().expect("after"), before);
+    }
 }
 
-#[test]
-fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget() {
-    let mut defs = definitions();
-    let key = defs[0].identity[0].clone();
-    defs[0].identity = (0..64)
-        .map(|n| norn_ir::KeySpec {
-            name: KeyName(format!("key{n}")),
-            ..key.clone()
-        })
-        .collect();
-    let mut other = defs[0].clone();
-    other.name = ObjectTypeName("identity.Other".into());
-    defs.push(other);
-    let model = Model::from_definitions(&defs, &[]).expect("two identity domains");
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("budget.sqlite");
-    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-    let writes = (0..33)
-        .map(|n| put("identity.Root", &format!("a{n}"), &format!("A{n}")))
-        .collect();
-    store
-        .commit(&batch("org_a", "main", writes))
-        .expect("first domain");
-    let before = store.read().dump().expect("before");
-    let writes = (0..33)
-        .map(|n| put("identity.Other", &format!("b{n}"), &format!("B{n}")))
-        .collect();
-    assert!(matches!(
-        store.commit(&batch("org_a", "main", writes)),
-        Err(CellError::OutOfRange("normalized identity scan rows"))
-    ));
-    assert_eq!(store.read().dump().expect("after"), before);
-    drop(store);
-    let store = HostStore::open(&path, model, StoreOptions::default())
-        .expect("accepted commits always reopen");
-    assert_eq!(store.read().dump().expect("reopen"), before);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget(rows in 33usize..60) {
+        let mut defs = definitions();
+        let key = defs[0].identity[0].clone();
+        defs[0].identity = (0..64)
+            .map(|n| norn_ir::KeySpec {
+                name: KeyName(format!("key{n}")),
+                ..key.clone()
+            })
+            .collect();
+        let mut other = defs[0].clone();
+        other.name = ObjectTypeName("identity.Other".into());
+        defs.push(other);
+        let model = Model::from_definitions(&defs, &[]).expect("two identity domains");
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("budget.sqlite");
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+        let writes = (0..rows)
+            .map(|n| put("identity.Root", &format!("a{n}"), &format!("A{n}")))
+            .collect();
+        store
+            .commit(&batch("org_a", "main", writes))
+            .expect("first domain");
+        let before = store.read().dump().expect("before");
+        let writes = (0..rows)
+            .map(|n| put("identity.Other", &format!("b{n}"), &format!("B{n}")))
+            .collect();
+        assert!(matches!(
+            store.commit(&batch("org_a", "main", writes)),
+            Err(CellError::OutOfRange("normalized identity scan rows"))
+        ));
+        assert_eq!(store.read().dump().expect("after"), before);
+        drop(store);
+        let store = HostStore::open(&path, model, StoreOptions::default())
+            .expect("accepted commits always reopen");
+        assert_eq!(store.read().dump().expect("reopen"), before);
+    }
 }
-#[test]
-fn normalized_composite_keys_keep_typed_tuple_boundaries() {
-    let mut defs = definitions();
-    let mut suffix = defs[0].properties[0].clone();
-    suffix.id = PropertyId("suffix".into());
-    defs[0].properties.push(suffix);
-    defs[0].identity[0]
-        .properties
-        .push(PropertyId("suffix".into()));
-    let mut store =
-        HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("composite model"))
-            .expect("store");
-    let composite = |id: &str, code: &str, suffix: &str| {
-        let mut row = put("identity.Child", id, code);
-        if let FactWriteRow::Put { values, .. } = &mut row {
-            values.insert("suffix".into(), RuntimeValue::from(suffix));
-        }
-        row
-    };
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![composite("a", " ab ", "c"), composite("b", " a ", "bc")],
-        ))
-        .expect("different tuples");
-    assert!(matches!(
-        store.commit(&batch("org_a", "main", vec![composite("c", "ＡＢ", "c")])),
-        Err(CellError::IdentityCollision { .. })
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn normalized_composite_keys_keep_typed_tuple_boundaries(suffix in "c[a-z]{0,20}") {
+        let mut defs = definitions();
+        let mut suffix = defs[0].properties[0].clone();
+        suffix.id = PropertyId("suffix".into());
+        defs[0].properties.push(suffix);
+        defs[0].identity[0]
+            .properties
+            .push(PropertyId("suffix".into()));
+        let mut store =
+            HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("composite model"))
+                .expect("store");
+        let composite = |id: &str, code: &str, suffix: &str| {
+            let mut row = put("identity.Child", id, code);
+            if let FactWriteRow::Put { values, .. } = &mut row {
+                values.insert("suffix".into(), RuntimeValue::from(suffix));
+            }
+            row
+        };
+        store
+            .commit(&batch(
+                "org_a",
+                "main",
+                vec![composite("a", " ab ", &suffix), composite("b", " a ", &format!("b{suffix}"))],
+            ))
+            .expect("different tuples");
+        assert!(matches!(
+            store.commit(&batch("org_a", "main", vec![composite("c", "ＡＢ", &suffix)])),
+            Err(CellError::IdentityCollision { .. })
+        ));
+    }
 }
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
@@ -745,38 +769,41 @@ proptest! {
     }
 }
 
-#[test]
-fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision() {
-    let mut defs = definitions();
-    let mut ordinal = defs[0].properties[0].clone();
-    ordinal.id = PropertyId("ordinal".into());
-    ordinal.property_type = PropertyType::Integer {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-    };
-    defs[0].properties.push(ordinal);
-    defs[0].identity[0]
-        .properties
-        .push(PropertyId("ordinal".into()));
-    let mut store = HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
-        .expect("store");
-    let row = |id: &str, code: &str, ordinal: i64| {
-        let mut row = put("identity.Child", id, code);
-        if let FactWriteRow::Put { values, .. } = &mut row {
-            values.insert(
-                "ordinal".into(),
-                RuntimeValue::from_json_text(ordinal.to_string()).expect("exact integer"),
-            );
-        }
-        row
-    };
-    store
-        .commit(&batch("org_a", "main", vec![row("a", " abc ", i64::MAX)]))
-        .expect("first");
-    store
-        .commit(&batch("org_a", "main", vec![row("b", "ABC", i64::MAX - 1)]))
-        .expect("adjacent full-range integers stay distinct");
-    assert!(matches!(
-        store.commit(&batch("org_a", "main", vec![row("c", "ABC", i64::MAX)])),
-        Err(CellError::IdentityCollision { .. })
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision(number in 9_007_199_254_740_994i64..=i64::MAX) {
+        let mut defs = definitions();
+        let mut ordinal = defs[0].properties[0].clone();
+        ordinal.id = PropertyId("ordinal".into());
+        ordinal.property_type = PropertyType::Integer {
+            additivity: norn_ir::PropertyAdditivity::Undeclared {},
+        };
+        defs[0].properties.push(ordinal);
+        defs[0].identity[0]
+            .properties
+            .push(PropertyId("ordinal".into()));
+        let mut store = HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
+            .expect("store");
+        let row = |id: &str, code: &str, ordinal: i64| {
+            let mut row = put("identity.Child", id, code);
+            if let FactWriteRow::Put { values, .. } = &mut row {
+                values.insert(
+                    "ordinal".into(),
+                    RuntimeValue::from_json_text(ordinal.to_string()).expect("exact integer"),
+                );
+            }
+            row
+        };
+        store
+            .commit(&batch("org_a", "main", vec![row("a", " abc ", number)]))
+            .expect("first");
+        store
+            .commit(&batch("org_a", "main", vec![row("b", "ABC", number - 1)]))
+            .expect("adjacent full-range integers stay distinct");
+        assert!(matches!(
+            store.commit(&batch("org_a", "main", vec![row("c", "ABC", number)])),
+            Err(CellError::IdentityCollision { .. })
+        ));
+    }
 }
