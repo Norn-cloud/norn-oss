@@ -38,39 +38,37 @@ export class ExpansionBudget {
   }
 
   private cost(value: unknown, depth = 0): Effect.Effect<Cost, BudgetExceeded> {
-    const budget = this
-    return Effect.gen(function* () {
-      yield* budget.checkDeadline
+    return Effect.gen({ self: this }, function* () {
+      yield* this.checkDeadline
       if (depth > 128) return yield* exceeded(NESTING)
       if (value === null || typeof value !== "object") {
         const text = JSON.stringify(value)
         return { work: 1, bytes: text === undefined ? 0 : utf8(text), lines: 0, height: 0 }
       }
-      if (budget.active.has(value)) return yield* exceeded("cyclic expanded data")
-      const known = budget.memo.get(value)
+      if (this.active.has(value)) return yield* exceeded("cyclic expanded data")
+      const known = this.memo.get(value)
       if (known) return depth + known.height > 128 ? yield* exceeded(NESTING) : known
-      budget.active.add(value)
-      return yield* budget.childCost(value, depth).pipe(Effect.ensuring(Effect.sync(() => budget.active.delete(value))))
+      this.active.add(value)
+      return yield* this.childCost(value, depth).pipe(Effect.ensuring(Effect.sync(() => this.active.delete(value))))
     })
   }
 
   private childCost(value: object, depth: number): Effect.Effect<Cost, BudgetExceeded> {
-    const budget = this
-    return Effect.gen(function* () {
+    return Effect.gen({ self: this }, function* () {
       const entries: Array<readonly [string | undefined, unknown]> = Array.isArray(value)
         ? value.map((child) => [undefined, child] as const)
         : Object.entries(value).filter(([, child]) => child !== undefined)
       let work = 1, bytes = entries.length ? 3 : 2, lines = entries.length ? 1 : 0, height = 0
       for (let i = 0; i < entries.length; i++) {
-        const [name, child] = entries[i]!, cost = yield* budget.cost(child, depth + 1)
-        work = budget.capWork(work + cost.work)
-        bytes = budget.capBytes(bytes + cost.bytes + 2 * (cost.lines + 1) + 1 + (i + 1 < entries.length ? 1 : 0) + (name === undefined ? 0 : utf8(JSON.stringify(name)) + 2))
-        lines = budget.capBytes(lines + cost.lines + 1)
+        const [name, child] = entries[i]!, cost = yield* this.cost(child, depth + 1)
+        work = this.capWork(work + cost.work)
+        bytes = this.capBytes(bytes + cost.bytes + 2 * (cost.lines + 1) + 1 + (i + 1 < entries.length ? 1 : 0) + (name === undefined ? 0 : utf8(JSON.stringify(name)) + 2))
+        lines = this.capBytes(lines + cost.lines + 1)
         height = Math.max(height, cost.height + 1)
       }
       if (depth + height > 128) return yield* exceeded(NESTING)
       const result = { work, bytes, lines, height }
-      budget.memo.set(value, result)
+      this.memo.set(value, result)
       return result
     })
   }
@@ -99,36 +97,34 @@ export class ExpansionBudget {
     )
   }
   private expressionCost(expr: Expr, scope: Scope, depth = 0): Effect.Effect<Cost, BudgetExceeded> {
-    const budget = this
-    return Effect.gen(function* () {
-      yield* budget.checkDeadline
+    return Effect.gen({ self: this }, function* () {
+      yield* this.checkDeadline
       if (depth > 128) return yield* exceeded(EXPRESSION_NESTING)
-      let memo = budget.expressions.get(scope)
-      if (!memo) { memo = new WeakMap(); budget.expressions.set(scope, memo) }
-      let active = budget.activeExpressions.get(scope)
-      if (!active) { active = new Set(); budget.activeExpressions.set(scope, active) }
+      let memo = this.expressions.get(scope)
+      if (!memo) { memo = new WeakMap(); this.expressions.set(scope, memo) }
+      let active = this.activeExpressions.get(scope)
+      if (!active) { active = new Set(); this.activeExpressions.set(scope, active) }
       if (active.has(expr)) return yield* exceeded("cyclic inline expression")
       const known = memo.get(expr)
       if (known) return depth + known.height > 128 ? yield* exceeded(EXPRESSION_NESTING) : known
       active.add(expr)
       const done = active
-      const result = yield* budget.expressionChildren(expr, scope, depth).pipe(Effect.ensuring(Effect.sync(() => done.delete(expr))))
+      const result = yield* this.expressionChildren(expr, scope, depth).pipe(Effect.ensuring(Effect.sync(() => done.delete(expr))))
       memo.set(expr, result)
       return result
     })
   }
 
   private expressionChildren(expr: Expr, scope: Scope, depth: number): Effect.Effect<Cost, BudgetExceeded> {
-    const budget = this
-    return Effect.gen(function* () {
+    return Effect.gen({ self: this }, function* () {
       let work = 1, bytes = 64, height = 0
       const children: Array<readonly [Expr, Scope]> = []
       switch (expr._tag) {
-        case "Literal": bytes = budget.capBytes(bytes + utf8(JSON.stringify(expr.value))); break
+        case "Literal": bytes = this.capBytes(bytes + utf8(JSON.stringify(expr.value))); break
         case "Input": {
           const binding = scope.get(expr.name)
           if (!binding) break
-          if ("zen" in binding) { bytes = budget.capBytes(bytes + utf8(binding.zen) + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break }
+          if ("zen" in binding) { bytes = this.capBytes(bytes + utf8(binding.zen) + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break }
           let value = binding.inline
           for (const [index, segment] of expr.path.entries()) {
             if (value._tag === "Record") {
@@ -143,9 +139,9 @@ export class ExpansionBudget {
           break
         }
         case "Binary": case "Compare": case "Logical": children.push([expr.left, scope], [expr.right, scope]); break
-        case "Bound": bytes = budget.capBytes(bytes + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break
+        case "Bound": bytes = this.capBytes(bytes + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break
         case "Call": for (const arg of expr.args) children.push([arg, scope]); break
-        case "Closure": bytes = budget.capBytes(bytes + utf8(expr.fn)); children.push([expr.list, scope], [expr.body, scope]); break
+        case "Closure": bytes = this.capBytes(bytes + utf8(expr.fn)); children.push([expr.list, scope], [expr.body, scope]); break
         case "Conditional": children.push([expr.condition, scope], [expr.yes, scope], [expr.no, scope]); break
         case "Coalesce": children.push([expr.value, scope], [expr.fallback, scope]); break
         case "Not": children.push([expr.operand, scope]); break
@@ -154,15 +150,15 @@ export class ExpansionBudget {
       }
       if (expr._tag === "Record") {
         for (const [name, value] of expr.fields) {
-          bytes = budget.capBytes(bytes + utf8(name))
-          const cost = yield* budget.expressionCost(value, scope, depth + 1)
-          work = budget.capWork(work + cost.work); bytes = budget.capBytes(bytes + cost.bytes)
+          bytes = this.capBytes(bytes + utf8(name))
+          const cost = yield* this.expressionCost(value, scope, depth + 1)
+          work = this.capWork(work + cost.work); bytes = this.capBytes(bytes + cost.bytes)
           height = Math.max(height, cost.height + 1)
         }
       }
       for (const [value, where] of children) {
-        const cost = yield* budget.expressionCost(value, where, depth + 1)
-        work = budget.capWork(work + cost.work); bytes = budget.capBytes(bytes + cost.bytes)
+        const cost = yield* this.expressionCost(value, where, depth + 1)
+        work = this.capWork(work + cost.work); bytes = this.capBytes(bytes + cost.bytes)
         height = Math.max(height, cost.height + 1)
       }
       if (depth + height > 128) return yield* exceeded(EXPRESSION_NESTING)
