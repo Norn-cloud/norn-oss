@@ -222,13 +222,20 @@ fn table<'a>(
         if let Some(scale) = scale_of(kind) {
             let (min, max) =
                 property.map_or((None, None), |property| storage_bounds(property, scale));
+            let integral = matches!(kind, PropertyType::Integer { .. });
+            let (min, max) = if integral {
+                let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+                (min.max(Some(lo)), Some(max.map_or(hi, |max| max.min(hi))))
+            } else {
+                (min, max)
+            };
             let slot = found.len();
             found.insert(
                 name.to_owned(),
                 Field {
                     slot,
                     scale,
-                    integral: matches!(kind, PropertyType::Integer { .. }),
+                    integral,
                     min,
                     max,
                     property,
