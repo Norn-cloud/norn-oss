@@ -1228,60 +1228,63 @@ mod tests {
     use crate::engine::{NativeEngine, SqlValue};
     use crate::system::SYSTEM_DDL;
 
-    #[test]
-    fn quantity_integrity_lookups_seek_indexes() {
-        let engine = NativeEngine::open_in_memory().expect("engine");
-        for ddl in SYSTEM_DDL {
-            engine.execute(ddl, &[]).expect("schema");
-        }
-        for (sql, index, key, bindings) in [
-            (
-                BOUNDARY_SQL,
-                "_norn_receipt/quantity_boundary",
-                "<expr>>?",
-                vec![],
-            ),
-            (
-                REVERSAL_PROJECTION_SQL,
-                "_norn_quantity_posting/reversal",
-                "reverses=?",
-                vec!["main".into(), "stock".into(), "a".into()],
-            ),
-            (
-                REVERSAL_EVIDENCE_SQL,
-                "_norn_ledger/quantity_reversal",
-                "<expr>=?",
-                vec!["main".into(), "stock".into(), "a".into(), 0_i64.into()],
-            ),
-            (
-                r#"SELECT commit_seq,timer_id,due,timer FROM "_norn_timer" INDEXED BY "_norn_timer/quantity_due" WHERE timer_id>='norn.quantity.expiry/' AND timer_id<'norn.quantity.expiry0' AND due<=?1 ORDER BY due,timer_id LIMIT 1"#,
-                "_norn_timer/quantity_due",
-                "due<?",
-                vec![100_i64.into()],
-            ),
-            (
-                LATEST_TRANSITION_SQL,
-                "_norn_ledger/quantity_latest",
-                "<expr>=?",
-                vec!["main".into(), "stock".into(), 0_i64.into()],
-            ),
-        ] {
-            let plan = engine
-                .query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)
-                .expect("plan");
-            assert!(
-                plan.iter()
-                    .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
-                if detail.contains("SEARCH") && detail.contains(index) && detail.contains(key))),
-                "{plan:?}"
-            );
-            assert!(
-                !plan
-                    .iter()
-                    .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
-                if detail.contains("SCAN"))),
-                "{plan:?}"
-            );
-        }
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn quantity_integrity_lookups_seek_indexes(cutoff in 0i64..i64::MAX) {
+                let engine = NativeEngine::open_in_memory().expect("engine");
+                for ddl in SYSTEM_DDL {
+                    engine.execute(ddl, &[]).expect("schema");
+                }
+                for (sql, index, key, bindings) in [
+                    (
+                        BOUNDARY_SQL,
+                        "_norn_receipt/quantity_boundary",
+                        "<expr>>?",
+                        vec![],
+                    ),
+                    (
+                        REVERSAL_PROJECTION_SQL,
+                        "_norn_quantity_posting/reversal",
+                        "reverses=?",
+                        vec!["main".into(), "stock".into(), "a".into()],
+                    ),
+                    (
+                        REVERSAL_EVIDENCE_SQL,
+                        "_norn_ledger/quantity_reversal",
+                        "<expr>=?",
+                        vec!["main".into(), "stock".into(), "a".into(), 0_i64.into()],
+                    ),
+                    (
+                        r#"SELECT commit_seq,timer_id,due,timer FROM "_norn_timer" INDEXED BY "_norn_timer/quantity_due" WHERE timer_id>='norn.quantity.expiry/' AND timer_id<'norn.quantity.expiry0' AND due<=?1 ORDER BY due,timer_id LIMIT 1"#,
+                        "_norn_timer/quantity_due",
+                        "due<?",
+                        vec![cutoff.into()],
+                    ),
+                    (
+                        LATEST_TRANSITION_SQL,
+                        "_norn_ledger/quantity_latest",
+                        "<expr>=?",
+                        vec!["main".into(), "stock".into(), 0_i64.into()],
+                    ),
+                ] {
+                    let plan = engine
+                        .query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)
+                        .expect("plan");
+                    assert!(
+                        plan.iter()
+                            .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
+                        if detail.contains("SEARCH") && detail.contains(index) && detail.contains(key))),
+                        "{plan:?}"
+                    );
+                    assert!(
+                        !plan
+                            .iter()
+                            .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
+                        if detail.contains("SCAN"))),
+                        "{plan:?}"
+                    );
+                }
+            }
     }
 }
