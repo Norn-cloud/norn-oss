@@ -92,9 +92,9 @@ proptest::proptest! {
     ) {
         let projection = projection();
         let mut doc = contract(&projection);
-        assert!(check_contract(&doc,&projection).is_empty());
+        assert_eq!(check_contract(&doc,&projection),Vec::<String>::new());
         doc["fields"][field]["name"] = json!(name);
-        assert!(!check_contract(&doc,&projection).is_empty());
+        assert_ne!(check_contract(&doc,&projection),Vec::<String>::new());
         let schema = schema();
         let repeating = repeating_fields(&schema);
         let invalid = spec(vec![flat(&["Line","ID"],&name)]);

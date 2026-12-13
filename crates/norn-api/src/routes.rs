@@ -550,7 +550,7 @@ mod tests {
             (403, "authz.denied")
         );
         let opaque = serde_json::to_string(&baseline).unwrap();
-        let mut expected_calls = 0;
+        let mut expected_calls = 0_usize;
         for (configured, service) in [(false, &denied), (true, &scoped)] {
             for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
                 for org in [None, Some("foreign"), Some("org_demo")] {
@@ -566,7 +566,7 @@ mod tests {
                                 && org == Some("org_demo")
                                 && env == Some("dev");
                             let response = get_defs(service, &req, actor);
-                            expected_calls += usize::from(configured);
+                            expected_calls = expected_calls.saturating_add(usize::from(configured));
                             assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
                             assert_eq!(response.is_ok(), allowed && version.is_none());
                             if let Err(err) = response {

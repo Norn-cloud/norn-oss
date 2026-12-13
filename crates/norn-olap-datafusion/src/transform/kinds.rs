@@ -284,8 +284,8 @@ mod tests {
             scale in 0_u32..=18, negative in proptest::bool::ANY) {
             let sign = if negative { "-" } else { "" };
             let text = format!("{sign}{whole}.{fraction:03}");
-            let expected = scale.checked_sub(3).and_then(|n| (whole*1000+fraction).checked_mul(10_i128.pow(n)))
-                .filter(|v| *v < 10_i128.pow(38)).map(|v| if negative { -v } else { v });
+            let expected = scale.checked_sub(3).and_then(|n| whole.checked_mul(1000)?.checked_add(fraction)?.checked_mul(10_i128.pow(n)))
+                .filter(|v| *v < 10_i128.pow(38)).and_then(|v| if negative { v.checked_neg() } else { Some(v) });
             assert_eq!(scaled(&text,scale),expected);
             assert_eq!(scaled(&format!("{whole}e{scale}"),scale),None);
             assert_eq!(scaled(&format!(".{fraction}"),scale),None);

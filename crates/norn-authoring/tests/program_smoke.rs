@@ -18,7 +18,7 @@ fn assert_invalid_path<T: std::fmt::Debug>(res: &Result<T, AuthoringError>) {
 proptest::proptest! {
     #[test]
     fn vfs_quotas_latch_and_hide_prior_files(limit in 1_usize..200, size in 0_usize..400, path in "[a-z]{1,10}") {
-        let mut vfs = BoundedVfs::new(VfsLimits {max_files:2,max_total_bytes:limit+1,max_file_bytes:limit,..VfsLimits::default()});
+        let mut vfs = BoundedVfs::new(VfsLimits {max_files:2,max_total_bytes:limit.saturating_add(1),max_file_bytes:limit,..VfsLimits::default()});
         assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
         vfs.add_file("/a.ts","x")?;
         let text = "a".repeat(size);

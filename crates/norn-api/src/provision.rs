@@ -681,7 +681,7 @@ mod tests {
             assert_eq!(refusal.code,codes::RESERVED_ARTIFACT);
             assert_eq!(refusal.status,400);
             assert_eq!(refusal.diagnostics[0].span.as_ref().unwrap().pointer,format!("/artifacts/{index}/artifactId"));
-            assert_eq!(submit(&" ".repeat(MAX_PROVISION_BYTES+extra)).status,413);
+            assert_eq!(submit(&" ".repeat(MAX_PROVISION_BYTES.saturating_add(extra))).status,413);
             let mismatch = submit(&json!({"baseSha256":"0".repeat(64),"artifacts":[]}).to_string());
             assert_eq!(mismatch.status,409);
             assert_eq!(mismatch.code,codes::BASE_MISMATCH);

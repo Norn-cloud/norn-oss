@@ -525,6 +525,6 @@ proptest::proptest! {
             assert!(!id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()));
             assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c=='_'));
         }
-        assert_eq!(taken.len(),names.len()*2);
+        assert_eq!(taken.len(),names.len().saturating_mul(2));
     }
 }

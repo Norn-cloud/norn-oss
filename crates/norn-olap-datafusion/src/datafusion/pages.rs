@@ -415,7 +415,7 @@ mod tests {
             let widest = (0..expanded.len()).map(|start| expanded.iter().skip(start).take(width)
                 .copied().collect::<std::collections::BTreeMap<_,_>>().values().sum::<u64>()).max().unwrap_or_default();
             assert_eq!(widest_window(&pages,rows),widest);
-            assert_eq!(widest_batch(&[Chunk{dictionary,pages}],rows),dictionary+widest+rows*16);
+            assert_eq!(widest_batch(&[Chunk{dictionary,pages}],rows),dictionary.saturating_add(widest).saturating_add(rows.saturating_mul(16)));
         }
     }
 
