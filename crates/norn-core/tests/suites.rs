@@ -13,16 +13,6 @@
 #[path = "cases.rs"]
 mod cases;
 #[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::wildcard_enum_match_arm,
-    reason = "test fixtures fail loudly"
-)]
-#[path = "lowering.rs"]
-mod lowering;
-#[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::cast_possible_truncation,

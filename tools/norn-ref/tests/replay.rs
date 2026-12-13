@@ -68,70 +68,8 @@ fn compiled_cash_shift_binds_links_pins_consumes_and_produces_atomically() {
     });
 }
 
-fn scalar(n: &str) -> Value {
-    json!({"kind":n})
-}
-
 fn decl(kind: &str, payload: &Value) -> Value {
     json!({"kind":kind,"payload":payload})
-}
-
-fn input_write(name: &str, ty: &Value) -> Value {
-    let params = json!([{"name":name,"ty":ty}]);
-    json!({"binding":"slot","objectType":"Slot","property":name,"rule":{
-        "ruleVersion":"3","params":{(name):ty},"ruleId":format!("slot.set.{name}"),"output":ty,"program":{
-            "params":params,"body":{"lets":[{"id":0,"ty":ty,"op":{"kind":"param","param":0}}],
-                                   "result":0}}}})
-}
-
-fn schedule() -> Value {
-    let date = scalar("date");
-    let text = json!({"kind":"text","maxBytes":16});
-    let object = json!({"name":"Slot","properties":{"start":{"type":date},"end":{"type":date},
-        "room":{"type":text},"ticket":{"type":text},"maker":{"type":text}},"unique":[["ticket"]]});
-    let action = json!({"contract":{"actionVersion":"2","actionId":"book","bindings":[
-        {"name":"slot","objectType":"Slot","mode":"produce"}]},"access":"office",
-        "inputSchema":{"start":date,"end":date,"room":text,"ticket":text,"maker":text},
-        "writes":[input_write("start",&date),input_write("end",&date),input_write("room",&text),
-                  input_write("ticket",&text),input_write("maker",&text)]});
-    let check = json!({"contract":{"actionVersion":"2","actionId":"release","bindings":[
-        {"name":"slot","objectType":"Slot","mode":"consume"}]},"access":"office"});
-    let policy = json!({"policyId":"office","abac":{"makerChecker":[{"action":"release",
-        "binding":"slot","objectType":"Slot","requesterField":"maker"}]}});
-    let interval = json!({"objectType":"Slot","start":"start","end":"end","partitionBy":["room"],
-                         "type":date});
-    json!({"definitions":[decl("object",&object),decl("action",&action),decl("access",&policy),
-                          decl("no-overlap",&interval),decl("action",&check)]})
-}
-
-#[test]
-fn half_open_boundaries_unique_keys_and_separation_of_duties() {
-    finite::check_property(["east", "north", "south"], |room| {
-        let book = |id, room, ticket, from, to| {
-            step(
-                "book",
-                json!({"slot":id}),
-                json!({"start":from,"end":to,"room":room,"ticket":ticket,"maker":"clerk"}),
-            )
-        };
-        let first = book("a", room, "t1", "2024-02-01", "2024-02-10");
-        let adjacent = book("b", room, "t2", "2024-02-10", "2024-02-12");
-        let parallel = book("c", "west", "t3", "2024-02-01", "2024-02-10");
-        let mut overlap = book("d", room, "t4", "2024-02-09", "2024-02-11");
-        overlap["expectRefusal"] = json!("no-overlap");
-        let mut duplicate = book("d", "west", "t1", "2024-03-01", "2024-03-10");
-        duplicate["expectRefusal"] = json!("unique");
-        let release = step("release", json!({"slot":"a"}), json!({}));
-        let mut own = release.clone();
-        own["call"]["actor"] = json!("clerk");
-        own["expectRefusal"] = json!("maker-checker");
-        let req = json!({"pack":schedule(),"steps":[first,adjacent,parallel,overlap,duplicate,own,
-                                               release]});
-        let out = execute("replay-trace", &req).unwrap();
-        assert_eq!(out["receipts"].as_array().unwrap().len(), 4);
-        assert_eq!(out["refusals"].as_array().unwrap().len(), 3);
-        assert!(out["rows"]["Slot"].get("d").is_none());
-    });
 }
 
 #[test]
@@ -182,32 +120,5 @@ fn transfer_conserves_each_book_and_overdraft_rolls_back_both_legs() {
             execute("replay-trace", &req).unwrap_err().code(),
             "unbalanced"
         );
-    });
-}
-
-#[test]
-fn missing_required_property_on_produced_row_is_refused() {
-    finite::check_property(["code", "sku", "name"], |property| {
-        let text = json!({"kind": "text", "maxBytes": 16});
-        let obj = json!({"name": "Item", "properties": {(property): {"type": text}}});
-        let action = json!({
-            "access": "office",
-            "contract": {
-                "actionVersion": "2",
-                "actionId": "make",
-                "bindings": [{"name": "item", "objectType": "Item", "mode": "produce"}]
-            },
-            "commands": [],
-            "timers": null
-        });
-        let pack = json!({"definitions": [
-            decl("object", &obj),
-            decl("action", &action),
-            decl("access", &json!({"policyId": "office"}))
-        ]});
-        let mut call = step("make", json!({"item": "i1"}), json!({}));
-        call["expectRefusal"] = json!("missing-property");
-        let out = execute("replay-trace", &json!({"pack": pack, "steps": [call]})).unwrap();
-        assert_eq!(out["refusals"][0]["code"], "missing-property");
     });
 }

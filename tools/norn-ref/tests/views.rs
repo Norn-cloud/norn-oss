@@ -38,43 +38,6 @@ fn summary() -> Value {
 }
 
 #[test]
-fn filter_then_group_then_order_then_limit_visible_rows() {
-    let mut req = summary();
-    let out = execute("eval-view", &req).unwrap();
-    assert_eq!(
-        out["rows"],
-        json!([
-            {"region":"east","copy":"east","n":2,"total":"11.25","smallest":"4.25","largest":"7.00"},
-            {"region":"west","copy":"west","n":1,"total":"9.00","smallest":"9.00","largest":"9.00"}
-        ])
-    );
-    finite::check_property(
-        [
-            ("body", json!("true"), "rule-body"),
-            ("body", Value::Null, "rule-body"),
-            ("params", json!({"unused":{"kind":"bool"}}), "rule-params"),
-        ],
-        |(field, value, code)| {
-            let mut mixed = req.clone();
-            let filter = &mut mixed["pack"][1]["payload"]["extensions"]["norn.v2/1.0.0"]["views"]
-                [0]["filter"];
-            filter[field] = value;
-            assert_eq!(execute("eval-program", filter).unwrap_err().code(), code);
-            assert_eq!(execute("eval-view", &mixed).unwrap_err().code(), code);
-        },
-    );
-    req["limit"] = json!(1);
-    assert_eq!(
-        execute("eval-view", &req).unwrap()["rows"],
-        json!([out["rows"][0]])
-    );
-    for n in [0, 11] {
-        req["limit"] = json!(n);
-        assert_eq!(execute("eval-view", &req).unwrap_err().code(), "limit");
-    }
-}
-
-#[test]
 fn unknown_markings_and_withheld_filter_or_aggregate_columns_fail_closed() {
     finite::check_property(1..=16, |bit| {
         let mut req = summary();

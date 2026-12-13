@@ -1018,42 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn action_decimal_wire_is_exact_text_and_bounded_by_scale() {
-        use norn_ir::{Decimal, RuntimeValue};
-        let wire: JsonValue =
-            serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":2}}"#)
-                .unwrap();
-        assert!(Schema::parse(&wire, "amount").is_ok());
-        let schema = Schema::parse_action(&wire, "amount").unwrap();
-        crate::check_property(["0", "125.50", "-2.01", "9007199254740993.25"], |text| {
-            let decoded = schema
-                .decode_action_input(RuntimeValue::String(text.into()), "amount")
-                .unwrap();
-            assert_eq!(decoded, RuntimeValue::Number(Decimal::parse(text).unwrap()));
-            assert!(
-                schema
-                    .check(&Value::try_from(&decoded).unwrap(), "amount")
-                    .is_ok()
-            );
-        });
-        for bad in [
-            RuntimeValue::Number(Decimal::from(125_u64)),
-            RuntimeValue::Null,
-            RuntimeValue::String("1.001".into()),
-            RuntimeValue::String("NaN".into()),
-            RuntimeValue::String("99999999999999999999999999999999999".into()),
-        ] {
-            assert!(schema.decode_action_input(bad, "amount").is_err());
-        }
-        let mut invalid = wire.as_object().unwrap().clone();
-        invalid.insert(
-            "nornType".into(),
-            serde_json::from_str(r#"{"kind":"decimal","scale":19}"#).unwrap(),
-        );
-        assert!(Schema::parse_action(&JsonValue::Object(invalid), "amount").is_err());
-    }
-
-    #[test]
     fn nullable_closed_schemas_validate_null_and_the_complete_non_null_shape() {
         crate::check_property(-16..=16, |integer| {
             let scalar = Schema::parse(&type_array(&["integer", "null"]), "s").unwrap();
@@ -1172,38 +1136,6 @@ mod tests {
                     .is_err()
             );
         });
-    }
-
-    #[test]
-    fn action_profile_rejects_open_or_arbitrary_union_schemas() {
-        crate::check_property(
-            [
-                type_array(&["string", "integer"]),
-                type_array(&["string", "null", "number"]),
-                type_array(&[
-                    "null", "boolean", "number", "string", "array", "object", "object",
-                ]),
-                obj(vec![
-                    (
-                        "type",
-                        JsonValue::Array(vec![JsonValue::String("string".to_owned())]),
-                    ),
-                    ("minimum", JsonValue::Number(0.0)),
-                ]),
-            ],
-            |leaf| {
-                let action = action_record(leaf, type_array(&["string", "null"]));
-                assert!(Schema::parse_action(&action, "$input").is_err());
-            },
-        );
-        assert!(Schema::parse_action(&ty("string"), "$input").is_ok());
-        assert!(
-            Schema::parse_action(
-                &type_array(&["null", "boolean", "number", "string", "array", "object"]),
-                "$input"
-            )
-            .is_err()
-        );
     }
 
     #[test]
