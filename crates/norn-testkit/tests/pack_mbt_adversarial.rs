@@ -378,130 +378,156 @@ impl PackHost for BareHost {
     }
 }
 
+fn money(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", abs.div_euclid(100), abs.rem_euclid(100))
+}
+
 #[test]
-fn observed_cell_self_loop_immutable_quarantine_and_invariants() -> Result<(), String> {
-    norn_testkit::finite::check_oracle(["t-1", "t-3", "t-4"], |ticket| -> Result<(), String> {
-        let pack = pack_spec(TICKET)?;
-        let extra = [action_call_object_type()];
-        let cat = pack.type_catalog(&extra);
-        let (mut cell, rec) = open_obs(&pack)?;
-        let (k1, k2) = (fk("obs.Ticket", ticket), fk("obs.Ticket", "t-2"));
-        let cr = |t: &str, k: &str, jv: &str, d: &[&str]| FactChange::Create {
-            object_type: ObjectTypeName(t.into()),
-            key: k.into(),
-            values: rv(jv, d),
-        };
-        let tr = |k: &str, t: &str| FactChange::Transition {
-            object_type: ObjectTypeName("obs.Ticket".into()),
-            key: k.into(),
-            lifecycle: PropertyId("status".into()),
-            transition: TransitionId(t.into()),
-        };
-        let f1 = vec![
-            cr(
-                "obs.Ticket",
-                ticket,
-                &format!(r#"{{"ticket_id":"{ticket}","amount":"10.00","status":"open"}}"#),
-                &["amount"],
-            ),
-            cr(
-                "obs.Ticket",
-                "t-2",
-                r#"{"ticket_id":"t-2","amount":"20.00","status":"open"}"#,
-                &["amount"],
-            ),
-        ];
-        dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
-        assert!(rec.snapshot().transitions.is_empty());
-        assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
+fn observed_cell_self_loop_immutable_quarantine_and_invariants() {
+    norn_testkit::assert_hegel(8, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let ticket = format!("t-{}", tc.draw(gs::integers::<u16>().min_value(3)));
+        let positive = || gs::integers::<i64>().min_value(1).max_value(99_999);
+        let signed = || gs::integers::<i64>().min_value(-500).max_value(500);
+        let (open, other, raise) = (
+            tc.draw(positive()),
+            tc.draw(positive()),
+            tc.draw(positive()),
+        );
+        let observed = tc.draw(signed());
+        let totals = tc.draw(gs::vecs(signed()).min_size(1).max_size(3));
+        let amounts = [open, other, other.saturating_add(raise), observed];
+        assert_eq!(self_loop(&ticket, amounts, &totals), Ok(()));
+    });
+}
 
-        let f2 = vec![tr(ticket, "touch"), tr("t-2", "close")];
-        dec_run(&mut cell, &cat, &[k1, k2.clone()], f2, vec![]).map_err(err)?;
-        let sn = rec.snapshot();
-        for (t, to) in [("touch", "open"), ("close", "closed")] {
-            let tk = TransitionKey {
-                object_type: "obs.Ticket".into(),
-                lifecycle: "status".into(),
-                transition: t.into(),
-                from: "open".into(),
-                to: to.into(),
-            };
-            assert_eq!(sn.transitions.get(&tk), Some(&1));
-        }
-        assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 3);
+fn self_loop(ticket: &str, amounts: [i64; 4], totals: &[i64]) -> Result<(), String> {
+    let [.., last] = amounts;
+    let [open, other, reset, observed] = amounts.map(money);
+    let pack = pack_spec(TICKET)?;
+    let extra = [action_call_object_type()];
+    let cat = pack.type_catalog(&extra);
+    let (mut cell, rec) = open_obs(&pack)?;
+    let (k1, k2) = (fk("obs.Ticket", ticket), fk("obs.Ticket", "t-2"));
+    let cr = |t: &str, k: &str, jv: &str, d: &[&str]| FactChange::Create {
+        object_type: ObjectTypeName(t.into()),
+        key: k.into(),
+        values: rv(jv, d),
+    };
+    let tr = |k: &str, t: &str| FactChange::Transition {
+        object_type: ObjectTypeName("obs.Ticket".into()),
+        key: k.into(),
+        lifecycle: PropertyId("status".into()),
+        transition: TransitionId(t.into()),
+    };
+    let f1 = vec![
+        cr(
+            "obs.Ticket",
+            ticket,
+            &format!(r#"{{"ticket_id":"{ticket}","amount":"{open}","status":"open"}}"#),
+            &["amount"],
+        ),
+        cr(
+            "obs.Ticket",
+            "t-2",
+            &format!(r#"{{"ticket_id":"t-2","amount":"{other}","status":"open"}}"#),
+            &["amount"],
+        ),
+    ];
+    dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
+    assert!(rec.snapshot().transitions.is_empty());
+    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
 
-        let v99 = RuntimeValue::Number(Decimal::parse_wire("99.00").map_err(err)?);
-        let bad = vec![FactChange::Set {
-            object_type: ObjectTypeName("obs.Ticket".into()),
-            key: "t-2".into(),
-            property: PropertyId("amount".into()),
-            value: v99,
-        }];
-        let Err(refusal) = dec_run(&mut cell, &cat, &[k2], bad, vec![]) else {
-            return Err("refusal".into());
-        };
-        rec.record_decision_refusal(&refusal);
-        let ik = ImmutableRefusalKey {
+    let f2 = vec![tr(ticket, "touch"), tr("t-2", "close")];
+    dec_run(&mut cell, &cat, &[k1, k2.clone()], f2, vec![]).map_err(err)?;
+    let sn = rec.snapshot();
+    for (t, to) in [("touch", "open"), ("close", "closed")] {
+        let tk = TransitionKey {
             object_type: "obs.Ticket".into(),
             lifecycle: "status".into(),
-            state: "closed".into(),
+            transition: t.into(),
+            from: "open".into(),
+            to: to.into(),
         };
-        assert_eq!(rec.snapshot().immutable_refusals.get(&ik), Some(&1));
+        assert_eq!(sn.transitions.get(&tk), Some(&1));
+    }
+    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 3);
 
-        let qrec = Arc::new(DomainCoverageRecorder::new());
-        let mut qc = ObsCell::open_in_memory(build_model(&pack)?, "org/dev", |c| c.payload.clone())
-            .map_err(err)?
-            .into_observed(Arc::clone(&qrec));
-        let kb = fk("obs.Ticket", "t-bad");
-        let qsl = load_slice(&qc, [kb.clone()]).map_err(err)?;
-        let vals = rv(r#"{"ticket_id":"t-bad","amount":"0.00"}"#, &["amount"]);
-        let prov: InstanceProvenance = serde_json::from_str(
-        r#"{"source":{"system":"Jira","record":"TICKET-1"},"mappingVersion":"jira.ticket@1","recordedAt":"2026-01-15T12:00:00Z"}"#,
-    ).map_err(err)?;
-        let turn = DecisionTurn {
-            id: "o".into(),
-            now: LogicalTime::EPOCH,
-            world: World::Main,
-            consumes: None,
-        };
-        let sin = ObservedSnapshot {
-            key: &kb,
-            values: &vals,
-            lifecycles: &[],
-            provenance: &prov,
-        };
-        commit_observed_snapshot(&mut qc, &cat, &qsl, &turn, sin).map_err(err)?;
-        let coverage = qrec.snapshot();
-        let positive_amount = "obs.Ticket.positive_amount";
-        assert_eq!(coverage.law_violations.get(positive_amount), Some(&1));
+    let v99 = RuntimeValue::Number(Decimal::parse_wire(&reset).map_err(err)?);
+    let bad = vec![FactChange::Set {
+        object_type: ObjectTypeName("obs.Ticket".into()),
+        key: "t-2".into(),
+        property: PropertyId("amount".into()),
+        value: v99,
+    }];
+    let Err(refusal) = dec_run(&mut cell, &cat, &[k2], bad, vec![]) else {
+        return Err("refusal".into());
+    };
+    rec.record_decision_refusal(&refusal);
+    let ik = ImmutableRefusalKey {
+        object_type: "obs.Ticket".into(),
+        lifecycle: "status".into(),
+        state: "closed".into(),
+    };
+    assert_eq!(rec.snapshot().immutable_refusals.get(&ik), Some(&1));
+
+    let qrec = Arc::new(DomainCoverageRecorder::new());
+    let mut qc = ObsCell::open_in_memory(build_model(&pack)?, "org/dev", |c| c.payload.clone())
+        .map_err(err)?
+        .into_observed(Arc::clone(&qrec));
+    let kb = fk("obs.Ticket", "t-bad");
+    let qsl = load_slice(&qc, [kb.clone()]).map_err(err)?;
+    let vals = rv(
+        &format!(r#"{{"ticket_id":"t-bad","amount":"{observed}"}}"#),
+        &["amount"],
+    );
+    let prov: InstanceProvenance = serde_json::from_str(
+    r#"{"source":{"system":"Jira","record":"TICKET-1"},"mappingVersion":"jira.ticket@1","recordedAt":"2026-01-15T12:00:00Z"}"#,
+).map_err(err)?;
+    let turn = DecisionTurn {
+        id: "o".into(),
+        now: LogicalTime::EPOCH,
+        world: World::Main,
+        consumes: None,
+    };
+    let sin = ObservedSnapshot {
+        key: &kb,
+        values: &vals,
+        lifecycles: &[],
+        provenance: &prov,
+    };
+    commit_observed_snapshot(&mut qc, &cat, &qsl, &turn, sin).map_err(err)?;
+    let coverage = qrec.snapshot();
+    let positive_amount = "obs.Ticket.positive_amount";
+    let refused = last <= 0;
+    assert_eq!(
+        coverage.law_violations.contains_key(positive_amount),
+        refused
+    );
+    if refused {
         assert!(!coverage.law_holds.contains_key(positive_amount));
+    }
 
-        let inv = pack_spec(
-            r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
-        )?;
-        let icat = inv.type_catalog(&extra);
-        let (mut icell, irec) = open_obs(&inv)?;
-        for (k, jv, ok) in [
-            (
-                "o-1",
-                r#"{"order_id":"o-1","total":"10.00","status":"open"}"#,
-                true,
-            ),
-            (
-                "o-2",
-                r#"{"order_id":"o-2","total":"0.00","status":"open"}"#,
-                false,
-            ),
-        ] {
-            let f = vec![cr("obs.Order", k, jv, &["total"])];
-            assert_eq!(
-                dec_run(&mut icell, &icat, &[fk("obs.Order", k)], f, vec![]).is_ok(),
-                ok
-            );
-            assert_eq!(cnt(&irec, "obs.Order.positive_total_law").0, 1);
-        }
-        Ok(())
-    })?;
+    let inv = pack_spec(
+        r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","classification":"integrity","rule":{"ruleId":"positive_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
+    )?;
+    let icat = inv.type_catalog(&extra);
+    let (mut icell, irec) = open_obs(&inv)?;
+    let mut held = 0_u64;
+    for (at, total) in totals.iter().enumerate() {
+        let k = format!("o-{at}");
+        let jv = format!(
+            r#"{{"order_id":"{k}","total":"{}","status":"open"}}"#,
+            money(*total)
+        );
+        let f = vec![cr("obs.Order", &k, &jv, &["total"])];
+        let ok = dec_run(&mut icell, &icat, &[fk("obs.Order", &k)], f, vec![]).is_ok();
+        assert_eq!(ok, *total > 0);
+        held = held.saturating_add(u64::from(ok));
+        assert_eq!(cnt(&irec, "obs.Order.positive_total_law").0, held);
+    }
     Ok(())
 }
 
@@ -598,8 +624,7 @@ fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
             r#"gap_pack|[{"k":"e","ns":"gap","n":"JournalEntry","o":{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"orphan_flag"}}}],"result":0}}]},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"action","ns":"gap","a":"gap.journal.post.action","n":"Post journal","p":{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}}]"#,
         )?;
         let gr = analyze_static_gaps(&gp).gaps;
-        #[rustfmt::skip]
-    let expected = [
+        let expected = [
         ("dead end", gr.iter().any(|g| matches!(g, G::DeadEndNonTerminalState {state, ..} if state == "stuck"))),
         ("unreachable state", gr.iter().any(|g| matches!(g, G::UnreachableState {state, ..} if state == "ghost"))),
         ("orphan field", gr.iter().any(|g| matches!(g, G::OrphanField {property, ..} if property == "orphan_flag"))),

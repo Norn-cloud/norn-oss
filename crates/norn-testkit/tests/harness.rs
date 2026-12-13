@@ -9,7 +9,8 @@ use norn_kernel::{
     Command, CommandId, Decider, Decision, Effect, FreshnessPolicy, Generation, IdempotencyKey,
     Observations, Timer, TimerId,
 };
-use norn_testkit::proptest::prelude::*;
+use norn_testkit::hegel::TestCase;
+use norn_testkit::hegel::generators::integers;
 use norn_testkit::{DeciderModel, DecisionShape, KERNEL_OUTCOMES, Prediction, Settings, StateOf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,8 +173,12 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
         0
     }
 
-    fn inputs(_: &u32) -> BoxedStrategy<Input> {
-        prop_oneof![Just(Input::Dec), Just(Input::Inc), Just(Input::Ping)].boxed()
+    fn inputs(_: &u32, tc: &TestCase) -> Input {
+        match tc.draw_silent(integers::<u8>().max_value(2)) {
+            0 => Input::Dec,
+            1 => Input::Inc,
+            _ => Input::Ping,
+        }
     }
 
     fn predict(count: &u32, input: &Input, _: &Observations) -> Prediction<u32> {

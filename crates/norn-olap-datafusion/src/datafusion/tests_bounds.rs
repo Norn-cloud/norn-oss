@@ -70,32 +70,29 @@ fn check_dictionary_bound(copies: usize) {
 }
 
 /// NB5: field bound matches for CSV and Parquet.
-#[test]
-fn oracle_the_field_bound_is_the_same_for_csv_and_parquet() {
+fn check_field_bound(fields: usize) {
     let (_dir, engine) = engine("64MB");
-    for fields in [MAX_FIELDS, MAX_FIELDS.saturating_add(1)] {
-        let names: Vec<String> = std::iter::once("text".into())
-            .chain((1..fields).map(|at| format!("f{at}")))
-            .collect();
-        let csv = format!("{}\n{}\n", names.join(","), vec!["v"; fields].join(",")).into_bytes();
-        let columns = names
-            .iter()
-            .map(|name| (name, array_ref(StringArray::from_iter_values(["v"])), true));
-        let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("wide");
-        let bytes = parquet(&batch, WriterProperties::builder().build());
-        for (file, format) in [(csv, FileFormat::Csv), (bytes, FileFormat::Parquet)] {
-            let (path, request) = source(&engine, &file, format);
-            let answer = engine.load(&request, &path);
-            if fields == MAX_FIELDS {
-                assert_eq!(answer.expect("at the bound").rows, 1, "{format:?}");
-            } else {
-                let refused = answer.expect_err("past the bound");
-                assert_eq!(
-                    (refused.code.as_str(), refused.detail.as_str()),
-                    (ENCODING, "the file declares too much structure"),
-                    "{format:?}"
-                );
-            }
+    let names: Vec<String> = std::iter::once("text".into())
+        .chain((1..fields).map(|at| format!("f{at}")))
+        .collect();
+    let csv = format!("{}\n{}\n", names.join(","), vec!["v"; fields].join(",")).into_bytes();
+    let columns = names
+        .iter()
+        .map(|name| (name, array_ref(StringArray::from_iter_values(["v"])), true));
+    let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("wide");
+    let bytes = parquet(&batch, WriterProperties::builder().build());
+    for (file, format) in [(csv, FileFormat::Csv), (bytes, FileFormat::Parquet)] {
+        let (path, request) = source(&engine, &file, format);
+        let answer = engine.load(&request, &path);
+        if fields <= MAX_FIELDS {
+            assert_eq!(answer.expect("at the bound").rows, 1, "{format:?}");
+        } else {
+            let refused = answer.expect_err("past the bound");
+            assert_eq!(
+                (refused.code.as_str(), refused.detail.as_str()),
+                (ENCODING, "the file declares too much structure"),
+                "{format:?}"
+            );
         }
     }
 }
@@ -116,27 +113,53 @@ fn check_missing_row_number(first: u64) {
     assert_eq!(refused.detail, "a typed row without its number");
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn load_bounds_survive_skew(offset in 1_usize..4000, copies in 8_usize..12, first in 1_u64..1000,
-                                width in 34_usize..49, flush in 210_usize..500) {
-        check_skewed_pages(offset);
-        check_dictionary_bound(copies);
-        check_missing_row_number(first);
-        check_held_slices(width);
-        check_chunk_bound(flush);
-    }
-    #[test]
-    fn an_unreadable_field_type_refuses_before_any_batch_decodes(generated in proptest::num::i32::ANY) {
+#[test]
+fn load_bounds_survive_skew() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        check_skewed_pages(tc.draw(gs::integers::<usize>().min_value(1).max_value(3_999)));
+        check_dictionary_bound(tc.draw(gs::integers::<usize>().min_value(8).max_value(11)));
+        check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
+        check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
+        check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
+        check_field_bound(
+            tc.draw(
+                gs::integers::<usize>()
+                    .min_value(MAX_FIELDS.saturating_sub(2))
+                    .max_value(MAX_FIELDS.saturating_add(2)),
+            ),
+        );
+        let pool = [
+            Some(9_007_199_254_740_993_i128),
+            Some(9_007_199_254_740_992),
+            Some(-1),
+            None,
+        ];
+        let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
+        let stamps = std::array::from_fn(|_| {
+            tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1)))
+        });
+        let mut ids = [4_u64, 3, 2, 1, 5];
+        ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
+        check_scan_order(values, stamps, ids);
+    });
+}
+
+#[test]
+fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
+    norn_testkit::assert_hegel(6, |tc| {
         use datafusion::arrow::array::ListArray;
         use datafusion::arrow::datatypes::Int32Type;
+        use norn_testkit::hegel::generators as gs;
+        let generated = tc.draw(gs::integers::<i32>());
         let (_dir, engine) = engine("32MB");
         let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
-        let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
+        let values =
+            ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(generated)])]);
         let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
         for column in [array_ref(binary), array_ref(values)] {
-            let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)]).expect("unreadable column");
+            let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
+                .expect("unreadable column");
             let properties = WriterProperties::builder()
                 .set_column_encoding("text".into(), encoding)
                 .set_dictionary_enabled(false)
@@ -147,31 +170,44 @@ proptest::proptest! {
             assert_eq!(refused.code, ENCODING);
             assert_eq!(refused.detail, "text is of a type this load does not read");
         }
-    }
-    #[test]
-    fn staged_parts_are_written_without_dictionaries(generated in 4096_usize..8192) {
+    });
+}
+
+#[test]
+fn staged_parts_are_written_without_dictionaries() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let generated = tc.draw(gs::integers::<usize>().min_value(4_096).max_value(8_191));
         let dir = tempfile::tempdir().expect("dir");
         let batch = text_batch(&vec!["r".repeat(generated); 256]);
         let schema = batch.schema();
         let mut uses_dictionary = Vec::new();
         for (name, staged) in [("staged.parquet", true), ("final.parquet", false)] {
             let path = dir.path().join(name);
-            let mut sink =
-            if staged { Sink::staged(&path, &schema) } else { Sink::create(&path, &schema) }.expect("sink");
+            let mut sink = if staged {
+                Sink::staged(&path, &schema)
+            } else {
+                Sink::create(&path, &schema)
+            }
+            .expect("sink");
             sink.write(&batch).expect("write");
             sink.finish().expect("finish");
             let file = std::fs::File::open(&path).expect("open");
-            let reader = parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
+            let reader =
+                parquet::file::serialized_reader::SerializedFileReader::new(file).expect("r");
             let group = parquet::file::reader::FileReader::metadata(&reader).row_group(0);
             uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
             if staged {
                 let bytes = group.total_byte_size();
                 let avg = bytes.checked_div(group.num_rows()).unwrap_or(0);
-                assert!(avg >= i64::try_from(generated).expect("bounded width"), "{avg}");
+                assert!(
+                    avg >= i64::try_from(generated).expect("bounded width"),
+                    "{avg}"
+                );
             }
         }
         assert_eq!(uses_dictionary, vec![false, true]);
-    }
+    });
 }
 
 fn held(row: u64, bytes: usize) -> HeldRow {
@@ -188,7 +224,7 @@ fn check_held_slices(width: usize) {
     let rows = [held(1, width), held(2, width), held(3, width), held(4, 99)];
     let slices = |input: &[HeldRow]| held_slices(input, 100);
     assert_eq!(slices(&rows).expect("slices"), [0..2, 2..3, 3..4]);
-    assert!(slices(&[]).expect("none").is_empty());
+    assert_eq!(slices(&[]).expect("none"), [0..0; 0]);
     assert_eq!(slices(&[held(1, 100)]).expect_err("past").code, EXHAUSTED);
     assert_eq!(Caps::of(64 << 30).flush, MAX_BATCH_BYTES);
     assert_eq!(Caps::of(1 << 20).flush, 128 << 10);
@@ -218,19 +254,14 @@ fn check_chunk_bound(flush: usize) {
 
 /// Compare engine pins against explicit row order, including tied sort keys,
 /// nullable decimals beyond binary64 precision and both sides of the epoch.
-#[test]
-fn oracle_parquet_scan_matches_arrow_ordering() {
+fn check_scan_order(values: [Option<i128>; 5], stamps: [Option<i64>; 5], ids: [u64; 5]) {
     use super::scan::col;
     use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
     use datafusion::arrow::compute::{concat_batches, take_record_batch};
     use datafusion::common::ScalarValue;
     use datafusion::logical_expr::lit;
     let (_dir, engine) = engine("32MB");
-    let big = Some(9_007_199_254_740_993_i128);
     let adjacent = Some(9_007_199_254_740_992_i128);
-    let values = [big, None, Some(-1), big, adjacent];
-    let stamps = [Some(-1_i64), None, Some(0), Some(1), Some(-2)];
-    let ids = [4_u64, 3, 2, 1, 5];
     let amounts = Decimal128Array::from(values.to_vec());
     let amount = amounts.with_precision_and_scale(20, 4).expect("decimal");
     let time = TimestampMicrosecondArray::from(stamps.to_vec());

@@ -24,11 +24,11 @@
     "norn-kpi-bench": 142,
     "norn-match": 592,
     "norn-mc": 707,
-    "norn-olap-datafusion": 1626,
+    "norn-olap-datafusion": 1606,
     "norn-projections": 2211,
-    "norn-skeleton-guard": 3903,
-    "norn-testkit": 16860,
-    "norn-ui-checker": 828,
+    "norn-skeleton-guard": 3895,
+    "norn-testkit": 16590,
+    "norn-ui-checker": 780,
     "norn-workers": 496
   },
   "ts": {

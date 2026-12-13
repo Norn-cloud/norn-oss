@@ -232,27 +232,25 @@ fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(a: &str, b: &str
     );
     Ok(())
 }
-proptest::proptest! {
-    #[test]
-    fn scope_controls_binding_composition_and_receipt(
-        owner in "[a-z]{1,8}",
-        other in proptest::option::of("[a-z]{1,8}"),
-        same in proptest::bool::ANY,
-        workspace in proptest::bool::ANY,
-    ) {
+#[test]
+fn scope_controls_binding_composition_and_receipt() {
+    norn_testkit::assert_hegel(256, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let owner = tc.draw(gs::from_regex("[a-z]{1,8}"));
+        let other = tc.draw(gs::optional(gs::from_regex("[a-z]{1,8}")));
+        let same = tc.draw(gs::booleans());
+        let workspace = tc.draw(gs::booleans());
         let reader = if same {
             Some(owner.as_str())
         } else {
             other.as_deref()
         };
-        widget_cannot_bind_out_of_scope_extension_property(&owner, reader, workspace)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-        a_composed_retained_widget_is_read_under_its_own_scope(&owner, same)
-            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        widget_cannot_bind_out_of_scope_extension_property(&owner, reader, workspace).unwrap();
+        a_composed_retained_widget_is_read_under_its_own_scope(&owner, same).unwrap();
         ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(
             &owner,
             reader.unwrap_or("absent"),
         )
-        .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-    }
+        .unwrap();
+    });
 }

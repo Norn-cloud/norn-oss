@@ -1,5 +1,3 @@
-//! Admission for Widget UX documents and their artifact dependencies.
-
 use crate::{JsonAt, TestMust};
 use norn_checker::Diagnostic;
 use norn_ir::ArtifactEnvelope;
@@ -29,7 +27,8 @@ fn approve_machine() -> Value {
     ))
 }
 
-fn machine_widget(machine: Value) -> Value {
+fn edit(mut machine: Value, change: impl FnOnce(&mut Value)) -> Value {
+    change(&mut machine);
     let mut doc = widget();
     patches(
         &mut doc,
@@ -39,11 +38,6 @@ fn machine_widget(machine: Value) -> Value {
         .req("orders page")
         .set("machine", machine);
     doc
-}
-
-fn edit(mut machine: Value, change: impl FnOnce(&mut Value)) -> Value {
-    change(&mut machine);
-    machine_widget(machine)
 }
 
 fn drop_transition(machine: &mut Value, id: &str) {
@@ -132,57 +126,21 @@ fn support_artifacts() -> Vec<Value> {
     vec![order_entity(), customer_entity(), action_artifact()]
 }
 
-fn diagnose(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(artifacts, &crate::context(base, &BTreeSet::new()))
-}
-
-fn findings_with_support(
-    widget: Value,
-    mut support: Vec<Value>,
-    base: &[Value],
-) -> Vec<Diagnostic> {
-    support.push(widget);
-    let inputs: Vec<_> = support.into_iter().map(envelope).collect();
-    let imports: Vec<_> = base.iter().cloned().map(envelope).collect();
-    diagnose(&inputs, &imports)
-}
-
 fn widget_findings(widget: Value) -> Vec<Diagnostic> {
-    findings_with_support(widget, support_artifacts(), &[])
+    let mut inputs = support_artifacts();
+    inputs.push(widget);
+    let inputs: Vec<_> = inputs.into_iter().map(envelope).collect();
+    check_artifact_set(&inputs, &crate::context(&[], &BTreeSet::new()))
         .into_iter()
         .filter(|f| f.artifact_id.as_deref() == Some(WIDGET_ID))
         .collect()
 }
 
 fn patches(doc: &mut Value, edits: &str) {
-    for spec in edits
-        .lines()
-        .flat_map(|line| line.split(" ; "))
-        .filter(|s| !s.is_empty())
-    {
+    for spec in edits.split(" ; ") {
         let (path, raw) = spec.split_once(" = ").req(spec);
-        let (parent, member) = path.rsplit_once('/').req(path);
-        let target = doc.pointer_mut(parent).req(path);
-        let value = || j(raw);
-        if let Some(items) = target.as_array_mut() {
-            if member == "-" {
-                items.push(value());
-            } else {
-                let index = member.parse::<usize>().req(path);
-                if raw == "-" {
-                    drop(items.remove(index));
-                } else {
-                    *items.get_mut(index).req(path) = value();
-                }
-            }
-        } else {
-            let key = member.replace("~1", "/").replace("~0", "~");
-            if raw == "-" {
-                drop(target.as_object_mut().req(path).remove(&key).req(path));
-            } else {
-                target.set(&key, value());
-            }
-        }
+        let (parent, key) = path.rsplit_once('/').req(path);
+        doc.pointer_mut(parent).req(path).set(key, j(raw));
     }
 }
 
@@ -190,64 +148,27 @@ fn pointer(diagnostic: &Diagnostic) -> &str {
     diagnostic.span.as_ref().map_or("", |span| &span.pointer)
 }
 
-fn matches_diagnostic(d: &Diagnostic, spec: &str) -> bool {
-    let (location, message) = spec.split_once(" ~ ").unwrap_or((spec, ""));
-    let (code, at) = location.split_once(' ').unwrap_or((location, "*"));
-    let (code, artifact) = code.split_once('@').unwrap_or((code, ""));
-    let code = if code == "invalid" {
-        "widget.validation.invalid_payload"
-    } else {
-        code
-    };
-    let path = pointer(d);
-    let at_matches = at == "*" || path == at || path.strip_prefix("/payload") == Some(at);
-    d.is_error()
-        && d.code.as_str() == code
-        && at_matches
-        && d.message.contains(message)
-        && (artifact.is_empty() || d.artifact_id.as_deref() == Some(artifact))
+fn invalid_at(found: &[Diagnostic], at: &str, message: &str) -> bool {
+    found.iter().any(|d| {
+        d.is_error()
+            && d.code.as_str() == "widget.validation.invalid_payload"
+            && (pointer(d) == at || pointer(d).strip_prefix("/payload") == Some(at))
+            && d.message.contains(message)
+    })
 }
 
-fn assert_case(found: &[Diagnostic], expected: &str, case: &str) {
-    for spec in expected.split(" ; ") {
-        let (rule, argument) = spec.split_once(' ').unwrap_or((spec, ""));
-        let ok = match rule {
-            "clean" => found.is_empty(),
-            "count" => found.len() == argument.parse::<usize>().req(spec),
-            "only" => found.iter().all(|d| {
-                argument
-                    .split_whitespace()
-                    .any(|code| d.code.as_str() == code)
-            }),
-            "no-prefix" => !found.iter().any(|d| {
-                argument
-                    .split_whitespace()
-                    .any(|code| d.code.as_str().starts_with(code))
-            }),
-            "no-code" => !found.iter().any(|d| d.code.as_str() == argument),
-            "no-message" => !found.iter().any(|d| d.message.contains(argument)),
-            "no-pointer" => !found.iter().any(|d| pointer(d).contains(argument)),
-            "code-count" => {
-                let (code, count) = argument.split_once(' ').req(spec);
-                found.iter().filter(|d| d.code.as_str() == code).count()
-                    == count.parse::<usize>().req(spec)
-            }
-            _ => found.iter().any(|d| matches_diagnostic(d, spec)),
-        };
-        assert!(ok, "{case}: expected {spec:?}, got {found:#?}");
-    }
-}
-
-const BLANK_CAPABILITY: &str =
-    "invalid /ux/navigationItems/0/requiredCapability ~ must not be blank";
-const UNKNOWN_PROPERTY: &str = "invalid /ux/fields/0/target/property/propertyId ~ property";
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn page_bounds(size in 0_u32..=20, max in 0_u32..=20, rows in 0_u32..=20) {
+#[test]
+fn page_bounds() {
+    norn_testkit::assert_hegel(32, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let size = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
+        let max = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
+        let rows = tc.draw(gs::integers::<u32>().min_value(0).max_value(20));
         let page = json!({"size": size, "maxSize": max});
-        for (binding, valid) in [(0, 0 < size && size <= max), (1, 0 < size && size <= max && max <= rows)] {
+        for (binding, valid) in [
+            (0, 0 < size && size <= max),
+            (1, 0 < size && size <= max && max <= rows),
+        ] {
             let mut doc = widget();
             let query = format!("/payload/ux/dataBindings/{binding}/query");
             patches(&mut doc, &format!("{query}/page = {page}"));
@@ -255,30 +176,62 @@ proptest::proptest! {
                 patches(&mut doc, &format!("{query}/maxRows = {rows}"));
             }
             let found = widget_findings(doc);
-            proptest::prop_assert_eq!(found.is_empty(), valid, "{:?}", found);
+            assert_eq!(found.is_empty(), valid, "{found:?}");
         }
-    }
+    });
+}
 
-    #[test]
-    fn integer_literals(whole in 0_u32..=100_000, digits in 0_u32..=99, nonzero in 1_u32..=9) {
+#[test]
+fn integer_literals() {
+    norn_testkit::assert_hegel(32, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let whole = tc.draw(gs::integers::<u32>().min_value(0).max_value(100_000));
+        let digits = tc.draw(gs::integers::<u32>().min_value(0).max_value(99));
+        let nonzero = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
         let mut doc = widget();
         let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
         patches(&mut doc, &format!("{pointer} = \"{whole}\""));
-        proptest::prop_assert!(widget_findings(doc.clone()).is_empty());
-        patches(&mut doc, &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""));
+        assert_eq!(widget_findings(doc.clone()), Vec::new());
+        patches(
+            &mut doc,
+            &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""),
+        );
         let found = widget_findings(doc);
-        proptest::prop_assert!(found.iter().any(|d| self::pointer(d) == pointer && d.message.contains("integer")), "{:?}", found);
-    }
+        assert!(
+            found
+                .iter()
+                .any(|d| self::pointer(d) == pointer && d.message.contains("integer")),
+            "{found:?}"
+        );
+    });
+}
 
-    #[test]
-    fn blank_capabilities_and_unknown_properties(blank in "[ \t\r\n]{0,8}", suffix in "[a-z]{1,10}") {
+#[test]
+fn blank_capabilities_and_unknown_properties() {
+    norn_testkit::assert_hegel(32, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let blank = tc.draw(gs::from_regex("[ \t\r\n]{0,8}"));
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
         let mut doc = widget();
-        patches(&mut doc, &format!("/payload/ux/navigationItems/0/requiredCapability = {}", json!(blank)));
-        assert_case(&widget_findings(doc), BLANK_CAPABILITY, "blank capability");
+        patches(
+            &mut doc,
+            &format!(
+                "/payload/ux/navigationItems/0/requiredCapability = {}",
+                json!(blank)
+            ),
+        );
+        let found = widget_findings(doc);
+        let at = "/ux/navigationItems/0/requiredCapability";
+        assert!(invalid_at(&found, at, "must not be blank"), "{found:#?}");
         let mut doc = widget();
-        patches(&mut doc, &format!("/payload/ux/fields/0/target/property/propertyId = \"unknown_{suffix}\""));
-        assert_case(&widget_findings(doc), UNKNOWN_PROPERTY, "unknown property");
-    }
+        patches(
+            &mut doc,
+            &format!("/payload/ux/fields/0/target/property/propertyId = \"unknown_{suffix}\""),
+        );
+        let found = widget_findings(doc);
+        let at = "/ux/fields/0/target/property/propertyId";
+        assert!(invalid_at(&found, at, "property"), "{found:#?}");
+    });
 }
 
 #[path = "widget_ux/verified_receipt.rs"]

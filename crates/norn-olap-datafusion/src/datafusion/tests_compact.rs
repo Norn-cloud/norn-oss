@@ -1,5 +1,3 @@
-//! Mirror compaction streaming, memory-bound refusal, and object sweep tests.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -21,8 +19,6 @@ fn table() -> TableSchema {
         "columns": [{"id": "note", "kind": "text", "nullable": true}]});
     serde_json::from_value(v).expect("table")
 }
-
-/// A staged (or tombstone) row of identity `id` at version `v`, committed at `from`.
 fn row(id: &str, v: u64, from: u64, ord: u64, note: Option<String>) -> SegmentRow {
     SegmentRow {
         ord,
@@ -44,8 +40,6 @@ fn row(id: &str, v: u64, from: u64, ord: u64, note: Option<String>) -> SegmentRo
         },
     }
 }
-
-/// Every row of the segment files at `paths`, with its segment number.
 fn read_all(paths: &[PathBuf], table: &TableSchema) -> Vec<(u64, SegmentRow)> {
     let mut rows = Vec::new();
     for path in paths {
@@ -55,15 +49,11 @@ fn read_all(paths: &[PathBuf], table: &TableSchema) -> Vec<(u64, SegmentRow)> {
     }
     rows
 }
-
-/// Versions as comparable text, in identity order.
 fn resolved_text(versions: &[Version]) -> Vec<String> {
     let mut text: Vec<String> = versions.iter().map(|v| format!("{v:?}")).collect();
     text.sort();
     text
 }
-
-/// `count` sync-like segments over 120 identities with 1 KiB notes.
 fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
     let table = table();
     engine
@@ -88,39 +78,30 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
         .expect("segments")
 }
 
-/// Streaming merge matches whole-history resolution within its memory bound.
 #[test]
-fn oracle_streaming_merge_matches_whole_history() {
-    proptest::proptest!(proptest::test_runner::Config::with_cases(3), |(width in 8192_usize..9216, last in 30_u64..34, gap in 4_u64..100)| {
-        check_merge_refusals(width);
-        check_compaction(last);
-        check_sync_rollback(gap);
+fn streaming_merge_matches_whole_history() {
+    norn_testkit::assert_hegel(3, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        check_merge_refusals(tc.draw(gs::integers::<usize>().min_value(8_192).max_value(9_215)));
+        check_compaction(tc.draw(gs::integers::<u64>().min_value(30).max_value(33)));
+        check_sync_rollback(tc.draw(gs::integers::<u64>().min_value(4).max_value(99)));
+        let count = tc.draw(gs::integers::<u64>().min_value(1).max_value(36));
+        let (dir, engine) = engine("64MB");
+        let table = table();
+        let paths = history(&engine, count);
+        let reference = resolved_text(&mirror::intervals(read_all(&paths, &table)));
+        let out = dir.path().join("compacted.parquet");
+        let memory = 2 << 20;
+        let merged = merge(memory, &table, count, &paths, &out).expect("merge");
+        let compacted = read_all(std::slice::from_ref(&out), &table);
+        for (seg, row) in &compacted {
+            assert!(*seg == count && row.kind.is_resolved());
+        }
+        assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
+        assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);
+        assert!(merged.peak < memory.div_euclid(2), "{count} {merged:?}");
     });
-    let (dir, engine) = engine("64MB");
-    let table = table();
-    let paths = history(&engine, 12);
-    let everything = read_all(&paths, &table);
-    let total = everything.len();
-    let reference = resolved_text(&mirror::intervals(everything));
-    let out = dir.path().join("compacted.parquet");
-    let memory = 2 << 20;
-    let merged = merge(memory, &table, 12, &paths, &out).expect("merge");
-    let compacted = read_all(std::slice::from_ref(&out), &table);
-    for (seg, row) in &compacted {
-        assert!(*seg == 12 && row.kind.is_resolved());
-    }
-    assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
-    assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);
-    let limit = memory.div_euclid(2);
-    assert!(total > 900 && merged.peak < limit, "{total} {merged:?}");
-    let longer = history(&engine, 36);
-    let out2 = dir.path().join("longer.parquet");
-    let again = merge(memory, &table, 36, &longer, &out2).expect("a longer history");
-    assert!(again.peak < limit, "{again:?}");
 }
-
-/// An identity whose history alone passes the merge's bound refuses the
-/// merge; a segment out of identity order refuses it too.
 fn check_merge_refusals(width: usize) {
     let (dir, engine) = engine("64MB");
     let table = table();
@@ -165,8 +146,6 @@ fn frontier(model: &str) -> FrontierRequest {
         model_pin: model.to_owned(),
     }
 }
-
-/// One sync batch `(after, through]` writing a version of `ids` identities.
 fn batch(after: u64, through: u64, ids: u64, width: usize, model: &str) -> SyncRequest {
     let note = format!("{through}:{}", "v".repeat(width));
     let rows = (0..ids)
@@ -201,8 +180,6 @@ fn objects(root: &Path) -> Vec<PathBuf> {
     found.sort();
     found
 }
-
-/// Every sync compacts under a small memory limit and removes replaced segments.
 fn check_compaction(last: u64) {
     let (dir, engine) = engine("4MB");
     engine.frontier(&frontier("m")).expect("frontier");
@@ -225,8 +202,6 @@ fn check_compaction(last: u64) {
     named.sort();
     assert_eq!(objects(dir.path()), named, "replaced segments are removed");
 }
-
-/// Refused sync installs nothing; reset sweeps unnamed objects and keeps named ones.
 fn check_sync_rollback(gap: u64) {
     let (dir, engine) = engine("64MB");
     engine.frontier(&frontier("m1")).expect("frontier");

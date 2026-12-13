@@ -1,79 +1,8 @@
-//! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws
-//!
-//! [`MemoryCell`] is the reference host: plain collections, no IO, the outside world a
-//! deterministic responder function. It is test support and makes no durability claim.
-//!
-//! [`CellHostMachine`] is a `proptest-state-machine` adapter that runs any [`SimulatedCell`]
-//! against an independent reference model and checks, after every generated operation:
-//!
-//! 1. **Atomicity.** A refused commit changes nothing observable: no fact, no ledger position,
-//!    no enqueued command or timer, no consumption.
-//! 2. **Commit = check, then apply all.** A commit is accepted exactly when the model admits it
-//!    (shape and link declarations → delivery pending → compare-and-swap and concrete types →
-//!    link endpoints → cardinality, the [`norn_kernel::check_commit`] order, by canonical
-//!    identity), with the same refusal; an accepted commit's object and link writes, events,
-//!    enqueued commands, timer changes, and consumption are all visible from the next operation
-//!    on, and its receipt carries the next ledger position and written object and link versions.
-//! 3. **Exactly-once delivery.** `perform`, `observe`, and `clock` redeliver
-//!    the same pending item until a commit consumes it; a consumed item is
-//!    never delivered again; `perform` executes a command at most once per
-//!    generation (a matching replay at the same or an older generation, pending or
-//!    completed, is a no-op); an observation id is ingested at most once.
-//!    A host that declares [`SimulatedCell::COMMITS_PERFORM_CLAIMS`] also
-//!    advances the total commit order with an empty claim commit before each
-//!    fresh execution. Under an unreliable outside world
-//!    ([`SimulatedCell::NETWORK`], law 7) the same holds for results that
-//!    arrive late, out of order, twice, or never.
-//! 4. **Clock.** `clock` delivers only due timers, earliest first (ties by
-//!    id); rescheduling a delivered timer (even identically) makes its old
-//!    delivery unconsumable, because the delivery names the incarnation.
-//! 5. **Refinement.** After every operation every object's and every law
-//!    link's committed state, the full ledger (positions, consumption, written versions, events), the
-//!    pending commands and timers, the next due timer, the next
-//!    observation, and the execution count equal the model's.
-//! 6. **Crash and I/O atomicity.** For a host that lists
-//!    [`SimulatedCell::FAULT_KINDS`], a generated [`CellOp::Faulted`] fails
-//!    one write transaction of a commit or perform ([`FaultPlan`]).
-//!    A commit is one write transaction: faulted, it fails with a host error
-//!    and changes nothing observable (a refused commit may report its refusal
-//!    instead). A fresh perform is two: a faulted claim changes nothing and
-//!    executes nothing; a faulted result record keeps the claim but no
-//!    result, so the command is never executed again for that generation
-//!    (every later perform fails until a newer generation replaces it). A
-//!    fault past an operation's last write transaction never fires. After a
-//!    [`FaultKind::Crash`] the host reopens from durable state, and
-//!    refinement (law 5) then holds against the unchanged model. A failed
-//!    storage commit ([`FaultKind::CommitFails`]) is held to the same law: the
-//!    operation fails with a host error and changes nothing.
-//!
-//! 7. **Responder faults.** For a host that declares
-//!    [`SimulatedCell::NETWORK`], the outside world is an explicit network
-//!    held by the model: [`CellOp::Dispatch`] claims the fresh outbox head
-//!    and puts its result in flight; [`CellOp::Deliver`] hands a result to
-//!    the host in order, out of order, or again (a duplicate); and
-//!    [`CellOp::Lose`] drops one in flight. Other operations interleave, so
-//!    results are delayed. A delivered result is recorded exactly when it
-//!    is for the current outbox head at its generation and no result is
-//!    recorded yet; recording is that generation's one execution. A
-//!    stale-generation, duplicate or late result is refused and changes
-//!    nothing. While a dispatched result is outstanding, `perform` fails
-//!    (the outcome is unknown) rather than execute again. Observations are
-//!    redelivered too (duplicate ids, and late after consumption) and
-//!    ingested at most once. Every network host first runs a construction
-//!    case ([`CellOp::Exchange`], [`CellOp::Reinject`]) that reaches each of
-//!    these outcomes whatever the generator's weights.
-//!
-//! Hosts that inject faults or declare a network also run in swarm mode: each case first draws
-//! which operation kinds it uses and how often, and a failure report prints
-//! that mix with the seed.
-//!
-//! A host driver (for example `norn-cell`'s SQLite driver) implements
-//! [`SimulatedCell`] and calls [`check_cell_host`] to run the same laws.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
+use hegel::TestCase;
 use norn_kernel::cell_host::{
     ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality, LinkId,
     Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
@@ -87,47 +16,45 @@ use norn_kernel::{
     Performed, PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadMember, Proposed,
     Provenance, Timer, TimerId, TypeCatalog, WrittenLinkVersion, WrittenVersion,
 };
-use proptest::prelude::*;
-use proptest::strategy::Union;
-use proptest::test_runner::{TestError, TestRunner};
-use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 
 use crate::coverage::{self, Coverage};
-use crate::runner::{Failure, Settings};
+use crate::draw;
+use crate::runner::{
+    Failure, ReferenceMachine, Settings, panic_message, replay_machine, run_machine,
+};
+
+const LAW_LAST: u8 = LAW_UNIVERSE - 1;
+const LAW_PAIRS: u8 = LAW_UNIVERSE * LAW_UNIVERSE;
+
+type Weighted<'a> = (u32, Box<dyn Fn(&TestCase) -> CellOp + 'a>);
+type Options<'a> = Vec<Weighted<'a>>;
+
+fn opt<'a>(weight: u32, op: impl Fn(&TestCase) -> CellOp + 'a) -> Weighted<'a> {
+    (weight, Box::new(op))
+}
+
+fn choose(tc: &TestCase, options: &Options<'_>) -> CellOp {
+    let weights: Vec<u32> = options.iter().map(|(weight, _)| *weight).collect();
+    match options.get(draw::pick(tc, &weights)) {
+        Some((_, option)) => option(tc),
+        None => tc.reject(),
+    }
+}
 
 mod apply;
 use apply::{ReissueAuthorizations, TransitionExpectations};
 
-/// One committed ledger entry of a [`MemoryCell`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LedgerEntry<E> {
-    /// The entry's position.
     pub seq: LedgerSeq,
-    /// The delivery the commit consumed.
     pub consumed: Option<Consumed>,
-    /// The objects it wrote and their new versions.
     pub written: Vec<WrittenVersion>,
-    /// The links it wrote and their new versions.
     pub linked: Vec<WrittenLinkVersion>,
-    /// Its events, in order.
     pub events: Vec<E>,
 }
 
-/// The outside world of a [`MemoryCell`]: maps a performed command to the
-/// kernel input its result becomes.
 pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I>;
 
-/// The in-memory reference [`CellHost`].
-///
-/// Every verb is a plain collection operation; [`CellHost::commit`] runs
-/// [`norn_kernel::check_commit`] and then applies everything, so it is atomic by
-/// construction. Time and external observations are injected by the test
-/// ([`MemoryCell::advance_to`], [`MemoryCell::inject`]).
-///
-/// Objects and links are stored by canonical identity: one object
-/// answers to every type of its hierarchy ([`MemoryCell::with_types`]), and
-/// reads through a type the live object is not report its version only.
-/// Without types the cell declares no links (fail closed).
 pub struct MemoryCell<E, C, I> {
     now: LogicalTime,
     seq: LedgerSeq,
@@ -151,7 +78,6 @@ pub struct MemoryCell<E, C, I> {
 }
 
 impl<E, C, I> MemoryCell<E, C, I> {
-    /// An empty cell at the epoch whose outside world is `responder`.
     pub fn new(responder: impl FnMut(&Command<C>) -> I + 'static) -> Self {
         Self {
             now: LogicalTime::EPOCH,
@@ -176,31 +102,24 @@ impl<E, C, I> MemoryCell<E, C, I> {
         }
     }
 
-    /// The same cell over the object types `types` (its model: hierarchy,
-    /// link declarations).
     #[must_use]
     pub fn with_types(mut self, types: Vec<ObjectTypeDef>) -> Self {
         self.types = types;
         self
     }
 
-    /// The same cell with the interface declarations implemented by its
-    /// object types.
     #[must_use]
     pub fn with_interfaces(mut self, interfaces: Vec<InterfaceDef>) -> Self {
         self.interfaces = interfaces;
         self
     }
 
-    /// The same cell with the shared property-type definitions referenced by
-    /// its object types.
     #[must_use]
     pub fn with_property_types(mut self, property_types: Vec<PropertyTypeDef>) -> Self {
         self.property_types = property_types;
         self
     }
 
-    /// The same reference host with the retained laws of its definition snapshot.
     #[must_use]
     pub fn with_governing_laws(
         mut self,
@@ -210,19 +129,15 @@ impl<E, C, I> MemoryCell<E, C, I> {
         self
     }
 
-    /// The host's current time.
     #[must_use]
     pub const fn now(&self) -> LogicalTime {
         self.now
     }
 
-    /// Moves the host clock forward to `now` (never backwards).
     pub fn advance_to(&mut self, now: LogicalTime) {
         self.now = self.now.max(now);
     }
 
-    /// Ingests one external observation. An id already ingested (pending or
-    /// consumed) is ignored; returns whether it was accepted.
     pub fn inject(&mut self, observed: Observed<I>) -> bool {
         if self.seen.insert(observed.id.clone()) {
             self.inbox.push(observed);
@@ -232,31 +147,26 @@ impl<E, C, I> MemoryCell<E, C, I> {
         }
     }
 
-    /// How many times the outside world executed a command.
     #[must_use]
     pub const fn executions(&self) -> u64 {
         self.executions
     }
 
-    /// Every committed ledger entry, in order.
     #[must_use]
     pub fn ledger(&self) -> &[LedgerEntry<E>] {
         &self.ledger
     }
 
-    /// The pending commands, oldest first.
     #[must_use]
     pub fn outbox(&self) -> &[Command<C>] {
         &self.outbox
     }
 
-    /// The pending timers by id.
     #[must_use]
     pub const fn timers(&self) -> &BTreeMap<TimerId, DueTimer<I>> {
         &self.timers
     }
 
-    /// Every receipt passed to [`CellHost::publish`], in order.
     #[must_use]
     pub fn published(&self) -> &[CommitReceipt] {
         &self.published
@@ -356,9 +266,6 @@ impl<E, C, I> MemoryCell<E, C, I> {
         (state, concrete)
     }
 
-    /// The live objects of the queried object type (or a subtype) matching
-    /// `predicate`, in key order, at most `limit` and within `max_bytes`.
-    /// An interface predicate is unsupported (`None`), as on every host.
     fn predicate_objects(
         &self,
         predicate: &PredicateQuery,
@@ -402,7 +309,6 @@ fn canonical_json_bytes(values: &JsonObject) -> u64 {
         .map_or(u64::MAX, |v| u64::try_from(v.len()).unwrap_or(u64::MAX))
 }
 
-/// What a [`MemoryCell`] has committed, as [`norn_kernel::check_commit`] reads it.
 struct MemoryView<'c, E, C, I>(&'c MemoryCell<E, C, I>);
 
 impl<E, C, I> CommitView for MemoryView<'_, E, C, I> {
@@ -829,38 +735,23 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
     }
 }
 
-/// Ledger event type of the law machine.
 pub type LawEvent = u8;
-/// Command payload type of the law machine.
 pub type LawCommand = u8;
-/// A commit of the law machine.
 pub type LawCommit = CellCommit<LawEvent, LawCommand, LawInput>;
 
-/// Kernel input type of the law machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, norn_kernel::serde::Serialize)]
 #[serde(crate = "norn_kernel::serde")]
 pub enum LawInput {
-    /// A fired timer's payload.
     Timer(u8),
-    /// A performed command's result (the command payload, echoed).
     Result(u8),
-    /// An observation's payload.
     Observed(u8),
 }
 
-/// How many distinct objects, commands, timers, and observations the law
-/// machine uses; small, so conflicts and replacements are frequent.
 pub const LAW_UNIVERSE: u8 = 3;
 
-/// The law machine's base type: links `rel` (many to many) and `owner` (to
-/// one) to any `law.Thing`.
 pub const LAW_THING: &str = "law.Thing";
-/// The law machine's subtype of [`LAW_THING`]: object `k2` is one,
-/// and is also addressed through its base type ([`law_alias`]).
 pub const LAW_CHILD: &str = "law.Child";
 
-/// The law machine's object types: its model ([`MemoryCell::with_types`]).
-/// Hosts with a store model declare the same types (with the `v` property).
 #[must_use]
 pub fn law_object_types() -> Vec<ObjectTypeDef> {
     let link = |id: &str, to: Multiplicity| Link {
@@ -908,23 +799,17 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
     ]
 }
 
-/// Object `n` of the law machine: `law.Thing/k<n>`, except `k2`, a
-/// `law.Child`.
 #[must_use]
 pub fn law_key(n: u8) -> FactKey {
     let object_type = if n == 2 { LAW_CHILD } else { LAW_THING };
     FactKey::new(object_type, format!("k{n}"))
 }
 
-/// Object `n` named through the base type: `law.Thing/k<n>` (an alias of
-/// [`law_key`] for `k2`).
 #[must_use]
 pub fn law_alias(n: u8) -> FactKey {
     FactKey::new(LAW_THING, format!("k{n}"))
 }
 
-/// The objects the law machine compares after every operation: every
-/// object, and `k2` through its base type too.
 #[must_use]
 pub fn law_fact_keys() -> Vec<FactKey> {
     let mut keys: Vec<FactKey> = (0..LAW_UNIVERSE).map(law_key).collect();
@@ -932,25 +817,14 @@ pub fn law_fact_keys() -> Vec<FactKey> {
     keys
 }
 
-/// The many-to-many link id of the law machine.
 pub const LAW_LINK: &str = "rel";
-/// The to-one link id of the law machine.
 pub const LAW_OWNER: &str = "owner";
-/// A link id the law types do not declare: every write is refused.
 pub const LAW_STRAY: &str = "stray";
 
-/// How many distinct links the law machine uses: every ordered pair of its
-/// objects, self-links included, for `rel`, `owner`, and `stray`.
 pub const LAW_LINKS: u8 = 3 * LAW_UNIVERSE * LAW_UNIVERSE;
 
-/// How many of the law links are declared (`rel` and `owner`): the prefix
-/// of [`law_link_key`] that state snapshots read. Reading an undeclared link
-/// is host-defined (the SQLite driver refuses it), so only writes to
-/// `stray` are exercised.
 pub const LAW_DECLARED_LINKS: u8 = 2 * LAW_UNIVERSE * LAW_UNIVERSE;
 
-/// Link `n` of the law machine: `rel`, then `owner`, then `stray`, each from
-/// object `m % LAW_UNIVERSE` to object `m / LAW_UNIVERSE`.
 #[must_use]
 pub fn law_link_key(n: u8) -> LinkKey {
     let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
@@ -978,13 +852,11 @@ pub fn record_write<H: CellHost>(
     Ok(JsonValue::Object(row))
 }
 
-/// Property values `{ "v": value }`.
 #[must_use]
 pub fn law_values(value: u8) -> JsonObject {
     JsonObject::from([("v".to_owned(), JsonValue::from(i64::from(value)))])
 }
 
-/// Command `n` of the law machine at `generation`.
 #[must_use]
 pub fn law_command(n: u8, generation: u64, payload: u8) -> Command<LawCommand> {
     Command {
@@ -997,13 +869,11 @@ pub fn law_command(n: u8, generation: u64, payload: u8) -> Command<LawCommand> {
     }
 }
 
-/// Timer `n` of the law machine.
 #[must_use]
 pub fn law_timer_id(n: u8) -> TimerId {
     TimerId(format!("t{n}"))
 }
 
-/// Observation `n` of the law machine.
 #[must_use]
 pub fn law_observed(n: u8, payload: u8) -> Observed<LawInput> {
     Observed {
@@ -1018,103 +888,46 @@ pub fn law_observed(n: u8, payload: u8) -> Observed<LawInput> {
     }
 }
 
-/// The law machine's outside world: a command's result echoes its payload.
 #[must_use]
 pub fn law_responder(command: &Command<LawCommand>) -> LawInput {
     LawInput::Result(command.payload)
 }
 
-/// What an injected storage fault does to a host that lists it in
-/// [`SimulatedCell::FAULT_KINDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FaultKind {
-    /// The host dies at the faulted statement: its transaction never
-    /// commits, and the host reopens from durable state before the faulted
-    /// operation returns. Only file-backed hosts survive it.
     Crash,
-    /// The faulted statement fails with an I/O error: its transaction rolls
-    /// back and the host keeps its connection.
     IoError,
-    /// The storage's own commit of the faulted transaction fails after its
-    /// body succeeded (`at_statement` is ignored): the storage rolls the
-    /// transaction back and the operation fails with a host error. Only
-    /// hosts whose storage commits itself (a Durable Object's
-    /// `transactionSync`) list it.
     CommitFails,
 }
 
-/// One storage fault, armed for one operation ([`CellOp::Faulted`]).
-///
-/// The fault fails statement `at_statement` (counting from 0) of the
-/// operation's write transaction `transaction` (counting from 0). A faulted
-/// transaction never commits: one that would commit with fewer statements
-/// fails at its commit point instead. An operation that runs fewer write
-/// transactions is not faulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FaultPlan {
-    /// What the fault does.
     pub kind: FaultKind,
-    /// Which write transaction of the operation fails: a commit runs one, a
-    /// fresh perform two (its claim, then its result).
     pub transaction: u8,
-    /// Which SQL statement of that transaction fails.
     pub at_statement: u8,
 }
 
-/// A host the law machine can drive: a [`CellHost`] over the law vocabulary
-/// plus the test controls a real host gets from its environment.
 pub trait SimulatedCell:
     CellHost<Event = LawEvent, Command = LawCommand, Input = LawInput> + 'static
 {
-    /// Whether a fresh `perform` records an empty internal claim commit before
-    /// dispatch. The reference model keeps receipt sequences exact for hosts
-    /// that expose this stronger native durability behavior.
     const COMMITS_PERFORM_CLAIMS: bool = false;
 
-    /// The storage faults this host survives (none by default). When any are
-    /// listed, the law machine arms them ([`CellOp::Faulted`]) and runs in
-    /// swarm mode. Such a host must also declare
-    /// [`Self::COMMITS_PERFORM_CLAIMS`], and its execution count
-    /// ([`Self::sim_executions`]) counts durably recorded results.
     const FAULT_KINDS: &'static [FaultKind] = &[];
 
-    /// Link mutations fail closed on reads with unknown current lineage.
     const CHECKS_LINK_LINEAGE: bool = false;
 
-    /// Arms `plan` for the next operation's write transactions. Called only
-    /// on hosts that list [`Self::FAULT_KINDS`].
     fn sim_arm_fault(&mut self, _plan: FaultPlan) {}
 
-    /// Disarms the fault armed by [`Self::sim_arm_fault`] and returns whether
-    /// it fired. A host that crashed has already reopened.
     fn sim_disarm_fault(&mut self) -> bool {
         false
     }
 
-    /// Whether the host splits `perform` into a dispatch and a later result
-    /// delivery, so the law machine can put an unreliable network between
-    /// the cell and its outside world (law 7). Such a host runs in swarm mode
-    /// and must also declare [`Self::COMMITS_PERFORM_CLAIMS`]: a dispatch is
-    /// a durable claim.
     const NETWORK: bool = false;
 
-    /// Claims the fresh outbox head for external dispatch and returns it;
-    /// `None` when the outbox is empty or its head was already claimed or
-    /// has a recorded result. Called only on hosts that declare
-    /// [`Self::NETWORK`].
-    ///
-    /// # Errors
-    /// A host failure, as its message.
     fn sim_dispatch(&mut self) -> Result<Option<Command<LawCommand>>, String> {
         Ok(None)
     }
 
-    /// Hands the host one result from the outside world for `command` (at
-    /// its generation) and returns whether the host recorded it. Called only
-    /// on hosts that declare [`Self::NETWORK`].
-    ///
-    /// # Errors
-    /// A host failure, as its message.
     fn sim_deliver(
         &mut self,
         _command: &Command<LawCommand>,
@@ -1123,12 +936,6 @@ pub trait SimulatedCell:
         Ok(false)
     }
 
-    /// Durably authorizes reissuing an ambiguous outbox head from
-    /// `from_generation` to `next_generation` (`D1`). Hosts without durable
-    /// outbox reconciliation (such as [`MemoryCell`]) keep the default no-op.
-    ///
-    /// # Errors
-    /// A host failure, as its message.
     fn sim_authorize_reissue(
         &mut self,
         _command: &CommandId,
@@ -1138,30 +945,18 @@ pub trait SimulatedCell:
         Ok(())
     }
 
-    /// Whether this host retains per-generation late outcomes on superseded
-    /// dispatches (`D1`), checked in the refinement snapshot.
     const TRACKS_LATE_OUTCOMES: bool = false;
 
-    /// Sorted `(command_id, prior_confirmed_success_generations)` observed on
-    /// hosts that declare [`Self::TRACKS_LATE_OUTCOMES`].
     fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> {
         Vec::new()
     }
 
-    /// A fresh, empty cell at the epoch whose outside world answers every
-    /// command with [`law_responder`].
     fn sim_new() -> Self;
-    /// Moves the host clock forward to `now`.
     fn sim_advance_to(&mut self, now: LogicalTime);
-    /// Ingests one external observation (ignored if its id was seen before).
     fn sim_inject(&mut self, observed: Observed<LawInput>);
-    /// How many times the outside world executed a command.
     fn sim_executions(&self) -> u64;
-    /// The pending commands, oldest first (test introspection).
     fn sim_outbox(&self) -> Vec<Command<LawCommand>>;
-    /// The pending timers, ordered by id (test introspection).
     fn sim_timers(&self) -> Vec<DueTimer<LawInput>>;
-    /// Every committed ledger entry, in order (test introspection).
     fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>>;
 }
 
@@ -1195,80 +990,38 @@ impl SimulatedCell for MemoryCell<LawEvent, LawCommand, LawInput> {
     }
 }
 
-/// One generated operation on a cell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CellOp {
-    /// The `commit` verb.
     Commit(LawCommit),
-    /// The `perform` verb.
     Perform,
-    /// The `observe` verb.
     Observe,
-    /// The `clock` verb.
     Clock,
-    /// Advance the host clock by this many milliseconds.
     Advance(u64),
-    /// An external observation arrives.
-    Inject {
-        /// Observation number.
-        id: u8,
-        /// Its payload.
-        payload: u8,
-    },
-    /// A commit or perform under a storage fault (hosts that list
-    /// [`SimulatedCell::FAULT_KINDS`] only).
+    Inject { id: u8, payload: u8 },
     Faulted(Box<Faulted>),
-    /// The host claims its fresh outbox head and dispatches it; the outside
-    /// world's result goes in flight (hosts that declare
-    /// [`SimulatedCell::NETWORK`] only).
     Dispatch(Box<Dispatching>),
-    /// The network hands the host a result (law 7).
     Deliver(Box<Delivery>),
-    /// The network loses the in-flight result at this index (law 7).
     Lose(u8),
-    /// An observation arrives again while pending and after its consumption
-    /// (law 7).
     Reinject(Box<Reinjecting>),
-    /// A result exchange that reaches every network outcome (law 7).
     Exchange(Box<Exchange>),
 }
 
-/// Observation redelivery of the law machine ([`CellOp::Reinject`]), a
-/// fixed script that reaches both redelivery outcomes whatever the state:
-/// observation `id` (the first not consumed yet) arrives (or arrives
-/// again), arrives again while pending (a duplicate, ignored), is consumed
-/// by `consume`, and arrives once more (late, ignored).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reinjecting {
-    /// Observation number.
     pub id: u8,
-    /// Its payload each time.
     pub payload: u8,
-    /// The commit consuming it.
     pub consume: LawCommit,
 }
 
-/// A result exchange of the law machine ([`CellOp::Exchange`]), a fixed
-/// script that reaches every network outcome whatever the state: a
-/// preparing commit (as [`Dispatching::prepare`]); dispatch `first`;
-/// re-issue it as `second` and dispatch that; deliver `second` out of order
-/// (recorded), duplicate it (ignored), lose `first` in flight, and deliver
-/// a duplicate of `first` (stale, late, refused).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Exchange {
-    /// The commit leaving a fresh command at the head, if needed.
     pub prepare: Option<LawCommit>,
-    /// The commit re-issuing `first` as `second`.
     pub reissue: LawCommit,
-    /// The command dispatched first.
     pub first: Command<LawCommand>,
-    /// Its re-issue at the next generation, dispatched second.
     pub second: Command<LawCommand>,
 }
 
 impl Exchange {
-    /// The network's steps after the two dispatches: a delivery, or `None`
-    /// to lose `first` in flight.
     fn tail(&self) -> [Option<Delivery>; 4] {
         let delivery = |command: &Command<LawCommand>, route| {
             Some(Delivery {
@@ -1286,66 +1039,39 @@ impl Exchange {
     }
 }
 
-/// A dispatch of the law machine ([`CellOp::Dispatch`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dispatching {
-    /// An unfaulted commit run first that leaves a fresh command at the
-    /// outbox head (enqueueing one, consuming the head's delivered result,
-    /// or re-issuing a head whose result is outstanding), so the dispatch
-    /// always claims something.
     pub prepare: Option<LawCommit>,
-    /// After the dispatch, a commit re-issuing the dispatched head at its
-    /// next generation, dispatched again: two results for one command are
-    /// then in flight, the older one stale.
     pub reissue: Option<LawCommit>,
 }
 
-/// One result the network hands the host ([`CellOp::Deliver`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
-    /// The dispatched command, at the generation it was dispatched with.
     pub command: Command<LawCommand>,
-    /// The outside world's result for it.
     pub input: LawInput,
-    /// How the network delivers it.
     pub route: Route,
 }
 
-/// How the network delivers a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    /// The oldest result in flight.
     InOrder,
-    /// A later result in flight, ahead of older ones.
     OutOfOrder,
-    /// A copy of a result sent before, delivered or not.
     Duplicate,
 }
 
-/// A faulted operation of the law machine ([`CellOp::Faulted`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Faulted {
-    /// The fault armed for `target`.
     pub plan: FaultPlan,
-    /// An unfaulted commit run first. For a faulted perform it makes a fresh
-    /// command the outbox head (consuming a delivered result, or replacing a
-    /// head whose result was lost), so the fault meets a claim and a result
-    /// record rather than an empty outbox.
     pub prepare: Option<LawCommit>,
-    /// The faulted operation.
     pub target: FaultTarget,
 }
 
-/// The operation a [`Faulted`] transition arms its fault for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FaultTarget {
-    /// The `commit` verb (boxed: a commit dwarfs the unit variant).
     Commit(Box<LawCommit>),
-    /// The `perform` verb.
     Perform,
 }
 
-/// What the model expects of the last applied operation.
 #[derive(Debug, Clone, PartialEq)]
 enum Expect {
     Commit(Result<CommitReceipt, CommitError<Infallible>>),
@@ -1355,20 +1081,13 @@ enum Expect {
     },
     Observe(Option<Observed<LawInput>>),
     Clock(Option<DueTimer<LawInput>>),
-    /// The operation fails with a host error, executes nothing, and changes
-    /// nothing the model does not.
     Failed,
-    /// The command a dispatch claims, if any.
     Dispatch(Option<Command<LawCommand>>),
-    /// Whether a delivered result is recorded; if not, whether it was for a
-    /// stale generation; and whether it waited behind other operations.
     Deliver {
         recorded: bool,
         stale: bool,
         delayed: bool,
     },
-    /// Whether an injected observation's id was seen before, and whether it
-    /// was already consumed.
     Inject {
         duplicate: bool,
         late: bool,
@@ -1376,26 +1095,19 @@ enum Expect {
     Nothing,
 }
 
-/// Whether an armed fault reaches a write transaction of the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Firing {
-    /// The operation runs the faulted transaction and would commit it.
     Fires,
-    /// The operation runs no such transaction.
     Never,
-    /// A refused commit: the host may refuse before the faulted statement.
     Either,
 }
 
-/// The fault armed for the last applied operation, and the model's
-/// prediction of whether it fires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ArmedFault {
     plan: FaultPlan,
     firing: Firing,
 }
 
-/// D1 reissue authorization target passed from the model to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReissueAuth {
     command: CommandId,
@@ -1403,15 +1115,12 @@ struct ReissueAuth {
     next: Generation,
 }
 
-/// Model expectations plus any D1 reissue authorizations for a chained
-/// `Dispatching` or `Exchange` transition.
 struct ChainPlan {
     chain: Vec<Expect>,
     auth_prepare: Option<ReissueAuth>,
     auth_reissue: Option<ReissueAuth>,
 }
 
-/// Everything about a cell the laws compare after each operation.
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     facts: Vec<Result<FactState, String>>,
@@ -1428,16 +1137,11 @@ struct Snapshot {
 static LAW_TYPES: std::sync::LazyLock<Vec<ObjectTypeDef>> =
     std::sync::LazyLock::new(law_object_types);
 
-/// The independent reference model of a cell. Model facts (canonical
-/// identity, `is_a`, link declarations) come from the law types through
-/// [`CommitModel`]; the commit semantics are re-implemented here.
 #[derive(Debug, Clone, Default)]
 pub struct CellModel {
     now: u64,
     seq: u64,
     commits_perform_claims: bool,
-    /// Unknown value lineage by canonical key. True also marks occurrence.
-    /// A tombstone has no current marking snapshot, unlike a version-zero read.
     unknown: Option<BTreeMap<FactKey, bool>>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
@@ -1445,31 +1149,19 @@ pub struct CellModel {
     outbox: Vec<Command<LawCommand>>,
     head: HeadOutcome,
     generations: BTreeMap<CommandId, Generation>,
-    /// Canonical payload first enqueued for each `(command_id, generation)` so
-    /// generated random commits stay compliant with D1 `PayloadDiverged`.
     enqueued_payloads: BTreeMap<(CommandId, Generation), LawCommand>,
-    /// Generations durably claimed in each command's current outbox epoch.
     dispatched_in_epoch: BTreeMap<CommandId, BTreeSet<u64>>,
-    /// Every generation durably claimed across all epochs (for durable late attachment).
     all_dispatched: BTreeMap<CommandId, BTreeSet<u64>>,
-    /// Every generation that already has a recorded outcome across all epochs.
     settled_generations: BTreeMap<CommandId, BTreeSet<u64>>,
-    /// Superseded prior generations in the current epoch with attached late
-    /// outcomes (D1 refinement observable).
     prior_outcomes: Option<BTreeMap<CommandId, BTreeSet<u64>>>,
-    /// Commands whose current epoch was consumed (next enqueue starts a fresh epoch).
     consumed_in_epoch: BTreeSet<CommandId>,
     timers: BTreeMap<TimerId, DueTimer<LawInput>>,
     inbox: Vec<Observed<LawInput>>,
     seen: BTreeSet<ObservationId>,
     ledger: Vec<LedgerEntry<LawEvent>>,
     executions: u64,
-    /// Results dispatched and not yet delivered or lost, oldest first, with
-    /// the operation count when each was sent (law 7).
     in_flight: Vec<(Command<LawCommand>, LawInput, u64)>,
-    /// Every result ever dispatched, for duplicates.
     sent: Vec<(Command<LawCommand>, LawInput, u64)>,
-    /// Operations applied so far: the network's clock.
     steps: u64,
 }
 
@@ -1672,7 +1364,6 @@ impl CellModel {
         Ok(())
     }
 
-    /// The canonical live links once `commit`'s link writes apply.
     fn links_after(&self, commit: &LawCommit, model: CommitModel<'_, '_>) -> BTreeSet<LinkKey> {
         let mut live: BTreeSet<LinkKey> = self
             .links
@@ -1694,8 +1385,6 @@ impl CellModel {
         live
     }
 
-    /// The concrete type of canonical object `canonical` once `commit`
-    /// applies (as the kernel's check derives it).
     fn concrete_after(
         &self,
         commit: &LawCommit,
@@ -2045,8 +1734,6 @@ impl CellModel {
         }
     }
 
-    /// The empty claim commit a claim-committing host records before a
-    /// fresh execution.
     fn claim(&mut self) {
         self.seq = self.seq.saturating_add(1);
         self.ledger.push(LedgerEntry {
@@ -2058,14 +1745,10 @@ impl CellModel {
         });
     }
 
-    /// Whether the outbox head is a command never claimed.
     fn fresh_head(&self) -> bool {
         !self.outbox.is_empty() && self.head == HeadOutcome::Fresh
     }
 
-    /// A commit re-issuing a claimed head whose result is not recorded at its
-    /// next generation, so its outstanding result turns stale; `None`
-    /// otherwise.
     fn reissue_head(&self) -> Option<LawCommit> {
         let head = self
             .outbox
@@ -2087,7 +1770,6 @@ impl CellModel {
         })
     }
 
-    /// A dispatch (law 7): the fresh head is claimed and its result sent.
     fn dispatch(&mut self) -> Expect {
         let Some(head) = self.outbox.first().filter(|_| self.fresh_head()).cloned() else {
             return Expect::Dispatch(None);
@@ -2111,9 +1793,6 @@ impl CellModel {
         Expect::Dispatch(Some(head))
     }
 
-    /// Target `(command, from_gen, next_gen)` if `commit` reissues an
-    /// claimed outbox head and therefore requires durable
-    /// `AuthorizeReissue` reconciliation before committing (`D1`).
     fn reissue_target(&self, commit: &LawCommit) -> Option<ReissueAuth> {
         let head = self
             .outbox
@@ -2141,10 +1820,6 @@ impl CellModel {
         Some(target)
     }
 
-    /// Normalize generated random `Effect::Perform` values so they do not
-    /// trigger host-only D1 outbox refusals (`PayloadDiverged` or unauthorized
-    /// reissue over a claimed/succeeded head) that `MemoryCell` (`Infallible`)
-    /// cannot return via `CommitError::Host`.
     fn normalize_effects(
         enqueued_payloads: &BTreeMap<(CommandId, Generation), LawCommand>,
         blocked_head: Option<&(CommandId, Generation)>,
@@ -2182,9 +1857,6 @@ impl CellModel {
             .collect()
     }
 
-    /// A [`Dispatching`]: the expectations of its preparing commit, its
-    /// dispatch, and its re-issue and second dispatch, in order, together with
-    /// any D1 reissue authorizations needed before `prepare` or `reissue`.
     fn dispatching(&mut self, dispatching: &Dispatching) -> ChainPlan {
         let mut chain = Vec::new();
         let mut auth_prepare = None;
@@ -2206,30 +1878,21 @@ impl CellModel {
         }
     }
 
-    /// A dispatch prepared to claim a fresh head; with `twice`, re-issued and
-    /// dispatched again, the re-issue computed on the state the dispatch
-    /// leaves.
-    fn dispatch_strategy(&self, twice: bool) -> BoxedStrategy<CellOp> {
-        let model = self.clone();
-        self.prepare_perform()
-            .prop_map(move |prepare| {
-                let reissue = if twice {
-                    let mut after = model.clone();
-                    if let Some(commit) = &prepare {
-                        after.commit(commit).ok();
-                    }
-                    after.dispatch();
-                    after.reissue_head()
-                } else {
-                    None
-                };
-                CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
-            })
-            .boxed()
+    fn dispatch_op(&self, tc: &TestCase, twice: bool) -> CellOp {
+        let prepare = self.prepare_perform(tc);
+        let reissue = if twice {
+            let mut after = self.clone();
+            if let Some(commit) = &prepare {
+                after.commit(commit).ok();
+            }
+            after.dispatch();
+            after.reissue_head()
+        } else {
+            None
+        };
+        CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
     }
 
-    /// A delivery (law 7): recorded exactly when it is the current head's
-    /// first result at that generation.
     fn deliver(&mut self, delivery: &Delivery) -> Expect {
         let mut sent_at = self
             .sent
@@ -2297,7 +1960,6 @@ impl CellModel {
         }
     }
 
-    /// An injected observation: ingested once, a seen id ignored.
     fn inject(&mut self, id: u8, payload: u8) -> Expect {
         let observed = law_observed(id, payload);
         let duplicate = self.seen.contains(&observed.id);
@@ -2309,9 +1971,7 @@ impl CellModel {
         Expect::Inject { duplicate, late }
     }
 
-    /// The network's transitions (law 7) that the model's state admits,
-    /// weighted by `mix`.
-    fn network_strategy(&self, mix: &NetworkMix) -> Vec<(u32, BoxedStrategy<CellOp>)> {
+    fn network_options(&self, mix: &NetworkMix) -> Options<'_> {
         let deliver = |(command, input): (Command<LawCommand>, LawInput), route| {
             CellOp::Deliver(Box::new(Delivery {
                 command,
@@ -2320,29 +1980,30 @@ impl CellModel {
             }))
         };
         let mut options = vec![
-            (mix.dispatch, self.dispatch_strategy(false)),
-            (mix.twin, self.dispatch_strategy(true)),
+            opt(mix.dispatch, |tc| self.dispatch_op(tc, false)),
+            opt(mix.twin, |tc| self.dispatch_op(tc, true)),
         ];
         let flying: Vec<(Command<LawCommand>, LawInput)> = self
             .in_flight
             .iter()
             .map(|(command, input, _)| (command.clone(), input.clone()))
             .collect();
-        if let Some(oldest) = flying.first() {
-            options.push((
-                mix.deliver,
-                Just(deliver(oldest.clone(), Route::InOrder)).boxed(),
-            ));
-            let count = u8::try_from(flying.len()).unwrap_or(u8::MAX);
-            options.push((mix.lose, (0..count).prop_map(CellOp::Lose).boxed()));
+        if let Some(oldest) = flying.first().cloned() {
+            options.push(opt(mix.deliver, move |_| {
+                deliver(oldest.clone(), Route::InOrder)
+            }));
+            let last = u8::try_from(flying.len())
+                .unwrap_or(u8::MAX)
+                .saturating_sub(1);
+            options.push(opt(mix.lose, move |tc| {
+                CellOp::Lose(draw::int(tc, 0, last))
+            }));
         }
         if let Some(later) = flying.get(1..).filter(|later| !later.is_empty()) {
-            options.push((
-                mix.reorder,
-                proptest::sample::select(later.to_vec())
-                    .prop_map(move |message| deliver(message, Route::OutOfOrder))
-                    .boxed(),
-            ));
+            let later = later.to_vec();
+            options.push(opt(mix.reorder, move |tc| {
+                deliver(draw::select(tc, &later), Route::OutOfOrder)
+            }));
         }
         if !self.sent.is_empty() {
             let sent: Vec<(Command<LawCommand>, LawInput)> = self
@@ -2350,53 +2011,35 @@ impl CellModel {
                 .iter()
                 .map(|(command, input, _)| (command.clone(), input.clone()))
                 .collect();
-            options.push((
-                mix.duplicate,
-                proptest::sample::select(sent)
-                    .prop_map(move |message| deliver(message, Route::Duplicate))
-                    .boxed(),
-            ));
+            options.push(opt(mix.duplicate, move |tc| {
+                deliver(draw::select(tc, &sent), Route::Duplicate)
+            }));
         }
         if let Some(reissue) = self.reissue_head() {
-            options.push((mix.reissue, Just(CellOp::Commit(reissue)).boxed()));
+            options.push(opt(mix.reissue, move |_| CellOp::Commit(reissue.clone())));
         }
         let seen: Vec<u8> = (0..=LAW_UNIVERSE)
             .filter(|n| self.seen.contains(&law_observed(*n, 0).id))
             .collect();
         if !seen.is_empty() {
-            options.push((
-                mix.redeliver,
-                (proptest::sample::select(seen), any::<u8>())
-                    .prop_map(|(id, payload)| CellOp::Inject { id, payload })
-                    .boxed(),
-            ));
+            let redeliver = move |tc: &TestCase| CellOp::Inject {
+                id: draw::select(tc, &seen),
+                payload: draw::any(tc),
+            };
+            options.push(opt(mix.redeliver, redeliver));
         }
-        let model = self.clone();
-        options.push((
-            mix.late,
-            any::<u8>()
-                .prop_map(move |payload| CellOp::Reinject(Box::new(model.reinjecting(payload))))
-                .boxed(),
-        ));
-        let model = self.clone();
-        options.push((
-            mix.exchange,
-            (0..LAW_UNIVERSE, any::<u8>())
-                .prop_filter_map(
-                    "the exchange's commits are accepted",
-                    move |(n, payload)| {
-                        model
-                            .exchange(n, payload)
-                            .map(|exchange| CellOp::Exchange(Box::new(exchange)))
-                    },
-                )
-                .boxed(),
-        ));
+        options.push(opt(mix.late, |tc| {
+            CellOp::Reinject(Box::new(self.reinjecting(draw::any(tc))))
+        }));
+        options.push(opt(mix.exchange, |tc| {
+            match self.exchange(draw::int(tc, 0, LAW_LAST), draw::any(tc)) {
+                Some(exchange) => CellOp::Exchange(Box::new(exchange)),
+                None => tc.reject(),
+            }
+        }));
         options
     }
 
-    /// The expectation for `target` under the armed `plan`, applying to the
-    /// model only what survives the fault (law 6).
     fn faulted(&mut self, target: &FaultTarget, plan: FaultPlan) -> (Expect, Firing) {
         match target {
             FaultTarget::Commit(commit) => {
@@ -2430,43 +2073,13 @@ impl CellModel {
         }
     }
 
-    /// A commit that leaves a fresh command at the outbox head, or `None`
-    /// when the head already is one: it replaces a head whose result was
-    /// lost with its next generation, or consumes a delivered head result
-    /// (if any) and enqueues the next generation of a command.
-    fn prepare_perform(&self) -> BoxedStrategy<Option<LawCommit>> {
-        if self.fresh_head() {
-            return Just(None).boxed();
+    fn prepare_perform(&self, tc: &TestCase) -> Option<LawCommit> {
+        if self.fresh_head() || self.reissue_head().is_some() {
+            return self.prepare_perform_with(0, 0);
         }
-        let next = |id: &CommandId| {
-            self.generations
-                .get(id)
-                .map_or(0, |known| known.0.saturating_add(1))
-        };
-        if let Some(reissue) = self.reissue_head() {
-            return Just(Some(reissue)).boxed();
-        }
-        let consumes = self.outbox.first().map(|head| Consumed::Result {
-            command: head.id.clone(),
-            generation: head.generation,
-        });
-        let generations: Vec<u64> = (0..LAW_UNIVERSE)
-            .map(|n| next(&CommandId(format!("c{n}"))))
-            .collect();
-        (0..LAW_UNIVERSE, any::<u8>())
-            .prop_map(move |(n, payload)| {
-                let generation = generations.get(usize::from(n)).copied().unwrap_or_default();
-                Some(CellCommit {
-                    consumes: consumes.clone(),
-                    effects: vec![Effect::Perform(law_command(n, generation, payload))],
-                    ..CellCommit::empty()
-                })
-            })
-            .boxed()
+        self.prepare_perform_with(draw::int(tc, 0, LAW_LAST), draw::any(tc))
     }
 
-    /// [`Self::prepare_perform`]'s commit for command `n` and `payload`,
-    /// chosen rather than drawn.
     fn prepare_perform_with(&self, n: u8, payload: u8) -> Option<LawCommit> {
         if self.fresh_head() {
             return None;
@@ -2489,9 +2102,6 @@ impl CellModel {
         })
     }
 
-    /// An [`Exchange`] for command `n` and `payload` from this state, or
-    /// `None` if its commits would not be accepted (only in shrunk
-    /// sequences).
     fn exchange(&self, n: u8, payload: u8) -> Option<Exchange> {
         let prepare = self.prepare_perform_with(n, payload);
         let mut after = self.clone();
@@ -2515,8 +2125,6 @@ impl CellModel {
         })
     }
 
-    /// An [`Exchange`] (law 7): the expectations of each of its steps, in
-    /// order. Each network step advances the network's clock.
     fn exchanging(&mut self, exchange: &Exchange) -> ChainPlan {
         let mut chain = Vec::new();
         let mut auth_prepare = None;
@@ -2552,8 +2160,6 @@ impl CellModel {
         }
     }
 
-    /// A [`Reinjecting`] with `payload` from this state: its observation is
-    /// the first one not consumed yet.
     fn reinjecting(&self, payload: u8) -> Reinjecting {
         let consumed = |n: &u8| {
             let id = law_observed(*n, 0).id;
@@ -2570,8 +2176,6 @@ impl CellModel {
         }
     }
 
-    /// A [`Reinjecting`] (law 7): arrives (or arrives again), arrives again
-    /// while pending, is consumed, and arrives once more after that.
     fn reinjected(&mut self, reinjecting: &Reinjecting) -> Vec<Expect> {
         let (id, payload) = (reinjecting.id, reinjecting.payload);
         vec![
@@ -2623,8 +2227,6 @@ impl CellModel {
         }
     }
 
-    /// Deliveries a commit may consume: every pending one, plus stale and
-    /// unknown references, plus `None` (weighted).
     fn consume_candidates(&self) -> Vec<Option<Consumed>> {
         let mut candidates = vec![None, None, None];
         candidates.extend(self.timers.values().map(|due| Some(due.consumed())));
@@ -2655,258 +2257,187 @@ impl CellModel {
         candidates
     }
 
-    /// Up to two link writes over the law links, fresh or stale, adds or
-    /// removes. Weighted toward the to-one `owner` link and fresh versions so
-    /// `commit.link_cardinality` (which needs a commit to pass every earlier
-    /// check) is reached; the undeclared `stray` link is rare.
-    fn link_strategy(&self) -> BoxedStrategy<Vec<LinkWrite>> {
-        let link_versions: Vec<FactVersion> = (0..LAW_LINKS)
-            .map(|n| self.link_version(&law_link_key(n)))
-            .collect();
-        let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
-        let link = prop_oneof![
-            3 => 0..pairs,
-            4 => pairs..2 * pairs,
-            1 => 2 * pairs..LAW_LINKS,
-        ];
-        proptest::collection::vec(
-            (
-                link,
-                proptest::bool::weighted(0.8),
-                0_u64..3,
-                proptest::bool::weighted(0.7),
-            ),
-            0..3,
-        )
-        .prop_map(move |links| {
-            links
-                .into_iter()
-                .map(|(n, fresh, stale, add)| LinkWrite {
-                    key: law_link_key(n),
-                    expected: if fresh {
-                        link_versions
-                            .get(usize::from(n))
-                            .copied()
-                            .unwrap_or(FactVersion::ABSENT)
-                    } else {
-                        FactVersion(stale)
-                    },
-                    mutation: if add {
-                        LinkMutation::Add {
-                            values: JsonObject::new(),
-                        }
-                    } else {
-                        LinkMutation::Remove
-                    },
-                })
-                .collect::<Vec<_>>()
+    fn links(&self, tc: &TestCase) -> Vec<LinkWrite> {
+        draw::many(tc, 0, 2, |tc| {
+            let n = match draw::pick(tc, &[3, 4, 1]) {
+                0 => draw::int(tc, 0, LAW_PAIRS - 1),
+                1 => draw::int(tc, LAW_PAIRS, 2 * LAW_PAIRS - 1),
+                _ => draw::int(tc, 2 * LAW_PAIRS, LAW_LINKS - 1),
+            };
+            let key = law_link_key(n);
+            let expected = if draw::flag(tc, 0.8) {
+                self.link_version(&key)
+            } else {
+                FactVersion(draw::int(tc, 0, 2))
+            };
+            let add = LinkMutation::Add {
+                values: JsonObject::new(),
+            };
+            let mutation = if draw::flag(tc, 0.7) {
+                add
+            } else {
+                LinkMutation::Remove
+            };
+            LinkWrite {
+                key,
+                expected,
+                mutation,
+            }
         })
-        .boxed()
     }
 
-    /// One effect of a law commit: perform, schedule, or cancel.
-    fn effect_strategy(&self) -> BoxedStrategy<Effect<LawCommand, LawInput>> {
-        let now = self.now;
-        prop_oneof![
-            (0..LAW_UNIVERSE, 0_u64..3, any::<u8>()).prop_map(|(n, generation, payload)| {
-                Effect::Perform(law_command(n, generation, payload))
-            }),
-            (0..LAW_UNIVERSE, 0_u64..20, any::<u8>()).prop_map(move |(n, delay, payload)| {
+    fn effect(&self, tc: &TestCase) -> Effect<LawCommand, LawInput> {
+        match draw::pick(tc, &[1, 1, 1]) {
+            0 => {
+                let n = draw::int(tc, 0, LAW_LAST);
+                let generation = draw::int(tc, 0_u64, 2);
+                Effect::Perform(law_command(n, generation, draw::any(tc)))
+            }
+            1 => {
+                let n = draw::int(tc, 0, LAW_LAST);
+                let delay = draw::int(tc, 0_u64, 19);
                 Effect::Schedule(Timer {
                     id: law_timer_id(n),
-                    due: LogicalTime::from_millis(now.saturating_add(delay)),
-                    payload: LawInput::Timer(payload),
+                    due: LogicalTime::from_millis(self.now.saturating_add(delay)),
+                    payload: LawInput::Timer(draw::any(tc)),
                 })
-            }),
-            (0..LAW_UNIVERSE).prop_map(|n| Effect::CancelTimer(law_timer_id(n))),
-        ]
-        .boxed()
+            }
+            _ => Effect::CancelTimer(law_timer_id(draw::int(tc, 0, LAW_LAST))),
+        }
     }
 
-    /// A commit built to pass every check before cardinality: it consumes
-    /// nothing or a pending delivery, carries any effects, freshly Puts a
-    /// source and its targets, and adds the to-one `owner` link from the
-    /// source to one or two distinct targets. Two targets (or one beside a live `owner`) reach
-    /// `commit.link_cardinality`; one is otherwise accepted. Generic commits
-    /// seldom pass every earlier check, so this keeps the rarer accepted and
-    /// cardinality outcomes covered for every host.
-    fn admissible_commit_strategy(&self) -> BoxedStrategy<LawCommit> {
-        let fact_versions: Vec<FactVersion> = (0..LAW_UNIVERSE)
-            .map(|n| self.version(&law_key(n)))
-            .collect();
-        let link_versions: Vec<FactVersion> = (0..LAW_LINKS)
-            .map(|n| self.link_version(&law_link_key(n)))
-            .collect();
-        let mut consumes: Vec<Option<Consumed>> = vec![None];
-        consumes.extend(
+    fn blocked_head(&self) -> Option<(CommandId, Generation)> {
+        self.outbox
+            .first()
+            .filter(|_| self.head != HeadOutcome::Fresh)
+            .map(|head| (head.id.clone(), head.generation))
+    }
+
+    fn admissible_commit(&self, tc: &TestCase) -> LawCommit {
+        let mut candidates: Vec<Option<Consumed>> = vec![None];
+        candidates.extend(
             self.consume_candidates()
                 .into_iter()
                 .flatten()
                 .filter(|consumed| self.pending(consumed))
                 .map(Some),
         );
-        let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
-        let enqueued_payloads = self.enqueued_payloads.clone();
-        let blocked_head = self
-            .outbox
-            .first()
-            .filter(|_| self.head != HeadOutcome::Fresh)
-            .map(|head| (head.id.clone(), head.generation));
-        (
-            proptest::sample::select(consumes),
-            0..LAW_UNIVERSE,
-            0..LAW_UNIVERSE,
-            1..LAW_UNIVERSE,
-            any::<bool>(),
-            any::<u8>(),
-            proptest::collection::vec(self.effect_strategy(), 0..3),
-        )
-            .prop_map(
-                move |(consumes, source, first, step, two, value, effects)| {
-                    let effects = Self::normalize_effects(
-                        &enqueued_payloads,
-                        blocked_head.as_ref(),
-                        consumes.as_ref(),
-                        effects,
-                    );
-                    let mut targets = vec![first];
-                    if two {
-                        targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
-                    }
-                    let mut objects = targets.clone();
-                    objects.push(source);
-                    objects.sort_unstable();
-                    objects.dedup();
-                    let writes = objects
-                        .into_iter()
-                        .map(|n| FactWrite {
-                            key: law_key(n),
-                            expected: fact_versions
-                                .get(usize::from(n))
-                                .copied()
-                                .unwrap_or(FactVersion::ABSENT),
-                            mutation: FactMutation::Put {
-                                values: law_values(value),
-                            },
-                        })
-                        .collect();
-                    let links = targets
-                        .into_iter()
-                        .map(|target| {
-                            let n = pairs
-                                .wrapping_add(target.wrapping_mul(LAW_UNIVERSE))
-                                .wrapping_add(source);
-                            LinkWrite {
-                                key: law_link_key(n),
-                                expected: link_versions
-                                    .get(usize::from(n))
-                                    .copied()
-                                    .unwrap_or(FactVersion::ABSENT),
-                                mutation: LinkMutation::Add {
-                                    values: JsonObject::new(),
-                                },
-                            }
-                        })
-                        .collect();
-                    CellCommit {
-                        consumes,
-                        reads: Vec::new(),
-                        writes,
-                        events: Vec::new(),
-                        effects,
-                        links,
-                        link_reads: Vec::new(),
-                        predicate_reads: Vec::new(),
-                    }
+        let consumes = draw::select(tc, &candidates);
+        let source = draw::int(tc, 0, LAW_LAST);
+        let first = draw::int(tc, 0, LAW_LAST);
+        let step = draw::int(tc, 1, LAW_LAST);
+        let two = draw::flag(tc, 0.5);
+        let value: u8 = draw::any(tc);
+        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
+        let effects = Self::normalize_effects(
+            &self.enqueued_payloads,
+            self.blocked_head().as_ref(),
+            consumes.as_ref(),
+            effects,
+        );
+        let mut targets = vec![first];
+        if two {
+            targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
+        }
+        let mut objects = targets.clone();
+        objects.push(source);
+        objects.sort_unstable();
+        objects.dedup();
+        let writes = objects
+            .into_iter()
+            .map(|n| FactWrite {
+                key: law_key(n),
+                expected: self.version(&law_key(n)),
+                mutation: FactMutation::Put {
+                    values: law_values(value),
                 },
-            )
-            .boxed()
-    }
-
-    fn commit_strategy(&self) -> BoxedStrategy<LawCommit> {
-        let versions: Vec<FactVersion> = (0..LAW_UNIVERSE)
-            .map(|n| self.version(&law_key(n)))
+            })
             .collect();
-        let expectation = (
-            0..LAW_UNIVERSE,
-            any::<bool>(),
-            0_u64..3,
-            proptest::bool::weighted(0.2),
-        )
-            .prop_map(move |(n, fresh, stale, alias)| {
-                let expected = if fresh {
-                    versions
-                        .get(usize::from(n))
-                        .copied()
-                        .unwrap_or(FactVersion::ABSENT)
-                } else {
-                    FactVersion(stale)
-                };
-                (if alias { law_alias(n) } else { law_key(n) }, expected)
-            });
-        let reads = proptest::collection::vec(expectation.clone(), 0..2).prop_map(|reads| {
-            reads
-                .into_iter()
-                .map(|(key, expected)| FactExpectation { key, expected })
-                .collect::<Vec<_>>()
-        });
-        let writes = proptest::collection::vec(
-            (expectation, proptest::option::weighted(0.8, any::<u8>())),
-            0..3,
-        )
-        .prop_map(|writes| {
-            writes
-                .into_iter()
-                .map(|((key, expected), value)| FactWrite {
-                    key,
-                    expected,
-                    mutation: value.map_or(FactMutation::Delete, |value| FactMutation::Put {
-                        values: law_values(value),
-                    }),
-                })
-                .collect::<Vec<_>>()
-        });
-        let links = self.link_strategy();
-        let effect = self.effect_strategy();
-        let enqueued_payloads = self.enqueued_payloads.clone();
-        let blocked_head = self
-            .outbox
-            .first()
-            .filter(|_| self.head != HeadOutcome::Fresh)
-            .map(|head| (head.id.clone(), head.generation));
-        (
-            proptest::sample::select(self.consume_candidates()),
-            reads,
-            writes,
-            proptest::collection::vec(any::<u8>(), 0..3),
-            proptest::collection::vec(effect, 0..3),
-            links,
-        )
-            .prop_map(move |(consumes, reads, writes, events, effects, links)| {
-                let effects = Self::normalize_effects(
-                    &enqueued_payloads,
-                    blocked_head.as_ref(),
-                    consumes.as_ref(),
-                    effects,
+        let links = targets
+            .into_iter()
+            .map(|target| {
+                let key = law_link_key(
+                    LAW_PAIRS
+                        .wrapping_add(target.wrapping_mul(LAW_UNIVERSE))
+                        .wrapping_add(source),
                 );
-                CellCommit {
-                    consumes,
-                    reads,
-                    writes,
-                    events,
-                    effects,
-                    links,
-                    link_reads: Vec::new(),
-                    predicate_reads: Vec::new(),
+                LinkWrite {
+                    expected: self.link_version(&key),
+                    key,
+                    mutation: LinkMutation::Add {
+                        values: JsonObject::new(),
+                    },
                 }
             })
-            .boxed()
+            .collect();
+        CellCommit {
+            consumes,
+            reads: Vec::new(),
+            writes,
+            events: Vec::new(),
+            effects,
+            links,
+            link_reads: Vec::new(),
+            predicate_reads: Vec::new(),
+        }
+    }
+
+    fn expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
+        let n = draw::int(tc, 0, LAW_LAST);
+        let expected = if draw::flag(tc, 0.5) {
+            self.version(&law_key(n))
+        } else {
+            FactVersion(draw::int(tc, 0, 2))
+        };
+        (
+            if draw::flag(tc, 0.2) {
+                law_alias(n)
+            } else {
+                law_key(n)
+            },
+            expected,
+        )
+    }
+
+    fn generic_commit(&self, tc: &TestCase) -> LawCommit {
+        let consumes = draw::select(tc, &self.consume_candidates());
+        let reads = draw::many(tc, 0, 1, |tc| {
+            let (key, expected) = self.expectation(tc);
+            FactExpectation { key, expected }
+        });
+        let writes = draw::many(tc, 0, 2, |tc| {
+            let (key, expected) = self.expectation(tc);
+            let value = draw::maybe(tc, 0.8, draw::any::<u8>);
+            FactWrite {
+                key,
+                expected,
+                mutation: value.map_or(FactMutation::Delete, |value| FactMutation::Put {
+                    values: law_values(value),
+                }),
+            }
+        });
+        let events = draw::many(tc, 0, 2, draw::any::<u8>);
+        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
+        let links = self.links(tc);
+        let effects = Self::normalize_effects(
+            &self.enqueued_payloads,
+            self.blocked_head().as_ref(),
+            consumes.as_ref(),
+            effects,
+        );
+        CellCommit {
+            consumes,
+            reads,
+            writes,
+            events,
+            effects,
+            links,
+            link_reads: Vec::new(),
+            predicate_reads: Vec::new(),
+        }
     }
 }
 
-/// One case's transition mix (swarm testing): the relative weight of each
-/// operation kind, 0 when the case never generates it. Drawn once per case
-/// for hosts that inject faults, never shrunk, and printed with a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Swarm {
     commit: u32,
@@ -2919,13 +2450,9 @@ struct Swarm {
     io_error: u32,
     crash: u32,
     commit_fails: u32,
-    /// The network's mix, for hosts that declare one (law 7).
     network: Option<NetworkMix>,
 }
 
-/// The weights of the network's transitions in one case (law 7). Each is
-/// always enabled, at weight 1 to 4: the interleavings that reach a stale or
-/// duplicate result take several of them in a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NetworkMix {
     dispatch: u32,
@@ -2941,182 +2468,105 @@ struct NetworkMix {
 }
 
 impl NetworkMix {
-    fn strategy() -> impl Strategy<Value = Self> {
-        let weight = || 1_u32..5;
-        (
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-        )
-            .prop_map(
-                |(
-                    dispatch,
-                    twin,
-                    deliver,
-                    reorder,
-                    duplicate,
-                    lose,
-                    reissue,
-                    redeliver,
-                    late,
-                    exchange,
-                )| {
-                    Self {
-                        dispatch,
-                        twin,
-                        deliver,
-                        reorder,
-                        duplicate,
-                        lose,
-                        reissue,
-                        redeliver,
-                        late,
-                        exchange,
-                    }
-                },
-            )
+    fn draw(tc: &TestCase) -> Self {
+        let weight = |tc: &TestCase| draw::int(tc, 1_u32, 4);
+        Self {
+            dispatch: weight(tc),
+            twin: weight(tc),
+            deliver: weight(tc),
+            reorder: weight(tc),
+            duplicate: weight(tc),
+            lose: weight(tc),
+            reissue: weight(tc),
+            redeliver: weight(tc),
+            late: weight(tc),
+            exchange: weight(tc),
+        }
     }
 }
 
 impl Swarm {
-    /// Each kind is enabled with probability 3/4 at weight 1 to 4; faults the
-    /// host does not list stay disabled, and at least one cell operation
-    /// is enabled. Commit failures take the I/O-error weight: no extra draw,
-    /// so the mix of a host without them is unchanged. The network's mix is
-    /// drawn after the rest, and only for a host that declares one.
-    fn strategy(kinds: &'static [FaultKind], network: bool) -> BoxedStrategy<Self> {
-        let base = Self::base(kinds);
-        if network {
-            (base, NetworkMix::strategy())
-                .prop_map(|(base, mix)| Self {
-                    network: Some(mix),
-                    ..base
-                })
-                .no_shrink()
-                .boxed()
-        } else {
-            base.no_shrink().boxed()
-        }
-    }
-
-    fn base(kinds: &'static [FaultKind]) -> impl Strategy<Value = Self> {
+    fn draw(tc: &TestCase, kinds: &'static [FaultKind], network: bool) -> Self {
         let weight =
-            || proptest::option::weighted(0.75, 1_u32..5).prop_map(Option::unwrap_or_default);
-        let operations = (
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-        );
-        let faults = (weight(), weight());
-        (operations, faults).prop_map(move |(operations, (io_error, crash))| {
-            let (commit, admissible_commit, perform, observe, clock, advance, inject) = operations;
-            let enabled = |kind: FaultKind, weight: u32| {
-                if kinds.contains(&kind) { weight } else { 0 }
-            };
-            let operating = [
-                commit,
-                admissible_commit,
-                perform,
-                observe,
-                clock,
-                advance,
-                inject,
-            ]
-            .iter()
-            .any(|weight| *weight > 0);
-            Self {
-                commit: if operating { commit } else { 1 },
-                admissible_commit,
-                perform,
-                observe,
-                clock,
-                advance,
-                inject,
-                io_error: enabled(FaultKind::IoError, io_error),
-                crash: enabled(FaultKind::Crash, crash),
-                commit_fails: enabled(FaultKind::CommitFails, io_error),
-                network: None,
-            }
-        })
+            |tc: &TestCase| draw::maybe(tc, 0.75, |tc| draw::int(tc, 1_u32, 4)).unwrap_or_default();
+        let commit = weight(tc);
+        let admissible_commit = weight(tc);
+        let perform = weight(tc);
+        let observe = weight(tc);
+        let clock = weight(tc);
+        let advance = weight(tc);
+        let inject = weight(tc);
+        let io_error = weight(tc);
+        let crash = weight(tc);
+        let enabled = |kind: FaultKind, weight: u32| {
+            if kinds.contains(&kind) { weight } else { 0 }
+        };
+        let operating = [
+            commit,
+            admissible_commit,
+            perform,
+            observe,
+            clock,
+            advance,
+            inject,
+        ]
+        .iter()
+        .any(|weight| *weight > 0);
+        Self {
+            commit: if operating { commit } else { 1 },
+            admissible_commit,
+            perform,
+            observe,
+            clock,
+            advance,
+            inject,
+            io_error: enabled(FaultKind::IoError, io_error),
+            crash: enabled(FaultKind::Crash, crash),
+            commit_fails: enabled(FaultKind::CommitFails, io_error),
+            network: network.then(|| NetworkMix::draw(tc)),
+        }
     }
 
-    fn transitions(&self, model: &CellModel) -> BoxedStrategy<CellOp> {
-        let mut options: Vec<(u32, BoxedStrategy<CellOp>)> = Vec::new();
-        if self.commit > 0 {
-            options.push((
-                self.commit,
-                model.commit_strategy().prop_map(CellOp::Commit).boxed(),
-            ));
-        }
-        if self.admissible_commit > 0 {
-            options.push((
-                self.admissible_commit,
-                model
-                    .admissible_commit_strategy()
-                    .prop_map(CellOp::Commit)
-                    .boxed(),
-            ));
-        }
-        if self.perform > 0 {
-            options.push((self.perform, Just(CellOp::Perform).boxed()));
-        }
-        if self.observe > 0 {
-            options.push((self.observe, Just(CellOp::Observe).boxed()));
-        }
-        if self.clock > 0 {
-            options.push((self.clock, Just(CellOp::Clock).boxed()));
-        }
-        if self.advance > 0 {
-            options.push((self.advance, (0_u64..12).prop_map(CellOp::Advance).boxed()));
-        }
-        if self.inject > 0 {
-            options.push((
-                self.inject,
-                (0..=LAW_UNIVERSE, any::<u8>())
-                    .prop_map(|(id, payload)| CellOp::Inject { id, payload })
-                    .boxed(),
-            ));
-        }
+    fn transition(&self, model: &CellModel, tc: &TestCase) -> CellOp {
+        let inject = |tc: &TestCase| CellOp::Inject {
+            id: draw::int(tc, 0, LAW_UNIVERSE),
+            payload: draw::any(tc),
+        };
+        let mut options: Options<'_> = vec![
+            opt(self.commit, |tc| CellOp::Commit(model.generic_commit(tc))),
+            opt(self.admissible_commit, |tc| {
+                CellOp::Commit(model.admissible_commit(tc))
+            }),
+            opt(self.perform, |_| CellOp::Perform),
+            opt(self.observe, |_| CellOp::Observe),
+            opt(self.clock, |_| CellOp::Clock),
+            opt(self.advance, |tc| CellOp::Advance(draw::int(tc, 0_u64, 11))),
+            opt(self.inject, inject),
+        ];
         for (weight, kind) in [
             (self.io_error, FaultKind::IoError),
             (self.crash, FaultKind::Crash),
             (self.commit_fails, FaultKind::CommitFails),
         ] {
-            if weight > 0 {
-                options.push((weight, fault_strategy(model, kind)));
-            }
+            options.push(opt(weight, move |tc| fault_op(model, kind, tc)));
         }
         if let Some(mix) = &self.network {
-            options.extend(model.network_strategy(mix));
+            options.extend(model.network_options(mix));
         }
-        Union::new_weighted(options).boxed()
+        options.retain(|(weight, _)| *weight > 0);
+        choose(tc, &options)
     }
 }
 
-/// A fault of `kind`, half on a commit, half on a perform, mostly at an
-/// early statement and sometimes past the last (the commit point). A commit
-/// fault mostly hits its one write transaction and sometimes the second it
-/// must not run; a perform fault hits its claim or its result record equally
-/// often, after a preparing commit when the head is not fresh. With a head
-/// whose result was lost, half the time a plain perform is generated
-/// instead, to check it is never executed again.
-fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
-    let statement = || prop_oneof![3 => 0_u8..16, 1 => any::<u8>()];
-    let faulted = move |transaction: u8,
-                        at_statement: u8,
-                        prepare: Option<LawCommit>,
-                        target: FaultTarget| {
+fn fault_op(model: &CellModel, kind: FaultKind, tc: &TestCase) -> CellOp {
+    let statement = |tc: &TestCase| {
+        if draw::pick(tc, &[3, 1]) == 0 {
+            draw::int(tc, 0_u8, 15)
+        } else {
+            draw::any(tc)
+        }
+    };
+    let faulted = |transaction: u8, at_statement: u8, prepare: Option<LawCommit>, target| {
         CellOp::Faulted(Box::new(Faulted {
             plan: FaultPlan {
                 kind,
@@ -3127,73 +2577,65 @@ fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
             target,
         }))
     };
-    let commit = (
-        prop_oneof![4 => Just(0_u8), 1 => Just(1_u8)],
-        statement(),
-        prop_oneof![model.admissible_commit_strategy(), model.commit_strategy()],
-    )
-        .prop_map(move |(transaction, at_statement, commit)| {
-            faulted(
-                transaction,
-                at_statement,
-                None,
-                FaultTarget::Commit(Box::new(commit)),
-            )
-        });
-    let perform = (
-        prop_oneof![Just(0_u8), Just(1_u8)],
-        statement(),
-        model.prepare_perform(),
-    )
-        .prop_map(move |(transaction, at_statement, prepare)| {
-            faulted(transaction, at_statement, prepare, FaultTarget::Perform)
-        });
-    if model.head == HeadOutcome::Claimed {
-        prop_oneof![
-            commit,
-            perform,
-            Just(CellOp::Perform),
-            Just(CellOp::Perform)
-        ]
-        .boxed()
+    let choices: &[u32] = if model.head == HeadOutcome::Claimed {
+        &[1, 1, 1, 1]
     } else {
-        prop_oneof![commit, perform].boxed()
+        &[1, 1]
+    };
+    match draw::pick(tc, choices) {
+        0 => {
+            let transaction = u8::from(draw::pick(tc, &[4, 1]) != 0);
+            let at_statement = statement(tc);
+            let commit = if draw::pick(tc, &[1, 1]) == 0 {
+                model.admissible_commit(tc)
+            } else {
+                model.generic_commit(tc)
+            };
+            let target = FaultTarget::Commit(Box::new(commit));
+            faulted(transaction, at_statement, None, target)
+        }
+        1 => {
+            let transaction = draw::int(tc, 0_u8, 1);
+            let at_statement = statement(tc);
+            let prepare = model.prepare_perform(tc);
+            faulted(transaction, at_statement, prepare, FaultTarget::Perform)
+        }
+        _ => CellOp::Perform,
     }
 }
 
-/// Reference-machine state: the model plus the expectation for the most
-/// recently applied operation.
 #[derive(Debug, Clone, Default)]
 pub struct CellReference {
     model: CellModel,
     transition: TransitionExpectations,
     authorizations: ReissueAuthorizations,
-    /// The case's transition mix; `None` keeps the fixed mix.
     swarm: Option<Swarm>,
 }
 
-/// The reference and concrete `proptest-state-machine` for host `H`.
 pub struct CellHostMachine<H>(PhantomData<fn() -> H>);
 
-impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
+impl<H: SimulatedCell> ReferenceMachine for CellHostMachine<H> {
     type State = CellReference;
     type Transition = CellOp;
 
-    fn init_state() -> BoxedStrategy<CellReference> {
+    fn init_state(tc: &TestCase) -> CellReference {
         let initial = Self::fresh_reference();
         if H::FAULT_KINDS.is_empty() && !H::NETWORK {
-            return Just(initial).boxed();
+            return initial;
         }
-        Swarm::strategy(H::FAULT_KINDS, H::NETWORK)
-            .prop_map(move |swarm| CellReference {
-                swarm: Some(swarm),
-                ..initial.clone()
-            })
-            .boxed()
+        CellReference {
+            swarm: Some(Swarm::draw(tc, H::FAULT_KINDS, H::NETWORK)),
+            ..initial
+        }
     }
 
-    /// Shrinking an enqueue must preserve the shared generator's replay
-    /// contract. Durable-only payload divergence has its own refusal test.
+    fn note(state: &CellReference, settings: &Settings) -> Option<String> {
+        let seed = settings.effective_seed();
+        state.swarm.as_ref().map(|swarm| {
+            format!("swarm: {swarm:?}\nseed: {seed} (replay the run with HEGEL_SEED={seed})")
+        })
+    }
+
     fn preconditions(state: &CellReference, op: &CellOp) -> bool {
         let commit = if let CellOp::Commit(commit) = op {
             commit
@@ -3214,20 +2656,22 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
         })
     }
 
-    fn transitions(state: &CellReference) -> BoxedStrategy<CellOp> {
+    fn transitions(state: &CellReference, tc: &TestCase) -> CellOp {
         if let Some(swarm) = &state.swarm {
-            return swarm.transitions(&state.model);
+            return swarm.transition(&state.model, tc);
         }
-        prop_oneof![
-            5 => state.model.commit_strategy().prop_map(CellOp::Commit),
-            2 => state.model.admissible_commit_strategy().prop_map(CellOp::Commit),
-            2 => Just(CellOp::Perform),
-            1 => Just(CellOp::Observe),
-            2 => Just(CellOp::Clock),
-            2 => (0_u64..12).prop_map(CellOp::Advance),
-            2 => (0..=LAW_UNIVERSE, any::<u8>()).prop_map(|(id, payload)| CellOp::Inject { id, payload }),
-        ]
-        .boxed()
+        match draw::pick(tc, &[5, 2, 2, 1, 2, 2, 2]) {
+            0 => CellOp::Commit(state.model.generic_commit(tc)),
+            1 => CellOp::Commit(state.model.admissible_commit(tc)),
+            2 => CellOp::Perform,
+            3 => CellOp::Observe,
+            4 => CellOp::Clock,
+            5 => CellOp::Advance(draw::int(tc, 0_u64, 11)),
+            _ => CellOp::Inject {
+                id: draw::int(tc, 0, LAW_UNIVERSE),
+                payload: draw::any(tc),
+            },
+        }
     }
 
     fn apply(mut state: CellReference, op: &CellOp) -> CellReference {
@@ -3320,7 +2764,6 @@ fn snapshot<H: SimulatedCell>(host: &mut H) -> Snapshot {
 }
 
 impl<H: SimulatedCell> CellHostMachine<H> {
-    /// The reference state of a fresh host, outside swarm mode.
     fn fresh_reference() -> CellReference {
         CellReference {
             model: CellModel {
@@ -3333,14 +2776,6 @@ impl<H: SimulatedCell> CellHostMachine<H> {
         }
     }
 
-    /// The construction case of a host behind a network (law 7), run before
-    /// the generated cases into the same coverage: per listed fault kind, a
-    /// perform faulted at its claim (which fires by construction); then an
-    /// [`Exchange`] and a [`Reinjecting`]. It reaches every label of
-    /// [`CELL_NETWORK_LABELS`] and each listed kind's fault label whatever
-    /// the generator's weights, so adding or reweighting a transition cannot
-    /// drop one. The generated cases then check the laws over free
-    /// interleavings.
     fn construction_case() -> Vec<CellOp> {
         let mut reference = Self::fresh_reference();
         let mut ops = Vec::new();
@@ -3364,15 +2799,13 @@ impl<H: SimulatedCell> CellHostMachine<H> {
         ops
     }
 
-    /// `reference` after the last of `ops`.
     fn advance(reference: CellReference, ops: &[CellOp]) -> CellReference {
         match ops.last() {
-            Some(op) => <Self as ReferenceStateMachine>::apply(reference, op),
+            Some(op) => <Self as ReferenceMachine>::apply(reference, op),
             None => reference,
         }
     }
 
-    /// Law 5: the host's state equals the model's.
     fn refines(mut host: H, reference: &CellReference) -> H {
         assert_eq!(
             snapshot(&mut host),
@@ -3383,15 +2816,9 @@ impl<H: SimulatedCell> CellHostMachine<H> {
     }
 }
 
-/// The base type of [`override_object_types`].
 pub const OVERRIDE_BASE: &str = "override.Base";
-/// The subtype of [`override_object_types`].
 pub const OVERRIDE_CHILD: &str = "override.Child";
 
-/// A vocabulary whose subtype narrows an inherited link (review):
-/// `override.Base` declares `owner` (many, to `override.Base`);
-/// `override.Child` extends it and overrides `owner` as to-one, to
-/// `override.Child`.
 #[must_use]
 pub fn override_object_types() -> Vec<ObjectTypeDef> {
     let owner = |target: &str, to: Multiplicity| Link {
@@ -3440,16 +2867,6 @@ pub fn override_object_types() -> Vec<ObjectTypeDef> {
     ]
 }
 
-/// A narrowing override binds however its source is named (review):
-/// on a fresh host over [`override_object_types`], a `Child` source named
-/// as `Base` is held to `Child.owner` — its `Base` target is refused
-/// (`commit.link_target`), two targets are refused
-/// (`commit.link_cardinality`), and one `Child` target commits — while a
-/// `Base` source keeps the wide `Base.owner`.
-///
-/// # Panics
-///
-/// If the host admits or refuses differently.
 pub fn check_link_override<H: CellHost>(cell: &mut H)
 where
     H::Error: std::fmt::Debug,
@@ -3509,7 +2926,6 @@ where
     }
 }
 
-/// Coverage labels a healthy run of the law machine hits.
 pub const CELL_HOST_LABELS: &[&str] = &[
     "cell:commit.accepted",
     "cell:commit.accepted.consumed_timer",
@@ -3532,11 +2948,6 @@ pub const CELL_HOST_LABELS: &[&str] = &[
     "cell:clock.due",
 ];
 
-/// Coverage labels a healthy run with injected faults hits (law 6): a fault
-/// fired in a commit, in a perform's claim, and in its result record; a
-/// fault the operation never reached; and a perform refused after its result
-/// was lost. Per-kind labels are `cell:fault.io_error`, `cell:fault.crash`
-/// and `cell:fault.commit_failed`.
 pub const CELL_FAULT_LABELS: &[&str] = &[
     "cell:fault.commit",
     "cell:fault.perform.claim",
@@ -3545,8 +2956,6 @@ pub const CELL_FAULT_LABELS: &[&str] = &[
     "cell:perform.outcome_unknown",
 ];
 
-/// Coverage labels a healthy run under responder faults hits (law 7).
-/// Reached by construction in the construction case via [`Exchange`] and [`Reinjecting`].
 pub const CELL_NETWORK_LABELS: &[&str] = &[
     "cell:network.dispatched",
     "cell:network.delivered",
@@ -3560,13 +2969,6 @@ pub const CELL_NETWORK_LABELS: &[&str] = &[
     "cell:observe.late_ignored",
 ];
 
-/// Runs the `CellHost` laws against host `H` and returns the coverage, or the
-/// minimal counterexample. For a host that injects faults, the failure
-/// reason also names the case's transition mix and the run's seed.
-///
-/// # Errors
-///
-/// Returns the shrunk [`Failure`] if any law fails.
 pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, Failure<CellOp>> {
     const {
         assert!(
@@ -3578,77 +2980,34 @@ pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, 
             "a host behind a network must commit perform claims (law 7)"
         );
     }
-    let config = settings.config();
-    let mut runner = TestRunner::new(config.clone());
-    let strategy = CellHostMachine::<H>::sequential_strategy(settings.transition_range());
     coverage::reset();
     if H::NETWORK {
         let transitions = CellHostMachine::<H>::construction_case();
         if let Err(reason) = run_sequence::<H>(transitions.clone()) {
+            coverage::take();
             return Err(Failure {
                 reason: format!("construction case: {reason}"),
                 transitions,
             });
         }
     }
-    let result = runner.run(&strategy, |(initial, transitions, seen)| {
-        CellHostMachine::<H>::test_sequential(config.clone(), initial, transitions, seen);
-        Ok(())
-    });
+    let result = run_machine::<CellHostMachine<H>>(settings);
     let counts = coverage::take();
-    match result {
-        Ok(()) => Ok(counts),
-        Err(TestError::Fail(reason, (initial, transitions, _))) => Err(Failure {
-            reason: match &initial.swarm {
-                None => reason.to_string(),
-                Some(swarm) => {
-                    let seed = config.rng_seed;
-                    format!(
-                        "{reason}\nswarm: {swarm:?}\nseed: {seed} (replay the run with PROPTEST_RNG_SEED={seed})"
-                    )
-                }
-            },
-            transitions,
-        }),
-        Err(TestError::Abort(reason)) => Err(Failure {
-            reason: format!("run aborted: {reason}"),
-            transitions: Vec::new(),
-        }),
-    }
+    result.map(|()| counts)
 }
 
-/// Runs the laws over one fixed `transitions` sequence from a fresh host.
-///
-/// # Errors
-/// The violation, as the law machine's panic message.
 pub fn run_cell_host_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
     run_sequence::<H>(transitions)
 }
 
-/// [`run_cell_host_sequence`], counting coverage into the current run.
 fn run_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
     let initial = CellHostMachine::<H>::fresh_reference();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        CellHostMachine::<H>::test_sequential(
-            proptest::test_runner::Config::default(),
-            initial,
-            transitions,
-            None,
-        );
+        replay_machine::<CellHostMachine<H>>(initial, transitions);
     }))
-    .map_err(|panic| {
-        panic
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-            .unwrap_or_default()
-    })
+    .map_err(|panic| panic_message(panic.as_ref()))
 }
 
-/// [`run_cell_host`], panicking with the minimal counterexample on failure.
-///
-/// # Panics
-/// Panics if any law fails.
 #[must_use = "assert the coverage with `Coverage::assert_covered`"]
 #[track_caller]
 #[expect(clippy::panic, reason = "test-support entry point")]

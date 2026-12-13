@@ -2,9 +2,7 @@
 //! skeleton guard rejects it as a normal or build dependency — see `AGENTS.md`).
 //!
 //! [`DeciderMachine`] adapts a [`DeciderModel`] (an independent reference model
-//! for one [`norn_kernel::Decider`]) into a
-//! [`ReferenceStateMachine`](proptest_state_machine::ReferenceStateMachine) and
-//! [`StateMachineTest`](proptest_state_machine::StateMachineTest) pair. Each
+//! for one [`norn_kernel::Decider`]) into a hegel state machine. Each
 //! generated turn runs through the kernel's [`step`](norn_kernel::step) and is
 //! checked against these Decider laws:
 //!
@@ -36,9 +34,8 @@
 //! host-agnostic `CellHost` laws ([`cell_host::check_cell_host`]) every host
 //! driver runs.
 //!
-//! [`run`] / [`check`] drive the machine with a deterministic seed, persist
-//! failures to a committed `*.proptest-regressions` file beside the test,
-//! shrink failures to a minimal transition sequence, and return
+//! [`run`] / [`check`] drive the machine with a deterministic seed, shrink
+//! failures to a minimal transition sequence, and return
 //! [`Coverage`] counters so a test can assert every transition, outcome, and
 //! effect kind was actually exercised.
 
@@ -46,6 +43,7 @@ pub mod cell_host;
 pub mod compose;
 mod coverage;
 pub mod dpor;
+mod draw;
 pub mod finite {
     pub fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
         let mut cases = domain.into_iter().peekable();
@@ -74,15 +72,11 @@ pub use model::{
     DeciderModel, DecisionShape, EventOf, InputOf, Outcome, Prediction, StateOf, Turn, TurnOf,
 };
 pub use runner::{
-    DEFAULT_CASES, DEFAULT_SEED, Failure, REGRESSION_EXTENSION, Settings, check, check_property,
-    run, run_property,
+    DEFAULT_CASES, DEFAULT_SEED, Failure, Settings, assert_hegel, check, check_property, run,
+    run_property,
 };
 
 /// Property and stateful tests powered by Hegel.
 pub use hegel;
 /// Golden snapshot assertions for test suites.
 pub use insta;
-/// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
-pub use proptest;
-/// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
-pub use proptest_state_machine;

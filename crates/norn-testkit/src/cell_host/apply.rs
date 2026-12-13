@@ -1,10 +1,9 @@
-//! Concrete `StateMachineTest` execution and fault/network application for
+//! Concrete hegel state-machine execution and fault/network application for
 //! [`CellHostMachine`].
 
 use std::convert::Infallible;
 
 use norn_kernel::{CommitError, Consumed, LogicalTime};
-use proptest_state_machine::StateMachineTest;
 
 use super::{
     ArmedFault, CellHostMachine, CellOp, CellReference, Dispatching, Exchange, Expect, FaultKind,
@@ -12,6 +11,7 @@ use super::{
     law_observed, snapshot,
 };
 use crate::coverage;
+use crate::runner::MachineTest;
 
 /// Rebuild every listed field-only variant with an uninhabited host error.
 /// The generated `match` is exhaustive, so a new [`CommitError`] variant
@@ -158,7 +158,7 @@ pub(super) struct ReissueAuthorizations {
     pub(super) reissue: Option<ReissueAuth>,
 }
 
-impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
+impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
     type SystemUnderTest = H;
     type Reference = Self;
 

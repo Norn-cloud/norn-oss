@@ -1,5 +1,3 @@
-//! `norn-ui-checker`'s integration tests, built as one test binary.
-
 pub(crate) trait TestMust<T> {
     fn req(self, context: &str) -> T;
 }

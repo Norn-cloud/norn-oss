@@ -278,7 +278,7 @@ pub(super) const CRATES: &[Boundary] = &[
         ring: Ring::TestSupport,
         allowed_norn: &["norn-kernel"],
         dev_only_norn: &["norn-cell", "norn-core", "norn-ir"],
-        third_party: &["hegeltest", "insta", "proptest", "proptest-state-machine"],
+        third_party: &["hegeltest", "insta"],
     },
     Boundary {
         name: "norn-ui-checker",

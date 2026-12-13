@@ -2,8 +2,8 @@
 
 use std::fmt;
 
+use hegel::TestCase;
 use norn_kernel::{Decider, Decision, EnvelopeKind, EnvelopeLimits, Observations};
-use proptest::strategy::{BoxedStrategy, Strategy};
 
 use crate::strategy;
 
@@ -135,25 +135,19 @@ pub trait DeciderModel: 'static {
     /// The model state matching `Decider::initial_state`.
     fn initial_model() -> Self::Model;
 
-    /// Inputs to generate from `model`. Include inputs the decider must
+    /// Draws an input from `model`. Include inputs the decider must
     /// reject: rejections are half of what the harness checks.
-    fn inputs(model: &Self::Model) -> BoxedStrategy<InputOf<Self>>;
+    fn inputs(model: &Self::Model, tc: &TestCase) -> InputOf<Self>;
 
-    /// Full turns to generate from `model`. The default pairs
+    /// Draws a full turn from `model`. The default pairs
     /// [`DeciderModel::inputs`] with [`strategy::observations`] and
     /// [`strategy::limits`]; override to constrain time or worlds.
-    fn turns(model: &Self::Model) -> BoxedStrategy<TurnOf<Self>> {
-        (
-            Self::inputs(model),
-            strategy::observations(),
-            strategy::limits(),
-        )
-            .prop_map(|(input, observations, limits)| Turn {
-                input,
-                observations,
-                limits,
-            })
-            .boxed()
+    fn turns(model: &Self::Model, tc: &TestCase) -> TurnOf<Self> {
+        Turn {
+            input: Self::inputs(model, tc),
+            observations: strategy::observations(tc),
+            limits: strategy::limits(tc),
+        }
     }
 
     /// Predicts `decide` for `input` against `model`.

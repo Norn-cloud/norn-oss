@@ -242,49 +242,66 @@ mod tests {
             .code
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-        #[test]
-        fn quoted_rows_round_trip_across_buffer_boundaries(
-            fields in proptest::collection::vec("[a-z,\"\n ]{0,30}",2..10),capacity in 1_usize..32,
-        ) {
-        let open = meter(1 << 20, Duration::from_secs(60));
-        let text = fields.iter().map(|s|format!("\"{}\"",s.replace('"',"\"\""))).collect::<Vec<_>>().join(",")+"\r\n";
-        let mut reader = BufReader::with_capacity(capacity,text.as_bytes());
-        let row = next_record(&mut reader,&open,4096).expect("record").expect("present");
-        assert_eq!(row.fields,fields.into_iter().map(String::into_bytes).collect::<Vec<_>>());
-        let after = next_record(&mut BufReader::new(&b"\"a\"b\n"[..]), &open, 4096);
-        assert!(after.is_err(), "text after a closing quote");
-        let bounds = [
-            (b'w', 1 << 20, EXHAUSTED, 1 << 20),
-            (b',', 1 << 30, "analytics.engine", 4096),
-        ];
-        for (byte, bytes, code, bound) in bounds {
-            let read = Rc::new(AtomicU64::new(0));
-            let inner = std::io::repeat(byte);
-            let mut reader = BufReader::with_capacity(
-                8192,
-                Counting {
-                    inner,
-                    read: Rc::clone(&read),
-                },
+    #[test]
+    fn quoted_rows_round_trip_across_buffer_boundaries() {
+        norn_testkit::assert_hegel(12, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let fields = tc.draw(
+                gs::vecs(gs::from_regex("[a-z,\"\n ]{0,30}"))
+                    .min_size(2)
+                    .max_size(9),
             );
+            let capacity = tc.draw(gs::integers::<usize>().min_value(1).max_value(31));
+            let open = meter(1 << 20, Duration::from_secs(60));
+            let text = fields
+                .iter()
+                .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(",")
+                + "\r\n";
+            let mut reader = BufReader::with_capacity(capacity, text.as_bytes());
+            let row = next_record(&mut reader, &open, 4096)
+                .expect("record")
+                .expect("present");
             assert_eq!(
-                refusal(&mut reader, &meter(bytes, Duration::from_secs(60))),
-                code
+                row.fields,
+                fields
+                    .into_iter()
+                    .map(String::into_bytes)
+                    .collect::<Vec<_>>()
             );
-            assert!(read.load(Ordering::SeqCst) <= u64::saturating_add(bound, 8192));
-        }
-        let mut quoted = vec![b'"'];
-        quoted.extend(std::iter::repeat_n(b'\n', 200_000));
-        let started = std::time::Instant::now();
-        let open_quote = next_record(&mut BufReader::new(quoted.as_slice()), &open, 4096);
-        assert!(open_quote.is_err(), "ends inside a quote");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let mut endless = BufReader::new(Read::chain(&b"\""[..], std::io::repeat(b'\n')));
-        assert_eq!(refusal(&mut endless, &open), EXHAUSTED);
-        let late = meter(1 << 20, Duration::ZERO);
-        assert_eq!(refusal(&mut BufReader::new(&b"a\n"[..]), &late), EXHAUSTED);
-        }
+            let after = next_record(&mut BufReader::new(&b"\"a\"b\n"[..]), &open, 4096);
+            assert!(after.is_err(), "text after a closing quote");
+            let bounds = [
+                (b'w', 1 << 20, EXHAUSTED, 1 << 20),
+                (b',', 1 << 30, "analytics.engine", 4096),
+            ];
+            for (byte, bytes, code, bound) in bounds {
+                let read = Rc::new(AtomicU64::new(0));
+                let inner = std::io::repeat(byte);
+                let mut reader = BufReader::with_capacity(
+                    8192,
+                    Counting {
+                        inner,
+                        read: Rc::clone(&read),
+                    },
+                );
+                assert_eq!(
+                    refusal(&mut reader, &meter(bytes, Duration::from_secs(60))),
+                    code
+                );
+                assert!(read.load(Ordering::SeqCst) <= u64::saturating_add(bound, 8192));
+            }
+            let mut quoted = vec![b'"'];
+            quoted.extend(std::iter::repeat_n(b'\n', 200_000));
+            let started = std::time::Instant::now();
+            let open_quote = next_record(&mut BufReader::new(quoted.as_slice()), &open, 4096);
+            assert!(open_quote.is_err(), "ends inside a quote");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            let mut endless = BufReader::new(Read::chain(&b"\""[..], std::io::repeat(b'\n')));
+            assert_eq!(refusal(&mut endless, &open), EXHAUSTED);
+            let late = meter(1 << 20, Duration::ZERO);
+            assert_eq!(refusal(&mut BufReader::new(&b"a\n"[..]), &late), EXHAUSTED);
+        });
     }
 }
