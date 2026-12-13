@@ -334,19 +334,13 @@ fn compare_batches(
             let mut f = base.clone();
             f.trigger_ref = Some(t.instance_ref.clone());
             record(&mut f, p, t);
-            let effects = events
-                .effects
-                .get(t.instance_ref.as_str())
-                .into_iter()
-                .flatten()
-                .copied();
             let unlinked = last_unlinked.is_some_and(|seq| seq >= t.commit_seq);
             findings.push(evaluate(
                 f,
                 p,
                 a,
                 t,
-                effects,
+                &events,
                 complete && !unlinked,
                 rules.get(&id).copied(),
             ));
@@ -486,8 +480,16 @@ fn reviewed(probe: &Probe) -> Result<Assertions<'_>, &'static str> {
     Ok(assertions)
 }
 
+type DecisionReceipt<'a> = (&'a str, &'a str, &'a BTreeSet<String>);
+
+fn receipt(e: &Observation) -> DecisionReceipt<'_> {
+    (&e.action, &e.commit_ref, &e.version_refs)
+}
+
 #[derive(Default)]
 struct Observations<'a> {
+    /// A receipt must have a single resolved parent across all deliveries, even late retries.
+    decision_parents: BTreeMap<DecisionReceipt<'a>, Option<&'a str>>,
     by_action: BTreeMap<&'a str, Vec<&'a Observation>>,
     effects: BTreeMap<&'a str, Vec<&'a Observation>>,
     instances: BTreeMap<&'a str, &'a Observation>,
@@ -571,6 +573,13 @@ fn observations<'a>(
     let canonical = |id| aliases.get(&id).copied().unwrap_or(id);
     let parent = |e: &'a Observation| e.trigger_ref.as_deref().map(canonical);
     for (&id, &e) in &index.instances {
+        if e.kind == Kind::Decision && !e.version_refs.is_empty() {
+            let request = parent(e);
+            let owner = index.decision_parents.entry(receipt(e)).or_insert(request);
+            if *owner != request {
+                *owner = None;
+            }
+        }
         if let Some(first) = aliases.get(id).and_then(|key| index.instances.get(key)) {
             if first.commit_seq != e.commit_seq
                 || first.keys != e.keys
@@ -675,12 +684,12 @@ fn linked(a: &Assertion, e: &Observation) -> bool {
 
 /// Original effects are distinct by commit and exact version set, so a replay
 /// with a new transport identity still counts once.
-fn evaluate<'a>(
+fn evaluate(
     mut f: Finding,
     p: &Pins,
     a: &Assertion,
     t: &Observation,
-    events: impl Iterator<Item = &'a Observation>,
+    events: &Observations<'_>,
     complete: bool,
     separation: Option<&ActorSeparation>,
 ) -> Finding {
@@ -694,8 +703,16 @@ fn evaluate<'a>(
     let mut decisions = BTreeMap::new();
     let mut conflicting_decision = false;
     let mut uncertain = false;
-    for e in events.filter(|e| e.action == a.effect) {
+    let effects = events
+        .effects
+        .get(t.instance_ref.as_str())
+        .into_iter()
+        .flatten()
+        .copied();
+    for e in effects.filter(|e| e.action == a.effect) {
         if expected == Kind::Decision && e.kind == Kind::Decision {
+            conflicting_decision |= e.commit_seq <= a.deadline_commit
+                && events.decision_parents.get(&receipt(e)) == Some(&None);
             let identity = (e.commit_seq, &e.version_refs, &e.keys, e.grade);
             if let Some(prior) = decisions.insert(&e.commit_ref, identity)
                 && prior != identity
