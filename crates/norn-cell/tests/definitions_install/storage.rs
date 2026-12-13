@@ -44,12 +44,12 @@ fn assert_corrupt<T>(result: &Result<T, CellError>) {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn tampered_definition_history_fails_closed_on_reopen(tamper_value in "[a-z]{1,30}") {
+    fn tampered_definition_history_fails_closed_on_reopen(at in 1u64..100_000) {
         let directory = tempfile::tempdir().expect("temp directory");
         let original = model(false);
         let path = directory.path().join("cell.sqlite");
         let mut store = open_at(&path, original.clone());
-        store.inst(&original, "v1", 1, Some(0));
+        store.inst(&original, "v1", at, Some(0));
         drop(store);
 
         let tamper = raw_engine(&path);
@@ -57,7 +57,7 @@ proptest::proptest! {
                 .definition_writes(|| {
                     tamper.execute(
                         "UPDATE \"_norn_definition_version\" SET \"canonical_set\" = ?1 WHERE \"version\" = 1",
-                        &[SqlValue::from(format!(r#"["{tamper_value}"]"#))],
+                        &[SqlValue::from("[]")],
                     )
                 })
                 .expect("tamper retained artifact bytes");
