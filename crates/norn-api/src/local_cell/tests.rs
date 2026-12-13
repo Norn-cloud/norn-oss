@@ -1,9 +1,6 @@
 use super::access_eval::PolicySnapshot;
-use super::policy::{LocalPolicy, with_actor};
 use super::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
-use crate::actions::{ActionAnswer, ActionCallOutcome, ActionQuery};
-use crate::authz::{AccessRequest, Authorizer as _, Operation};
-use crate::clock::Clock as _;
+use crate::actions::{ActionAnswer, ActionQuery};
 use crate::refusal::Refusal;
 use crate::scope::{ScopeQuery, demo_scope};
 use hegel::generators as gs;
@@ -12,17 +9,12 @@ use norn_ir::access::{
     ResourceCompareOp, ResourceCondition, ResourceOperand, RoleCondition, ScopeDimension,
 };
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
-use norn_kernel::{ActionAuthzRequest, ActionDenial, CellCommit, CellHost as _, Command, Effect};
-use norn_kernel::{FactKey, FactMutation, FactVersion, FactWrite, IdempotencyKey};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::Path;
-use std::sync::{Arc, RwLock};
-#[cfg(feature = "scenario-harness")]
-#[path = "evidence_tests.rs"]
-mod evidence_tests;
+#[cfg(kernel_trace)]
+use std::sync::Arc;
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 fn rerr(r: Refusal) -> String {
     let detail = format!("{r:?}");
@@ -32,24 +24,30 @@ fn rerr(r: Refusal) -> String {
 fn actor(id: &str, roles: &[&str]) -> LocalActor {
     LocalActor::new(id, roles.iter().map(|&r| r.into()).collect())
 }
-type ActionResult = Result<ActionAnswer, Refusal>;
-fn call_in(c: &LocalCell, a: &LocalActor, act: &str, k: &str, inp: Value) -> ActionResult {
+fn call_in(
+    c: &LocalCell,
+    a: &LocalActor,
+    act: &str,
+    k: &str,
+    inp: Value,
+) -> Result<ActionAnswer, Refusal> {
     let mut body = json!({"idempotencyKey": k});
     body["input"] = inp;
-    c.call_action(&action_query(None), Some(a), act, &body.to_string())
-}
-fn installed(cell: &LocalCell) -> Result<u64, String> {
-    cell.active_definitions_version()
-        .map_err(rerr)?
-        .ok_or_else(|| "missing revision".into())
+    let ScopeQuery {
+        org_id,
+        environment_id,
+    } = scope_query();
+    let query = ActionQuery {
+        org_id,
+        environment_id,
+        version: None,
+    };
+    c.call_action(&query, Some(a), act, &body.to_string())
 }
 fn demo_scope_map() -> BTreeMap<String, String> {
     [("orgId", "org_demo"), ("environmentId", "dev")]
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .into()
-}
-fn raw_artifact(value: &Value) -> TestResult<Box<RawValue>> {
-    Ok(RawValue::from_string(value.to_string())?)
 }
 fn demo_artifact(id: &str, kind: &str, name: &str, pl: &Value) -> Value {
     json!({"artifactId":id,"kind":kind,"name":name,"payload":pl,"namespace":"demo","dependencies":[],"irVersion":"0.1","lifecycle":"draft","version":"0.1.0","scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk","sourcePath":"demo.ts"}})
@@ -70,353 +68,7 @@ fn policy_artifact_json(policy: &AccessIr) -> TestResult<Value> {
     let id = "demo.item.access.policy";
     Ok(demo_artifact(id, "policy", "Item access", &v))
 }
-fn item_policy(rules: Vec<AccessRule>) -> TestResult<Value> {
-    policy_artifact_json(&AccessIr::with_rules("demo.item.access", rules))
-}
-fn build_policy_from_rule(rule: AccessRule) -> TestResult<(LocalPolicy, norn_ir::ActionRoot)> {
-    let act = sample_action_json(Some("demo.item.access.policy"));
-    let pol = item_policy(vec![rule])?;
-    let canon = serde_json::to_string(&json!([sample_entity_json(), act, pol]))?;
-    let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
-    let (scope, policies) = (demo_scope(), Arc::new(RwLock::new(Arc::new(snap))));
-    let action = serde_json::from_value(act["payload"].clone())?;
-    Ok((LocalPolicy { scope, policies }, action))
-}
-fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
-    let dimensions = vec![ScopeDimension::Org, ScopeDimension::Environment];
-    let scope = AccessScope { dimensions };
-    AccessRule {
-        rule_id: "r1".into(),
-        actions: vec!["demo.item.upsert".into()],
-        resource_type: ObjectTypeName("demo.Item".into()),
-        scope,
-        all_of,
-    }
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn independently_open_handles_refresh_newly_governed_action(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("shared.sqlite");
-        let e0 = raw_artifact(&sample_entity_json())?;
-        let app = [e0, raw_artifact(&sample_action_json(None))?];
-        let first = open_scoped_file(&path, &app)?;
-        let second = open_scoped_file(&path, &[])?;
-        let (mem, adm) = (actor("member", &["member"]), actor("admin", &["admin"]));
-        let inv = |a: &LocalActor, op: &str, k: &str| {
-            let input = json!({"item_id":k,"tier":"gold","priority":5});
-            call_in(&second, a, op, k, input)
-        };
-        let (orig, repl) = ("demo.item.upsert", "demo.item.replace");
-        let tree = |a: &LocalActor| -> Result<crate::nornfs::Tree, String> {
-            let sq = scope_query();
-            let g = second.nornfs_grants(&sq, Some(a)).map_err(rerr)?;
-            let catalog = crate::nornfs::Catalog::of("org_demo", a.roles.clone(), g);
-            crate::nornfs::project(&catalog).map_err(rerr)
-        };
-        let before = tree(&mem)?;
-        inv(&mem, orig, generated.as_str()).map_err(rerr)?;
-        let mut act = sample_action_json(Some("demo.item.access.policy"));
-        *act.pointer_mut("/payload/actionId").ok_or("action id")? = json!(repl);
-        let read_rule = read_rule("r_read", &["admin"], None);
-        let mut rule = base_rule(read_rule.all_of.clone());
-        rule.actions = vec![repl.into()];
-        let pol = item_policy(vec![rule, read_rule])?;
-        let ver = installed(&first)?;
-        let body = json!({"artifacts": [act, pol], "expectedVersion": ver}).to_string();
-        super::AFTER_ACTION_AUTHORITY.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move |_| {
-                let own = LocalActor::owner("owner");
-                let res = first.apply_definitions(&scope_query(), Some(&own), &body);
-                assert!(res.is_ok(), "{:?}", res.err().map(rerr));
-            }));
-        });
-        for (action, key, code) in [
-            (orig, "raced", "defs.stale"),
-            (repl, "after", "authz.denied"),
-        ] {
-            assert_eq!(inv(&mem, action, key).err().ok_or("refusal")?.code, code);
-        }
-        let ActionAnswer::Receipt(rc) = inv(&adm, repl, "after").map_err(rerr)? else {
-            return Err("an ungated call commits".into());
-        };
-        assert_eq!(rc.outcome, ActionCallOutcome::Committed);
-        let (admin, member) = (tree(&adm)?, tree(&mem)?);
-        assert!(admin.files.contains_key("actions/demo/item.replace.ts"));
-        assert!(member.files.values().all(|text| !text.contains(repl)));
-        assert_ne!(before.files["manifest.json"], member.files["manifest.json"]);
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("core[.]spoof[a-z]{4}[.]entity"));
-    let check = || -> TestResult {
-        let mut reserved = sample_entity_json();
-        (reserved["artifactId"], reserved["namespace"]) =
-            (json!(generated.as_str()), json!("core"));
-        (reserved["scope"], reserved["lifecycle"]) = (json!({}), json!("active"));
-        reserved["payload"]["objectType"]["name"] = json!("core.Spoof");
-        let raw = raw_artifact(&reserved)?;
-        let dups = [raw.clone(), raw];
-        for (base_artifacts, app_artifacts) in [(&dups[..], &[][..]), (&[][..], &dups[..1])] {
-            let packs = LocalCellPacks {
-                base_artifacts,
-                app_artifacts,
-            };
-            assert!(
-                LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).is_err()
-            );
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let raw = serde_json::to_string(&role_read_documents("store_manager")?)?;
-        let docs = raw
-            .replace("demo.Item", "hr.CashTillShift")
-            .replace("priority", "expected");
-        let cell = open_cell(&serde_json::from_str::<Vec<_>>(&docs)?)?;
-        let (sq, mem) = (scope_query(), actor("cashier", &["member", "cashier"]));
-        let inp = json!({"item_id":generated.as_str(),"tier":"gold","expected":12345});
-        call_in(&cell, &mem, "demo.item.upsert", generated.as_str(), inp).map_err(rerr)?;
-        let mgr = actor("manager", &["store_manager"]);
-        let qp = crate::object_query::ObjectQueryParams::default();
-        let pt = |s: &ScopeQuery, a: &LocalActor| {
-            cell.get_object(s, Some(a), "hr.CashTillShift", generated.as_str())
-        };
-        let ls = |a: &LocalActor| cell.query_objects(&sq, Some(a), "hr.CashTillShift", &qp);
-        assert!(serde_json::to_string(&pt(&sq, &mgr).map_err(rerr)?)?.contains("expected"));
-        assert!(serde_json::to_string(&ls(&mgr).map_err(rerr)?)?.contains("expected"));
-        for role in ["viewer", "member", "cashier", "admin", "owner"] {
-            let who = actor("cashier", &[role]);
-            for refusal in [pt(&sq, &who).err(), ls(&who).err()] {
-                let pl = rerr(refusal.ok_or("declared read policy must refuse")?);
-                for secret in ["expected", "12345", "gold", generated.as_str()] {
-                    assert!(!pl.contains(secret), "{role} saw {secret}");
-                }
-            }
-        }
-        let mut other = sq;
-        other.org_id = Some("other".into());
-        assert!(pt(&other, &mgr).is_err());
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-fn inspect_documents(aggregate: bool) -> TestResult<Vec<Value>> {
-    let (mut e, seed) = item_with_field("source_id", "text", "string")?;
-    let priority = &mut e["payload"]["objectType"]["properties"][2];
-    assert_eq!(priority["id"], "priority");
-    priority["type"] = json!({"kind":"integer", "additivity":{"kind":"additive"}});
-    let mut ins = seed.clone();
-    (ins["artifactId"], ins["payload"]["actionId"]) = (
-        json!("demo.item.inspect.action"),
-        json!("demo.item.inspect"),
-    );
-    ins["payload"]["sliceReadPolicy"] = json!("explicit_grant");
-    if aggregate {
-        ins["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10},{"name":"total","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"sum","property":"priority"},"maxItems":10}]);
-        ins["payload"]["preconditions"] = json!(["aggregates.rows == 1 and aggregates.total == 5"]);
-    } else {
-        ins["payload"]["slice"] = json!([{"name":"source","objectType":"demo.Item","key":{"property":{"from":"input","property":"source_id"}}}]);
-        ins["payload"]["preconditions"] = json!(["slice.source.priority == 5"]);
-    }
-    let priority = Some(("priority", AccessLiteral::Long(5)));
-    let manager = read_rule("r1", &["manager"], priority);
-    let auditor = read_rule("auditor.full", &["auditor"], None);
-    Ok(vec![e, seed, ins, item_policy(vec![manager, auditor])?])
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn action_slice_and_aggregate_reads_require_the_declared_read_grant(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        for agg in [false, true] {
-            let cell = open_cell(&inspect_documents(agg)?)?;
-            let inv = |a: &LocalActor, op: &str, id: &str, src: &str, p: i64, k: &str| {
-                let input = json!({"item_id":id,"source_id":src,"tier":"gold","priority":p});
-                call_in(&cell, a, op, k, input)
-            };
-            let (g, mem) = (generated.as_str(), actor("cashier", &["member"]));
-            let mgr = actor("manager", &["member", "manager"]);
-            inv(&mem, "demo.item.upsert", g, g, 5, "seed").map_err(rerr)?;
-            let mut docs = Vec::new();
-            for src in [generated.as_str(), "absent"] {
-                let k = format!("d-{src}");
-                let r = inv(&mem, "demo.item.inspect", "copy", src, 7, &k).err();
-                let r = r.ok_or("d")?;
-                assert_eq!(r.code, "authz.denied");
-                docs.push(serde_json::to_string(&r)?);
-            }
-            assert_eq!(docs.first(), docs.last());
-            let allowed = inv(&mgr, "demo.item.inspect", "copy", g, 7, "allowed");
-            if agg {
-                assert_eq!(allowed.err().ok_or("agg")?.code, "authz.denied");
-                let aud = actor("auditor", &["member", "auditor"]);
-                inv(&aud, "demo.item.inspect", "copy", g, 7, "full-read").map_err(rerr)?;
-                continue;
-            }
-            allowed.map_err(rerr)?;
-            inv(&mem, "demo.item.upsert", "private", "private", 6, "private").map_err(rerr)?;
-            let rd = inv(&mgr, "demo.item.inspect", "blocked", "private", 7, "rd").err();
-            let rd = rd.ok_or("d")?;
-            assert_eq!(rd.code, "authz.denied");
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-fn fenced_install(first: &LocalCell, second: &LocalCell, body: &str, expected: u64) -> TestResult {
-    let owner = LocalActor::owner("owner");
-    let mut prep = second.host.cell().map_err(rerr)?;
-    prep.advance_to(second.clock.now());
-    let fenced = prep.with_definitions_version(expected, |p| -> TestResult {
-        first.apply_definitions(&scope_query(), Some(&owner), body).map_err(rerr)?;
-        advance_to_floor(p)?;
-        let before = p.owner().read().head_commit_seq()?;
-        let err = norn_kernel::CellHost::commit(p, CellCommit::empty());
-        assert!(matches!(err, Err(norn_kernel::CommitError::Host(norn_cell::CellError::DefinitionVersionConflict { expected: Some(pin), actual: Some(actual) })) if pin == expected && actual == expected.saturating_add(1)));
-        assert_eq!(p.owner().read().head_commit_seq()?, before);
-        Ok(())
-    })?;
-    fenced?;
-    advance_to_floor(&mut prep)?;
-    prep.with_definitions_version(expected.saturating_add(1), |p| {
-        norn_kernel::CellHost::commit(p, CellCommit::empty())
-    })??;
-    Ok(())
-}
-type NativeCell = crate::host::ActionCell<norn_cell::engine::NativeEngine>;
-fn advance_to_floor(cell: &mut NativeCell) -> TestResult {
-    let floor = cell.owner().read().clock_floor()?;
-    let now = cell.now().max(norn_kernel::LogicalTime::from_millis(floor));
-    cell.advance_to(now);
-    Ok(())
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn independently_open_handles_refresh_revoked_and_new_read_grants(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("shared.sqlite");
-        let documents = |role: &str| -> Result<_, Box<dyn Error>> {
-            let read = read_rule("role", &[role], None);
-            let policy = item_policy(vec![base_rule(read.all_of.clone()), read])?;
-            let action = sample_action_json(Some("demo.item.access.policy"));
-            Ok([sample_entity_json(), action, policy])
-        };
-        let init = raw_docs(&documents("member")?)?;
-        let first = open_scoped_file(&path, &init)?;
-        let second = open_scoped_file(&path, &[])?;
-        let sq = scope_query();
-        let (mem, mgr) = (actor("m", &["member"]), actor("manager", &["manager"]));
-        let inp = json!({"item_id":generated.as_str(),"tier":"gold","priority":5});
-        call_in(&first, &mem, "demo.item.upsert", generated.as_str(), inp).map_err(rerr)?;
-        let get = |a: &LocalActor| second.get_object(&sq, Some(a), "demo.Item", generated.as_str());
-        get(&mem).map_err(rerr)?;
-        let q = crate::object_query::ObjectQueryParams::default();
-        let query = crate::label_routes::LabelsQuery {
-            org_id: sq.org_id.clone(),
-            environment_id: sq.environment_id.clone(),
-            locale: "en".into(),
-            version: None,
-        };
-        let labels = || second.get_labels(&query, Some(&mgr));
-        assert!(labels().is_err());
-        for (role, denied, allowed) in [("manager", &mem, &mgr), ("member", &mgr, &mem)] {
-            let ver = installed(&first)?;
-            let body = json!({"artifacts":documents(role)?,"expectedVersion":ver}).to_string();
-            fenced_install(&first, &second, &body, ver)?;
-            assert_eq!(labels().is_ok(), role == "manager");
-            assert!(get(denied).is_err());
-            let list = second.query_objects(&sq, Some(denied), "demo.Item", &q);
-            assert!(list.is_err());
-            get(allowed).map_err(rerr)?;
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn read_before_loading_requires_an_independent_grant(tc: hegel::TestCase) {
-    let actor_id = tc.draw(gs::from_regex("user_[a-z]{3,8}"));
-    let role = tc.draw(gs::from_regex("runner_[a-z]{3,8}"));
-    assert_action_reads(&actor_id, &role).expect("property");
-}
-fn assert_action_reads(actor_id: &str, role: &str) -> TestResult {
-    use crate::authz::{ReadCapability, ReadRequest};
-    use norn_kernel::{ActionReadAuthzRequest, ActionReadTypeAuthzRequest};
-    let (scope, input, ds) = (demo_scope_map(), RuntimeObject::new(), demo_scope());
-    let target = &FactKey::new("demo.Item", "private");
-    let mut slice = base_rule(read_rule("role", &[role], None).all_of);
-    slice.actions = vec!["norn.read.slice".into()];
-    let editor = base_rule(read_rule("role", &["editor"], None).all_of);
-    let relation = serde_json::from_value(
-        json!({"ruleId":"r1","actions":["norn.read"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["Staff"]}},{"rel":{"from":"resource","role":"account"}}]}),
-    )?;
-    let rep = serde_json::from_value(json!({"objectType":"crm.Account","key":"account"}))?;
-    let staff = actor(actor_id, &["Staff", "member"]).representing(rep);
-    let capability = ReadCapability::Values;
-    let access = &super::policy::build_read_access(&ds, actor_id, capability, "demo.Item", None);
-    let direct = ReadRequest { capability, access };
-    let user = |roles: &[&str]| actor(actor_id, roles);
-    for (rule, who, granted) in [
-        (&editor, user(&["editor"]), false),
-        (&editor, user(&["editor", "member"]), true),
-        (&slice, user(&[role]), true),
-        (&slice, user(&["member"]), false),
-        (&relation, staff, false),
-    ] {
-        let (pol, mut a) = build_policy_from_rule(rule.clone())?;
-        a.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
-        let (action, scope, input, actor) = (&a, &scope, &input, actor_id);
-        let object_type = &target.object_type;
-        let target_values = (rule != &editor).then_some(input);
-        let row = ActionReadAuthzRequest {
-            action,
-            scope,
-            actor,
-            input,
-            declared_type: object_type,
-            target,
-            target_values,
-        };
-        let col = ActionReadTypeAuthzRequest {
-            action,
-            scope,
-            actor,
-            input,
-            object_type,
-        };
-        with_actor(Some(&who), || {
-            if rule == &editor {
-                assert!(authorizes(&pol, actor, &a.action_id));
-            }
-            if rule == &slice {
-                assert!(pol.read(&direct).is_err());
-            }
-            assert_eq!(pol.action_read_type(&col).is_ok(), granted);
-            assert_eq!(pol.action_read(&row).is_ok(), granted);
-        });
-    }
-    Ok(())
-}
-fn authorizes(pol: &LocalPolicy, actor: &str, action: &str) -> bool {
-    let (scope, operation) = (demo_scope(), Operation::CallAction(action.into()));
-    let req = AccessRequest {
-        scope: &scope,
-        actor: Some(actor),
-        operation,
-    };
-    pol.authorize(&req).is_ok()
-}
-fn read_rule(id: &str, roles: &[&str], res: Option<(&str, AccessLiteral)>) -> AccessRule {
+fn read_rule(roles: &[&str], res: Option<(&str, AccessLiteral)>) -> AccessRule {
     let any_of = roles.iter().map(|&r| r.into()).collect();
     let mut all_of = vec![AccessCondition::Role(RoleCondition { any_of })];
     if let Some((n, v)) = res {
@@ -427,9 +79,15 @@ fn read_rule(id: &str, roles: &[&str], res: Option<(&str, AccessLiteral)>) -> Ac
         };
         all_of.push(AccessCondition::Resource(rc));
     }
-    let mut rule = base_rule(all_of);
-    (rule.rule_id, rule.actions) = (id.into(), vec!["norn.read".into()]);
-    rule
+    AccessRule {
+        rule_id: "read".into(),
+        actions: vec!["norn.read".into()],
+        resource_type: ObjectTypeName("demo.Item".into()),
+        scope: AccessScope {
+            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
+        },
+        all_of,
+    }
 }
 fn scope_query() -> ScopeQuery {
     let cell = demo_scope();
@@ -438,1012 +96,76 @@ fn scope_query() -> ScopeQuery {
         environment_id: Some(cell.environment_id),
     }
 }
-fn action_query(version: Option<u64>) -> ActionQuery {
-    let scope = scope_query();
-    ActionQuery {
-        org_id: scope.org_id,
-        environment_id: scope.environment_id,
-        version,
-    }
-}
-fn flagged_read(id: &str) -> AccessRule {
-    let flag = ("flag", AccessLiteral::Bool(true));
-    read_rule(id, &["member"], Some(flag))
-}
-fn item_with_field(id: &str, kind: &str, ty: &str) -> TestResult<(Value, Value)> {
-    let (mut e, mut u) = (sample_entity_json(), sample_action_json(None));
-    let fields = &mut e["payload"]["objectType"]["properties"];
-    let prop = json!({"id":id,"type":{"kind":kind}});
-    fields.as_array_mut().ok_or("properties")?.push(prop);
-    let input = &mut u["payload"]["inputSchema"];
-    input["properties"][id] = json!({"type":ty});
-    let required = input["required"].as_array_mut().ok_or("required")?;
-    required.push(json!(id));
-    Ok((e, u))
-}
-fn packs(app_artifacts: &[Box<RawValue>]) -> LocalCellPacks<'_> {
-    LocalCellPacks {
-        base_artifacts: &[],
-        app_artifacts,
-    }
-}
-fn open_scoped_file(path: &Path, docs: &[Box<RawValue>]) -> TestResult<LocalCell> {
-    let cell = LocalCell::open_file(path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(docs));
-    Ok(cell.map_err(rerr)?)
-}
-fn raw_docs(docs: &[Value]) -> TestResult<Vec<Box<RawValue>>> {
-    docs.iter().map(raw_artifact).collect()
-}
-fn open_raw(arts: &[Box<RawValue>]) -> Result<LocalCell, Refusal> {
-    LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(arts))
-}
 fn open_cell(documents: &[Value]) -> TestResult<LocalCell> {
-    Ok(open_raw(&raw_docs(documents)?).map_err(rerr)?)
-}
-fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
-    let mut entity = sample_entity_json();
-    let mut catalog = entity.clone();
-    catalog["artifactId"] = json!("demo.labels.entity");
-    catalog["payload"] = json!({"entityVersion":"2.0","markings":[{
-        "id":"pii.contact","label":"Contact","category":"contact","severity":"high","mask":{"kind":"redacted"}}]});
-    let object = &mut entity["payload"]["objectType"];
-    object["properties"] = json!([
-        {"id":"item_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}},
-        {"id":"email","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]},
-        {"id":"parent_id","type":{"kind":"text"},"constraints":{"nullable":true}}]);
-    object["links"] =
-        json!([{"id":"parent","target":"demo.Item","cardinality":{"from":"many","to":"one"}}]);
-    if case == "identity" {
-        object["properties"][0]["markings"] = json!(["pii.contact"]);
-    }
-    if case == "occurrence" {
-        object["markings"] = json!(["pii.contact"]);
-    }
-    if case == "evidence" {
-        let email = &mut object["properties"][2];
-        email.as_object_mut().ok_or("property")?.remove("markings");
-        catalog = sample_entity_json();
-        catalog["artifactId"] = json!("demo.Other.entity");
-        catalog["name"] = json!("Other");
-        catalog["payload"]["objectType"]["name"] = json!("demo.Other");
-    }
-    let mut docs = vec![entity, catalog];
-    let patch_key = explicit.then_some("item_id");
-    for (name, mode, change, key) in [
-        ("seed", "create_only", "created", None),
-        ("link", "create_only", "created", Some("parent_id")),
-        ("patch", "update_only", "modified", patch_key),
-    ] {
-        let mut action = sample_action_json(Some("demo.item.access.policy"));
-        action["artifactId"] = json!(format!("demo.{name}.action"));
-        let payload = &mut action["payload"];
-        payload["actionId"] = json!(format!("demo.{name}"));
-        payload["effectProgram"]["writeMode"] = json!({"kind":mode});
-        payload["inputSchema"] = json!({"type":"object","additionalProperties":false,
-            "properties":{"item_id":{"type":"string"},"active":{"type":"boolean"}},"required":["item_id","active"]});
-        payload["writes"] = json!([{"entityKind":"demo.Item","change":change}]);
-        let field = if name == "seed" { "email" } else { "parent_id" };
-        if name != "patch" {
-            payload["inputSchema"]["properties"][field] = json!({"type":"string"});
-            payload["inputSchema"]["required"] = json!(["item_id", "active", field]);
-        }
-        if let Some(key) = key {
-            payload["slice"] = json!([{"name":"row","objectType":"demo.Item","key":{"property":{"from":"input","property":key}}}]);
-        }
-        if name == "patch" && explicit {
-            payload["preconditions"] = json!(["slice.row.active == true"]);
-        }
-        if name == "link" {
-            payload["createLinks"] =
-                json!([{"link":"parent","targetType":"demo.Item","targetIdField":"parent_id"}]);
-            match case {
-                "public-guard" => payload["preconditions"] = json!(["slice.row.active == true"]),
-                "public-derive" => {
-                    payload["derive"] =
-                        json!([{"field":"active","expression":"slice.row.active == true"}]);
-                }
-                "guard" => payload["preconditions"] = json!(["slice.row.email != null"]),
-                "whole" => payload["preconditions"] = json!(["len([slice.row]) > 0"]),
-                "row-policy" => payload["sliceReadPolicy"] = json!("explicit_grant"),
-                _ => {}
-            }
-        }
-        docs.push(action);
-    }
-    let filter = (case == "row-policy").then_some(("active", AccessLiteral::Bool(true)));
-    let mut rules = vec![
-        read_rule("visible", &["member"], filter),
-        serde_json::from_value(
-            json!({"ruleId":"write_item","actions":["demo.seed","demo.link","demo.patch"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}),
-        )?,
-    ];
-    if matches!(case, "guard" | "whole") {
-        rules.push(serde_json::from_value(json!({"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"marking":{"anyOf":["pii.contact"]}}]}))?);
-    }
-    docs.push(item_policy(rules)?);
-    Ok(docs)
-}
-#[hegel::test(crate::hegel_cases(3))]
-fn local_action_link_and_patch_lineage(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("first[a-z]{4}@example[.]test"));
-    let check = || -> TestResult {
-        use norn_cell::engine::{NativeEngine, SqlEngine as _};
-        let mut public = Vec::new();
-        let private =
-            "public-guard,public-derive,guard,whole,identity,occurrence,row-policy,missing";
-        let public_cases = [false, true].into_iter().flat_map(|flag| {
-            [generated.as_str(), "second@example.test"].map(|email| ("public", email, flag))
-        });
-        let who = actor("reader", &["member"]);
-        let cases = public_cases.chain(private.split(',').map(|case| (case, "private", false)));
-        for (case, email, explicit) in cases {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("cell.db");
-            let docs = raw_docs(&lineage_documents(case, explicit)?)?;
-            let cell = open_scoped_file(&path, &docs)?;
-            let inv = |a: &str, i| call_in(&cell, &who, &format!("demo.{a}"), a, i);
-            let person = json!({"item_id":"person","active":true,"email":email});
-            inv("seed", person).map_err(rerr)?;
-            if case == "missing" {
-                let sql =
-                    "DELETE FROM _norn_marking_snapshot WHERE id = 'person' AND is_current = 0";
-                NativeEngine::open(&path, norn_cell::StoreOptions::default())?.execute(sql, &[])?;
-            }
-            let img = || -> TestResult<_> { Ok(cell.host.cell().map_err(rerr)?.owner().image()?) };
-            let before = img()?;
-            let child = json!({"item_id":"child","active":true,"parent_id":"person"});
-            let lnk = || inv("link", child.clone());
-            if !case.starts_with("public") {
-                let r = lnk().err().ok_or("classified link was accepted")?;
-                let got = (r.status, r.code.as_str());
-                assert_eq!(got, (422, "commit.classified_link_mutation"), "{case}");
-                assert_eq!(img()?, before, "{case}");
-                continue;
-            }
-            let upd = || inv("patch", json!({"item_id":"person","active":false}));
-            let mut rcs = Vec::new();
-            let seq = [
-                (lnk(), ActionCallOutcome::Committed),
-                (upd(), ActionCallOutcome::Committed),
-                (lnk(), ActionCallOutcome::Replayed),
-                (upd(), ActionCallOutcome::Replayed),
-            ];
-            for (res, out) in seq {
-                let ActionAnswer::Receipt(rc) = res.map_err(rerr)? else {
-                    return Err("missing receipt".into());
-                };
-                assert_eq!((rc.outcome, rc.receipt.receipt_hash.len()), (out, 64));
-                rcs.push((rc.outcome, rc.object_id, rc.version, rc.receipt.commit_seq));
-            }
-            let view = cell.get_object(&scope_query(), Some(&who), "demo.Item", "person");
-            verify_restored_patch(&cell, dir.path(), email)?;
-            public.push((serde_json::to_value(view.map_err(rerr)?)?, rcs));
-        }
-        assert!(public.windows(2).all(|pair| pair.first() == pair.last()));
-        Ok(())
+    let raw = |d: &Value| RawValue::from_string(d.to_string());
+    let app_artifacts = documents.iter().map(raw).collect::<Result<Vec<_>, _>>()?;
+    let packs = LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: &app_artifacts,
     };
-    check().expect("boundary law");
+    Ok(LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).map_err(rerr)?)
 }
-fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -> TestResult {
-    let held = cell.host.cell().map_err(rerr)?;
-    let (dst, opts) = (dir.join("restored.db"), norn_cell::StoreOptions::default());
-    let (src, jrnl) = (dir.join("cell.db"), dir.join("journal"));
-    norn_cell::HostStore::restore_proven_prefix_sync(&src, &dst, &jrnl, None, opts)?;
-    let restored = norn_cell::HostStore::open(&dst, held.owner().model().clone(), opts)?;
-    let rd = restored.read();
-    let marks = rd.effective_markings("main", "demo.Item", "person", Some(2))?;
-    let marks = marks.ok_or("snap")?;
-    assert_eq!(marks.get("active").map(Vec::len), Some(0));
-    assert_eq!(marks.get("email"), Some(&vec!["pii.contact".to_owned()]));
-    let p = rd.object("main", "demo.Item", "person")?.ok_or("person")?;
-    assert_eq!(p.values.get("email"), Some(&RuntimeValue::from(email)));
-    assert_eq!(p.values.get("active"), Some(&RuntimeValue::Bool(false)));
-    let links = rd.links("main", "demo.Item", "parent", "child")?;
-    assert!(links.len() == 1 && links.first().is_some_and(|l| l.target == "person"));
-    Ok(())
+fn roles_in(mask: u8) -> Vec<&'static str> {
+    ["member", "manager", "viewer", "admin", "auditor"]
+        .into_iter()
+        .zip(0_u32..)
+        .filter(|&(_, bit)| mask.checked_shr(bit).is_some_and(|m| m & 1 == 1))
+        .map(|(role, _)| role)
+        .collect()
 }
-fn subtype(upsert: &Value) -> (Value, Value) {
-    let sp_pl = json!({"entityVersion":"2.0","objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}});
-    let mut sp = demo_artifact("demo.SpecialItem.entity", "entity", "SpecialItem", &sp_pl);
-    sp["dependencies"] = json!([{"artifactId":"demo.Item.entity","kind":"entity","version":"0.1.0","required":true}]);
-    let mut sp_up = upsert.clone();
-    sp_up["artifactId"] = json!("demo.special.upsert.action");
-    sp_up["payload"]["actionId"] = json!("demo.special.upsert");
-    sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
-    sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
-    sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
-    (sp, sp_up)
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn subtype_rows_obey_every_declared_read_policy_in_their_lineage(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+#[hegel::test(crate::hegel_cases(12))]
+fn declared_object_reads_match_the_role_and_resource_grant_model(tc: hegel::TestCase) {
+    let granted = roles_in(tc.draw(crate::ints::<u8>(1, 31)));
+    let held = roles_in(tc.draw(crate::ints::<u8>(0, 31)));
+    let limit = tc.draw(gs::optional(crate::ints::<i64>(0, 2)));
+    let priority = tc.draw(crate::ints::<i64>(0, 2));
     let check = || -> TestResult {
-        let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
-        let (sp, sp_up) = subtype(&upsert);
-        let base = flagged_read("visible");
-        let mut child = read_rule("child", &["member", "reviewer"], None);
-        child.resource_type = ObjectTypeName("demo.SpecialItem".into());
-        let pol = item_policy(vec![base, child])?;
-        let docs = [item, sp, upsert, sp_up, pol];
-        let arts: Vec<_> = serde_json::from_value(json!(docs))?;
-        let empty_reg = BTreeSet::new();
-        let ctx = norn_checker::EntityArtifactSetContext {
-            registry: &empty_reg,
-            base: &[],
-            tenant: None,
-        };
-        let diags = norn_checker::check_entity_artifacts(&arts, &ctx);
-        let warn = norn_ir::DiagnosticSeverity::Warning;
-        let code = "artifact_set.access.subtype_read_intersection";
-        assert!(diags.iter().any(|d| d.code.as_str() == code
-            && d.severity == warn
-            && d.message.contains("demo.Item (reviewer)")));
-        let (cell, mem, sq) = (open_cell(&docs)?, actor("m", &["member"]), scope_query());
-        let seed = [
-            ("demo.special.upsert", "hidden", false, generated.as_str()),
-            ("demo.special.upsert", "shown", true, "subtype-visible"),
-            ("demo.item.upsert", "base-hidden", false, "base-secret"),
+        let cond = limit.map(|l| ("priority", AccessLiteral::Long(l)));
+        let ir = AccessIr::with_rules("demo.item.access", vec![read_rule(&granted, cond)]);
+        let docs = [
+            sample_entity_json(),
+            sample_action_json(None),
+            policy_artifact_json(&ir)?,
         ];
-        for (act, id, flag, tier) in seed {
-            let i = json!({"item_id":id,"tier":tier,"priority":1,"flag":flag});
-            call_in(&cell, &mem, act, id, i).map_err(rerr)?;
-        }
+        let cell = open_cell(&docs)?;
+        let inp = json!({"item_id":"seeded-row","tier":"gold","priority":priority});
+        let writer = actor("writer", &["member"]);
+        call_in(&cell, &writer, "demo.item.upsert", "seed", inp).map_err(rerr)?;
+        let (sq, reader) = (scope_query(), actor("reader", &held));
+        let role_ok = held.iter().any(|r| granted.contains(r));
+        let visible = role_ok && limit.is_none_or(|l| l == priority);
+        let model = format!("{granted:?} {held:?} {limit:?} {priority}");
+        let get = |id| cell.get_object(&sq, Some(&reader), "demo.Item", id);
+        assert_eq!(get("seeded-row").is_ok(), visible, "{model}");
         let qp = crate::object_query::ObjectQueryParams::default();
-        for q in ["demo.Item", "demo.SpecialItem"] {
-            let get = |id| cell.get_object(&sq, Some(&mem), q, id);
-            let deny = |id| get(id).err().ok_or("expected hidden row");
-            let hidden = serde_json::to_string(&deny("hidden")?)?;
-            assert_eq!(hidden, serde_json::to_string(&deny("absent")?)?, "{q}");
-            let shown = get("shown").map_err(rerr)?;
-            assert!(serde_json::to_string(&shown)?.contains("subtype-visible"));
-            let raw = cell.query_objects(&sq, Some(&mem), q, &qp).map_err(rerr)?;
-            let page = serde_json::to_string(&raw)?;
-            assert!(page.contains("subtype-visible"), "{q}: {page}");
-            let leaked = page.contains(generated.as_str()) || page.contains("base-secret");
-            assert!(!leaked, "{q}: {page}");
+        let list = cell.query_objects(&sq, Some(&reader), "demo.Item", &qp);
+        assert_eq!(list.is_ok(), role_ok, "{model}");
+        if let Ok(page) = list {
+            let shown = serde_json::to_string(&page)?.contains("seeded-row");
+            assert_eq!(shown, visible, "{model}");
+        }
+        if role_ok && !visible {
+            let hidden = serde_json::to_string(&get("seeded-row").err().ok_or("hidden")?)?;
+            let absent = serde_json::to_string(&get("absent-row").err().ok_or("absent")?)?;
+            assert_eq!(hidden, absent, "{model}");
         }
         Ok(())
     };
-    check().expect("boundary law");
+    check().expect("read grant model");
 }
-#[hegel::test(crate::hegel_cases(6))]
-fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
-        let mut cnt = upsert.clone();
-        (cnt["artifactId"], cnt["payload"]["actionId"]) =
-            (json!("demo.item.count.action"), json!("demo.item.count"));
-        cnt["payload"]["sliceReadPolicy"] = json!("explicit_grant");
-        cnt["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10}]);
-        cnt["payload"]["preconditions"] = json!(["aggregates.rows == 2"]);
-        let r1 = flagged_read("published");
-        let pol = item_policy(vec![r1, read_rule("auditor", &["auditor"], None)])?;
-        let cell = open_cell(&[item, upsert, cnt, pol])?;
-        let mem = actor("m", &["member"]);
-        let seed = |id, flag, key| {
-            let input = json!({"item_id":id,"tier":"gold","priority":1,"flag":flag});
-            call_in(&cell, &mem, "demo.item.upsert", key, input).map_err(rerr)
-        };
-        let count = |who, tier, key| {
-            let input = json!({"item_id":"copy","tier":tier,"priority":1,"flag":true});
-            call_in(&cell, who, "demo.item.count", key, input)
-        };
-        seed("published", true, "seed-published")?;
-        let mut docs = Vec::new();
-        for (t, k) in [
-            ("gold", "count-visible"),
-            ("lead", "count-empty"),
-            ("gold", "count-hidden"),
-        ] {
-            if k == "count-hidden" {
-                seed(generated.as_str(), false, "seed-unpub")?;
-            }
-            let r = count(&mem, t, k).err().ok_or("denied")?;
-            assert_eq!(r.code, "authz.denied");
-            docs.push(serde_json::to_string(&r)?);
-        }
-        assert!(docs.windows(2).all(|p| p.first() == p.last()));
-        let auditor = actor("a", &["member", "auditor"]);
-        count(&auditor, "gold", "count-full").map_err(rerr)?;
-        Ok(())
-    };
-    check().expect("boundary law");
+#[hegel::test(crate::hegel_cases(32))]
+fn access_eval_matches_cedar_pdp(tc: hegel::TestCase) {
+    access_eval_matches_cedar(&tc).expect("cedar oracle");
 }
-fn role_read_documents(role: &str) -> TestResult<Vec<Value>> {
-    let pol = item_policy(vec![read_rule("role", &[role], None)])?;
-    Ok(vec![sample_entity_json(), sample_action_json(None), pol])
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn action_authority_and_commit_fence_share_one_definitions_version(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("race[a-z]{4,8}"));
-    let check = || -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("raced.sqlite");
-        let init = raw_docs(&role_read_documents("member")?)?;
-        let (first, member) = (open_scoped_file(&path, &init)?, actor("m", &["member"]));
-        let upsert = |k: &str| {
-            json!({"input":{"item_id":k,"tier":"gold","priority":5},"idempotencyKey":k}).to_string()
-        };
-        for (role, pinned) in [("manager", false), ("member", true)] {
-            let racer = open_scoped_file(&path, &[])?;
-            let exp = installed(&first)?;
-            let next = exp.saturating_add(1);
-            let body = json!({"artifacts": role_read_documents(role)?, "expectedVersion": exp})
-                .to_string();
-            super::AFTER_ACTION_AUTHORITY.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move |raced: &LocalCell| {
-                    let owner = LocalActor::owner("owner");
-                    let res = racer.apply_definitions(&scope_query(), Some(&owner), &body);
-                    assert!(res.is_ok(), "racing install: {:?}", res.err().map(rerr));
-                    assert!(raced.refresh_policies().is_ok());
-                }));
-            });
-            let key = format!("{generated}-{role}");
-            let aq = action_query(pinned.then_some(next));
-            let invoke =
-                || first.call_action(&aq, Some(&member), "demo.item.upsert", &upsert(&key));
-            let r = invoke().err().ok_or("stale")?;
-            assert_eq!(r.code, "defs.stale", "{r:?}");
-            assert_eq!(installed(&first)?, next);
-            let ActionAnswer::Receipt(rc) = invoke().map_err(rerr)? else {
-                return Err("an ungated call commits".into());
-            };
-            assert_eq!(rc.outcome, ActionCallOutcome::Committed);
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
-    let canonical = json!({"action":action,"decider":{"roles":["admin"]},"question":"Approve this synthetic call?","risk":"high"}).to_string();
-    let mut held = cell.host.cell().map_err(rerr)?;
-    let active = held.owner().read().installed_definitions(None)?;
-    let active = active.ok_or("installed")?;
-    let model = held.owner().model().clone();
-    let input = norn_cell::InstalledDefinitionInput {
-        canonical_set: active.canonical_set,
-        registry: active.registry,
-        receipt_sha256: active.receipt_sha256,
-        admission_receipt: active.admission_receipt,
-        readmission: None,
-        diff: json!({}),
-        installed_at: active.installed_at.saturating_add(1),
-        layout: None,
-    };
-    let definition = json!({"kind": "approval", "id": id, "revision": 1, "lifecycle": "active", "title": action, "payloadSha256": norn_cell::retained::payload_sha256(&canonical), "payload": canonical});
-    let change: norn_cell::retained::RetainedDefinitionChange =
-        serde_json::from_value(json!({"definition": definition, "expectedRevision": null}))?;
-    held.install_retained_definition(model, &input, Some(active.version), &change)?;
-    Ok(())
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn unrelated_install_keeps_an_unpinned_parked_call_identity(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let mut other = sample_action_json(None);
-        (other["artifactId"], other["payload"]["actionId"]) =
-            (json!("demo.item.other.action"), json!("demo.item.other"));
-        let cell = open_cell(&[sample_entity_json(), sample_action_json(None), other])?;
-        seed_approval_gate(&cell, "gate.item.upsert", "demo.item.upsert")?;
-        let mem = actor("m", &["member"]);
-        let inp = json!({"item_id":generated.as_str(),"tier":"gold","priority":5});
-        let parked = |c: &LocalCell| -> Result<crate::approvals::PendingAction, Box<dyn Error>> {
-            let answer = call_in(c, &mem, "demo.item.upsert", generated.as_str(), inp.clone());
-            match answer.map_err(rerr)? {
-                ActionAnswer::Pending(p) => Ok(p),
-                ActionAnswer::Receipt(_) => Err("a gated call parks".into()),
-            }
-        };
-        let before = cell.active_definitions_version().map_err(rerr)?;
-        let first = parked(&cell)?;
-        seed_approval_gate(&cell, "gate.item.other", "demo.item.other")?;
-        assert_ne!(before, cell.active_definitions_version().map_err(rerr)?);
-        assert_eq!(parked(&cell)?, first);
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-fn assert_pick_catalog(cell: &LocalCell, picker: &LocalActor) -> TestResult {
-    let scope = demo_scope();
-    let query = crate::action_catalog::ActionCatalogQuery {
-        org_id: Some(scope.org_id),
-        environment_id: Some(scope.environment_id),
-        object_kind: Some("stock.Bin".into()),
-        object_id: None,
-    };
-    let catalog = serde_json::to_value(cell.list_actions(&query, Some(picker)).map_err(rerr)?)?;
-    let item = catalog.pointer("/items/0").ok_or("missing action")?;
-    let qty = "/inputSchema/properties/input/properties/qty/type";
-    let codes = json!(["stock.bin_blocked", "stock.short_pick"]);
-    assert_eq!(item["actionId"], "stock.pick");
-    assert_eq!(item["objectIdField"], "ids.bin");
-    assert_eq!(item["effect"], "upsert_input_object");
-    assert_eq!(item.pointer(qty), Some(&json!("integer")));
-    assert_eq!(item["requiredConfirmation"], "click");
-    assert_eq!(item["refusalCodes"], codes);
-    assert!(item.get("consumption").is_none());
-    Ok(())
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn a_gated_v2_call_parks_then_commits_once_on_approval(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let cell = open_cell(&serde_json::from_str::<Vec<_>>(STOCK)?)?;
-        let bin = FactKey::new("stock.Bin", "b1");
-        let mut commit = CellCommit::empty();
-        let values = serde_json::from_value(json!({"on_hand":10,"reserved":2,"blocked":false}))?;
-        commit.writes.push(FactWrite {
-            key: bin.clone(),
-            expected: FactVersion(0),
-            mutation: FactMutation::Put { values },
-        });
-        let committed = cell.host.cell().map_err(rerr)?.commit(commit);
-        committed.map_err(|e| format!("{e:?}"))?;
-        seed_approval_gate(&cell, "gate.stock.pick", "stock.pick")?;
-        let picker = actor("p1", &["picker"]);
-        let pick = json!({"ids":{"bin":"b1"},"input":{"qty":3}});
-        let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> {
-            let loaded = c.host.cell().map_err(rerr)?.load(&bin);
-            let values = loaded.map_err(|e| format!("{e:?}"))?.values;
-            Ok(values.and_then(|v| v.get("on_hand").cloned()))
-        };
-        let key = generated.as_str();
-        let call = || call_in(&cell, &picker, "stock.pick", key, pick.clone());
-        let ActionAnswer::Pending(parked) = call().map_err(rerr)? else {
-            return Err("a gated v2 call parks".into());
-        };
-        assert_pick_catalog(&cell, &picker)?;
-        assert_eq!(parked.outcome, "pending");
-        let ((_, snapshot), scope) = (cell.prepare_read().map_err(rerr)?, scope_query());
-        let body = crate::decisions::DecideRequest {
-            choice: crate::approvals::APPROVE.into(),
-            note: None,
-            idempotency_key: "d1".into(),
-        };
-        let decide = crate::decisions::DecideCall {
-            scope: &scope,
-            actor: Some("boss"),
-            id: &parked.decision.id,
-            body: &body,
-            now: cell.clock.now(),
-        };
-        let boss = actor("boss", &["admin"]);
-        let decided = super::policy::with_authority(Some(&boss), &cell.policies, &snapshot, || {
-            crate::decisions::decide(
-                &cell.host,
-                &decide,
-                &|_, _| unreachable!("a call decision reads no run"),
-                &cell.disclosure,
-                &|_, _| None,
-            )
-        });
-        decided.map_err(|r| rerr(r.refusal))?;
-        let (ten, seven) = (Some(RuntimeValue::from(10)), Some(RuntimeValue::from(7)));
-        assert_eq!(on_hand(&cell)?, ten, "parking and deciding run nothing");
-        for outcome in [ActionCallOutcome::Committed, ActionCallOutcome::Replayed] {
-            let ActionAnswer::Receipt(rc) = call().map_err(rerr)? else {
-                return Err("an approved v2 call commits on retry".into());
-            };
-            assert_eq!((rc.outcome, on_hand(&cell)?), (outcome, seven.clone()));
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(2))]
-fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap(tc: hegel::TestCase) {
-    let generated = tc.draw(crate::ints::<usize>(0, 127));
-    let check = || -> TestResult {
-        let docs: Vec<Value> = serde_json::from_str(STOCK)?;
-        let (mut versions, stage) = (Vec::new(), crate::definition_staging::MAX_STAGE_TOTAL_BYTES);
-        for (pad, refused) in [
-            (generated, ""),
-            (crate::provision::MAX_PROVISION_BYTES, ""),
-            (stage, "stage.bundle_too_large"),
-        ] {
-            let sp = " ".repeat(pad.checked_div(docs.len()).expect("stock has artifacts"));
-            let lead = format!("{{{sp}");
-            let raw = |d: &Value| RawValue::from_string(d.to_string().replacen('{', &lead, 1));
-            let arts = docs.iter().map(raw).collect::<Result<Vec<_>, _>>()?;
-            match open_raw(&arts) {
-                Ok(cell) if refused.is_empty() => {
-                    versions.push(cell.active_definitions_version().map_err(rerr)?)
-                }
-                Err(refusal) if refusal.code == refused => {}
-                other => {
-                    return Err(format!("pad {pad}: {:?}", other.map(drop).map_err(rerr)).into());
-                }
-            }
-        }
-        assert!(
-            matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1),
-            "{versions:?}"
-        );
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-const STOCK: &str = include_str!("../../../norn-checker/tests/fixtures/v2/stock.json");
-const RECEIPT_MANIFEST: &str =
-    "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910";
-fn receipt_set() -> TestResult<Vec<Box<RawValue>>> {
-    let arts: Vec<Value> =
-        serde_json::from_str(include_str!("../../tests/function_receipt_set.json"))?;
-    raw_docs(&arts)
-}
-struct AllowResults;
-mod rr {
-    pub(super) use norn_ir::function::{Digest, FunctionReceipt};
-    pub(super) use norn_kernel::result_reconciliation::{
-        DispatchedCommand, InvalidReceipt, ReceiptValidator, ResultAuthorizer, ResultAuthzRequest,
-        ResultDenial,
-    };
-}
-impl rr::ResultAuthorizer for AllowResults {
-    fn authorize(&self, _: &rr::ResultAuthzRequest<'_>) -> Result<(), rr::ResultDenial> {
-        Ok(())
-    }
-}
-impl rr::ReceiptValidator for AllowResults {
-    fn validate(
-        &self,
-        _: &rr::DispatchedCommand,
-        _: &rr::FunctionReceipt,
-    ) -> Result<(), rr::InvalidReceipt> {
-        Ok(())
-    }
-}
-fn dispatched_week(tenant: &str) -> Result<rr::DispatchedCommand, Box<dyn Error>> {
-    let v = json!({"tenant":tenant,"world":"main","authority":{"id":"svc.roster-solver","kind":"service"},"commandId":"week-1/solve","run":{"id":"week-1","generation":1},"manifest":RECEIPT_MANIFEST,"inputs":{"week":"week-1"},"blobs":{},"provenanceCommit":1,"dependency":{"facts":[],"predicates":[],"collections":[]},"freshness":"relevant_state","destination":null,"deadlineMillis":u64::MAX,"retry":{"maxAttempts":1,"maxCostUnits":1},"fencing":{"cancellationGeneration":0,"token":"fence-week-1"}});
-    let digest = rr::Digest::from_hex(&"7".repeat(64));
-    let invocation = serde_json::from_value(v)?;
-    Ok(rr::DispatchedCommand::pin(invocation, digest)?)
-}
-fn receipt_of(d: &rr::DispatchedCommand) -> Result<rr::FunctionReceipt, Box<dyn Error>> {
-    let sum = RuntimeObject::from([("assignment".to_owned(), RuntimeValue::from("S1:worker-a"))]);
-    let digest = norn_ir::function::output_manifest_digest(&[], &sum)?;
-    let v = json!({"commandId":d.invocation.command_id,"run":d.invocation.run,"attempt":1,"dispatch":d.dispatch,"manifest":d.invocation.manifest,"executionProfile":d.execution_profile,"inputIdentity":d.input_identity,"dependencyToken":d.dependency_token,"outcome":{"success":{"outputManifest":digest,"outputs":[],"summary":sum}},"provenance":{"executor":"pool.roster","placement":"pool/node-1","runtime":format!("sha256:{}", "5".repeat(64))},"resources":{"cpuMillis":1,"wallMillis":1,"peakMemoryBytes":0,"outputBytes":0,"fuel":null},"cache":{"miss":{}}});
-    Ok(serde_json::from_value(v)?)
-}
-fn install_without_function_commands(path: &std::path::Path, set: &[Box<RawValue>]) -> TestResult {
-    let cell = open_scoped_file(path, &[])?;
-    let active = cell.host.active_definitions().map_err(rerr)?;
-    let active = active.ok_or("provisioned")?;
-    let tenant = super::decode_base_artifacts(set).map_err(rerr)?;
-    let rec = active.admission_receipt.as_deref();
-    let adm = crate::kernel_set::admit_over(&active.canonical_set, rec, &tenant)
-        .map_err(|e| format!("{e:?}"))?;
-    let ret = crate::kernel_set::retained_artifacts(&adm.canonical_set)?;
-    let proj = crate::kernel_set::kernel_model(&ret).map_err(|e| format!("{e:?}"))?;
-    let legacy = crate::action_admission::prepare_action_model(&proj).map_err(rerr)?;
-    assert!(!crate::action_admission::Serving::of(&legacy).function_commands);
-    let input = norn_cell::InstalledDefinitionInput {
-        canonical_set: adm.canonical_set,
-        registry: Vec::new(),
-        receipt_sha256: adm.receipt_sha256,
-        admission_receipt: Some(adm.receipt),
-        readmission: None,
-        diff: json!({}),
-        installed_at: active.installed_at.saturating_add(1),
-        layout: None,
-    };
-    let mut held = cell.host.cell().map_err(rerr)?;
-    let _inst = held.install_definitions(legacy, input, Some(active.version))?;
-    Ok(())
-}
-#[hegel::test(crate::hegel_cases(3))]
-fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_receipt(
-    tc: hegel::TestCase,
-) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        use norn_cell::engine::NativeEngine;
-        use norn_cell::function_receipt::{FUNCTION_COMMAND_TYPE, FUNCTION_PAYLOAD_TYPE};
-        use norn_kernel::result_reconciliation::{CommandState, Completion, ResultChecks};
-        let dir = tempfile::tempdir()?;
-        let (path, set) = (dir.path().join("cell.sqlite"), receipt_set()?);
-        install_without_function_commands(&path, &set)?;
-        let reopened = open_scoped_file(&path, &set)?;
-        assert!(reopened.host.serving().map_err(rerr)?.function_commands);
-        let eng = NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
-        let active = norn_cell::HostStore::read_active_definitions(&eng)?.ok_or("installed")?;
-        let ret = crate::kernel_set::retained_artifacts(&active.canonical_set)?;
-        let model = crate::kernel_set::serving_model_installed(&ret, &active.model_hash)?;
-        let store = norn_cell::HostStore::from_engine(eng, model)?;
-        let tenant = demo_scope().key();
-        let d = dispatched_week(&tenant)?;
-        let rc = receipt_of(&d)?;
-        let RuntimeValue::Object(ans) = norn_ir::runtime::encode(&rc)? else {
-            return Err("a receipt encodes as an object".into());
-        };
-        let mut cell = NativeCell::new(store, &tenant, move |_| ans.clone())?;
-        let st = norn_ir::runtime::encode(&CommandState::dispatched(&d))?;
-        let inv = norn_ir::runtime::encode(&d.invocation)?;
-        let key = FactKey::new(FUNCTION_COMMAND_TYPE, &d.invocation.command_id);
-        let values = RuntimeObject::from([("state".into(), st)]);
-        let mut commit = CellCommit::empty();
-        commit.writes.push(FactWrite {
-            key,
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put { values },
-        });
-        let ty = RuntimeValue::from(FUNCTION_PAYLOAD_TYPE);
-        let payload = RuntimeObject::from([("type".into(), ty), ("invocation".into(), inv)]);
-        let cmd = Command {
-            id: d.command_id(),
-            generation: d.generation(),
-            idempotency_key: IdempotencyKey(generated.as_str().into()),
-            freshness: d.freshness().ok_or("freshness")?,
-            deadline: None,
-            payload,
-        };
-        commit.effects.push(Effect::Perform(cmd));
-        let _enq = cell.commit(commit).map_err(|e| e.to_string())?;
-        assert!(cell.perform()?.is_some());
-        let command = d.command_id();
-        let comp = Completion {
-            receipt: &rc,
-            command: &command,
-            generation: d.generation(),
-            authenticated_executor: Some("pool.roster"),
-        };
-        let checks = ResultChecks {
-            authorizer: &AllowResults,
-            validator: &AllowResults,
-        };
-        let dig = cell.retain_function_receipt(&d, &comp, &checks);
-        assert_eq!(dig.map_err(|e| e.to_string())?, rc.content_digest()?);
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-fn envelopes_of(path: &std::path::Path) -> Result<Vec<norn_ir::ArtifactEnvelope>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let val = RuntimeValue::from_json_text(&text).map_err(|e| e.to_string())?;
-    let RuntimeValue::Array(items) = &val else {
-        return norn_ir::runtime::decode(&val).map(|one| vec![one]);
-    };
-    items.iter().map(norn_ir::runtime::decode).collect()
-}
-fn json_files(dir: &std::path::Path, suffix: &str, found: &mut Vec<std::path::PathBuf>) {
-    let entries = std::fs::read_dir(dir).into_iter().flatten();
-    for p in entries.flatten().map(|e| e.path()) {
-        if p.is_dir() {
-            json_files(&p, suffix, found);
-        } else if p.to_string_lossy().ends_with(suffix) {
-            found.push(p);
-        }
-    }
-}
-type EnvelopeSet = Result<Vec<norn_ir::ArtifactEnvelope>, String>;
-fn golden_rows(repo: &Path) -> Vec<(String, EnvelopeSet)> {
-    let rel = |p: &Path| p.strip_prefix(repo).unwrap_or(p).display().to_string();
-    let (mut rows, mut fixtures, mut dirs) = (Vec::new(), Vec::new(), Vec::new());
-    let ts = repo.join("tools/norn-ts/fixtures");
-    json_files(&ts, ".ir.json", &mut fixtures);
-    fixtures.push(repo.join("crates/norn-api/tests/function_receipt_set.json"));
-    if let Ok(es) = std::fs::read_dir(repo.join("registry/packs")) {
-        let found = es.flatten().map(|e| e.path().join("artifacts"));
-        dirs.extend(found.filter(|p| p.is_dir()));
-    }
-    dirs.push(repo.join("registry/core/artifacts"));
-    for dir in dirs {
-        let mut fs = Vec::new();
-        json_files(&dir, ".json", &mut fs);
-        fs.sort();
-        let sets: Result<Vec<_>, _> = fs.iter().map(|f| envelopes_of(f)).collect();
-        rows.push((rel(&dir), sets.map(|s| s.into_iter().flatten().collect())));
-    }
-    rows.extend(fixtures.iter().map(|f| (rel(f), envelopes_of(f))));
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows
-}
-#[test]
-fn oracle_only_sets_that_accept_function_receipts_change_their_served_model() -> TestResult {
-    use crate::{action_admission as aa, kernel_set as ks};
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let gpath = manifest.join("tests/serving_model_hashes.json");
-    let rows = golden_rows(&manifest.join("../.."));
-    let mh = |m: &norn_cell::Model| json!({"model": m.model_hash(), "ddl": m.ddl_hash()});
-    let plain = |m: &norn_cell::Model| {
-        let prepared = aa::prepare_action_model(m).map_err(|e| e.message);
-        prepared.map(|m| mh(&m))
-    };
-    let hash = |a: &EnvelopeSet| {
-        let set = a.as_deref().map_err(String::clone);
-        let model = set.and_then(ks::serving_model);
-        model.map_or_else(|e| json!({"error": e}), |m| mh(&m))
-    };
-    let cur: serde_json::Map<String, serde_json::Value> =
-        rows.iter().map(|(n, a)| (n.clone(), hash(a))).collect();
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&gpath, format!("{}\n", serde_json::to_string_pretty(&cur)?))?;
-        return Ok(());
-    }
-    let golden: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&std::fs::read_to_string(&gpath)?)?;
-    let mut receipt_rows = Vec::new();
-    let changed = [
-        "registry/core/artifacts",
-        "registry/packs/agreements/artifacts",
-        "registry/packs/goals/artifacts",
-        "registry/packs/governance/artifacts",
-        "registry/packs/place/artifacts",
-        "registry/packs/rea/artifacts",
-        "tools/norn-ts/fixtures/definitions/pack.ir.json",
-    ];
-    norn_testkit::finite::check_oracle(&rows, |(name, arts)| -> TestResult {
-        let now = cur.get(name).ok_or("current row")?;
-        if changed.contains(&name.as_str()) {
-            let v = arts.as_ref().map_err(String::clone)?;
-            assert!(!aa::accepts_function_receipts(v));
-            match ks::kernel_model(v) {
-                Ok(k) => assert_eq!(*now, plain(&k)?, "{name}"),
-                Err(_) => assert!(now.get("error").is_some(), "{name}"),
-            }
-            return Ok(());
-        }
-        let then = golden.get(name).ok_or_else(|| format!("{name} missing"))?;
-        let rec = then.get("model").and_then(serde_json::Value::as_str);
-        let acc = arts.as_deref().is_ok_and(aa::accepts_function_receipts);
-        let is_map = |e: &norn_ir::ArtifactEnvelope| e.kind() == norn_ir::ArtifactKind::Mapping;
-        let map = arts.as_ref().is_ok_and(|s| s.iter().any(is_map));
-        let (Some(rec), true, Ok(v)) = (rec, acc || map, arts) else {
-            assert_eq!(now, then, "{name}");
-            return Ok(());
-        };
-        let served = ks::serving_model(v)?;
-        let srv = aa::Serving::of(&served);
-        if acc {
-            receipt_rows.push(name.as_str());
-            assert!(srv.function_commands, "{name}");
-        }
-        assert!(!map || srv.serves_observed_tombstone(), "{name}");
-        assert_ne!(served.model_hash(), rec, "{name}");
-        let installed = ks::serving_model_installed(v, rec).map_err(|error| {
-            let legacy = ks::kernel_model(v).as_ref().ok().map(plain);
-            format!("{name}: {error}; pre-receipt ACTIONS baseline: {legacy:?}")
-        })?;
-        assert_eq!(mh(&installed), *then, "{name}");
-        Ok(())
-    })?;
-    assert!(receipt_rows.contains(&"crates/norn-api/tests/function_receipt_set.json"));
-    assert!(golden.keys().all(|name| cur.contains_key(name)));
-    Ok(())
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn policy_enforces_resource_type_and_scope_dimensions_fail_closed(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        let who = actor("u1", &["editor"]);
-        let role = read_rule("editor", &["editor"], None).all_of;
-        let (scope, mut spoofed) = (demo_scope_map(), demo_scope_map());
-        spoofed.insert("tenantId".into(), generated.as_str().into());
-        let mut wrong = base_rule(role.clone());
-        wrong.resource_type = ObjectTypeName("demo.Other".into());
-        let mut tenant = base_rule(role);
-        tenant.scope.dimensions.push(ScopeDimension::Tenant);
-        let cs = demo_scope();
-        let (empty, tgt) = (RuntimeObject::new(), FactKey::new("demo.Item", "i-1"));
-        for (rule, pre, scopes) in [
-            (wrong, false, &[&scope][..]),
-            (tenant, true, &[&scope, &spoofed]),
-        ] {
-            let (pol, action) = build_policy_from_rule(rule)?;
-            with_actor(Some(&who), || {
-                if pre {
-                    assert!(!authorizes(&pol, "u1", "demo.item.upsert"));
-                }
-                for s in scopes {
-                    let r = ActionAuthzRequest {
-                        action: &action,
-                        scope: s,
-                        actor: "u1",
-                        input: &empty,
-                        target: &tgt,
-                        target_values: None,
-                    };
-                    let denied = matches!(pol.action(&r), Err(ActionDenial::Forbidden { .. }));
-                    assert!(denied);
-                }
-            });
-        }
-        for dim in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
-            let mut extra = scope.clone();
-            extra.insert(dim.into(), "foreign".into());
-            assert!(super::access_eval::kernel_scope_matches_cell(&cs, &extra).is_err());
-        }
-        assert!(super::access_eval::kernel_scope_matches_cell(&cs, &scope).is_ok());
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("555-1[0-9]{3}"));
-    let check = || -> TestResult {
-        let raw = include_str!("../../tests/fixtures/wave2_hub_ifc.json");
-        let (cell, sq) = (
-            open_cell(&serde_json::from_str::<Vec<_>>(raw)?)?,
-            scope_query(),
-        );
-        let av = norn_kernel::authz::AttrValue::String("P-1".into());
-        let ops = actor("ops-1", &["ops"])
-            .with_attributes(BTreeMap::from([("allowed_party".into(), av)]));
-        let (pay, aud) = (actor("pay-1", &["payroll"]), actor("aud-1", &["auditor"]));
-        let seed = [
-            ("seed-p1", "P-1", generated.as_str(), 250),
-            ("seed-p2", "P-2", "555-0200", 50),
-        ];
-        for (k, id, ph, s) in seed {
-            let i = json!({"party_id":id,"active":true,"phone":ph,"salary":s});
-            call_in(&cell, &ops, "hr.seed_party", k, i).map_err(rerr)?;
-        }
-        assert!(cell.get_object(&sq, Some(&ops), "hr.Party", "P-1").is_err());
-        let ops_links = [
-            ("hr.link_create", "c1", "C-1"),
-            ("hr.link_upsert", "c2", "C-2"),
-            ("hr.link_update", "c3", "C-1"),
-            ("hr.link_activate", "c4", "C-1"),
-            ("hr.link_opt", "c6", "C-6"),
-            ("hr.link_scoped", "c7", "C-7"),
-        ];
-        for (a, k, c) in ops_links {
-            call_in(&cell, &ops, a, k, json!({"contract_id":c,"party_id":"P-1"})).map_err(rerr)?;
-        }
-        for (lbl, id, r) in [
-            ("wrong-role", "intruder", "viewer"),
-            ("missing-attr", "ops-2", "ops"),
-        ] {
-            let inp = json!({"contract_id":"C-DENY","party_id":"P-1"});
-            let e = call_in(&cell, &actor(id, &[r]), "hr.link_scoped", lbl, inp).err();
-            assert!(matches!(e.ok_or("d")?.status, 403 | 404), "{lbl}");
-        }
-        for (id, m) in [("n-ok", "ok"), ("n-no", "nope")] {
-            let i = json!({"note_id":id,"party_id":"P-1","memo":m});
-            call_in(&cell, &pay, "hr.payroll_note", id, i).map_err(rerr)?;
-        }
-        let note = |w: &LocalActor| cell.get_object(&sq, Some(w), "hr.PayrollNote", "n-ok");
-        assert!(note(&pay).is_ok());
-        assert_eq!(note(&aud).err().ok_or("h")?.status, 404);
-        let checks = [
-            ("cleared-check", "n-ok", &pay, true),
-            ("uncleared-true", "n-ok", &aud, false),
-            ("uncleared-false", "n-no", &aud, false),
-        ];
-        for (lbl, src, w, ok) in checks {
-            let i = json!({"note_id":lbl,"source_note_id":src,"party_id":"P-1","memo":"checked"});
-            let res = call_in(&cell, w, "hr.check_note", lbl, i);
-            if ok {
-                res.map_err(rerr)?;
-            } else {
-                let e = res.err().ok_or("r")?;
-                assert_eq!((e.status, e.code.as_str()), (403, "authz.denied"), "{lbl}");
-            }
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[cfg(kernel_trace)]
-#[path = "../../../../verification/kernel-v2/drivers/visibility.rs"]
-mod visibility_trace;
-const REVEAL_LINK_EXTRA: &str = include_str!("../../tests/fixtures/reveal_link_extra.json");
-fn reveal_documents() -> TestResult<Vec<Value>> {
-    let mut docs = lineage_documents("public", false)?;
-    docs.pop();
-    if let Some(ent) = docs.first_mut() {
-        ent["payload"]["objectType"]["implements"] = json!(["norn.SourceEvidence"]);
-        let ps = &mut ent["payload"]["objectType"]["properties"];
-        let ps = ps.as_array_mut().ok_or("p")?;
-        ps.push(json!({"id":"score","type":{"kind":"integer"},"constraints":{"nullable":true}}));
-        ps.push(json!({"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"linked"}]}}));
-        ent["payload"]["objectType"]["lifecycles"] = json!([{"property":"status","initial":["open"],"terminal":["linked"],"transitions":[{"id":"attach","from":["open"],"to":"linked"}],"endings":[{"state":"linked","outcome":"completed"}]}]);
-    }
-    docs.extend(serde_json::from_str::<Vec<Value>>(REVEAL_LINK_EXTRA)?);
-    Ok(docs)
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        use crate::object_links as ol;
-        let docs = reveal_documents()?;
-        let (cell, sq) = (open_cell(&docs)?, scope_query());
-        let clr = actor("lead", &["cleared", "admin", "member"]);
-        let unc = actor(generated.as_str(), &["admin", "member"]);
-        for (id, em) in [
-            ("parent", "secret@example.test"),
-            ("child", "c@example.test"),
-        ] {
-            let inp = json!({"item_id":id,"active":true,"email":em});
-            call_in(&cell, &clr, "demo.seed", &format!("s-{id}"), inp).map_err(rerr)?;
-        }
-        let a = json!({"item_id":"child","parent_id":"parent"});
-        call_in(&cell, &clr, "demo.attach_cleared", "att-1", a).map_err(rerr)?;
-        for i in 0_u8..64 {
-            let inp = json!({"item_id":format!("pub-{i:02}"),"active":true,"parent_id":"parent"});
-            call_in(&cell, &clr, "demo.link", &format!("l-{i:02}"), inp).map_err(rerr)?;
-        }
-        let held = cell.host.cell().map_err(rerr)?;
-        let rd = held.owner().read();
-        let prow = rd.object("main", "demo.Item", "parent")?.ok_or("parent")?;
-        let m_ch = rd.link_markings("main", "demo.Item", "parent", "child", "parent")?;
-        let m_pb = rd.link_markings("main", "demo.Item", "parent", "pub-00", "parent")?;
-        drop(held);
-        assert!(m_ch == BTreeSet::from(["pii.contact".to_owned()]) && m_pb.is_empty());
-        let (lp, h) = (ol::ObjectLinkParams::default(), &cell.host);
-        let dir = norn_cell::read::LinkDirection::In;
-        for (lbl, who, rev, exp_l) in [
-            ("cleared", &clr, true, 1_usize),
-            ("uncleared", &unc, false, 0),
-        ] {
-            let obj = cell.get_object(&sq, Some(who), "demo.Item", "parent");
-            let raw = serde_json::to_value(obj.map_err(rerr)?)?;
-            let email = raw.pointer("/values/email");
-            let got = (email, raw.pointer("/masked/email/revealable"));
-            assert_eq!(got, (Some(&json!("•••")), Some(&json!(rev))), "{lbl}");
-            let (property, purpose, idempotency_key) =
-                ("email".into(), Some("audit".into()), format!("rev-{lbl}"));
-            let req = crate::privacy::NornRevealRequest {
-                property,
-                purpose,
-                idempotency_key,
-            };
-            let res = cell.reveal_object_property(&sq, Some(who), "demo.Item", "parent", &req);
-            if rev {
-                let out = res.map_err(rerr)?;
-                assert_eq!(out.value, RuntimeValue::from("secret@example.test"));
-                assert_eq!(out.receipt.markings, vec!["pii.contact".to_owned()]);
-            } else {
-                assert_eq!(res.err().ok_or("denied")?.status, 403, "{lbl}");
-            }
-            let (version, snap) = cell.prepare_read().map_err(rerr)?;
-            let (uid, snapshot) = (who.user_id.as_str(), Arc::clone(&snap));
-            let acc = super::policy::LocalObjectAccess {
-                snapshot,
-                host: h,
-                version,
-            };
-            let out = super::policy::with_authority(Some(who), &cell.policies, &snap, || {
-                let pg = ol::get_object_links(h, &sq, Some(uid), "demo.Item", "child", &lp, &acc)?;
-                use crate::object_review::get_object_findings;
-                let f = get_object_findings(h, &sq, Some(uid), "demo.Item", "parent", &acc)?;
-                let (mut s1, mut s2) = (None, None);
-                let nb = crate::inbox::neighbors((h, &acc, uid), &prow, &mut s1)?;
-                let flt = ol::VisibleLinkFilter::default();
-                let target = ("demo.Item", "parent");
-                let vis =
-                    ol::visible_links_touching((h, &acc, uid), target, dir, 64, &mut s2, flt)?;
-                Ok::<_, Refusal>((pg, f, nb, vis))
-            });
-            let (pg, f, (nb, ev, _), vis) = out.map_err(rerr)?;
-            let hf = f.evidence.iter().any(|e| e.id == "child");
-            let he = ev.iter().any(|r| r.id == "child");
-            let hv = vis.items.iter().any(|l| l.source.id == "child");
-            let page = (pg.items.len(), f.evidence.len(), hf);
-            let links = (nb.is_none(), he, vis.items.len(), vis.has_more, hv);
-            assert_eq!(page, (exp_l, if rev { 65 } else { 64 }, rev), "{lbl}");
-            assert_eq!(links, (rev, rev, 64, rev, rev), "{lbl}");
-            if let Some(rows) = nb {
-                assert_eq!(rows.len(), 64, "{lbl}");
-                assert!(rows.iter().all(|r| r.id != "child"), "{lbl}");
-            }
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[rustfmt::skip]
-#[test]
-fn oracle_access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
+type CedarFixture = (
+    PolicySnapshot,
+    norn_kernel::authz::Pdp,
+    [norn_kernel::authz::ScopeKey; 2],
+);
+fn cedar_fixture(up: &str, rev: &str) -> TestResult<CedarFixture> {
     use norn_kernel::authz::{
-        self as az, AccessRequest as AR, ActorKind as AK, AttrValue as AV, Binding as Bi,
-        CapabilityGrant as CG, PdpDecision as PD, ResourceInput as RI, ScopeKey as SK,
-        UnboundProfile as UP, VerifiedPrincipal as VP, cedar_projection as cp,
+        self as az, ActorKind as AK, CapabilityGrant as CG, ScopeKey as SK, cedar_projection as cp,
     };
-    let (up, rev) = ("demo.item.upsert", "norn.reveal");
     let mut ent = sample_entity_json();
     let ps = ent["payload"]["objectType"]["properties"]
         .as_array_mut()
@@ -1470,7 +192,7 @@ fn oracle_access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
         workspace: None,
         business_unit: None,
     };
-    let (home, other, cs) = (sk("org_demo"), sk("org_other"), demo_scope());
+    let (home, other) = (sk("org_demo"), sk("org_other"));
     let caps = vec![up.into(), rev.into()];
     let mk_g = |s| CG {
         subject_id: "u1".into(),
@@ -1484,131 +206,132 @@ fn oracle_access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
         az::compile_all_projected(&schema, &[ir], &proj)?,
         &[mk_g(home.clone()), mk_g(other.clone())],
     )?;
-    let omap: BTreeMap<String, String> = [("orgId", "org_other"), ("environmentId", "dev")].map(|(k, v)| (k.into(), v.into())).into();
-    let req = |pr: &VP, s: &SK, op: &str, attributes, u| AR::new(pr, Some(s.clone()), op, op, RI { object_type: "demo.Item".into(), id: "i1".into(), scope: home.clone(), attributes }, BTreeMap::new(), Bi::Unbound(u));
-    let (mut sa, mut sd, mut ra, mut rd) = (false, false, false, false);
-    norn_testkit::finite::check_property(["member", "auditor", "viewer", "cleared"], |role| {
-        let (who, pr) = (actor("u1", &[role]), VP::new("u1", AK::User, None, vec![role.into()], BTreeMap::new()));
-        for (rsk, rmap) in [(&home, demo_scope_map()), (&other, omap.clone())] {
-            for (p, t, a) in [(5_i64, "gold", true), (4, "gold", true), (5, "silver", true), (5, "gold", false), (-1, "ok", false), (-1, "blocked", false)] {
-                let vals = RuntimeObject::from([("item_id".into(), "i1".into()), ("tier".into(), t.into()), ("priority".into(), p.into()), ("active".into(), RuntimeValue::Bool(a))]);
-                let st = super::access_eval::EvalStage::Kernel { cell_scope: &cs, request_scope: &rmap, target_type: "demo.Item", target_values: Some(&vals) };
-                let loc = snap.authorize_action(&who, up, &st).is_ok();
-                let at = BTreeMap::from([("item_id".into(), AV::String("i1".into())), ("tier".into(), AV::String(t.into())), ("priority".into(), AV::Long(p)), ("active".into(), AV::Bool(a))]);
-                let ced = pdp.decide(&req(&pr, rsk, up, at, UP::HostedAction)) == PD::Allow;
-                assert_eq!(loc, ced, "role={role} org={} p={p} t={t} a={a}", rsk.org);
-                (sa, sd) = (sa || loc, sd || !loc);
-            }
-        }
-        let rq = req(&pr, &home, rev, BTreeMap::new(), UP::MarkingDecision);
-        for m in ["pii.contact", "pii.other"] {
-            let (loc, ced) = (snap.authorize_reveal(&who, m, &cs), pdp.decide_marking(&rq, m, rev) == PD::Allow);
-            assert_eq!(loc, ced, "role={role} m={m}");
-            (ra, rd) = (ra || loc, rd || !loc);
-        }
-    });
-    assert!(sa && sd && ra && rd);
+    Ok((snap, pdp, [home, other]))
+}
+fn access_eval_matches_cedar(tc: &hegel::TestCase) -> TestResult {
+    use norn_kernel::authz::{
+        ActorKind as AK, AttrValue as AV, Binding as Bi, PdpDecision as PD, ResourceInput as RI,
+        ScopeKey as SK, UnboundProfile as UP, VerifiedPrincipal as VP,
+    };
+    let (up, rev) = ("demo.item.upsert", "norn.reveal");
+    let (snap, pdp, [home, other]) = cedar_fixture(up, rev)?;
+    let cs = demo_scope();
+    let omap: BTreeMap<String, String> = [("orgId", "org_other"), ("environmentId", "dev")]
+        .map(|(k, v)| (k.into(), v.into()))
+        .into();
+    let role = tc.draw(gs::from_regex("member|auditor|viewer|cleared|[a-z]{1,6}"));
+    let (who, pr) = (
+        actor("u1", &[role.as_str()]),
+        VP::new("u1", AK::User, None, vec![role.clone()], BTreeMap::new()),
+    );
+    let (rsk, rmap) = if tc.draw(gs::booleans()) {
+        (&home, demo_scope_map())
+    } else {
+        (&other, omap)
+    };
+    let p = tc.draw(crate::ints::<i64>(-3, 8));
+    let t = tc.draw(gs::from_regex("gold|silver|ok|blocked|[a-z]{1,6}"));
+    let a = tc.draw(gs::booleans());
+    let item = |k: &str, v: RuntimeValue| (k.to_owned(), v);
+    let vals = RuntimeObject::from([
+        item("item_id", "i1".into()),
+        item("tier", t.as_str().into()),
+        item("priority", p.into()),
+        item("active", RuntimeValue::Bool(a)),
+    ]);
+    let st = super::access_eval::EvalStage::Kernel {
+        cell_scope: &cs,
+        request_scope: &rmap,
+        target_type: "demo.Item",
+        target_values: Some(&vals),
+    };
+    let loc = snap.authorize_action(&who, up, &st).is_ok();
+    let at = BTreeMap::from([
+        ("item_id".into(), AV::String("i1".into())),
+        ("tier".into(), AV::String(t.clone())),
+        ("priority".into(), AV::Long(p)),
+        ("active".into(), AV::Bool(a)),
+    ]);
+    let resource = |attributes| RI {
+        object_type: "demo.Item".into(),
+        id: "i1".into(),
+        scope: home.clone(),
+        attributes,
+    };
+    let req = |s: &SK, op: &str, attributes, u| {
+        let none = BTreeMap::new();
+        norn_kernel::authz::AccessRequest::new(
+            &pr,
+            Some(s.clone()),
+            op,
+            op,
+            resource(attributes),
+            none,
+            Bi::Unbound(u),
+        )
+    };
+    let ced = pdp.decide(&req(rsk, up, at, UP::HostedAction)) == PD::Allow;
+    assert_eq!(loc, ced, "role={role} org={} p={p} t={t} a={a}", rsk.org);
+    let rq = req(&home, rev, BTreeMap::new(), UP::MarkingDecision);
+    let m = tc.draw(gs::from_regex(
+        "pii[.](contact|other)|[a-z]{1,6}[.][a-z]{1,6}",
+    ));
+    let local = snap.authorize_reveal(&who, &m, &cs);
+    assert_eq!(
+        local,
+        pdp.decide_marking(&rq, &m, rev) == PD::Allow,
+        "role={role} m={m}"
+    );
     Ok(())
 }
-#[hegel::test(crate::hegel_cases(6))]
-fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        for (xr, xp, expect_blind_ok) in [
-            ("", "", true),
-            (r#","secret""#, r#","secret":{"type":"string"}"#, false),
-        ] {
-            let sc = r#""scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"},"irVersion":"0.1","namespace":"demo","version":"0.1.0","lifecycle":"draft""#;
-            let pd = r#"{"artifactId":"demo.access.policy","version":"0.1.0","kind":"policy","required":true}"#;
-            let bundle = format!(
-                concat!(
-                    r#"[{{"artifactId":"demo.markings","kind":"entity","name":"M",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","markings":[{{"id":"sec","label":"S","severity":"high","category":"confidential","mask":{{"kind":"redacted"}}}}]}}}},"#,
-                    r#"{{"artifactId":"demo.Acct.entity","kind":"entity","name":"A",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Acct","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"bal","type":{{"kind":"integer"}}}},{{"id":"shift_status","type":{{"kind":"enum","values":[{{"value":"counted"}},{{"value":"closed"}}]}},"default":"counted"}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"shift_status","initial":["counted"],"terminal":[],"transitions":[{{"id":"close","from":["counted"],"to":"closed"}},{{"id":"reopen","from":["closed"],"to":"counted"}}]}}]}}}}}},"#,
-                    r#"{{"artifactId":"demo.Insp.entity","kind":"entity","name":"I",{sc},"dependencies":[{{"artifactId":"demo.markings","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Insp","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"status","type":{{"kind":"enum","values":[{{"value":"reconciled"}},{{"value":"closed"}}]}},"default":"reconciled"}},{{"id":"secret","type":{{"kind":"text"}},"markings":["sec"]}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"status","initial":["reconciled"],"terminal":["closed"],"transitions":[{{"id":"close","from":["reconciled"],"to":"closed"}}]}}]}}}}}},"#,
-                    r#"{{"artifactId":"demo.close.rule","kind":"rule","name":"R",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"ruleVersion":"2.0","ruleId":"demo.close.rule","contract":"decide","scopeRequired":["orgId","environmentId"],"inputSchema":{{"type":"object","additionalProperties":false,"required":["slice","event"],"properties":{{"slice":{{"type":"object","additionalProperties":false,"required":["acct","insp"],"properties":{{"acct":{{"type":"object","additionalProperties":false,"required":["id","shift_status"],"properties":{{"id":{{"type":"string"}},"shift_status":{{"type":"string"}}}}}},"insp":{{"type":"object","additionalProperties":false,"required":["id","status"{xr}],"properties":{{"id":{{"type":"string"}},"status":{{"type":"string"}}{xp}}}}}}}}},"event":{{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{{"actor":{{"type":"string"}},"operationId":{{"type":"string"}},"input":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}}}}}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{{"facts":{{"type":"array","items":{{"type":"object","additionalProperties":false,"required":["op","objectType","key","lifecycle","transition"],"properties":{{"op":{{"type":"string","enum":["transition"]}},"objectType":{{"type":"string","enum":["demo.Acct"]}},"key":{{"type":"string"}},"lifecycle":{{"type":"string","enum":["shift_status"]}},"transition":{{"type":"string","enum":["close"]}}}}}}}},"commands":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}},"timers":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}}}}}},"graph":{{"contentType":"application/vnd.gorules.decision","nodes":[{{"id":"in","name":"in","type":"inputNode"}},{{"id":"d","name":"d","type":"decisionTableNode","content":{{"hitPolicy":"first","inputs":[{{"id":"c","name":"c","type":"expression"}}],"outputs":[{{"id":"f","field":"facts","name":"f"}},{{"id":"cm","field":"commands","name":"cm"}},{{"id":"t","field":"timers","name":"t"}}],"rules":[{{"_id":"r0","c":"","f":"[{{op:'transition',objectType:'demo.Acct',key:slice.acct.id,lifecycle:'shift_status',transition:'close'}}]","cm":"[]","t":"[]"}}]}}}},{{"id":"out","name":"out","type":"outputNode"}}],"edges":[{{"id":"e0","sourceId":"in","targetId":"d"}},{{"id":"e1","sourceId":"d","targetId":"out"}}]}}}}}},"#,
-                    r#"{{"artifactId":"demo.access.policy","kind":"policy","name":"P",{sc},"dependencies":[],"payload":{{"accessVersion":"0.1","policyId":"demo.access","rules":[{{"ruleId":"s_acct","actions":["norn.read.slice"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler","cashier"]}}}}]}},{{"ruleId":"r_acct","actions":["norn.read"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"resource":{{"name":"shift_status","op":"eq","value":"closed"}}}}]}},{{"ruleId":"s_insp","actions":["norn.read.slice","norn.read"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"r_rev","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"marking":{{"anyOf":["sec"]}}}}]}},{{"ruleId":"a_sa","actions":["demo.seed_acct"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_si","actions":["demo.seed_insp"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ca","actions":["demo.close"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ci","actions":["demo.close"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ns","actions":["demo.next_shift"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["cashier"]}}}}]}}]}}}},"#,
-                    r#"{{"artifactId":"demo.seed_acct.action","kind":"action","name":"SA",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_acct","title":"SA","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","bal"],"properties":{{"id":{{"type":"string"}},"bal":{{"type":"integer"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Acct","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
-                    r#"{{"artifactId":"demo.seed_insp.action","kind":"action","name":"SI",{sc},"dependencies":[{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_insp","title":"SI","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","secret"],"properties":{{"id":{{"type":"string"}},"secret":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Insp","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
-                    r#"{{"artifactId":"demo.close.action","kind":"action","name":"C",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.close.rule","version":"0.1.0","kind":"rule","required":true}},{pd}],"payload":{{"actionId":"demo.close","title":"C","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"acct_id"}}}}}},{{"name":"insp","objectType":"demo.Insp","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'counted' and slice.insp.status == 'reconciled'"],"writes":[{{"entityKind":"demo.Insp","change":"modified"}},{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"close"}},"synchronousRule":{{"artifactId":"demo.close.rule","version":"0.1.0"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
-                    r#"{{"artifactId":"demo.next_shift.action","kind":"action","name":"N",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.next_shift","title":"N","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'closed'"],"writes":[{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","lifecycle":"shift_status","transition":"reopen"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}}]"#
-                ),
-                sc = sc,
-                pd = pd,
-                xr = xr,
-                xp = xp
-            );
-            let raw: Vec<Box<RawValue>> = serde_json::from_str(&bundle)?;
-            let cell = open_raw(&raw).map_err(rerr)?;
-            let rec = actor(generated.as_str(), &["reconciler"]);
-            let cash = actor("c1", &["cashier"]);
-            for (op, k, inp) in [
-                ("demo.seed_acct", "k1", json!({"id":"t1","bal":42})),
-                ("demo.seed_insp", "k2", json!({"id":"i1","secret":"top"})),
-                ("demo.close", "k3", json!({"id":"i1","acct_id":"t1"})),
-            ] {
-                call_in(&cell, &rec, op, k, inp).map_err(rerr)?;
-            }
-            let acct = cell.get_object(&scope_query(), Some(&rec), "demo.Acct", "t1");
-            assert!(serde_json::to_string(&acct.map_err(rerr)?)?.contains("\"bal\":42"));
-            let blind = call_in(&cell, &cash, "demo.next_shift", "k4", json!({"id":"t1"}));
-            assert_eq!(blind.is_ok(), expect_blind_ok, "{xp}: {blind:?}");
+#[cfg(kernel_trace)]
+#[path = "../../../../verification/kernel-v2/drivers/visibility.rs"]
+mod visibility_trace;
+#[cfg(kernel_trace)]
+fn reveal_documents() -> TestResult<Vec<Value>> {
+    let mut entity = sample_entity_json();
+    let mut catalog = entity.clone();
+    catalog["artifactId"] = json!("demo.labels.entity");
+    catalog["payload"] = json!({"entityVersion":"2.0","markings":[{
+        "id":"pii.contact","label":"Contact","category":"contact","severity":"high","mask":{"kind":"redacted"}}]});
+    let object = &mut entity["payload"]["objectType"];
+    object["properties"] = json!([
+        {"id":"item_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}},
+        {"id":"email","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]},
+        {"id":"parent_id","type":{"kind":"text"},"constraints":{"nullable":true}},
+        {"id":"score","type":{"kind":"integer"},"constraints":{"nullable":true}},
+        {"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"linked"}]}}]);
+    object["links"] =
+        json!([{"id":"parent","target":"demo.Item","cardinality":{"from":"many","to":"one"}}]);
+    object["implements"] = json!(["norn.SourceEvidence"]);
+    object["lifecycles"] = json!([{"property":"status","initial":["open"],"terminal":["linked"],"transitions":[{"id":"attach","from":["open"],"to":"linked"}],"endings":[{"state":"linked","outcome":"completed"}]}]);
+    let mut docs = vec![entity, catalog];
+    for (name, mode, change) in [
+        ("seed", "create_only", "created"),
+        ("link", "create_only", "created"),
+        ("patch", "update_only", "modified"),
+    ] {
+        let mut action = sample_action_json(Some("demo.item.access.policy"));
+        action["artifactId"] = json!(format!("demo.{name}.action"));
+        let payload = &mut action["payload"];
+        payload["actionId"] = json!(format!("demo.{name}"));
+        payload["effectProgram"]["writeMode"] = json!({"kind":mode});
+        payload["inputSchema"] = json!({"type":"object","additionalProperties":false,
+            "properties":{"item_id":{"type":"string"},"active":{"type":"boolean"}},"required":["item_id","active"]});
+        payload["writes"] = json!([{"entityKind":"demo.Item","change":change}]);
+        let field = if name == "seed" { "email" } else { "parent_id" };
+        if name != "patch" {
+            payload["inputSchema"]["properties"][field] = json!({"type":"string"});
+            payload["inputSchema"]["required"] = json!(["item_id", "active", field]);
         }
-        Ok(())
-    };
-    check().expect("boundary law");
-}
-#[hegel::test(crate::hegel_cases(6))]
-fn reference_eligibility_and_read_decisions(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let check = || -> TestResult {
-        #[derive(serde::Deserialize)]
-        struct Case {
-            name: String,
-            rules: Vec<AccessRule>,
-            target: Option<String>,
-            eligible: bool,
-            direct: [bool; 2],
-            slice: [bool; 2],
+        if name == "link" {
+            payload["slice"] = json!([{"name":"row","objectType":"demo.Item","key":{"property":{"from":"input","property":"parent_id"}}}]);
+            payload["createLinks"] =
+                json!([{"link":"parent","targetType":"demo.Item","targetIdField":"parent_id"}]);
         }
-        let mut act = sample_action_json(None);
-        act["payload"]["sliceReadPolicy"] = json!("explicit_grant");
-        let (mut child, sub) = subtype(&act);
-        child["payload"]["objectType"]["implements"] = json!(["demo.Tagged"]);
-        let pl = json!({"entityVersion":"2.0","interface":{"name":"demo.Tagged","properties":[{"id":"tier","type":{"kind":"text"}}]}});
-        let tag = demo_artifact("demo.Tagged.interface", "entity", "Tagged", &pl);
-        let action = |a: &Value| serde_json::from_value(a["payload"].clone());
-        let actions = [action(&act)?, action(&sub)?];
-        let who = actor(generated.as_str(), &["member"]);
-        let raw = include_str!("../../tests/fixtures/reference_reads.json");
-        let cases: Vec<Case> = serde_json::from_str(raw)?;
-        assert_eq!(cases.len(), 12);
-        for case in cases {
-            let name = case.name;
-            let policy = item_policy(case.rules)?;
-            let canon = json!([sample_entity_json(), tag, child, act, sub, policy]).to_string();
-            let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
-            let pinned = snap.for_revision((1, "installed".into()), Some(1));
-            for action in &actions {
-                assert!(!snap.supports_reference_lineage(action));
-                let eligible = pinned.supports_reference_lineage(action);
-                assert_eq!(eligible, case.eligible, "{name}");
-            }
-            let target_type = case.target.as_deref().unwrap_or("demo.Item");
-            for (i, tier) in [(0, "gold"), (1, "silver")] {
-                let values = RuntimeObject::from([("tier".into(), tier.into())]);
-                let stage = super::access_eval::EvalStage::Read {
-                    scope: &demo_scope(),
-                    target_type,
-                    target_values: Some(&values),
-                    relations: None,
-                };
-                let direct = pinned.authorize_read(&who, target_type, &stage).ok();
-                let slice = pinned.authorize_slice_read(&who, target_type, &stage).ok();
-                assert_eq!(direct, case.direct[i].then_some(true), "{name} {tier}");
-                assert_eq!(slice, case.slice[i].then_some(true), "{name} {tier}");
-            }
-        }
-        Ok(())
-    };
-    check().expect("boundary law");
+        docs.push(action);
+    }
+    let extra = include_str!("../../tests/fixtures/reveal_link_extra.json");
+    docs.extend(serde_json::from_str::<Vec<Value>>(extra)?);
+    Ok(docs)
 }

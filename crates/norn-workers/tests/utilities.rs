@@ -178,21 +178,42 @@ fn bilingual_rank_vat_date_and_qr(tc: hegel::TestCase) {
 }
 
 #[hegel::test(crate::hegel_cases(16))]
-fn report_escapes_text_and_marks_arabic_as_rtl(tc: hegel::TestCase) {
-    let tag = tc.draw(gs::from_regex("[a-z]{1,12}"));
-    let bilingual = |en: &str, ar: &str| Bilingual {
-        en: en.into(),
-        ar: ar.into(),
+fn report_html_escapes_every_text_and_marks_arabic_as_rtl(tc: hegel::TestCase) {
+    let text = || gs::from_regex(r#"[a-z<>&"' فاتورة١٠]{0,12}"#);
+    let title = tc.draw(hegel::tuples!(text(), text()));
+    let pair = || hegel::tuples!(text(), text());
+    let rows = tc.draw(gs::vecs(hegel::tuples!(pair(), pair())).max_size(4));
+    let pick = |(en, ar): &(String, String), blank: bool| Bilingual {
+        en: if blank { String::new() } else { en.clone() },
+        ar: if blank { String::new() } else { ar.clone() },
     };
-    let report = Report {
-        title: bilingual(&format!("<{tag}>"), "فاتورة"),
-        rows: vec![ReportRow {
-            label: bilingual("Total", "الإجمالي"),
-            value: bilingual("10.00", "١٠٫٠٠"),
-        }],
+    let html = |blank: bool| {
+        let report = Report {
+            title: pick(&title, blank),
+            rows: rows
+                .iter()
+                .map(|(label, value)| ReportRow {
+                    label: pick(label, blank),
+                    value: pick(value, blank),
+                })
+                .collect(),
+        };
+        let output = render::report(&report, Format::Html).expect("report HTML");
+        String::from_utf8(output.bytes).expect("UTF-8")
     };
-    let output = render::report(&report, Format::Html).expect("invoice HTML");
-    let html = String::from_utf8(output.bytes).expect("UTF-8");
-    assert!(html.contains(&format!("&lt;{tag}&gt;")));
-    assert!(html.contains("lang=\"ar\" dir=\"rtl\">فاتورة"));
+    let (filled, blank) = (html(false), html(true));
+    let markup = |doc: &str| (doc.matches('<').count(), doc.matches('>').count());
+    assert_eq!(markup(&filled), markup(&blank));
+    let escape = |raw: &str| {
+        raw.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    let cells = rows.iter().flat_map(|(label, value)| [label, value]);
+    for (en, ar) in std::iter::once(&title).chain(cells) {
+        assert!(filled.contains(&format!("lang=\"en\" dir=\"ltr\">{}</bdi>", escape(en))));
+        assert!(filled.contains(&format!("lang=\"ar\" dir=\"rtl\">{}</bdi>", escape(ar))));
+    }
 }

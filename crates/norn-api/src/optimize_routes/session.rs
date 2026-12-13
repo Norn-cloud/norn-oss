@@ -191,7 +191,6 @@ fn solve_refusal(error: impl std::fmt::Display) -> Refusal {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use hegel::generators as gs;
     use std::collections::BTreeMap;
 
     use norn_cell::engine::NativeEngine;
@@ -224,7 +223,11 @@ mod tests {
 
     #[hegel::test(crate::hegel_cases(6))]
     fn optimize_route_shares_an_immutable_base_in_the_authorized_scope(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let upper = tc.draw(crate::ints::<u32>(0, 20));
+        let capacity = tc.draw(crate::ints::<u32>(0, 20));
+        let fork_capacity = tc.draw(crate::ints::<u32>(0, 20));
+        let optimum = |cap: u32| f64::from(upper.min(cap).saturating_mul(2));
+        let near = |got: Option<f64>, want: f64| got.is_some_and(|got| (got - want).abs() < 1e-6);
         let check = || -> Result<(), Box<dyn std::error::Error>> {
             fn code<T>(r: Result<T, Refusal>) -> Option<u16> {
                 r.err().map(|e| e.status)
@@ -234,19 +237,22 @@ mod tests {
             for field in ["basePlan", "basePlanSha256", "overlay"] {
                 assert!(schema.pointer(&format!("/properties/{field}")).is_none());
             }
-            let base_in = r#"{"variables":[{"name":"units","upper":10}],"constraints":[{"name":"capacity","sense":"le","rhs":8,"terms":{"units":1}}],"objective":{"sense":"max","terms":{"units":2}}}"#;
+            let base_in = format!(
+                r#"{{"variables":[{{"name":"units","upper":{upper}}}],"constraints":[{{"name":"capacity","sense":"le","rhs":{capacity},"terms":{{"units":1}}}}],"objective":{{"sense":"max","terms":{{"units":2}}}}}}"#
+            );
             let host = demo_host()?;
             let scope = ScopeQuery {
                 org_id: Some("org_demo".into()),
                 environment_id: Some("dev".into()),
             };
             let err_s = |e: Refusal| format!("{e:?}");
-            let ord: OptimizeRequest = serde_json::from_str(base_in)?;
+            let ord: OptimizeRequest = serde_json::from_str(&base_in)?;
             let legacy = run_optimization(&host, &scope, Some("reader-a"), &ord).map_err(err_s)?;
             let reg: OptimizeRequest =
                 serde_json::from_str(&format!(r#"{{"basePlan":{base_in}}}"#))?;
             let resp = run_optimization(&host, &scope, Some("reader-a"), &reg).map_err(err_s)?;
             assert_eq!(resp.receipt_sha256, legacy.receipt_sha256);
+            assert!(near(resp.objective_value, optimum(capacity)));
             let base: serde_json::Value =
                 serde_json::from_str(&resp.to_canonical_json().map_err(err_s)?)?;
             let digest = base["basePlanSha256"]
@@ -262,19 +268,19 @@ mod tests {
             let next = plan_slot(&host, next_rev, digest, true).map_err(err_s)?;
             assert!(Arc::ptr_eq(&retained, &next));
             let fork_raw = format!(
-                r#"{{"basePlanSha256":"{digest}","overlay":{{"rhsOverrides":{{"capacity":4}}}}}}"#
+                r#"{{"basePlanSha256":"{digest}","overlay":{{"rhsOverrides":{{"capacity":{fork_capacity}}}}}}}"#
             );
             let fork: OptimizeRequest = serde_json::from_str(&fork_raw)?;
-            let resp =
-                run_optimization(&host, &scope, Some(generated.as_str()), &fork).map_err(err_s)?;
+            let resp = run_optimization(&host, &scope, Some("reader-b"), &fork).map_err(err_s)?;
             let res: serde_json::Value =
                 serde_json::from_str(&resp.to_canonical_json().map_err(err_s)?)?;
             let delta = res["diff"]["objectiveDelta"].as_f64();
-            assert_eq!((resp.objective_value, delta), (Some(8.0), Some(-8.0)));
+            assert!(near(resp.objective_value, optimum(fork_capacity)));
+            assert!(near(delta, optimum(fork_capacity) - optimum(capacity)));
             let anonymous = run_optimization(&host, &scope, None, &fork);
             assert_eq!(code(anonymous), Some(403));
             let other = demo_host()?;
-            let stale = run_optimization(&other, &scope, Some(generated.as_str()), &fork);
+            let stale = run_optimization(&other, &scope, Some("reader-b"), &fork);
             assert_eq!(code(stale), Some(409));
             Ok(())
         };

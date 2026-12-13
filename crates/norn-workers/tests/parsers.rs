@@ -36,18 +36,40 @@ fn delimited_loss(tc: hegel::TestCase) {
 }
 
 #[hegel::test(crate::hegel_cases(16))]
-fn html_filters_executable_and_hidden_elements(tc: hegel::TestCase) {
-    let secret = tc.draw(gs::from_regex("[a-z]{1,48}"));
-    let source = format!(
-        "<h1>Title</h1><p>Hello <em>world</em> <a href='javascript:x'>link</a></p><script>{secret}</script><span hidden>{secret}</span>"
-    );
+fn html_keeps_visible_blocks_and_drops_executable_and_hidden_ones(tc: hegel::TestCase) {
+    let block = hegel::tuples!(crate::ints::<u8>(0, 8), gs::from_regex("[a-z]{1,12}"));
+    let blocks = tc.draw(gs::vecs(block).min_size(1).max_size(6));
+    let mut source = String::from("<body>");
+    let mut visible = Vec::new();
+    for (kind, word) in &blocks {
+        let (markup, kept) = match *kind {
+            0 => (format!("<p>{word}</p>"), Some(word.clone())),
+            1 => (format!("<p><em>{word}</em></p>"), Some(format!("*{word}*"))),
+            2 => (
+                format!("<p><a href='javascript:{word}'>{word}</a></p>"),
+                Some(word.clone()),
+            ),
+            3 => (
+                format!("<pre>{word}\n{word}</pre>"),
+                Some(format!("    {word}\n    {word}")),
+            ),
+            4 => (format!("<script>{word}</script>"), None),
+            5 => (format!("<style>{word}</style>"), None),
+            6 => (format!("<template>{word}</template>"), None),
+            7 => (format!("<iframe>{word}</iframe>"), None),
+            _ => (format!("<div hidden><p>{word}</p></div>"), None),
+        };
+        source.push_str(&markup);
+        visible.extend(kept);
+    }
     let parsed = html::parse(source.as_bytes(), TextEncoding::Utf8).expect("HTML");
-    assert_eq!(parsed.value, "# Title\n\nHello *world* link");
-    let pre = format!("<pre>{secret}\n{secret}</pre>");
-    let pre = html::parse(pre.as_bytes(), TextEncoding::Utf8).expect("leading code");
-    assert_eq!(pre.value, format!("    {secret}\n    {secret}"));
-    let losses = parsed.losses;
-    assert!(losses.iter().any(|l| l.kind == L::UnsupportedContent));
+    assert_eq!(parsed.value, visible.join("\n\n"));
+    let omitted = blocks.iter().any(|(kind, _)| *kind >= 4);
+    let noted = parsed
+        .losses
+        .iter()
+        .any(|l| l.kind == L::UnsupportedContent);
+    assert!(noted || !omitted);
 }
 
 #[hegel::test(crate::hegel_cases(16))]
@@ -126,20 +148,27 @@ fn pdf_routes_text_and_visual_pages_and_preserves_selection_order(tc: hegel::Tes
 }
 
 #[hegel::test(crate::hegel_cases(16))]
-fn openapi_retains_unmodeled_constraints(tc: hegel::TestCase) {
+fn openapi_documents_keep_every_constraint_in_both_encodings(tc: hegel::TestCase) {
     use norn_workers::parsers::schema::{self, SchemaFormat};
-    let name = tc.draw(gs::from_regex("[A-Z][a-z]{1,20}"));
-    let spec = format!(
-        "openapi: 3.1.0
-info: {{ title: Example, version: '1' }}
-paths: {{}}
-components: {{ schemas: {{ {name}: {{ not: {{ type: 'null' }} }} }} }}
-"
-    );
-    let parsed = schema::parse(spec.as_bytes(), SchemaFormat::OpenApiYaml).expect("OpenAPI");
-    let definition = parsed.value.definitions.first().expect("definition");
-    let pointer = format!("/components/schemas/{name}/not/type");
-    assert_eq!(definition.shape.pointer(&pointer), Some(&json!("null")));
+    let bounds = tc.draw(gs::vecs(gs::integers::<i64>()).max_size(4));
+    let schemas: serde_json::Map<String, serde_json::Value> = bounds
+        .iter()
+        .enumerate()
+        .map(|(index, bound)| {
+            let shape = json!({"type": "integer", "minimum": bound, "not": {"type": "null"}});
+            (format!("S{index}"), shape)
+        })
+        .collect();
+    let document = json!({
+        "openapi": "3.1.0", "info": {"title": "Example", "version": "1"},
+        "paths": {}, "components": {"schemas": schemas},
+    });
+    let text = document.to_string();
+    for format in [SchemaFormat::OpenApiJson, SchemaFormat::OpenApiYaml] {
+        let parsed = schema::parse(text.as_bytes(), format).expect("OpenAPI");
+        let definition = parsed.value.definitions.first().expect("definition");
+        assert_eq!(definition.shape, document);
+    }
 }
 
 #[hegel::test(crate::hegel_cases(16))]

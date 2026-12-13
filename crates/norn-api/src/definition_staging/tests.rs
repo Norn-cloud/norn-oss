@@ -90,7 +90,7 @@ impl Client<'_> {
 }
 #[hegel::test(crate::hegel_cases(3))]
 fn multipart_over_cap_reopen_admit_and_atomic_install(tc: hegel::TestCase) {
-    let generated = tc.draw(crate::ints::<usize>(24_000, 32_000));
+    let chunk = tc.draw(crate::ints::<usize>(24_000, 32_000));
     let check = || -> R {
         let (dir, body) = (tempfile::tempdir()?, bdl(1, 32));
         assert!(body.len() > MAX_STAGE_PART_BYTES);
@@ -98,8 +98,8 @@ fn multipart_over_cap_reopen_admit_and_atomic_install(tc: hegel::TestCase) {
         let e0 = NativeEngine::open(&path, StoreOptions::default())?;
         let host = mk(melt_store_on(e0, DERIVES_LOSS, prepare_action_model))?;
         let ex = format!(r#","expectedVersion":1,"expectedBytes":{}"#, body.len());
-        let id = Client(&host).st(&body, generated, &sha256_hex(body.as_bytes()), &ex, T0)?;
-        let p0 = body.as_bytes().get(..generated).ok_or("slice")?;
+        let id = Client(&host).st(&body, chunk, &sha256_hex(body.as_bytes()), &ex, T0)?;
+        let p0 = body.as_bytes().get(..chunk).ok_or("slice")?;
         let dup = json!({"data": std::str::from_utf8(p0)?, "sha256": sha256_hex(p0)}).to_string();
         let rp = Client(&host).ok("PUT", &format!("{U}/{id}/parts/0"), &dup, T1)?;
         has(&rp, "duplicate", &json!(true));
@@ -139,7 +139,7 @@ fn multipart_over_cap_reopen_admit_and_atomic_install(tc: hegel::TestCase) {
 }
 #[hegel::test(crate::hegel_cases(3))]
 fn fail_closed_refusals_expiry_caps_and_concurrent_change(tc: hegel::TestCase) {
-    let generated = tc.draw(crate::ints::<u64>(61_000, 89_999));
+    let delay = tc.draw(crate::ints::<u64>(0, 120_000));
     let check = || -> R {
         let host = mk(melt_store(DERIVES_LOSS, prepare_action_model))?;
         let (cl, b1) = (Client(&host), bdl(1, 2));
@@ -158,8 +158,12 @@ fn fail_closed_refusals_expiry_caps_and_concurrent_change(tc: hegel::TestCase) {
         no("PUT", &p1, &bs, 422, codes::PART_DIGEST_MISMATCH);
         no("PUT", &p1, &big, 413, codes::PART_TOO_LARGE);
         no("GET", U, "", 405, "route.method_not_allowed");
-        let t_exp = T0.saturating_add(generated);
-        eq(cl.hit("PUT", &p1, dx, t_exp), 410, codes::EXPIRED);
+        let late = T0.saturating_add(delay);
+        if delay >= 60_000 {
+            eq(cl.hit("PUT", &p1, dx, late), 410, codes::EXPIRED);
+        } else {
+            cl.ok("PUT", &p1, dx, late)?;
+        }
         let g1 = ur(&s1, "");
         for who in [
             (None, "org_demo"),

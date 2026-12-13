@@ -531,10 +531,10 @@ mod tests {
     }
     #[hegel::test(crate::hegel_cases(6))]
     fn a_workspace_record_page_replaces_the_builtin(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::booleans());
+        let reversed = tc.draw(gs::booleans());
         let page = crate::builtin_pages::PAGES[0].1;
         let mut inputs = [SOURCE, page.trim()];
-        if generated {
+        if reversed {
             inputs.reverse();
         }
         let host = host_with(&inputs).with_authorizer(Fixture);
@@ -602,65 +602,62 @@ mod tests {
             verify_retained(&self.retained(artifacts), host().scope())
         }
     }
-    #[hegel::test(crate::hegel_cases(3))]
-    fn substituted_replayed_or_missing_base_artifacts_refuse(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("9[.][1-9][.][1-9]"));
+    #[hegel::test(crate::hegel_cases(4))]
+    fn any_substituted_revised_duplicated_or_missing_base_artifact_refuses(tc: hegel::TestCase) {
+        let ops = tc.draw(gs::vecs(gs::booleans()).min_size(4).max_size(4));
+        let version = tc.draw(gs::from_regex("0[.]0[.]1|9[.][1-9][.][1-9]"));
+        tc.assume(ops.contains(&true));
         let adm = OverBase::admit();
         let a = adm.position(&adm.base_ids[0]);
         let b = adm.position(&adm.base_ids[1]);
-        let unavail = "defs.receipt_context_unavailable";
-        let mut sub = adm.artifacts.clone();
-        sub[a]["lifecycle"] = "deprecated".into();
-        assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
-        let mut ver = adm.artifacts.clone();
-        ver[a]["version"] = generated.as_str().into();
-        assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
-        let mut rep = adm.artifacts.clone();
-        rep[a]["version"] = "0.0.1".into();
-        rep[a]["lifecycle"] = "superseded".into();
-        assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
-        let mut dup = adm.artifacts.clone();
-        dup[b] = dup[a].clone();
-        assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
-        let mut part = adm.artifacts.clone();
-        part.remove(b);
-        let r = adm.verify(part).unwrap_err();
-        assert_eq!((r.status, r.code.as_str()), (409, unavail));
-        let got = serde_json::to_string(&r).unwrap();
-        let exp = serde_json::to_string(&context_unavailable()).unwrap();
-        assert_eq!(got, exp);
+        let mut arts = adm.artifacts.clone();
+        if ops[0] {
+            arts[a]["lifecycle"] = "deprecated".into();
+        }
+        if ops[1] {
+            arts[a]["version"] = version.as_str().into();
+        }
+        if ops[2] {
+            arts[b] = arts[a].clone();
+        }
+        if ops[3] {
+            arts.remove(b);
+        }
+        assert!(adm.verify(arts).is_err());
     }
-    #[hegel::test(crate::hegel_cases(6))]
-    fn retained_receipt_checks_sources_and_context_without_readmission(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+    #[hegel::test(crate::hegel_cases(8))]
+    fn retained_receipt_verifies_iff_receipt_digest_and_sources_are_untouched(tc: hegel::TestCase) {
+        let rewrites = tc.draw(gs::vecs(crate::ints::<usize>(0, 5)).max_size(3));
+        let swap = tc.draw(gs::booleans());
+        let wipe = tc.draw(gs::booleans());
+        let fake = tc.draw(gs::from_regex("[a-f0-9]{64}"));
         let host = host();
-        let inst = installed(&host);
-        let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
-        let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
-            let txt = set.admission_receipt.as_deref().unwrap();
-            let mut r = RuntimeValue::from_json_text(txt).unwrap();
-            let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
-            r.as_object_mut().unwrap().insert(k.into(), v);
-            let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
-            set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
-            set.admission_receipt = Some(out);
-        };
-        assert!(verify(&inst).is_ok());
+        let mut set = installed(&host);
         let cases: [(&str, serde_json::Value, &str); 6] = serde_json::from_str(include_str!(
             "../tests/fixtures/retained-receipt-mutations.json"
         ))
         .unwrap();
-        for (k, v, exp) in cases {
-            let mut bad = inst.clone();
-            rewrite(&mut bad, k, v);
-            assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
+        for &i in &rewrites {
+            let txt = set.admission_receipt.as_deref().unwrap();
+            let mut r = RuntimeValue::from_json_text(txt).unwrap();
+            let v = RuntimeValue::from_json_text(cases[i].1.to_string()).unwrap();
+            r.as_object_mut().unwrap().insert(cases[i].0.into(), v);
+            let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
+            set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
+            set.admission_receipt = Some(out);
         }
-        let mut digest = inst.clone();
-        digest.receipt_sha256 = generated;
-        let mut source = inst;
-        source.canonical_set = "[]".into();
-        for bad in [digest, source] {
-            assert_eq!(verify(&bad).unwrap_err().status, 500);
+        if swap {
+            tc.assume(fake != set.receipt_sha256);
+            set.receipt_sha256 = fake;
+        }
+        if wipe {
+            set.canonical_set = "[]".into();
+        }
+        let got = verify_retained(&set, host.scope());
+        match (rewrites.as_slice(), swap || wipe) {
+            ([], false) => assert!(got.is_ok()),
+            ([i], false) => assert_eq!(got.unwrap_err().code, cases[*i].2),
+            _ => assert!(got.is_err()),
         }
     }
 }

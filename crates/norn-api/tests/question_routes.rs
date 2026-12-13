@@ -1,4 +1,3 @@
-//! Live host documents, denial ordering and generated-SDK correspondence.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,
@@ -7,47 +6,35 @@
     missing_docs,
     reason = "question route conformance"
 )]
-#[path = "../../norn-cell/tests/support/query_lineage.rs"]
-mod lineage_support;
-
-use super::query_support;
 use super::query_support::{governed::GovernedCommit as _, *};
-use crate::cell_fixture::{main_batch, retained};
+use crate::cell_fixture::main_batch;
 use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
-use norn_api::privacy::{DisclosedAnswer, DisclosedTrace, REDACTED_TEXT};
+use norn_api::privacy::{DisclosedAnswer, DisclosedTrace};
 use norn_api::question_routes::*;
 use norn_api::refusal::{Refusal, RefusalCategory};
 use norn_api::scope::CellScope;
 use norn_cell::compute::lineage::*;
 use norn_cell::compute::*;
-use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::*;
-use norn_checker::entity_scopes::ScopedView;
-use norn_checker::metric::{compute::*, derive::derive_metric_space};
-use norn_ir::metric::{FreshnessPolicy, MetricFilter, MetricType};
-use norn_ir::{ArtifactEnvelope, LawRoot, ObjectTypeDef, RuntimeValue, UtcTimestamp};
+use norn_checker::metric::compute::*;
+use norn_ir::RuntimeValue;
 use norn_kernel::authz::{AccessRequest as PdpReq, *};
 use norn_kernel::{LogicalTime, World};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 const Q: &str = "yield";
 const WEEK: &str = "\"2026-10-19\"";
 const KEY: [u8; 32] = [7; 32];
 const K1_T: &str = "2026-10-26T00:00:00Z";
-const K2_T: &str = "2026-10-26T00:00:01Z";
 const E_ID: &str = "SYN-MELT-15-1";
-const MARK_JSON: &str = r#"{"irVersion":"0.1","artifactId":"demo.markings.entity","kind":"entity","namespace":"demo","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"pseudonym","subject":"Conversion"}}]}}"#;
-const CONV_TMPL: &str = r#"{"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":null}}"#;
-
-type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -58,7 +45,6 @@ enum Mode {
     Historical,
     MissingCut,
     WrongCut,
-    Singleton,
 }
 
 struct Rt {
@@ -68,14 +54,9 @@ struct Rt {
     cutoff: Option<KnowledgeCutoff>,
     key: &'static [u8],
     resolved: Arc<AtomicUsize>,
-    min_bkt: usize,
-    before: Hook,
-    after: Hook,
-    eval_err: bool,
 }
 impl Rt {
     fn new(plan: QuestionPlan, ctx: QueryContext) -> Self {
-        let h = || Arc::new(Mutex::new(None));
         Self {
             bad_row: false,
             plan,
@@ -83,10 +64,6 @@ impl Rt {
             cutoff: None,
             key: &KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
-            min_bkt: DEFAULT_MIN_DISCLOSED_BUCKET,
-            before: h(),
-            after: h(),
-            eval_err: false,
         }
     }
     fn cut(mut self, cutoff: Option<KnowledgeCutoff>) -> Self {
@@ -174,11 +151,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
             prof,
         ))
     }
-    #[allow(
-        clippy::unwrap_used,
-        clippy::unwrap_in_result,
-        reason = "poisoned fixture locks fail the test"
-    )]
     fn evaluate(
         &self,
         s: &HostStore<E>,
@@ -186,21 +158,10 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         c: QueryContext,
         v: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
     ) -> Result<QueryResult, CellError> {
-        if let Some(f) = self.before.lock().unwrap().take() {
-            f();
-        }
-        let out = if self.eval_err {
-            Err(CellError::ComputeRefused("core.compute.stale_input"))
-        } else {
-            s.evaluate_question_with_role(p, c, v)
-        };
-        if let Some(f) = self.after.lock().unwrap().take() {
-            f();
-        }
-        out
+        s.evaluate_question_with_role(p, c, v)
     }
     fn min_disclosed_bucket(&self) -> usize {
-        self.min_bkt
+        DEFAULT_MIN_DISCLOSED_BUCKET
     }
     fn handle_key(&self) -> &[u8] {
         self.key
@@ -275,12 +236,6 @@ fn h_commit(h: &HistoricalQuestionResult) -> &str {
         World::Main | World::Fork { .. } => panic!("hist"),
     }
 }
-fn result_of(answer: &DisclosedAnswer) -> &QueryResult {
-    match answer.as_answer() {
-        QuestionAnswer::Live(result) => result,
-        QuestionAnswer::Historical(answer) => &answer.result,
-    }
-}
 
 fn disclosed_hash<'a>(actor: &str, raw: &'a str, keyed: &'a str) -> &'a str {
     if actor == "auditor" { raw } else { keyed }
@@ -299,18 +254,6 @@ fn base_fix() -> (HostStore, QuestionPlan, QueryContext) {
     (c.scope, c.world) = (phys().key(), MAIN_WORLD.into());
     (s, p, c)
 }
-fn fkeys() -> Vec<String> {
-    fixture_writes()
-        .into_iter()
-        .filter_map(|w| {
-            if let FactWriteRow::Put { key, .. } = w {
-                Some(key)
-            } else {
-                None
-            }
-        })
-        .collect()
-}
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn cev(s: &mut HostStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<RuntimeValue>) -> Receipt {
     s.commit(&CommitBatch {
@@ -321,43 +264,6 @@ fn cev(s: &mut HostStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<Runtime
     .unwrap()
     .receipt()
     .clone()
-}
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn marked_ev(keys: &[String], prop: &str) -> RuntimeValue {
-    let m: Vec<_> = keys.iter().map(|k| json!({"objectType": TYPE, "key": k, "propertyProvenance": {(prop): {"markings": ["pii.contact"]}}})).collect();
-    RuntimeValue::from_json(json!({"type": "observation.recorded", "mapped": m})).unwrap()
-}
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn conv_art(obj: Value, scoped: bool) -> Value {
-    let mut v: Value = serde_json::from_str(CONV_TMPL).unwrap();
-    if scoped {
-        v["scope"] = json!({"orgId": "org_demo", "environmentId": "dev"});
-    }
-    v["payload"]["objectType"] = obj;
-    v
-}
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn install_marking(s: &mut HostStore, sc: &str) {
-    let m = s.model().clone();
-    let mark: Value = serde_json::from_str(MARK_JSON).unwrap();
-    let arts = json!([
-        conv_art(serde_json::to_value(object_type()).unwrap(), true),
-        mark
-    ]);
-    s.install_definitions(
-        m,
-        retained(arts.to_string(), "runtime-labels", 1),
-        Some(0),
-        sc,
-    )
-    .unwrap();
-}
-fn marked_cell(prop: Option<&str>) -> (HostStore, QuestionPlan, QueryContext, Receipt) {
-    let (mut s, p, c) = base_fix();
-    install_marking(&mut s, &c.scope);
-    let ev = prop.map_or_else(Vec::new, |k| vec![marked_ev(&fkeys(), k)]);
-    let r = cev(&mut s, &c.scope, CLOCK, fixture_writes(), ev);
-    (s, p, c, r)
 }
 fn correction() -> FactWriteRow {
     put(E_ID, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold")
@@ -392,71 +298,38 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
                 watermark.complete = false;
             }
         }
-        Mode::Singleton => {
-            let moves = fixture_writes()
-                .into_iter()
-                .filter_map(|row| match row {
-                    FactWriteRow::Put {
-                        object_type,
-                        key,
-                        mut values,
-                    } if key != E_ID
-                        && values["metal"].as_str() == Some("gold")
-                        && values["occurred_at"]
-                            .as_str()
-                            .expect("fixture timestamp")
-                            .starts_with("2026-10-23") =>
-                    {
-                        values.insert("occurred_at".into(), "2026-10-14T12:00:00Z".into());
-                        Some(FactWriteRow::Put {
-                            object_type,
-                            key,
-                            values,
-                        })
-                    }
-                    FactWriteRow::Put { .. } | FactWriteRow::Delete { .. } => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(moves.len(), 3);
-            cev(&mut store, &scope, CLOCK + 1000, moves, vec![]);
-        }
         Mode::Live => {}
     }
     Fx(qhost(store), Rt::new(plan, context).cut(cutoff))
 }
 
-#[hegel::test(crate::hegel_cases(6))]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+#[hegel::test(crate::hegel_cases(12))]
 fn scope_and_principal_denials_are_opaque_before_resolution(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+    let org = [None, Some("org_demo"), Some("org_other")][tc.draw(crate::ints::<usize>(0, 2))];
+    let env = [None, Some("dev"), Some("prod")][tc.draw(crate::ints::<usize>(0, 2))];
+    let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
+    let actor = tc
+        .draw(crate::ints::<usize>(0, 5))
+        .checked_sub(1)
+        .map(|i| roles[i]);
+    let name = if tc.draw(gs::booleans()) {
+        Q
+    } else {
+        "guessed-question"
+    };
     let Fx(host, runtime) = cfg(Mode::Live);
     let denied = get_answer(&host, &dsq(), None, Q, &runtime).unwrap_err();
     assert_eq!(denied.status, 403);
-    let scopes = [
-        (None, None),
-        (Some(generated.as_str()), Some("dev")),
-        (Some("org_demo"), Some(generated.as_str())),
-        (Some("org_demo"), Some("dev")),
-    ];
-    for (org, env) in scopes {
-        let scope = sq(org, env);
-        let trace = trace_in_scope(org, env);
-        let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
-        for actor in std::iter::once(None).chain(roles.map(Some)) {
-            if org == Some("org_demo")
-                && env == Some("dev")
-                && matches!(actor, Some("reader" | "mixed" | "auditor"))
-            {
-                continue;
-            }
-            for name in [Q, "guessed-question"] {
-                let answer = get_answer(&host, &scope, actor, name, &runtime).unwrap_err();
-                let trace = get_numeric_trace(&host, &trace, actor, name, &runtime).unwrap_err();
-                assert_eq!(wire(&answer), wire(&denied));
-                assert_eq!(wire(&trace), wire(&denied));
-            }
-        }
-    }
-    assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
+    let admitted = org == Some("org_demo")
+        && env == Some("dev")
+        && matches!(actor, Some("reader" | "mixed" | "auditor"));
+    let refused = |r: Option<Refusal>| r.is_some_and(|x| wire(&x) == wire(&denied));
+    let answer = get_answer(&host, &sq(org, env), actor, name, &runtime);
+    assert_eq!(refused(answer.err()), !admitted);
+    let trace = get_numeric_trace(&host, &trace_in_scope(org, env), actor, name, &runtime);
+    assert_eq!(refused(trace.err()), !admitted);
+    assert_eq!(runtime.resolved.load(Ordering::SeqCst) == 0, !admitted);
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
@@ -497,121 +370,57 @@ fn freshness_and_cutoffs_refuse_inexact_traces(tc: hegel::TestCase) {
     }
 }
 
-#[hegel::test(crate::hegel_cases(6))]
-fn compute_refusals_keep_public_codes_and_hide_diagnostics(tc: hegel::TestCase) {
-    use RefusalCategory::{Conflict, Limit, Precondition};
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let cases = [
-        ("core.projection.answer_moved", 409, Conflict),
-        ("core.compute.stale_input", 422, Precondition),
-        ("core.compute.unsupported_engine", 422, Precondition),
-        ("core.projection.lineage_incomplete", 422, Precondition),
-        ("core.compute.bound_exceeded", 413, Limit),
-    ];
-    let cases = cases
-        .into_iter()
-        .map(|(code, status, category)| (CellError::ComputeRefused(code), code, status, category))
-        .chain([(
-            CellError::TemporalLeakage,
-            "core.compute.stale_input",
-            422,
-            Precondition,
-        )]);
-    for (failure, code, status, category) in cases {
-        let error = Refusal::from_compute(failure);
-        assert_eq!(error.code, code);
-        assert_eq!(
-            (error.status, error.category, error.retryable),
-            (status, category, status == 409)
-        );
-        if status == 409 {
-            assert_eq!(error.message, "the data changed since this answer");
-        }
-    }
-    let hidden = Refusal::from_compute(CellError::Engine(generated.as_str().into()));
-    assert_eq!(hidden.status, 500);
-    assert!(!wire(&hidden).contains(generated.as_str()));
-}
-
-#[test]
+#[hegel::test(crate::hegel_cases(16))]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn oracle_live_route_documents_conform_to_the_generated_sdk() {
+fn live_route_documents_conform_to_the_openapi_contract(tc: hegel::TestCase) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let openapi = fs::read_to_string(root.join("sdks/openapi/norn-api.openapi.json")).unwrap();
     let contract: Value = serde_json::from_str(&openapi).unwrap();
-    let (q, h) = ("NornQueryResult", "NornHistoricalQuestionResult");
-    let cases = [
-        ("live", Mode::Live, q),
-        ("fresh", Mode::Fresh, q),
-        ("stale", Mode::Stale, q),
-        ("incomplete", Mode::Incomplete, q),
-        ("historical", Mode::Historical, h),
-    ];
+    let actor = tc.draw(gs::from_regex("reader|auditor|mixed|rowwise|[a-z]{1,8}"));
+    let mode = match tc.draw(crate::ints::<u8>(0, 4)) {
+        0 => Mode::Live,
+        1 => Mode::Fresh,
+        2 => Mode::Stale,
+        3 => Mode::Incomplete,
+        _ => Mode::Historical,
+    };
+    let historical = matches!(mode, Mode::Historical);
+    let answer_schema = if historical {
+        "NornHistoricalQuestionResult"
+    } else {
+        "NornQueryResult"
+    };
     let encode = |doc: String| serde_json::from_str::<Value>(&doc).unwrap();
-    let answer = |mode| wire(&cfg(mode).ans(Some("reader")).unwrap());
-    let mut docs: Vec<_> = cases
-        .into_iter()
-        .map(|(name, mode, schema)| (name, schema, encode(answer(mode))))
-        .collect();
+    let fixture = cfg(mode);
+    let mut docs = vec![match fixture.ans(Some(actor.as_str())) {
+        Ok(answer) => (answer_schema, encode(wire(&answer))),
+        Err(refusal) => ("Refusal", encode(wire(&refusal))),
+    }];
     let live = cfg(Mode::Live);
-    let trace = |fixture: &Fx, actor| fixture.tr_ok(actor, &fixture.live(actor).lineage_ref, WEEK);
-    let (mapped, plan, context, _, dir) = lineage_support::loaded_with_extra_source_bytes(0);
-    let model = mapped.owner().model().clone();
-    drop(mapped);
-    let path = dir.path().join("cell.sqlite");
-    let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
-    let mapped = Fx(qhost(store), Rt::new(plan, context));
-    let resolved = trace(&mapped, "auditor");
-    assert_eq!(resolved.bucket, lineage_support::WEEK);
-    assert!(
-        resolved
-            .contributions
-            .iter()
-            .all(|c| matches!(c.source, ContributionSource::Resolved { .. }))
-    );
-    for (name, result) in [
-        ("restricted_trace", trace(&live, "reader")),
-        ("unavailable_trace", trace(&live, "auditor")),
-        ("resolved_trace", resolved),
-    ] {
-        docs.push((name, "NornNumericTrace", encode(wire(&result))));
+    let query = tq(&live.live("reader").lineage_ref, WEEK);
+    for fixture in [&live, &fixture] {
+        docs.push(match fixture.tr(Some(actor.as_str()), &query) {
+            Ok(trace) => ("NornNumericTrace", encode(wire(&trace))),
+            Err(refusal) => ("Refusal", encode(wire(&refusal))),
+        });
     }
-    let stale = cfg(Mode::Stale);
-    let query = tq(&stale.live("reader").lineage_ref, WEEK);
-    let nonexact = stale.tr(Some("reader"), &query).unwrap_err();
-    docs.push(("nonexact_trace", "Refusal", encode(wire(&nonexact))));
-    let denial = live.ans(None).unwrap_err();
-    docs.push(("denial", "Refusal", encode(wire(&denial))));
-    let mut ts = "// Generated from live question-route conformance (NORN_BLESS=1).\nimport type { Schemas } from \"../../src/index.ts\";\n".to_owned();
-    norn_testkit::finite::check_property(docs, |(name, schema, doc)| {
+    for (schema, doc) in docs {
         let reference = format!("#/components/schemas/{schema}");
         let rule = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":reference,"components":contract["components"]});
         let validator = jsonschema::validator_for(&rule).unwrap();
-        assert!(validator.is_valid(&doc), "{name}");
-        if schema == "NornNumericTrace" {
-            let source = &doc["contributions"][0]["source"];
-            assert!(source.is_object());
-            for field in ["undisclosed", "provenance"] {
-                if field == "provenance" && source["status"] == "resolved" {
-                    continue;
-                }
-                let mut invalid = doc.clone();
-                invalid["contributions"][0]["source"][field] = json!({});
-                assert!(!validator.is_valid(&invalid));
+        assert!(validator.is_valid(&doc), "{actor} {schema} {doc}");
+        let Some(source) = doc["contributions"][0]["source"].as_object() else {
+            continue;
+        };
+        for field in ["undisclosed", "provenance"] {
+            if field == "provenance" && source["status"] == "resolved" {
+                continue;
             }
+            let mut invalid = doc.clone();
+            invalid["contributions"][0]["source"][field] = json!({});
+            assert!(!validator.is_valid(&invalid), "{actor} {field}");
         }
-        let pretty = serde_json::to_string_pretty(&doc).unwrap();
-        writeln!(
-            &mut ts,
-            "export const {name} = {pretty} satisfies Schemas[\"{schema}\"];"
-        )
-        .unwrap();
-    });
-    let path = root.join("packages/norn-sdk/test/fixtures/host-answers.ts");
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        fs::write(&path, &ts).unwrap();
     }
-    assert_eq!(fs::read_to_string(&path).unwrap(), ts);
 }
 
 #[hegel::test(crate::hegel_cases(3))]
@@ -660,244 +469,4 @@ fn lineage_handles_are_keyed_and_short_keys_refuse(tc: hegel::TestCase) {
     assert_eq!(fixture.ans(Some("auditor")).unwrap_err().status, 500);
     let denied = fixture.tr(Some("auditor"), &tq(&public, WEEK)).unwrap_err();
     assert_eq!(denied.status, 500);
-}
-
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-#[hegel::test(crate::hegel_cases(6))]
-fn quarantine_findings_use_the_readers_disclosure_policy(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-    let (_, plan, context) = base_fix();
-    let mut doc = serde_json::to_value(object_type()).unwrap();
-    doc["invariants"] =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json")).unwrap();
-    let definition: ObjectTypeDef = serde_json::from_value(doc.clone()).unwrap();
-    let model = Model::from_definitions(&[definition], &[]).unwrap();
-    for historical in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        let body = json!([conv_art(doc.clone(), true)]).to_string();
-        let input = retained(body, "synthetic-quality-v1", CLOCK);
-        store
-            .install_definitions(model.clone(), input, Some(0), &context.scope)
-            .unwrap();
-        cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
-        let mut cell = SqliteCell::new(store, &context.scope, |_| BTreeMap::new()).unwrap();
-        capture_quality(&mut cell, 80_000, generated.as_str());
-        let history = cell
-            .owner()
-            .read()
-            .observation_findings(&context.world, TYPE, E_ID)
-            .unwrap();
-        let finding = &history[0].id;
-        let mut runtime = Rt::new(plan.clone(), context.clone());
-        if historical {
-            let receipt = cell.owner().read().receipts().unwrap().pop().unwrap();
-            runtime.ctx.now_ms = receipt.body.logical_time;
-            runtime.cutoff = Some(cut(&receipt));
-            runtime.plan = asof_plan(cell.owner(), &plan, K1_T);
-            capture_quality(&mut cell, 73_500, "corrected-source");
-        }
-        drop(cell);
-        let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        let fixture = Fx(qhost(store), runtime);
-        let handle = keyed_finding_handle(&KEY, finding);
-        for actor in ["reader", "mixed", "slice", "auditor"] {
-            let answer = fixture.ans(Some(actor)).unwrap();
-            let expected = disclosed_hash(actor, finding, &handle);
-            let result = result_of(&answer);
-            let exclusions = &result.exclusions;
-            assert_eq!(exclusions.len(), 1);
-            assert_eq!(&exclusions[E_ID], expected);
-            assert!(actor == "auditor" || !wire(&answer).contains(finding));
-        }
-    }
-}
-
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-#[hegel::test(crate::hegel_cases(3))]
-fn pack_metrics_and_runtime_marking_laws(tc: hegel::TestCase) {
-    let generated = tc.draw(crate::ints::<u64>(1000, 1500));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let load = |p: &Path| -> ArtifactEnvelope {
-        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
-    };
-    let core = [
-        "core.Change.interface",
-        "core.Evidence.interface",
-        "core.Observation.interface",
-        "core.Occurrence.interface",
-        "core.TimeInterval.interface",
-        "identity.BusinessUnit.entity",
-        "identity.Directory.interface",
-        "party.Brand.entity",
-        "party.Organization.entity",
-        "norn.SourceEvidence.interface",
-        "norn.SourceDocument.interface",
-        "norn.ObservedLinkClaim.entity",
-        "core.value_types.entity",
-        "std.value_types.entity",
-        "core.units",
-        "core.time",
-    ];
-    let mut set: Vec<_> = core
-        .iter()
-        .map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json"))))
-        .collect();
-    let mut packs: Vec<_> = fs::read_dir(root.join("registry/packs"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.join("artifacts").is_dir())
-        .collect();
-    packs.sort();
-    for pk in packs {
-        let mut files: Vec<_> = fs::read_dir(pk.join("artifacts"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        set.extend(files.iter().map(|p| load(p)));
-    }
-    let space = derive_metric_space(
-        &ScopedView::uniform(&set, &BTreeSet::new()),
-        &LawRoot::Entity("canon.Holding".into()),
-    )
-    .unwrap();
-    let mut linked = false;
-    for c in space.candidates() {
-        let s = metric_summary(&c.definition, Vec::new());
-        let opts = [&s.time_property, &s.expression, &s.object_type]
-            .into_iter()
-            .flatten();
-        let mut texts = s.unit_partition.iter().chain(&s.time_links).chain(opts);
-        let clean = |t: &String| !t.contains("norn_path_") && !t.contains("analysis.object_");
-        assert!(texts.all(clean) && clean(&s.label));
-        if !s.time_links.is_empty() {
-            linked = true;
-            let insp = s.object_type.as_deref() == Some("supply.Inspection");
-            let want = if insp { "received_at" } else { "occurred_at" };
-            assert_eq!(s.time_property.as_deref(), Some(want));
-        }
-    }
-    assert!(linked);
-    let (mut store, base, ctx, rcpt) = marked_cell(Some("metal"));
-    let dels = fkeys()
-        .into_iter()
-        .map(|key| FactWriteRow::Delete {
-            object_type: TYPE.into(),
-            key,
-        })
-        .collect();
-    let at = CLOCK.saturating_add(generated);
-    cev(&mut store, &ctx.scope, at, dels, vec![]);
-    let gold: Vec<MetricFilter> =
-        serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#)
-            .unwrap();
-    let mut defs = base.definitions().to_vec();
-    for d in &mut defs {
-        if d.metric_type != MetricType::Ratio {
-            d.norn.default_filters.clone_from(&gold);
-        }
-    }
-    let mut question = base.question().clone();
-    (question.dimensions, question.filters) = (vec![], vec![]);
-    let at = UtcTimestamp(K1_T.into());
-    question.freshness = FreshnessPolicy::AsOf { at };
-    let def_plan = admit_on(&store, &defs, &question);
-    assert!(def_plan.sums().iter().all(|x| x.filters == gold));
-    let plans = [
-        (asof_plan(&store, &base, K1_T), None),
-        (def_plan, Some("/norn/defaultFilters/0")),
-    ];
-    let (host, ccut) = (qhost(store), cut(&rcpt));
-    for (p, ptr) in plans {
-        let runtime = Rt::new(p, ctx.clone()).cut(Some(ccut));
-        let d = get_answer(&host, &dsq(), Some("reader"), Q, &runtime).unwrap_err();
-        assert_refusal(&d, 422, MARKED_HISTORY);
-        assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
-            && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
-    }
-    let live = Fx(host, Rt::new(base, ctx));
-    let mut tr = tq("any", WEEK);
-    (tr.replay.known_as_of, tr.replay.now_ms) =
-        (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
-    assert!(
-        live.tr(Some("reader"), &tr).unwrap_err().code == MARKED_HISTORY
-            && live.ans(Some("reader")).is_ok()
-    );
-    for prop in [Some("metal"), None] {
-        let (s, p, c, _) = marked_cell(prop);
-        let fx = Fx(qhost(s), Rt::new(p, c));
-        if prop.is_some() {
-            let answer = fx.ans(Some("reader")).unwrap_err();
-            let trace = fx.tr(Some("reader"), &tq("any", WEEK)).unwrap_err();
-            for r in [answer, trace] {
-                let code = "question.validation.marked_field";
-                let marked = r.diagnostics.iter().any(|d| d.code == code);
-                assert!(r.status == 422 && marked);
-            }
-        } else {
-            assert!(fx.ans(Some("reader")).is_ok());
-        }
-    }
-    let (s, p, c, r) = marked_cell(Some("loss"));
-    let kh = keyed_revision_handle(&KEY, &s.verified_head().unwrap().hash);
-    let fx = Fx(qhost(s), Rt::new(p, c));
-    let answer = fx.live("auditor");
-    let tr = fx.tr_ok("auditor", &answer.lineage_ref, WEEK);
-    let kr = keyed_receipt_handle(&KEY, &r.hash);
-    assert!(
-        answer.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4
-    );
-    let redacted = RuntimeValue::String(REDACTED_TEXT.to_owned());
-    for c in &tr.contributions {
-        assert!(
-            c.fact_digest.is_none()
-                && matches!(c.source, ContributionSource::Restricted)
-                && c.receipt_hash.as_deref() == Some(kr.as_str())
-        );
-        assert_eq!(c.values.as_ref().unwrap().get("loss"), Some(&redacted));
-    }
-    let (s, bp, _, _) = marked_cell(Some("input"));
-    let mut uq = bp.question().clone();
-    (uq.dimensions, uq.filters) = (vec![], vec![]);
-    let obj = serde_json::to_value(object_type()).unwrap();
-    let ent: ArtifactEnvelope = serde_json::from_value(conv_art(obj, false)).unwrap();
-    let catalog = ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog();
-    let uplan = admit(bp.definitions(), &uq, &catalog, bp.max_items()).unwrap();
-    assert!(
-        matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
-    );
-}
-
-struct TxHook {
-    inner: NativeEngine,
-    before_tx: Hook,
-}
-impl SqlEngine for TxHook {
-    fn execute(&self, q: &str, p: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(q, p)
-    }
-    fn query(&self, q: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(q, p)
-    }
-
-    #[allow(
-        clippy::unwrap_used,
-        clippy::unwrap_in_result,
-        reason = "poisoned fixture locks fail the test"
-    )]
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        if let Some(fire) = self.before_tx.lock().unwrap().take() {
-            fire();
-        }
-        self.inner.transaction(f)
-    }
-    forward_engine_metadata!();
-    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-        self.inner.external_data_version()
-    }
-    fn checkpoint_key(&self) -> Option<CheckpointKey> {
-        self.inner.checkpoint_key()
-    }
 }

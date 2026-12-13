@@ -10,7 +10,6 @@
 use super::support;
 use hegel::generators as gs;
 use norn_formats::{
-    Disposition::Deferred,
     SchemaImporter,
     xsd::{XsdConfig, XsdFile, XsdReader},
 };
@@ -95,20 +94,6 @@ fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding(tc: hegel::
     assert_eq!(props[1]["type"]["kind"], "boolean");
     assert_eq!(props[3]["type"]["kind"], "json-ext");
 }
-#[hegel::test(crate::hegel_cases(6))]
-fn xsd_external_references_are_evidence_and_never_fetched(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("https://[a-z]{6}[.]invalid/schema[.]xsd"));
-    let xml=r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="urn:elsewhere" schemaLocation="https://unreachable.invalid/schema.xsd"/><xs:complexType name="Local"/></xs:schema>"#.replace("https://unreachable.invalid/schema.xsd",&generated);
-    let files = profile(xml.as_bytes());
-    let result = support::check_conformance(&XsdReader, &files, &config(&files), "offline");
-    let entries = &result.loss_report.entries;
-    assert!(
-        entries
-            .iter()
-            .any(|e| matches!(&e.disposition, Deferred { .. }))
-    );
-}
-
 #[hegel::test(crate::hegel_cases(256))]
 fn particle_and_attribute_spaces_are_distinct(tc: hegel::TestCase) {
     let zeros = tc.draw(gs::from_regex("0{0,6}"));

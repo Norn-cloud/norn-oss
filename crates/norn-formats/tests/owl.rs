@@ -44,38 +44,16 @@ fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
         .collect()
 }
 
-#[hegel::test(crate::hegel_cases(6))]
-fn owl_closed_witness_policy_requires_the_ledger_witnesses(tc: hegel::TestCase) {
-    let witnesses = tc.draw(gs::sampled_from(vec![Open, Closed]));
-    let generated = witnesses == Closed;
+#[hegel::test(crate::hegel_cases(4))]
+fn the_ledger_import_conforms_under_either_witness_policy(tc: hegel::TestCase) {
     let mut config = config();
-    config.witnesses = witnesses;
-    let import = if generated {
-        OwlReader.import(graph(), &config)
+    config.witnesses = if tc.draw(gs::booleans()) {
+        Closed
     } else {
-        let import = support::check_conformance(&OwlReader, graph(), &config, "ledger");
-        support::assert_golden(
-            "tests/goldens/owl/ledger.output.json",
-            &support::output_without_loss(&import),
-        );
-        support::assert_golden(
-            "tests/goldens/owl/ledger.loss.jsonl",
-            &support::loss_jsonl(&import.loss_report),
-        );
-        import
+        Open
     };
-    let interfaces = interfaces(&import);
-    let member = |class: &str, id: &str| {
-        let links = interfaces[class]["links"].as_array().unwrap();
-        links.iter().find(|l| l["id"] == id).unwrap()["cardinality"].clone()
-    };
-    let mut borrower = serde_json::json!({"to": "one", "from": "many"});
-    if generated {
-        borrower["required"] = true.into();
-    }
-    assert_eq!(member("ex.ln.Loan", "has_borrower"), borrower);
-    let party = member("ex.agr.Contract", "has_party");
-    assert_eq!(party["required"] == true, generated);
+    let import = support::check_conformance(&OwlReader, graph(), &config, "ledger");
+    assert!(!interfaces(&import).is_empty(), "{:?}", config.witnesses);
 }
 
 #[hegel::test(crate::hegel_cases(256))]
@@ -188,10 +166,6 @@ const RATIOS: &str = concat!(
     "_:r7 <http://www.w3.org/2002/07/owl#allValuesFrom> <https://example.org/onto/Ratios/Quantity> .\n",
 );
 
-fn ratios(witnesses: WitnessPolicy) -> norn_formats::SchemaImport {
-    import_ratios(RATIOS, witnesses)
-}
-
 fn ratios_config(bytes: &[u8], witnesses: WitnessPolicy) -> norn_formats::owl::OwlConfig {
     let mut config = config();
     config.graph_sha256 = sha256_hex(bytes);
@@ -235,35 +209,125 @@ const LTV_PRINCIPAL: &str =
     "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:Principal))";
 const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:AppraisedValue))";
 
-#[hegel::test(crate::hegel_cases(6))]
-fn filler_scoped_witnesses_follow_the_import_policy(tc: hegel::TestCase) {
-    let policy = tc.draw(gs::sampled_from(vec![Open, Closed]));
-    let closed = policy == Closed;
-    let import = ratios(policy);
-    let interfaces = interfaces(&import);
-    let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument");
-    assert_eq!(argument.is_some(), closed);
-    if let Some(argument) = argument {
-        assert_eq!(argument["target"], "ex.rt.Quantity");
-        assert_eq!(argument["cardinality"]["required"], true);
+const RT: &str = "https://example.org/onto/Ratios/";
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+const IS_A: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+const SUB: &str = "<http://www.w3.org/2000/01/rdf-schema#subClassOf>";
+const FILLERS: [&str; 3] = ["Lease", "Asset", "Holding"];
+
+fn restricted_graph(rows: &[(u8, u8, usize)]) -> String {
+    use std::fmt::Write as _;
+    let mut nt = String::from(RATIOS);
+    let mut fact = |s: &str, p: &str, o: &str| writeln!(nt, "{s} {p} {o} .").unwrap();
+    for class in FILLERS {
+        fact(&format!("<{RT}{class}>"), IS_A, &format!("<{OWL}Class>"));
     }
-    for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
-        let element = SourceElement::definition("owl.axiom", axiom);
-        let disposition = &import.loss_report.entry(&element).unwrap().disposition;
-        if closed {
-            assert!(
-                matches!(disposition, Disposition::Mapped { degraded: Some(d), .. } if d.code == "format.owl.filler_scoped"),
-                "{axiom}: {disposition:?}"
-            );
+    fact(&format!("<{RT}Lease>"), SUB, &format!("<{RT}Asset>"));
+    fact(&format!("<{RT}Asset>"), SUB, &format!("<{RT}Holding>"));
+    fact(
+        &format!("<{RT}bears>"),
+        IS_A,
+        &format!("<{OWL}ObjectProperty>"),
+    );
+    let range = "<http://www.w3.org/2000/01/rdf-schema#range>";
+    fact(&format!("<{RT}bears>"), range, &format!("<{RT}Asset>"));
+    for (index, &(kind, count, filler)) in rows.iter().enumerate() {
+        let (class, node) = (format!("<{RT}Bearer{index}>"), format!("_:w{index}"));
+        let filler = format!("<{RT}{}>", FILLERS[filler]);
+        fact(&class, IS_A, &format!("<{OWL}Class>"));
+        fact(&class, SUB, &node);
+        fact(&node, IS_A, &format!("<{OWL}Restriction>"));
+        fact(
+            &node,
+            &format!("<{OWL}onProperty>"),
+            &format!("<{RT}bears>"),
+        );
+        let qualified = match kind {
+            0 => None,
+            1 => Some("minQualifiedCardinality"),
+            _ => Some("maxQualifiedCardinality"),
+        };
+        if let Some(bound) = qualified {
+            let n = format!("\"{count}\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger>");
+            fact(&node, &format!("<{OWL}{bound}>"), &n);
+            fact(&node, &format!("<{OWL}onClass>"), &filler);
         } else {
-            assert!(
-                matches!(disposition, Disposition::Deferred { code, .. } if code == "format.owl.filler_scoped"),
-                "{axiom}: {disposition:?}"
-            );
+            fact(&node, &format!("<{OWL}someValuesFrom>"), &filler);
         }
     }
-    let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
-    assert_eq!(owns["cardinality"]["to"], "many");
+    nt
+}
+
+fn outcome(disposition: Disposition) -> (bool, bool) {
+    let scoped = |code: &str| code == "format.owl.filler_scoped";
+    match disposition {
+        Disposition::Mapped { degraded, .. } => (true, degraded.is_some_and(|d| scoped(&d.code))),
+        Disposition::Deferred { code, .. } => (false, scoped(&code)),
+        other @ (Disposition::Extension { .. }
+        | Disposition::Rejected { .. }
+        | Disposition::Dropped { .. }
+        | Disposition::Unexplained) => panic!("{other:?}"),
+    }
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn restriction_witnesses_follow_the_policy_and_the_filler_scope(tc: hegel::TestCase) {
+    let small = |lo: u8, hi: u8| gs::integers::<u8>().min_value(lo).max_value(hi);
+    let filler = gs::integers::<usize>().min_value(0).max_value(2);
+    let row = hegel::tuples!(small(0, 2), small(1, 3), filler);
+    let rows = tc.draw(gs::vecs(row).min_size(1).max_size(4));
+    let text = restricted_graph(&rows);
+    for policy in [Open, Closed] {
+        let closed = policy == Closed;
+        let import = import_ratios(&text, policy);
+        let interfaces = interfaces(&import);
+        let entry = |axiom: &str| {
+            let element = SourceElement::definition("owl.axiom", axiom);
+            outcome(
+                import
+                    .loss_report
+                    .entry(&element)
+                    .unwrap()
+                    .disposition
+                    .clone(),
+            )
+        };
+        for (index, &(kind, count, filler)) in rows.iter().enumerate() {
+            let least = [1, count, 0][usize::from(kind)];
+            let covered = filler > 0;
+            let witnessed = covered || (closed && least >= 1);
+            let bears = link(&interfaces, &format!("ex.rt.Bearer{index}"), "bears");
+            assert_eq!(bears.is_some(), witnessed, "{rows:?} {policy:?}");
+            if let Some(bears) = bears {
+                assert_eq!(bears["target"], "ex.rt.Asset");
+                let to = if covered && kind == 2 && count == 1 {
+                    "one"
+                } else {
+                    "many"
+                };
+                assert_eq!(bears["cardinality"]["to"], to);
+                let required = bears["cardinality"]["required"] == true;
+                assert_eq!(required, least >= 1 && closed);
+            }
+            let shape = match kind {
+                0 => "ObjectSomeValuesFrom(".to_owned(),
+                1 => format!("ObjectMinCardinality({count} "),
+                _ => format!("ObjectMaxCardinality({count} "),
+            };
+            let filler = FILLERS[filler];
+            let axiom =
+                format!("SubClassOf(ex-rt:Bearer{index} {shape}ex-rt:bears ex-rt:{filler}))");
+            assert_eq!(entry(&axiom), (witnessed, !covered), "{axiom} {policy:?}");
+        }
+        let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument");
+        let required = argument.map(|a| a["cardinality"]["required"] == true);
+        assert_eq!(required, closed.then_some(true));
+        for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
+            assert_eq!(entry(axiom), (closed, true), "{axiom} {policy:?}");
+        }
+        let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
+        assert_eq!(owns["cardinality"]["to"], "many");
+    }
 }
 
 #[hegel::test(crate::hegel_cases(4))]

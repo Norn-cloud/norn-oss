@@ -171,7 +171,7 @@
     "nativeReplay": "RUSTFLAGS='--cfg kernel_trace' cargo test --locked -p norn-kernel --test suites action_commit::approval_trace::trace_approval -- --exact",
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "5d5a576393c8af2f0dec633e45cb2847ac194410363e8c2de59cbd3ae9843d1a",
-      "crates/norn-api/src/approvals.rs": "8fae96822aa32683285afc22158aece26bdbe1b63a2fdbd09c2e4ed1210eebc6",
+      "crates/norn-api/src/approvals.rs": "47f04fa2cf84feb507f9b78feca1c3908ed1b1b674448544df50f68120cd71d3",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
       "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",

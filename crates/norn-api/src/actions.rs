@@ -404,40 +404,15 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         propose,
     } = *invocation;
     let (attempt, step_pin) = (step.attempt(), step.pin());
-    if request
-        .idempotency_key
-        .starts_with(crate::timers::TIMER_KEY_PREFIX)
-    {
-        return Err(invalid_at("/idempotencyKey", "reserved for timer delivery"));
-    }
-    let actor = actor
-        .filter(|actor| !actor.trim().is_empty() && !crate::timers::is_reserved_principal(actor))
-        .ok_or_else(action_denied)?;
+    let actor = call_actor(request, actor)?;
     let _epoch = authorize_action_call(host, query, actor, action_id)?;
     let key = handle_key(disclosure)?;
-    let RuntimeValue::Object(input) = &request.input else {
-        return Err(invalid_at("/input", "input must be a JSON object"));
-    };
-    let trace = request
-        .trace
-        .as_ref()
-        .map(TraceContext::to_ir)
-        .transpose()?;
+    let (input, trace) = call_input(request)?;
     let mut cell = host.cell()?;
     let ((installed_version, installed_receipt), admitted) = host
         .retained(&cell.owner().read())?
         .ok_or_else(action_denied)?;
-    let authority_moved = host
-        .authorizer
-        .authority_identity()
-        .is_some_and(|(version, receipt)| {
-            version != installed_version || receipt != installed_receipt
-        })
-        || host
-            .authorizer
-            .authority_version()
-            .is_some_and(|version| version != installed_version);
-    if authority_moved {
+    if authority_moved(host, installed_version, &installed_receipt) {
         return Err(stale_pin(&mut cell, approved, principal, attempt)?);
     }
     let active_pin = step_pin.filter(|_| approved.is_none());
@@ -498,6 +473,48 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
     let store = cell.owner();
     let raw_hash = world_values(host, disclosure, store, actor);
     caller_receipt(store, action_id, request, outcome, raw_hash, key).map(ActionAnswer::Receipt)
+}
+
+fn call_actor<'a>(request: &ActionRequest, actor: Option<&'a str>) -> Result<&'a str, Refusal> {
+    if request
+        .idempotency_key
+        .starts_with(crate::timers::TIMER_KEY_PREFIX)
+    {
+        return Err(invalid_at("/idempotencyKey", "reserved for timer delivery"));
+    }
+    actor
+        .filter(|actor| !actor.trim().is_empty() && !crate::timers::is_reserved_principal(actor))
+        .ok_or_else(action_denied)
+}
+
+fn call_input(
+    request: &ActionRequest,
+) -> Result<(&norn_ir::RuntimeObject, Option<norn_ir::TraceContext>), Refusal> {
+    let RuntimeValue::Object(input) = &request.input else {
+        return Err(invalid_at("/input", "input must be a JSON object"));
+    };
+    let trace = request
+        .trace
+        .as_ref()
+        .map(TraceContext::to_ir)
+        .transpose()?;
+    Ok((input, trace))
+}
+
+fn authority_moved<E: SqlEngine>(
+    host: &DevHost<E>,
+    installed_version: u64,
+    installed_receipt: &str,
+) -> bool {
+    host.authorizer
+        .authority_identity()
+        .is_some_and(|(version, receipt)| {
+            version != installed_version || receipt != installed_receipt
+        })
+        || host
+            .authorizer
+            .authority_version()
+            .is_some_and(|version| version != installed_version)
 }
 
 /// The gate and the commit of one call, fenced at the definitions `version`
@@ -667,47 +684,17 @@ fn through_gate<E: SqlEngine>(
     admitted: &Admitted<'_>,
 ) -> Result<Gated, Refusal> {
     let Admitted {
-        ref action_digest,
         approved,
         ref authority,
-        definitions_version,
         propose,
+        ..
     } = *admitted;
     let (principal, attempt) = (authority.principal, authority.step.attempt());
     let action_id = kernel_call.action.action_id.as_str();
     let gate = crate::approvals::gate(cell, action_id)?;
-    let command = gate
-        .as_ref()
-        .map(|gate| {
-            crate::approvals::call_command_id(
-                gate,
-                &crate::approvals::CallParts {
-                    action: action_id,
-                    action_digest,
-                    idempotency_key: &kernel_call.idempotency_key,
-                    requester: &kernel_call.actor,
-                    input: &kernel_call.input,
-                    definitions_version,
-                    trace: kernel_call.trace.as_ref(),
-                },
-            )
-        })
-        .transpose()?;
+    let command = gate_command(gate.as_ref(), kernel_call, admitted)?;
     let approval = approval_of(cell, approved, command.as_deref(), principal, attempt)?;
-    if let Some(decision) = &approval
-        && let Some(refused) = crate::approvals::recorded_refusal(cell, decision)?
-    {
-        return Err(refused);
-    }
-    if let Some(decision) = &approval
-        && !crate::approvals::attempt_live(cell, decision)?
-    {
-        return Err(crate::approvals::refuse(
-            cell,
-            decision,
-            crate::approvals::attempt_ended(),
-        )?);
-    }
+    require_open_approval(cell, approval.as_deref())?;
     let key = &kernel_call.idempotency_key;
     fence_step_key(cell, key, attempt, approval.as_deref())?;
     let Some(gate) = gate else {
@@ -767,6 +754,48 @@ fn through_gate<E: SqlEngine>(
             ))
         }
     }
+}
+
+fn gate_command(
+    gate: Option<&crate::approvals::Gate>,
+    kernel_call: &norn_kernel::ActionCall<'_>,
+    admitted: &Admitted<'_>,
+) -> Result<Option<String>, Refusal> {
+    gate.map(|gate| {
+        crate::approvals::call_command_id(
+            gate,
+            &crate::approvals::CallParts {
+                action: kernel_call.action.action_id.as_str(),
+                action_digest: &admitted.action_digest,
+                idempotency_key: &kernel_call.idempotency_key,
+                requester: &kernel_call.actor,
+                input: &kernel_call.input,
+                definitions_version: admitted.definitions_version,
+                trace: kernel_call.trace.as_ref(),
+            },
+        )
+    })
+    .transpose()
+}
+
+fn require_open_approval<E: SqlEngine>(
+    cell: &mut crate::host::ActionCell<E>,
+    approval: Option<&str>,
+) -> Result<(), Refusal> {
+    let Some(decision) = approval else {
+        return Ok(());
+    };
+    if let Some(refused) = crate::approvals::recorded_refusal(cell, decision)? {
+        return Err(refused);
+    }
+    if !crate::approvals::attempt_live(cell, decision)? {
+        return Err(crate::approvals::refuse(
+            cell,
+            decision,
+            crate::approvals::attempt_ended(),
+        )?);
+    }
+    Ok(())
 }
 
 fn hold_traced<E: SqlEngine>(

@@ -691,120 +691,145 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
             continue;
         };
         let scope = report.get("scope").unwrap_or(&serde_json::Value::Null);
-        if let Some(row) = checks
-            .get("governance")
-            .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid"))
-        {
-            diagnostics.push(advisory(
-                "governance",
-                "invalid",
-                std::slice::from_ref(row),
-                scope,
-            ));
-        }
-        if let Some(row) = checks
-            .get("dependencyMarkings")
-            .filter(|row| {
-                row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete")
-            })
-            .and_then(|row| row.get("diagnostic"))
-        {
-            diagnostics.push(advisory(
-                "dependencyMarkings",
-                "incomplete",
-                std::slice::from_ref(row),
-                scope,
-            ));
-        }
-        for (engine, sources) in [
-            (
-                "redTeam",
-                &[
-                    "scopeConfinement",
-                    "rogueBlastRadius",
-                    "unauthenticatedSettlements",
-                    "selfRatifiableTransitions",
-                    "unconstrainedWrites",
-                    "missingReadPolicies",
-                    "missingWritePolicies",
-                    "readScopeBroaderThanWrite",
-                    "evaluationErrors",
-                    "decodeErrors",
-                ][..],
-            ),
-            (
-                "governance",
-                &[
-                    "hierarchyCoi",
-                    "circularRatification",
-                    "delegationSelfRatify",
-                    "goalCascadeInversions",
-                    "evaluationErrors",
-                ][..],
-            ),
-            ("structural", &["nonTrivialDuplicates", "decodeErrors"][..]),
-            ("anchoring", &["findings"][..]),
-            ("ontologyLint", &["findings"][..]),
-        ] {
-            for key in sources {
-                let Some(items) = checks
-                    .get(engine)
-                    .and_then(|r| r.get(*key))
-                    .and_then(serde_json::Value::as_array)
-                    .filter(|items| !items.is_empty())
-                else {
-                    continue;
-                };
-                if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
-                    let active: Vec<_> = items
-                        .iter()
-                        .filter(|item| {
-                            if *key == "nonTrivialDuplicates" {
-                                return item.get("waived").and_then(serde_json::Value::as_bool)
-                                    != Some(true);
-                            }
-                            ["markedReadableTypes", "unreviewedIrreversibleActions"]
-                                .iter()
-                                .any(|field| {
-                                    item.get(*field)
-                                        .and_then(serde_json::Value::as_array)
-                                        .is_some_and(|rows| !rows.is_empty())
-                                })
-                        })
-                        .cloned()
-                        .collect();
-                    if !active.is_empty() {
-                        diagnostics.push(advisory(engine, key, &active, scope));
-                    }
-                } else {
-                    diagnostics.push(advisory(engine, key, items, scope));
+        status_advice(checks, scope, &mut diagnostics);
+        engine_advice(checks, scope, &mut diagnostics);
+        derived_advice(checks, scope, &mut diagnostics);
+    }
+    diagnostics
+}
+
+fn status_advice(
+    checks: &serde_json::Value,
+    scope: &serde_json::Value,
+    diagnostics: &mut Vec<RefusalDiagnostic>,
+) {
+    if let Some(row) = checks
+        .get("governance")
+        .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid"))
+    {
+        diagnostics.push(advisory(
+            "governance",
+            "invalid",
+            std::slice::from_ref(row),
+            scope,
+        ));
+    }
+    if let Some(row) = checks
+        .get("dependencyMarkings")
+        .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete"))
+        .and_then(|row| row.get("diagnostic"))
+    {
+        diagnostics.push(advisory(
+            "dependencyMarkings",
+            "incomplete",
+            std::slice::from_ref(row),
+            scope,
+        ));
+    }
+}
+
+fn engine_advice(
+    checks: &serde_json::Value,
+    scope: &serde_json::Value,
+    diagnostics: &mut Vec<RefusalDiagnostic>,
+) {
+    for (engine, sources) in [
+        (
+            "redTeam",
+            &[
+                "scopeConfinement",
+                "rogueBlastRadius",
+                "unauthenticatedSettlements",
+                "selfRatifiableTransitions",
+                "unconstrainedWrites",
+                "missingReadPolicies",
+                "missingWritePolicies",
+                "readScopeBroaderThanWrite",
+                "evaluationErrors",
+                "decodeErrors",
+            ][..],
+        ),
+        (
+            "governance",
+            &[
+                "hierarchyCoi",
+                "circularRatification",
+                "delegationSelfRatify",
+                "goalCascadeInversions",
+                "evaluationErrors",
+            ][..],
+        ),
+        ("structural", &["nonTrivialDuplicates", "decodeErrors"][..]),
+        ("anchoring", &["findings"][..]),
+        ("ontologyLint", &["findings"][..]),
+    ] {
+        for key in sources {
+            let Some(items) = checks
+                .get(engine)
+                .and_then(|r| r.get(*key))
+                .and_then(serde_json::Value::as_array)
+                .filter(|items| !items.is_empty())
+            else {
+                continue;
+            };
+            if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
+                let active = active_findings(key, items);
+                if !active.is_empty() {
+                    diagnostics.push(advisory(engine, key, &active, scope));
                 }
-            }
-        }
-        if let Some(grades) = checks
-            .get("derivedChecks")
-            .and_then(serde_json::Value::as_array)
-        {
-            for grade in grades {
-                if let Some(items) = grade
-                    .get("findings")
-                    .and_then(serde_json::Value::as_array)
-                    .filter(|rows| !rows.is_empty())
-                {
-                    diagnostics.push(advisory(
-                        "derivedChecks",
-                        grade
-                            .get("subject")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("findings"),
-                        items,
-                        scope,
-                    ));
-                }
+            } else {
+                diagnostics.push(advisory(engine, key, items, scope));
             }
         }
     }
-    diagnostics
+}
+
+fn active_findings(key: &str, items: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .filter(|item| {
+            if key == "nonTrivialDuplicates" {
+                return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true);
+            }
+            ["markedReadableTypes", "unreviewedIrreversibleActions"]
+                .iter()
+                .any(|field| {
+                    item.get(*field)
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|rows| !rows.is_empty())
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn derived_advice(
+    checks: &serde_json::Value,
+    scope: &serde_json::Value,
+    diagnostics: &mut Vec<RefusalDiagnostic>,
+) {
+    if let Some(grades) = checks
+        .get("derivedChecks")
+        .and_then(serde_json::Value::as_array)
+    {
+        for grade in grades {
+            if let Some(items) = grade
+                .get("findings")
+                .and_then(serde_json::Value::as_array)
+                .filter(|rows| !rows.is_empty())
+            {
+                diagnostics.push(advisory(
+                    "derivedChecks",
+                    grade
+                        .get("subject")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("findings"),
+                    items,
+                    scope,
+                ));
+            }
+        }
+    }
 }
 
 pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(

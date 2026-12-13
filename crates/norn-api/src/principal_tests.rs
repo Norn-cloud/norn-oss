@@ -57,57 +57,45 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
     verifier().principal(token, &cell(), NOW)
 }
 
-#[test]
-fn oracle_signed_tokens_match_the_role_and_accountability_model() {
-    norn_testkit::finite::check_property(["user", "service"], |kind| {
-        for role in ["member", "viewer", "owner", "admin", "unknown"] {
-            for method in ["password", "magic_link", "oauth", "api_key"] {
-                for person in [
-                    None,
-                    Some("alice"),
-                    Some(""),
-                    Some(" alice"),
-                    Some("e\u{301}"),
-                ] {
-                    let mut body = claims(kind, role, method);
-                    if let Some(name) = person {
-                        body["norn"]["accountablePerson"] = json!(name);
-                    }
-                    let actual = resolve(&token(&body));
-                    let service = kind == "service";
-                    let allowed = if service {
-                        method == "api_key"
-                            && matches!(role, "member" | "viewer")
-                            && person.is_none()
-                    } else {
-                        method != "api_key"
-                            && role != "unknown"
-                            && person.is_none_or(|s| s == "alice")
-                    };
-                    assert_eq!(actual.is_ok(), allowed, "{body}");
-                    if let Ok(principal) = actual {
-                        assert_eq!(
-                            principal,
-                            Principal {
-                                subject_id: format!("{kind}:u1"),
-                                actor_kind: if service {
-                                    ActorKind::Service
-                                } else {
-                                    ActorKind::User
-                                },
-                                org_id: "org_a".into(),
-                                roles: vec![role.into()],
-                                auth_method: method.into(),
-                                role_table: "studio-roles/1",
-                                accountable_person: person.map(str::to_owned),
-                                attributes: BTreeMap::new(),
-                            }
-                        );
-                    }
-                }
-            }
-        }
-    });
+#[hegel::test(crate::hegel_cases(64))]
+fn signed_tokens_match_the_role_and_accountability_model(tc: hegel::TestCase) {
+    let kind = tc.draw(gs::from_regex("user|service"));
+    let role = tc.draw(gs::from_regex("member|viewer|owner|admin|[a-z]{1,8}"));
+    let method = tc.draw(gs::from_regex("password|magic_link|oauth|api_key"));
+    let person = tc
+        .draw(gs::booleans())
+        .then(|| tc.draw(gs::from_regex("alice|[ ]alice|e\u{301}|")));
+    let mut body = claims(&kind, &role, &method);
+    if let Some(name) = &person {
+        body["norn"]["accountablePerson"] = json!(name);
+    }
+    let actual = resolve(&token(&body));
+    let service = kind == "service";
+    let known = matches!(role.as_str(), "member" | "viewer" | "owner" | "admin");
+    let allowed = if service {
+        method == "api_key" && matches!(role.as_str(), "member" | "viewer") && person.is_none()
+    } else {
+        method != "api_key" && known && person.as_deref().is_none_or(|s| s == "alice")
+    };
+    assert_eq!(actual.is_ok(), allowed, "{body}");
+    if let Ok(principal) = actual {
+        let actor_kind = if service {
+            ActorKind::Service
+        } else {
+            ActorKind::User
+        };
+        let expected = Principal {
+            subject_id: format!("{kind}:u1"),
+            actor_kind,
+            org_id: "org_a".into(),
+            roles: vec![role.clone()],
+            auth_method: method.clone(),
+            role_table: "studio-roles/1",
+            accountable_person: person,
+            attributes: BTreeMap::new(),
+        };
+        assert_eq!(principal, expected);
+    }
 }
 
 #[hegel::test(crate::hegel_cases(24))]

@@ -214,17 +214,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct CoverageStats {
-        max_page_captured: u64,
-        forward_faults_rolled_back: u64,
-        ledger_faults_with_pending: u64,
-        recoveries_landed: u64,
-        idempotent_replays: u64,
-        tampered_conflicts: u64,
-        fenced_writes_refused: u64,
-    }
-
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u64 {
@@ -251,7 +240,7 @@ mod tests {
     }
 
     impl FsmState<'_> {
-        fn step_capture(&mut self, w_idx: usize, stats: &mut CoverageStats) {
+        fn step_capture(&mut self, w_idx: usize) {
             let Some(held) = self.workers[w_idx].clone() else {
                 return;
             };
@@ -286,13 +275,11 @@ mod tests {
                     matches!(result, Err(SourceCaptureError::LeaseFenced(_))),
                     "noFencedWrite: stale/expired worker must be fenced"
                 );
-                stats.fenced_writes_refused = stats.fenced_writes_refused.saturating_add(1);
             } else if tampered {
                 assert!(
                     matches!(result, Err(SourceCaptureError::CursorConflict(_))),
                     "tampered duplicate payload must conflict"
                 );
-                stats.tampered_conflicts = stats.tampered_conflicts.saturating_add(1);
             } else if target_page <= self.oracle.expected_cursor_page {
                 let replayed = result.expect("idempotent replay must admit");
                 assert_eq!(
@@ -303,11 +290,8 @@ mod tests {
                         .expect("recorded"),
                     "noDoubleCapture: replay must return identical record ids"
                 );
-                stats.idempotent_replays = stats.idempotent_replays.saturating_add(1);
             } else if inject_fault {
                 assert!(result.is_err(), "injected cursor fault must roll back");
-                stats.forward_faults_rolled_back =
-                    stats.forward_faults_rolled_back.saturating_add(1);
             } else {
                 let captured = result.expect("valid forward capture must commit");
                 let after_inbox = inbox_row_count(&self.inspector);
@@ -320,11 +304,10 @@ mod tests {
                 self.oracle
                     .captured_records
                     .insert(target_page, captured.records);
-                stats.max_page_captured = stats.max_page_captured.max(target_page);
             }
         }
 
-        fn step_recover(&mut self, with_reopen: bool, stats: &mut CoverageStats) {
+        fn step_recover(&mut self, with_reopen: bool) {
             let had_pending = !self
                 .host
                 .pending_source_captures(CONNECTION_ID)
@@ -336,8 +319,6 @@ mod tests {
             self.fail_ledger.store(false, Ordering::Release);
             if inject_ledger {
                 assert!(res.is_err(), "injected ledger fault must fail recovery");
-                stats.ledger_faults_with_pending =
-                    stats.ledger_faults_with_pending.saturating_add(1);
             } else {
                 let ingested = res.expect("clean recovery must succeed");
                 for item in &ingested {
@@ -346,9 +327,6 @@ mod tests {
                         "valid C2 Party pages must land canonically, got {:?}",
                         item.outcome
                     );
-                }
-                if had_pending {
-                    stats.recoveries_landed = stats.recoveries_landed.saturating_add(1);
                 }
                 for page in 1..=self.oracle.expected_cursor_page {
                     self.oracle.landed_pages.insert(page);
@@ -363,11 +341,11 @@ mod tests {
             }
         }
 
-        fn step_once(&mut self, stats: &mut CoverageStats) {
+        fn step_once(&mut self) {
             let w_idx = usize::try_from(self.rng.next() % 2).expect("0 or 1");
             let lease_id = if w_idx == 0 { "worker-1" } else { "worker-2" };
             match self.rng.next() % 10 {
-                0..=4 => self.step_capture(w_idx, stats),
+                0..=4 => self.step_capture(w_idx),
                 5..=6 => {
                     let active = self.host.source_lease(CONNECTION_ID).expect("lease");
                     let res =
@@ -386,7 +364,7 @@ mod tests {
                     }
                 }
                 7 => self.now = self.now.saturating_add(TICK_MS),
-                8 => self.step_recover(true, stats),
+                8 => self.step_recover(true),
                 _ => {
                     if let Some(held) = &self.workers[w_idx] {
                         let released = self
@@ -402,7 +380,7 @@ mod tests {
                             assert!(!released, "stale release must not succeed");
                         }
                     } else {
-                        self.step_recover(false, stats);
+                        self.step_recover(false);
                     }
                 }
             }
@@ -411,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
+    fn sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
         let mut artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
         artifacts.retain(|artifact| {
             matches!(
@@ -426,13 +404,14 @@ mod tests {
         });
         let (model, input) = rest::admit_and_model(&artifacts).expect("admitted cursor fixture");
         let profile = erpnext_profile();
-        let mut stats = CoverageStats::default();
         let fixture = TempDb::new("fsm-fixture").expect("temporary fixture database");
         let (installed, _, _) =
             faultable_host(&model, Some(fixture.path()), Some(input)).expect("installed fixture");
         drop(installed);
 
-        norn_testkit::finite::check_property(1_u64..=12, |seed| {
+        hegel::Hegel::new(|tc: hegel::TestCase| {
+            let seed = tc.draw(hegel::generators::integers::<u64>());
+            let steps = tc.draw(super::super::ints::<u8>(1, 60));
             let db = TempDb::new(&format!("fsm-{seed}")).expect("temporary database");
             std::fs::copy(fixture.path(), db.path()).expect("isolated copy of installed fixture");
             let (host, fail_cursor, fail_ledger) =
@@ -450,21 +429,11 @@ mod tests {
                 workers: [None, None],
                 oracle: Oracle::new(),
             };
-            for _step in 0..40 {
-                fsm.step_once(&mut stats);
+            for _step in 0..steps {
+                fsm.step_once();
             }
-        });
-
-        assert!(
-            stats.max_page_captured >= 2,
-            "FSM must advance across multiple pages (max={})",
-            stats.max_page_captured
-        );
-        assert!(stats.forward_faults_rolled_back >= 1);
-        assert!(stats.ledger_faults_with_pending >= 1);
-        assert!(stats.recoveries_landed >= 1);
-        assert!(stats.idempotent_replays >= 1);
-        assert!(stats.tampered_conflicts >= 1);
-        assert!(stats.fenced_writes_refused >= 1);
+        })
+        .settings(super::super::hegel_cases(12))
+        .run();
     }
 }

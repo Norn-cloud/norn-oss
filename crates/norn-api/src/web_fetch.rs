@@ -589,29 +589,39 @@ mod tests {
     use super::{WebFetchPolicy, html_to_text, receipt};
     use serde_json::json;
 
-    #[hegel::test(crate::hegel_cases(6))]
+    #[hegel::test(crate::hegel_cases(64))]
     fn the_policy_fails_closed_and_pages_become_untrusted_text(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex(
-            "https://docs[.]example[.]com[.][a-z]{5}[.]com/",
+        let scheme = tc.draw(gs::from_regex("https|http|ftp"));
+        let credentials = tc.draw(gs::booleans());
+        let host = tc.draw(gs::from_regex(
+            r"([a-z]{1,4}[.]){0,2}(docs[.]example[.]com|example[.]org|example[.]com)|localhost|metadata|169[.]254[.]169[.]254|\[fd00::1\]",
         ));
         let policy = WebFetchPolicy::new(["docs.example.com", "*.example.org"]).expect("policy");
-        let refused = |url: &str| policy.admit(url).err().map(|e| format!("{e:?}"));
-        for (url, want) in [
-            ("https://docs.example.com/a", ""),
-            ("https://a.b.example.org/", ""),
-            ("https://example.org/", "NotAllowlisted"),
-            (generated.as_str(), "NotAllowlisted"),
-            ("http://docs.example.com/", "Scheme"),
-            ("file:///etc/passwd", "Scheme"),
-            ("https://u:p@docs.example.com/", "Credentials"),
-            ("https://169.254.169.254/latest", "IpLiteral"),
-            ("https://[fd00::1]/", "IpLiteral"),
-            ("https://localhost/", "InternalHost"),
-            ("https://metadata/", "InternalHost"),
-        ] {
-            let got = refused(url).unwrap_or_default();
-            assert_eq!(got.split(' ').next(), Some(want), "{url}");
-        }
+        let userinfo = if credentials { "u:p@" } else { "" };
+        let url = format!("{scheme}://{userinfo}{host}/p");
+        let got = policy.admit(&url).err().map(|e| format!("{e:?}"));
+        let listed = host == "docs.example.com"
+            || host
+                .strip_suffix(".example.org")
+                .is_some_and(|head| !head.is_empty());
+        let want = if scheme != "https" {
+            "Scheme"
+        } else if credentials {
+            "Credentials"
+        } else if host.starts_with(['1', '[']) {
+            "IpLiteral"
+        } else if matches!(host.as_str(), "localhost" | "metadata") {
+            "InternalHost"
+        } else if listed {
+            ""
+        } else {
+            "NotAllowlisted"
+        };
+        assert_eq!(
+            got.unwrap_or_default().split([' ', '{']).next(),
+            Some(want),
+            "{url}"
+        );
         let none = WebFetchPolicy::new([""; 0]).expect("empty");
         assert!(none.admit("https://x.org/").is_err() && WebFetchPolicy::new(["x/"]).is_err());
         let url = policy.admit("https://docs.example.com/a").expect("url");

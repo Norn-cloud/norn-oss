@@ -958,62 +958,52 @@ mod tests {
         serde_json::json!({ "data": page }).to_string().into_bytes()
     }
 
-    #[hegel::test(crate::hegel_cases(6))]
-    fn managed_and_linked_paging_stay_on_the_bound_resource(tc: hegel::TestCase) {
-        let generated = tc.draw(crate::ints::<u32>(1, 9999));
-        let kinds = [
-            serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
-            serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
-            serde_json::json!({"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"}),
+    #[hegel::test(crate::hegel_cases(64))]
+    fn linked_paging_follows_only_links_to_the_bound_resource(tc: hegel::TestCase) {
+        let origin = tc.draw(crate::ints::<usize>(0, 2));
+        let resource = tc.draw(crate::ints::<usize>(0, 3));
+        let repository = tc.draw(crate::ints::<u32>(1, 9999));
+        let token = tc.draw(gs::from_regex("[a-z0-9]{1,4}"));
+        let extra = tc.draw(gs::booleans());
+        let valid = origin < 2 && resource == 0;
+        let end = valid && tc.draw(gs::booleans());
+        let path = "/repos/o/r/issues";
+        let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
+                    "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "",
+                    "paging": {"kind": "link_header", "size": 2, "cursorParam": "page", "resultsParam": "Results"},
+                    "request": {"method": "GET", "path": path}, "idPath": "/id", "versionPath": "/v",
+                    "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]})).expect("profile");
+        profile.validate().expect("valid");
+        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+        pull.bind_origin("https://a.x");
+        pull.next_request().expect("first");
+        let host = ["", "https://a.x", "https://b.x"][origin];
+        let target = [
+            format!("/repositories/{repository}/issues"),
+            format!("/repositories/{repository}/pulls"),
+            format!("/repositories/x{repository}/issues"),
+            format!("/repositories/{repository}/issues/1"),
         ];
-        let (items, issues) = ("/v1/items", "/repos/o/r/issues");
-        for (kind, path, link, next) in [
-            (0, items, "", "n=2&at=2"),
-            (1, items, "", "p=2&n=2"),
-            (2, items, "/v1/items?page=c2>", "page=c2"),
-            (
-                2,
-                issues,
-                "https://a.x/repositories/42/issues?page=2&n=9>",
-                "page=2",
-            ),
-            (
-                2,
-                issues,
-                "/repositories/42/issues?page=2>; RESULTS=\"FALSE\"",
-                "end",
-            ),
-            (2, issues, "https://b.x/repositories/42/issues?page=2>", ""),
-            (2, issues, "/repositories/42/pulls?page=2>", ""),
-            (2, issues, "/repositories/x42/issues?page=2>", ""),
-            (2, issues, "/repositories/42/issues/1?page=2>", ""),
-            (2, items, "/repositories/42/items?page=2>", ""),
-        ] {
-            let profile: PullProfile = serde_json::from_value(serde_json::json!({"source": "s",
-                        "pipeline": "s/1", "feeds": [{"dataset": "Item", "itemsPath": "", "paging": kinds[kind],
-                        "request": {"method": "GET", "path": path}, "idPath": "/id", "versionPath": "/v",
-                        "fields": {"v": "/v"}, "initial": {"version": "", "id": 0}}]})).expect("profile");
-            profile.validate().expect("valid");
-            let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-            pull.bind_origin("https://a.x");
-            pull.next_request().expect("first");
-            let link = link.replace("/42/", &format!("/{generated}/"));
-            let header = (!link.is_empty()).then(|| format!("<{link}; rel=next"));
-            let body = br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#;
-            match pull.accept_linked(200, header.as_deref(), body) {
-                Err(error) => assert!(next.is_empty(), "{link}: {error}"),
-                Ok(accepted) => {
-                    pull.confirm(&accepted.advance);
-                    let want = (next != "end").then(|| format!("{path}?{next}"));
-                    let got = pull.next_request().map(|request| request.path);
-                    assert_eq!(got, want, "{link}");
-                    if let Ok(last) = pull.accept(200, b"[]") {
-                        pull.confirm(&last.advance);
-                    }
-                    assert!(pull.next_request().is_none());
-                }
-            }
+        let tail = if extra { "&n=9" } else { "" };
+        let results = if end { "; RESULTS=\"FALSE\"" } else { "" };
+        let header = format!(
+            "<{host}{}?page={token}{tail}>{results}; rel=next",
+            target[resource]
+        );
+        let body = br#"[{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]"#;
+        let accepted = pull.accept_linked(200, Some(&header), body);
+        if !valid {
+            assert!(accepted.is_err(), "{header}");
+            return;
         }
+        pull.confirm(&accepted.expect("a link to the bound resource").advance);
+        let want = (!end).then(|| format!("{path}?page={token}"));
+        let got = pull.next_request().map(|request| request.path);
+        assert_eq!(got, want, "{header}");
+        if let Ok(last) = pull.accept(200, b"[]") {
+            pull.confirm(&last.advance);
+        }
+        assert!(pull.next_request().is_none());
     }
 
     #[hegel::test(crate::hegel_cases(256))]

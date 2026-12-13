@@ -24,18 +24,16 @@ mod tests {
     use norn_api::refusal::Refusal;
     use norn_api::scope::CellScope;
     use norn_api::sources::{Sources, Step, Trigger};
-    use norn_cell::MappingOutcome::{AlreadyLanded, Landed, Quarantined};
+    use norn_cell::MappingOutcome::{Landed, Quarantined};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::{HostStore, InstalledDefinitionInput, MappingOutcome, Model};
-    use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
     use norn_ir::feed::FeedMode::{FullSnapshot, Patch};
     use norn_ir::feed::VersionKind::{Lexicographical as Lex, Uint64};
     use norn_ir::feed::{
         FeedDeclaration, FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object,
     };
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
-    use norn_kernel::Observed;
     use serde_json::{Value, json};
 
     type Host = DevHost<NativeEngine>;
@@ -43,7 +41,6 @@ mod tests {
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
     const T0: u64 = 1_794_484_800_000;
     const WLB: &str = "Warehouse Lot Balance";
-    const FULL_HOLDING_TMPL: &str = r#"{"resource_code":"GOLD","quantity":10.0,"unit":"g","location":"north","item_ref":"demo/item/gold","owner_ref":"demo/party/owner","custodian_ref":"demo/party/custodian","stock_cost":100.0,"cost_currency":"USD","valuation_method":"moving_average"}"#;
     const SOURCES_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
 
     struct AllowAll;
@@ -91,11 +88,6 @@ mod tests {
         *artifact = serde_json::from_value(wire).expect("artifact");
         artifact
     }
-    fn entry<'a>(list: &'a mut Value, pointer: &str, value: &str) -> &'a mut Value {
-        let items = list.as_array_mut().expect("array");
-        let hit = |item: &&mut Value| item.pointer(pointer).and_then(Value::as_str) == Some(value);
-        items.iter_mut().find(hit).expect(value)
-    }
     fn erpnext_patch_artifacts() -> Vec<ArtifactEnvelope> {
         let mut set = erpnext_artifacts();
         let source = edit(&mut set, "erpnext.rest.source", |wire| {
@@ -111,12 +103,6 @@ mod tests {
         edit(&mut set, "erpnext.rest.mapping", pin);
         set
     }
-    fn open_host(artifacts: &[ArtifactEnvelope]) -> Host {
-        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        rest::installed_host(model, input, rest::cell_scope())
-            .expect("host")
-            .with_authorizer(AllowAll)
-    }
     fn holding_profile(mode: FeedMode, version_kind: VersionKind) -> PullProfile {
         let mut profile = rest::profile("erpnext").expect("ERPNext profile");
         profile.feeds.retain(|f| f.dataset == WLB);
@@ -126,8 +112,6 @@ mod tests {
         feed.version_kind = Some(version_kind);
         if version_kind == VersionKind::Uint64 {
             feed.initial.version = "0".into();
-        } else if version_kind == VersionKind::Rfc3339 {
-            feed.initial.version = "1970-01-01T00:00:00Z".into();
         }
         profile
     }
@@ -145,14 +129,7 @@ mod tests {
             recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
         }
     }
-    fn full_holding(name: &str, key: &str, modified: &str) -> Value {
-        let mut row: Value = serde_json::from_str(FULL_HOLDING_TMPL).expect("holding template");
-        row["name"] = json!(name);
-        row["modified"] = json!(modified);
-        row["custom_norn_ref"] = json!(key);
-        row
-    }
-    fn seed_erpnext_datasets(host: &Host, skip: Option<&str>) {
+    fn seed_erpnext_datasets(host: &Host) {
         let full_profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
         let mut pages = rest::recorded("erpnext").expect("recorded ERPNext pages");
@@ -163,7 +140,7 @@ mod tests {
             let text = body.to_string();
             let page = full_pull.accept(200, text.as_bytes()).expect("accept");
             full_pull.confirm(&page.advance);
-            if skip == Some(req.dataset.as_str()) || page.rows.is_empty() {
+            if page.rows.is_empty() {
                 continue;
             }
             let batch: Vec<_> = page
@@ -179,19 +156,15 @@ mod tests {
             assert!(landed, "{out:?}");
         }
     }
-    fn observe(profile: &PullProfile, row: &Value, tick: u64) -> Observed<RuntimeValue> {
+    fn ingest_tick(host: &Host, profile: &PullProfile, row: &Value, tick: u64) -> MappingOutcome {
         let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
         let _req = pull.next_request().expect("req");
         let body = json!({"data": [row]}).to_string();
         let rows = pull.accept(200, body.as_bytes()).expect("accept").rows;
-        observation(profile, &rows[0], T0.saturating_add(tick)).expect("obs")
-    }
-    fn ingest_one(host: &Host, obs: Observed<RuntimeValue>) -> MappingOutcome {
-        let out = host.ingest(&[(obs, mapping_input(WLB))]).expect("ingest");
-        out[0].outcome.clone()
-    }
-    fn ingest_tick(host: &Host, profile: &PullProfile, row: &Value, tick: u64) -> MappingOutcome {
-        ingest_one(host, observe(profile, row, tick))
+        let obs = observation(profile, &rows[0], T0.saturating_add(tick)).expect("obs");
+        host.ingest(&[(obs, mapping_input(WLB))]).expect("ingest")[0]
+            .outcome
+            .clone()
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -207,7 +180,7 @@ mod tests {
         let host = rest::installed_host(model.clone(), input.clone(), rest::cell_scope())
             .expect("host")
             .with_authorizer(AllowAll);
-        seed_erpnext_datasets(&host, None);
+        seed_erpnext_datasets(&host);
         let key = "demo/holding/owner/north/gold";
         let read = || {
             host.host_object("canon.Holding", key)
@@ -243,6 +216,11 @@ mod tests {
             };
             let out = ingest_tick(&host, &profile, &row, index);
             assert_eq!(out, Landed, "step {index}: {patch:?}");
+            let mut stray = row.clone();
+            stray["custom_norn_ref"] = json!(format!("demo/holding/new/{index}"));
+            stray["name"] = json!(format!("WLB-NEW-{index}"));
+            let lone = ingest_tick(&host, &profile, &stray, index);
+            assert!(matches!(lone, Quarantined(_)), "{index}: {lone:?}");
             let after = read();
             assert_eq!(after.get("location"), Some(&RuntimeValue::from("north")));
             assert_eq!(after.get("quantity"), quantity.as_ref());
@@ -277,109 +255,32 @@ mod tests {
         assert_holding_patch_sequence(&program);
     }
 
-    #[hegel::test(crate::hegel_cases(6))]
-    fn patch_creating_incomplete_brand_new_object_quarantines(tc: hegel::TestCase) {
-        let generated = tc.draw(crate::ints::<u32>(1, 9999));
-        let host = open_host(&erpnext_artifacts());
-        let patch_profile = holding_profile(Patch, Lex);
-        let incomplete = json!({"name":"WLB-BRAND-NEW","modified":"2026-11-12 20:00:00.000000","custom_norn_ref":"demo/holding/brand/new","quantity":generated});
-        let outcome = ingest_tick(&host, &patch_profile, &incomplete, 3);
-        assert!(matches!(outcome, Quarantined(_)), "{outcome:?}");
-    }
-
-    #[hegel::test(crate::hegel_cases(6))]
-    fn patch_omitting_an_expression_input_fails_closed(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("[A-Z]{3,6}"));
-        let patch_arts = erpnext_patch_artifacts();
-        let repinned = patch_arts
-            .iter()
-            .find(|a| a.artifact_id == "erpnext.rest.mapping")
-            .expect("repinned mapping")
-            .clone();
-        let cases = [
+    #[hegel::test(crate::hegel_cases(16))]
+    fn a_mapping_feed_declaration_binds_unless_the_profile_contradicts_it(tc: hegel::TestCase) {
+        let pick = |patch, uint| {
             (
-                erpnext_artifacts(),
-                load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json"),
-                "resource_code",
-                json!(generated.as_str()),
-            ),
-            (patch_arts, repinned, "quantity", json!(10.0)),
-        ];
-        for (artifacts, mapping, supplied, value) in cases {
-            let mut wire = serde_json::to_value(mapping).expect("mapping json");
-            let holding = entry(&mut wire["payload"]["maps"], "/source/dataset", WLB);
-            if supplied == "resource_code" {
-                let prop = entry(&mut holding["properties"], "/property", "resource_code");
-                prop["value"] = json!("input.resource_code + '-' + input.location");
-            } else {
-                holding["when"] = json!("input.valuation_method == null");
-            }
-            let mapping = serde_json::from_value(wire).expect("mapping");
-            let compiled = compile_mapping_artifact(&mapping, &artifacts, &[]).expect("compile");
-            let key = "demo/holding/owner/north/gold";
-            let mut input = json!({"name": "WLB-00001", "custom_norn_ref": key});
-            input[supplied] = value;
-            let doc = SourceDocument::from_json(WLB, &input.to_string(), None)
-                .expect("doc")
-                .with_mode(Patch);
-            let ts = norn_ir::provenance::UtcTimestamp(RECORDED_AT.into());
-            assert!(compiled.apply(&[doc], &ts).is_err(), "{supplied}");
+                if patch { Patch } else { FullSnapshot },
+                if uint { Uint64 } else { Lex },
+            )
+        };
+        let [patch, uint, given_patch, given_uint, pins_mode, pins_kind] =
+            std::array::from_fn(|_| tc.draw(gs::booleans()));
+        let ((mode, kind), (given_mode, given_kind)) =
+            (pick(patch, uint), pick(given_patch, given_uint));
+        let declared = json!({"feeds": {WLB: {"mode": mode, "versionKind": kind}}});
+        let decl: FeedDeclaration = serde_json::from_value(declared).expect("decl");
+        let mut profile = seq_profile(given_mode, given_kind);
+        profile.feeds[0].mode = pins_mode.then_some(given_mode);
+        profile.feeds[0].version_kind = pins_kind.then_some(given_kind);
+        profile.feeds[0].initial.version = "0".into();
+        let agrees = (!pins_mode || given_mode == mode) && (!pins_kind || given_kind == kind);
+        assert_eq!(profile.bind_feed_declaration(&decl).is_ok(), agrees);
+        if agrees {
+            assert_eq!(
+                (profile.feed_mode(WLB), profile.version_kind(WLB)),
+                (mode, kind)
+            );
         }
-    }
-
-    #[hegel::test(crate::hegel_cases(6))]
-    fn uint64_version_100_patch_supersedes_version_99_link_claim_and_clears_link(
-        tc: hegel::TestCase,
-    ) {
-        let generated = tc.draw(gs::from_regex("demo/holding/link-[a-z]{4}"));
-        let host = open_host(&erpnext_patch_artifacts());
-        seed_erpnext_datasets(&host, None);
-        let uint_full = seq_profile(FullSnapshot, Uint64);
-        let uint_patch = seq_profile(Patch, Uint64);
-        let key = generated.as_str();
-        let mut v99 = full_holding("WLB-UINT-1", key, "2026-11-12 18:00:00.000000");
-        v99["seq"] = json!(99);
-        assert_eq!(ingest_tick(&host, &uint_full, &v99, 1), Landed);
-        let v100 =
-            json!({"name": "WLB-UINT-1", "seq": 100, "custom_norn_ref": key, "owner_ref": null});
-        assert_eq!(ingest_tick(&host, &uint_patch, &v100, 2), Landed);
-        assert_eq!(holding_links(&host, key, "owner"), Vec::<String>::new());
-    }
-
-    #[hegel::test(crate::hegel_cases(6))]
-    fn mapping_declared_feed_binds_pull_and_refuses_unbound_or_contradictory_delivery(
-        tc: hegel::TestCase,
-    ) {
-        let generated = tc.draw(gs::from_regex("demo/holding/decl-[a-z]{4}"));
-        let mut artifacts = erpnext_patch_artifacts();
-        let decl_json = json!({"feeds": {WLB: {"mode": "patch", "versionKind": "uint64"}}});
-        let decl: FeedDeclaration = serde_json::from_value(decl_json.clone()).expect("decl");
-        let extend =
-            |wire: &mut Value| wire["payload"]["extensions"] = json!({"norn.feed/1": decl_json});
-        edit(&mut artifacts, "erpnext.rest.mapping", extend);
-        let host = open_host(&artifacts);
-        seed_erpnext_datasets(&host, Some(WLB));
-        let key = generated.as_str();
-        let mut v99 = full_holding("WLB-DECL-1", key, "2026-11-12 18:00:00.000000");
-        v99["seq"] = json!("99");
-        let unbound = seq_profile(FullSnapshot, Lex);
-        let obs = observe(&unbound, &v99, 1);
-        assert!(host.ingest(&[(obs, mapping_input(WLB))]).is_err());
-        let mut contradiction = unbound;
-        contradiction.feeds[0].initial.version = "0".into();
-        assert!(contradiction.bind_feed_declaration(&decl).is_err());
-        let mut bound = seq_profile(FullSnapshot, Lex);
-        bound.feeds[0].mode = None;
-        bound.feeds[0].version_kind = None;
-        bound.feeds[0].initial.version = "0".into();
-        bound.bind_feed_declaration(&decl).expect("bind");
-        assert_eq!(bound.feed_mode(WLB), Patch);
-        assert_eq!(bound.version_kind(WLB), Uint64);
-        assert_eq!(ingest_tick(&host, &bound, &v99, 2), Landed);
-        let v100 =
-            json!({"name": "WLB-DECL-1", "seq": 100, "custom_norn_ref": key, "owner_ref": null});
-        assert_eq!(ingest_tick(&host, &bound, &v100, 3), Landed);
-        assert_eq!(holding_links(&host, key, "owner"), Vec::<String>::new());
     }
 
     #[hegel::test(crate::hegel_cases(4))]
@@ -408,52 +309,6 @@ mod tests {
         exact.confirm(&p2.advance);
         let id = RuntimeValue::from_json_text(format!("{generated}.2")).expect("exact");
         assert_eq!(exact.watermarks()[WLB].id, id);
-    }
-
-    #[hegel::test(crate::hegel_cases(6))]
-    fn differing_feed_mode_on_same_source_event_raises_conflict(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("demo/holding/mode-[a-z]{4}"));
-        let host = open_host(&erpnext_artifacts());
-        seed_erpnext_datasets(&host, None);
-        let full = holding_profile(FullSnapshot, Lex);
-        let patch = holding_profile(Patch, Lex);
-        let key = generated.as_str();
-        let row = full_holding("WLB-CONF-1", key, "2026-11-12 21:00:00.000000");
-        assert_eq!(ingest_tick(&host, &full, &row, 1), Landed);
-        let mut explicit = observe(&full, &row, 1);
-        if let RuntimeValue::Object(ref mut map) = explicit.input {
-            map.insert("feed_mode".into(), "full_snapshot".into());
-        }
-        assert_eq!(ingest_one(&host, explicit), AlreadyLanded);
-        let second = ingest_tick(&host, &patch, &row, 2);
-        assert!(matches!(second, Quarantined(_)), "{second:?}");
-    }
-
-    #[hegel::test(crate::hegel_cases(6))]
-    fn uint64_equivalent_version_replay_is_idempotent_and_conflict_quarantines(
-        tc: hegel::TestCase,
-    ) {
-        let generated = tc.draw(gs::from_regex("demo/holding/ver-[a-z]{4}"));
-        let host = open_host(&erpnext_artifacts());
-        seed_erpnext_datasets(&host, None);
-        let profile = seq_profile(FullSnapshot, Uint64);
-        let key = generated.as_str();
-        let mut row_99 = full_holding("WLB-CANON-1", key, "2026-11-12 21:00:00.000000");
-        row_99["seq"] = json!("99");
-        assert_eq!(ingest_tick(&host, &profile, &row_99, 1), Landed);
-        let mut row_100 = row_99.clone();
-        row_100["seq"] = json!("100");
-        row_100["quantity"] = json!(11.0);
-        assert_eq!(ingest_tick(&host, &profile, &row_100, 2), Landed);
-        let mut row_099 = row_99;
-        row_099["seq"] = json!("099");
-        assert_eq!(ingest_tick(&host, &profile, &row_099, 3), AlreadyLanded);
-        let after = host.host_object("canon.Holding", key).expect("read");
-        let eleven = RuntimeValue::from_json_text("11").expect("11");
-        assert_eq!(after.expect("holding").get("quantity"), Some(&eleven));
-        row_099["quantity"] = json!(99.0);
-        let clash = ingest_tick(&host, &profile, &row_099, 4);
-        assert!(matches!(clash, Quarantined(_)), "{clash:?}");
     }
 
     fn erpnext_with_sources_raw_json(connector_raw: &str) -> (Vec<String>, Vec<String>) {

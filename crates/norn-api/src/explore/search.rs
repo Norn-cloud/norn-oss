@@ -838,17 +838,21 @@ fn minimize_subsequence<T: Copy>(
 #[cfg(test)]
 #[hegel::test(crate::hegel_cases(6))]
 fn exploration_uses_admitted_programs(tc: hegel::TestCase) {
-    let generated = tc.draw(gs::from_regex("state[a-z]{2,6}' or true"));
+    let state = tc.draw(gs::from_regex("[ -~]{0,12}"));
+    let others = tc.draw(gs::vecs(gs::from_regex("[ -~]{0,12}")).max_size(4));
     let check = || -> Result<(), String> {
-        let state = generated.as_str();
-        let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
+        let p = outside_state("status".into(), state.clone()).map_err(|e| format!("{e:?}"))?;
         let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
         let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
         assert_eq!(p, replay);
         let admitted = CandidatePredicate::admit(&replay)?;
-        for (value, holds) in [(state, false), ("done", true)] {
-            let row = [("status".to_owned(), RuntimeValue::String(value.into()))].into();
-            assert_eq!(admitted.holds(&row)?, holds);
+        for value in others.iter().chain([&state]) {
+            let row = [(
+                "status".to_owned(),
+                RuntimeValue::String(value.as_str().into()),
+            )]
+            .into();
+            assert_eq!(admitted.holds(&row)?, *value != state, "{value:?}");
         }
         assert!(admitted.holds(&RuntimeObject::new()).is_err());
         let mut untyped = p.clone();

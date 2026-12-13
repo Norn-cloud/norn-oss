@@ -563,7 +563,7 @@ mod tests {
     use super::*;
     use hegel::generators as gs;
 
-    #[hegel::test(crate::hegel_cases(6))]
+    #[hegel::test(crate::hegel_cases(16))]
     fn host_read_grant_does_not_supply_kernel_action_or_disclosure_grants(tc: hegel::TestCase) {
         struct ReadMetadata;
         impl Authorizer for ReadMetadata {
@@ -581,15 +581,17 @@ mod tests {
                 request.actor == "hr" && request.action_id == "commerce.sales_order.submit_invoice"
             }
         }
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let discloses = tc.draw(gs::booleans());
+        let actor = tc.draw(gs::from_regex("hr|[a-z]{1,6}"));
+        let policy: &dyn Authorizer = if discloses { &Disclose } else { &ReadMetadata };
         let cell_scope = crate::scope::demo_scope();
         let metadata = AccessRequest {
             scope: &cell_scope,
-            actor: Some(generated.as_str()),
+            actor: Some(actor.as_str()),
             operation: Operation::ReadDefinitions,
         };
-        assert!(ReadMetadata.authorize(&metadata).is_ok());
-        let kernel = KernelAuthorizer(&ReadMetadata, &cell_scope, None);
+        assert!(policy.authorize(&metadata).is_ok());
+        let kernel = KernelAuthorizer(policy, &cell_scope, None);
         let envelope: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
         ))
@@ -601,7 +603,7 @@ mod tests {
         let request = norn_kernel::ActionAuthzRequest {
             action: &action,
             scope: &scope,
-            actor: generated.as_str(),
+            actor: &actor,
             input: &input,
             target: &target,
             target_values: None,
@@ -609,64 +611,56 @@ mod tests {
         let forbidden = norn_kernel::ActionDenial::Forbidden {
             reason: "authz.denied".into(),
         };
-        let denied = ReadMetadata.action(&request);
-        assert_eq!(denied, Err(forbidden));
-        assert_eq!(ActionAuthz::authorize(&kernel, &request), denied);
+        assert_eq!(policy.action(&request), Err(forbidden.clone()));
+        assert_eq!(ActionAuthz::authorize(&kernel, &request), Err(forbidden));
         let read = norn_kernel::ActionReadAuthzRequest {
             action: &action,
             scope: &scope,
-            actor: generated.as_str(),
+            actor: &actor,
             input: &input,
             declared_type: &target.object_type,
             target: &target,
             target_values: None,
         };
         let invisible = Err(norn_kernel::ActionDenial::Invisible);
-        let denied = ReadMetadata.action_read(&read);
-        assert_eq!(denied, invisible);
-        assert_eq!(ActionAuthz::authorize_read(&kernel, &read), denied);
+        assert_eq!(policy.action_read(&read), invisible);
+        assert_eq!(ActionAuthz::authorize_read(&kernel, &read), invisible);
         let read_type = norn_kernel::ActionReadTypeAuthzRequest {
             action: &action,
             scope: &scope,
-            actor: generated.as_str(),
+            actor: &actor,
             input: &input,
             object_type: &target.object_type,
         };
-        let denied = ReadMetadata.action_read_type(&read_type);
-        assert_eq!(denied, invisible);
-        let kernel_denied = ActionAuthz::authorize_read_type(&kernel, &read_type);
-        assert_eq!(kernel_denied, denied);
+        assert_eq!(policy.action_read_type(&read_type), invisible);
+        assert_eq!(
+            ActionAuthz::authorize_read_type(&kernel, &read_type),
+            invisible
+        );
         let matched_types = vec!["demo.Order".to_owned()];
-        let grant_refusal = ReadMetadata
+        let grant_refusal = policy
             .authorize_automation_grant(&AutomationGrantRequest {
                 scope: &cell_scope,
-                actor: generated.as_str(),
+                actor: &actor,
                 action: &action,
                 object_type: "demo.Order",
                 matched_types: &matched_types,
             })
             .expect_err("automation author grant must deny by default");
         assert_eq!(grant_refusal.code, codes::AUTHZ_DENIED);
-        let cases: [(&dyn Authorizer, &str, bool); 3] = [
-            (&Disclose, "hr", true),
-            (&Disclose, generated.as_str(), false),
-            (&ReadMetadata, "hr", false),
-        ];
-        for (policy, actor, granted) in cases {
-            let inspect = norn_kernel::NamingSeriesInspectionRequest {
-                action: &action,
-                scope: &scope,
-                actor,
-                object_type: &target.object_type,
-                series_owner: &target.object_type,
-                key_name: &norn_ir::KeyName("id".into()),
-            };
-            let kernel = KernelAuthorizer(policy, &cell_scope, None);
-            assert_eq!(kernel.can_inspect_naming_series(&inspect), granted);
-        }
+        let inspect = norn_kernel::NamingSeriesInspectionRequest {
+            action: &action,
+            scope: &scope,
+            actor: &actor,
+            object_type: &target.object_type,
+            series_owner: &target.object_type,
+            key_name: &norn_ir::KeyName("id".into()),
+        };
+        let granted = discloses && actor == "hr";
+        assert_eq!(kernel.can_inspect_naming_series(&inspect), granted);
     }
-    #[test]
-    fn oracle_result_authority_matrix_requires_policy_scope_and_identity() {
+    #[hegel::test(crate::hegel_cases(32))]
+    fn result_authority_requires_policy_scope_and_identity(tc: hegel::TestCase) {
         use norn_ir::function::{Authority, AuthorityKind, Digest};
         use norn_kernel::LogicalTime;
         use norn_kernel::result_reconciliation::{
@@ -703,37 +697,35 @@ mod tests {
         let custom = ScopedResultAuthorizer::boxed(scope, Box::new(AllowWorker));
         let policies: [&dyn ResultAuthorizer; 2] = [&hosted, custom.as_ref()];
         let manifest = Digest(format!("sha256:{}", "a".repeat(64)));
-        norn_testkit::finite::check_property(
-            [scope, "org_other/dev", "org_demo/other"],
-            |tenant| {
-                for id in ["svc.worker", "svc.other", "", "   "] {
-                    let authority = Authority {
-                        kind: AuthorityKind::Service,
-                        id: id.into(),
-                    };
-                    for command in ["cmd-1", "", "   "] {
-                        let request = ResultAuthzRequest {
-                            tenant,
-                            authority: &authority,
-                            command,
-                            manifest: &manifest,
-                            destination: None,
-                            now: LogicalTime::from_millis(1_000),
-                        };
-                        let refusal = || {
-                            Err(ResultDenial {
-                                reason: codes::AUTHZ_DENIED.into(),
-                            })
-                        };
-                        let allowed = tenant == scope && id == "svc.worker" && command == "cmd-1";
-                        assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
-                        let expected = if allowed { Ok(()) } else { refusal() };
-                        for policy in policies {
-                            assert_eq!(policy.authorize(&request), expected);
-                        }
-                    }
-                }
-            },
-        );
+        let tenant = tc.draw(gs::from_regex("org_(demo|other)/(dev|other)"));
+        let id = tc.draw(gs::from_regex("svc[.](worker|other)|[ ]{0,3}"));
+        let command = tc.draw(gs::from_regex("cmd-[0-9]|[ ]{0,3}"));
+        let authority = Authority {
+            kind: AuthorityKind::Service,
+            id: id.clone(),
+        };
+        let request = ResultAuthzRequest {
+            tenant: &tenant,
+            authority: &authority,
+            command: &command,
+            manifest: &manifest,
+            destination: None,
+            now: LogicalTime::from_millis(1_000),
+        };
+        let refusal = || {
+            Err(ResultDenial {
+                reason: codes::AUTHZ_DENIED.into(),
+            })
+        };
+        let allowed = tenant == scope && id == "svc.worker" && !command.trim().is_empty();
+        assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
+        let expected = if allowed { Ok(()) } else { refusal() };
+        for policy in policies {
+            assert_eq!(
+                policy.authorize(&request),
+                expected,
+                "{tenant} {id} {command:?}"
+            );
+        }
     }
 }

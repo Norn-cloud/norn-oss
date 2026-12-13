@@ -387,23 +387,7 @@ fn candidate<E: SqlEngine>(
 ) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
     let (mut request, tenant) = submission(host, body)?;
     let approvals = std::mem::take(&mut request.approvals);
-    let active = host.active_definitions()?.ok_or_else(|| {
-        conflict(
-            codes::NOT_INSTALLED,
-            "the cell has no definitions to change",
-            "provision the cell with POST /v1/cell:provision first".to_owned(),
-        )
-    })?;
-    let admitted = kernel_set::admit_over(
-        &active.canonical_set,
-        active.admission_receipt.as_deref(),
-        &tenant,
-    )
-    .map_err(|refusal| match refusal {
-        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, &tenant)),
-        KernelRefusal::Invalid(detail) => unservable(detail),
-    })?;
-    host.check_pack_seal(&active, &admitted.canonical_set)?;
+    let (active, admitted) = admit_submission(host, &tenant)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
@@ -437,27 +421,9 @@ fn candidate<E: SqlEngine>(
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
-            let version = store
-                .check_definitions(
-                    &model,
-                    &install_input(&admitted, &active, 0),
-                    Some(active.version),
-                )
-                .map_err(preflight_refusal)?
-                .version;
-            (version, store.live_law_checked())
+            preflight_version(store, &model, &admitted, &active)?
         };
-        let served: std::collections::BTreeSet<&str> = store
-            .model()
-            .object_types()
-            .map(|t| t.name.as_str())
-            .collect();
-        let new_object_types = model
-            .object_types()
-            .map(|t| t.name.as_str())
-            .filter(|name| !served.contains(name))
-            .map(str::to_owned)
-            .collect();
+        let new_object_types = unserved_object_types(store.model(), &model);
         (
             model,
             unchanged,
@@ -467,14 +433,7 @@ fn candidate<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    let upgrade = norn_checker::formal::check_upgrade(
-        &before_artifacts,
-        &after_artifacts,
-        &std::collections::BTreeSet::new(),
-    );
-    if !upgrade.is_empty() {
-        return Err(refused(crate::provision::placed(&upgrade, &tenant)));
-    }
+    check_upgrade(&before_artifacts, &after_artifacts, &tenant)?;
     Ok((
         Candidate {
             disclosure_catalog,
@@ -499,6 +458,75 @@ fn candidate<E: SqlEngine>(
         request.expected_version,
         approvals,
     ))
+}
+
+fn admit_submission<E: SqlEngine>(
+    host: &DevHost<E>,
+    tenant: &[ArtifactEnvelope],
+) -> Result<(InstalledDefinitionSet, AdmittedSet), Refusal> {
+    let active = host.active_definitions()?.ok_or_else(|| {
+        conflict(
+            codes::NOT_INSTALLED,
+            "the cell has no definitions to change",
+            "provision the cell with POST /v1/cell:provision first".to_owned(),
+        )
+    })?;
+    let admitted = kernel_set::admit_over(
+        &active.canonical_set,
+        active.admission_receipt.as_deref(),
+        tenant,
+    )
+    .map_err(|refusal| match refusal {
+        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
+        KernelRefusal::Invalid(detail) => unservable(detail),
+    })?;
+    host.check_pack_seal(&active, &admitted.canonical_set)?;
+    Ok((active, admitted))
+}
+
+fn check_upgrade(
+    before_artifacts: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    tenant: &[ArtifactEnvelope],
+) -> Result<(), Refusal> {
+    let upgrade = norn_checker::formal::check_upgrade(
+        before_artifacts,
+        after_artifacts,
+        &std::collections::BTreeSet::new(),
+    );
+    if upgrade.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(crate::provision::placed(&upgrade, tenant)))
+    }
+}
+
+fn preflight_version<E: SqlEngine>(
+    store: &norn_cell::HostStore<E>,
+    model: &Model,
+    admitted: &AdmittedSet,
+    active: &InstalledDefinitionSet,
+) -> Result<(u64, u64), Refusal> {
+    let version = store
+        .check_definitions(
+            model,
+            &install_input(admitted, active, 0),
+            Some(active.version),
+        )
+        .map_err(preflight_refusal)?
+        .version;
+    Ok((version, store.live_law_checked()))
+}
+
+fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
+    let served: std::collections::BTreeSet<&str> =
+        served.object_types().map(|t| t.name.as_str()).collect();
+    model
+        .object_types()
+        .map(|t| t.name.as_str())
+        .filter(|name| !served.contains(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The action specs (`action_id -> reads_clock`) of a canonical artifact set.

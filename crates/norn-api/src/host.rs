@@ -1139,53 +1139,63 @@ fn groupable(
     clippy::indexing_slicing,
     reason = "page framing scenarios"
 )]
-#[rustfmt::skip]
 mod page_tests {
-    use hegel::generators as gs;
     use super::*;
-    use crate::pull::{PullProfile, Row, observation};
+    use crate::pull::{Row, observation};
+    use hegel::generators as gs;
     use norn_cell::mapping_bundle::MappingInput;
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    fn row(id: &str) -> Observed<RuntimeValue> {
-        let profile = PullProfile { source: "erpnext".into(), pipeline: "norn-pull/1".into(), feeds: Vec::new(), token: None };
-        let row = Row { dataset: "items".into(), source_id: id.into(), version: "1".into(), payload: RuntimeValue::Object(std::collections::BTreeMap::new()) };
-        observation(&profile, &row, 0).expect("sealed")
-    }
-
-    fn input(dataset: &str) -> MappingInput {
-        MappingInput { mapping: "erpnext.rest.mapping".into(), dataset: dataset.into(), connector_instance: "sandbox".into(), partition: dataset.into(), recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-12T00:00:00.000Z".into()) }
+    fn entry(id: &str, dataset: &str) -> (Observed<RuntimeValue>, MappingInput) {
+        let profile = json!({"source": "erpnext", "pipeline": "norn-pull/1", "feeds": []});
+        let input = json!({"mapping": "erpnext.rest.mapping", "dataset": dataset,
+            "connectorInstance": "sandbox", "partition": dataset, "recordedAt": "2026-11-12T00:00:00.000Z"});
+        let row = Row {
+            dataset: "items".into(),
+            source_id: id.into(),
+            version: "1".into(),
+            payload: RuntimeValue::Object(BTreeMap::new()),
+        };
+        let sealed = observation(&serde_json::from_value(profile).expect("profile"), &row, 0);
+        let input = serde_json::from_value(input).expect("input");
+        (sealed.expect("sealed"), input)
     }
 
     #[hegel::test(crate::hegel_cases(256))]
     fn framing_preserves_order_identity_and_bounds(tc: hegel::TestCase) {
-            let rows = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(gs::integers::<u8>().max_value(2), gs::integers::<u16>().max_value(79))).max_size(149));
-            let independent = tc.draw(gs::booleans());
-            let shared = tc.draw(gs::booleans());
-            let count = tc.draw(crate::ints::<usize>(1, 1200));
-            let batch: Vec<_> = rows.iter().map(|(d,k)| (row(&if shared { k.to_string() } else { format!("{d}:{k}") }),input(&d.to_string()))).collect();
-            let framed = pages(&batch, independent);
-            let mut indices = Vec::new();
-            for (dataset, page) in &framed {
-                assert!(!page.is_empty() && page.len() <= PAGE_ROWS);
-                assert!(page.windows(2).all(|p| p[0].0 < p[1].0));
-                let mut ids = std::collections::BTreeSet::new();
-                for (i,r) in page {
-                    assert_eq!(*dataset,&batch[*i].1);
-                    assert!(ids.insert(&r.provenance.source_id));
-                    indices.push(*i);
-                }
+        let keys = norn_testkit::hegel::tuples!(crate::ints::<u8>(0, 2), crate::ints::<u16>(0, 79));
+        let rows = tc.draw(gs::vecs(keys).max_size(149));
+        let (independent, shared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let count = tc.draw(crate::ints::<usize>(1, 1200));
+        let prefix = |d: u8| (!shared).then(|| format!("{d}:")).unwrap_or_default();
+        let entries = rows
+            .iter()
+            .map(|&(d, k)| entry(&format!("{}{k}", prefix(d)), &d.to_string()));
+        let batch: Vec<_> = entries.collect();
+        let framed = pages(&batch, independent);
+        let mut indices = Vec::new();
+        for (dataset, page) in &framed {
+            assert!(!page.is_empty() && page.len() <= PAGE_ROWS);
+            assert!(page.windows(2).all(|p| p[0].0 < p[1].0));
+            let mut ids = BTreeSet::new();
+            for (i, r) in page {
+                assert!(*dataset == &batch[*i].1 && ids.insert(&r.provenance.source_id));
+                indices.push(*i);
             }
-            let overlap = shared && rows.iter().any(|(d,k)| rows.iter().any(|(e,j)| k==j && d!=e));
-            if independent && !overlap {
-                indices.sort_unstable();
-                let mut seen = std::collections::BTreeSet::new();
-                let mut order = framed.iter().map(|(d,_)| &d.dataset).collect::<Vec<_>>();
-                order.dedup();
-                assert_eq!(order,batch.iter().map(|(_,d)| &d.dataset).filter(|d| seen.insert(*d)).collect::<Vec<_>>());
-            }
-            assert_eq!(indices,(0..batch.len()).collect::<Vec<_>>());
-
-            let many: Vec<_> = (0..count).map(|i| (row(&i.to_string()),input("items"))).collect();
-            assert_eq!(pages(&many,true).len(),count.div_ceil(PAGE_ROWS));
+        }
+        let clash = |&(d, k): &(u8, u16)| rows.iter().any(|&(e, j)| k == j && d != e);
+        let overlap = shared && rows.iter().any(clash);
+        if independent && !overlap {
+            indices.sort_unstable();
+            let mut s = BTreeSet::new();
+            let mut order: Vec<_> = framed.iter().map(|(d, _)| &d.dataset).collect();
+            order.dedup();
+            let first = batch.iter().map(|b| &b.1.dataset).filter(|&d| s.insert(d));
+            assert!(order.into_iter().eq(first));
+        }
+        assert!(indices.into_iter().eq(0..batch.len()));
+        let many: Vec<_> = (0..count).map(|i| entry(&i.to_string(), "items")).collect();
+        assert_eq!(pages(&many, true).len(), count.div_ceil(PAGE_ROWS));
     }
 }

@@ -710,21 +710,34 @@ mod tests {
     }
 
     #[hegel::test(crate::hegel_cases(6))]
-    fn kernel_model_refuses_cross_scope_supertype(tc: hegel::TestCase) {
-        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
-        let check = || -> Result<(), Box<dyn std::error::Error>> {
-            let super_narrow: ArtifactEnvelope = serde_json::from_value(
-                serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": generated.as_str()}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
-            )?;
-            let sub_broad: ArtifactEnvelope = serde_json::from_value(
-                serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SubBroad.entity", "kind": "entity", "namespace": "shop", "name": "SubBroad", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}}}),
-            )?;
-            let err = kernel_set::kernel_model(&[super_narrow, sub_broad])
-                .err()
-                .ok_or("cross-scope supertype must fail closed")?;
-            assert!(matches!(err, KernelRefusal::Refused(_)), "{err:?}");
-            Ok(())
+    fn kernel_model_refuses_a_supertype_outside_the_subtype_scope(tc: hegel::TestCase) {
+        use serde_json::json;
+        let narrow = tc.draw(gs::from_regex("t_[a-z]{1,8}"));
+        let sub_tenant = tc
+            .draw(gs::booleans())
+            .then(|| tc.draw(gs::from_regex("t_[a-z]{1,8}")));
+        tc.assume(sub_tenant.as_ref() != Some(&narrow));
+        let entity = |name: &str, tenant: Option<&str>, object: serde_json::Value| {
+            serde_json::from_value::<ArtifactEnvelope>(json!({
+                "irVersion": "0.1", "artifactId": format!("shop.{name}.entity"), "kind": "entity",
+                "namespace": "shop", "name": name, "version": "1.0.0", "lifecycle": "draft",
+                "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": tenant},
+                "dependencies": [], "provenance": {"source": "authoring_sdk"},
+                "payload": {"entityVersion": "2.0", "objectType": object}
+            }))
+            .unwrap()
         };
-        check().expect("boundary law");
+        let sup = entity(
+            "SuperNarrow",
+            Some(&narrow),
+            json!({"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}),
+        );
+        let sub = entity(
+            "SubBroad",
+            sub_tenant.as_deref(),
+            json!({"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}),
+        );
+        let err = kernel_set::kernel_model(&[sup, sub]).err();
+        assert!(matches!(err, Some(KernelRefusal::Refused(_))), "{err:?}");
     }
 }

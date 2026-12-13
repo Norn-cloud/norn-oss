@@ -1012,6 +1012,55 @@ mod tests {
         }
     }
 
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_parked_call_reads_back_its_exact_input_or_none(tc: hegel::TestCase) {
+        let source = include_str!("../tests/fixtures/parked-approval.json");
+        let parked = |exact: Value| {
+            let mut value: Value = serde_json::from_str(source).unwrap();
+            *value.get_mut("exactInput").unwrap() = exact;
+            RuntimeValue::from_json(value).unwrap()
+        };
+        let title = tc.draw(gs::from_regex("[a-zA-Z\u{e9}\u{301}\u{202e} ]{0,12}"));
+        let encoded = URL_SAFE_NO_PAD.encode(json!({ "title": title }).to_string());
+        let call = held_call(&parked(json!(encoded))).unwrap().call;
+        let read = call.input.get("title");
+        assert_eq!(read, Some(&RuntimeValue::String(title.clone())));
+        assert_eq!(held_call(&parked(Value::Null)), None);
+        let number = tc.draw(gs::integers::<i64>());
+        assert_eq!(held_call(&parked(json!(number))), None);
+        let parts = || {
+            hegel::tuples!(
+                crate::ints::<u8>(0, 127),
+                crate::ints::<u8>(0, 2),
+                crate::ints::<u8>(0, 2)
+            )
+        };
+        let (first, second) = (tc.draw(parts()), tc.draw(parts()));
+        let id = |(bits, pin, trace): (u8, u8, u8)| {
+            let part = |mask: u8| if bits & mask == 0 { "a" } else { "b" };
+            let mut active = gate(&Value::Null);
+            active.definition = part(1).into();
+            active.revision = if bits & 2 == 0 { 1 } else { 2 };
+            let mut call = call.clone();
+            call.action = part(4).into();
+            call.binding.action_digest = part(8).into();
+            call.idempotency_key = part(16).into();
+            call.requester.subject = part(32).into();
+            call.input =
+                RuntimeObject::from([("title".into(), RuntimeValue::String(part(64).into()))]);
+            call.binding.definitions_version = [None, Some(1), Some(2)][usize::from(pin)];
+            let traced = [None, Some("x"), Some("y")][usize::from(trace)];
+            call.trace = traced.map(|id| serde_json::from_value(json!({ "traceId": id })).unwrap());
+            command_id(&active, &call).unwrap()
+        };
+        assert_eq!(id(first), id(first));
+        assert_eq!(
+            id(first) == id(second),
+            first == second,
+            "{first:?} {second:?}"
+        );
+    }
+
     #[hegel::test(crate::hegel_cases(6))]
     fn when_reads_the_target_record_by_its_exact_key(tc: hegel::TestCase) {
         let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
