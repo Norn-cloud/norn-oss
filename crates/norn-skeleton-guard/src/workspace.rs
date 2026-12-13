@@ -117,6 +117,7 @@ guards! {
     V2ArtifactParity, crate::v2_artifact_parity::GUARD;
     NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
     NornStyle, crate::norn_style::GUARD, FullScan;
+    HegelOnlyProperties, crate::property_tools::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
 }
 
@@ -183,7 +184,7 @@ pub struct GuardReport {
     pub total_violations: usize,
     /// Source scan counters.
     pub scan: ScanStats,
-    pub examples: std::collections::BTreeMap<String, [usize; 2]>,
+    pub examples: std::collections::BTreeMap<String, usize>,
     /// Explanation for using Cargo-free mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_fallback: Option<String>,
@@ -314,6 +315,8 @@ impl Workspace<'_> {
                 | "verus-manifest"
                 | "v2-artifact-parity"
                 | "no-hardcoded-locale-maps"
+                | "hegel-only-properties"
+                | "example-test"
                 | "guard-function-length"
                 | "rust-format"
                 | "diagnostic-registry"
@@ -532,7 +535,7 @@ impl Workspace<'_> {
             Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
             Guard::Quality => {
                 let mut out = crate::quality::check(self.root, inputs.graph())?;
-                let mut audit = crate::examples::check(self.root, self.options.base, inputs.files)?;
+                let mut audit = crate::examples::check(self.root, inputs.files)?;
                 out.append(&mut audit.findings);
                 if inputs.examples.set(audit).is_err() {
                     return Err("duplicate test audit".into());
@@ -671,9 +674,8 @@ impl Workspace<'_> {
                 | Guard::ObligationsSubtypeWriterMatch
                 | Guard::VerusManifest
                 | Guard::V2ArtifactParity
-                | Guard::NoHardcodedLocaleMaps => {
-                    check_soundness_guard(spec.id, root, inputs.files)?
-                }
+                | Guard::NoHardcodedLocaleMaps
+                | Guard::HegelOnlyProperties => check_soundness_guard(spec.id, root, inputs.files)?,
                 Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
                 Guard::Laws
                 | Guard::DevOnlyImport
@@ -712,11 +714,8 @@ impl Workspace<'_> {
     }
 
     fn check_style(&self, summaries: &Summaries) -> Findings {
-        let mut findings = crate::norn_style::check(
-            self.root,
-            self.config,
-            GUARDS.iter().map(|guard| guard.name),
-        )?;
+        let mut findings =
+            crate::norn_style::check(self.root, GUARDS.iter().map(|guard| guard.name))?;
         for (path, summary) in summaries {
             if self.selected(path) {
                 findings.extend(

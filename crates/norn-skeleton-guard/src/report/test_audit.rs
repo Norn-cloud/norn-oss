@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
 
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
@@ -11,7 +10,8 @@ use syn::parse::Parser;
 use syn::visit::{self, Visit};
 
 use super::Location;
-use crate::config::{Paradigm, TestMode, Tests};
+use crate::config::{Paradigm, Tests};
+use crate::norn_style::{TEST_MODE, TestMode};
 
 #[derive(Default)]
 struct Markers {
@@ -343,19 +343,11 @@ struct Finding {
 }
 
 #[derive(Serialize)]
-struct Growth {
-    file: String,
-    base_findings: usize,
-    current_findings: usize,
-}
-
-#[derive(Serialize)]
 pub(super) struct TestAudit {
     total_tests: usize,
     plain_examples: usize,
     by_paradigm: BTreeMap<Paradigm, usize>,
     disallowed_tests: Vec<Finding>,
-    ratchet_growth: Vec<Growth>,
 }
 
 impl TestAudit {
@@ -368,7 +360,6 @@ impl TestAudit {
                 .map(|paradigm| (paradigm, 0))
                 .collect(),
             disallowed_tests: Vec::new(),
-            ratchet_growth: Vec::new(),
         }
     }
 
@@ -392,72 +383,10 @@ impl TestAudit {
         }
     }
 
-    pub(super) fn apply_ratchet(
-        &mut self,
-        root: &Path,
-        base: &str,
-        config: &Tests,
-    ) -> Result<(), String> {
-        let base = git_text(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )?;
-        let base = base.trim();
-        let tracked = git_text(
-            root,
-            &["ls-tree", "-r", "-z", "--name-only", base, "--", "crates"],
-        )?;
-        let tracked: BTreeSet<&str> = tracked.split_terminator('\0').collect();
-        let changed = git_text(
-            root,
-            &[
-                "diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                base,
-                "--",
-                "crates",
-            ],
-        )?;
-        let changed: BTreeSet<&str> = changed.split_terminator('\0').collect();
-        let mut current = BTreeMap::<&str, usize>::new();
-        for finding in &self.disallowed_tests {
-            let count = current.entry(&finding.location.file).or_default();
-            *count = count.saturating_add(1);
+    pub(super) fn fails(&self) -> bool {
+        match TEST_MODE {
+            TestMode::Deny => !self.disallowed_tests.is_empty(),
         }
-        for (file, current_findings) in current {
-            let base_findings = if !tracked.contains(file) {
-                0
-            } else if changed.contains(file) {
-                let text = git_text(root, &["show", &format!("{base}:{file}")])?;
-                super::scan::test_functions(&text)
-                    .map_err(|err| format!("parse {base}:{file}: {err}"))?
-                    .iter()
-                    .filter(|test| !test.is_allowed(config))
-                    .count()
-            } else {
-                current_findings
-            };
-            if current_findings > base_findings {
-                self.ratchet_growth.push(Growth {
-                    file: file.to_owned(),
-                    base_findings,
-                    current_findings,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn fails(&self, strict: bool, mode: TestMode) -> bool {
-        ((strict || mode == TestMode::Deny) && !self.disallowed_tests.is_empty())
-            || !self.ratchet_growth.is_empty()
     }
 
     pub(super) fn render(
@@ -475,17 +404,6 @@ impl TestAudit {
         for (paradigm, count) in &self.by_paradigm {
             writeln!(out, "  {paradigm:?}: {count}")?;
         }
-        for growth in self
-            .ratchet_growth
-            .iter()
-            .take(budget.take(self.ratchet_growth.len()))
-        {
-            writeln!(
-                out,
-                "  {}  findings increased from {} to {}",
-                growth.file, growth.base_findings, growth.current_findings
-            )?;
-        }
         for finding in self
             .disallowed_tests
             .iter()
@@ -495,26 +413,6 @@ impl TestAudit {
         }
         Ok(())
     }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test ratchet reads source from a selected local Git revision"
-)]
-fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .map_err(|err| format!("run git for test ratchet: {err}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "test ratchet Git error: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    String::from_utf8(output.stdout)
-        .map_err(|err| format!("decode Git output for test ratchet: {err}"))
 }
 
 #[cfg(test)]
@@ -532,7 +430,6 @@ mod tests {
         assert_eq!(structured.paradigms, Paradigm::ALL.into_iter().collect());
         assert!(structured.is_allowed(&Tests {
             allowed_paradigms: vec![Paradigm::Dpor],
-            ..Tests::default()
         }));
         assert!(plain.paradigms.is_empty());
         assert!(!plain.is_allowed(&Tests::default()));
@@ -588,7 +485,7 @@ mod tests {
         ] {
             assert_eq!(audit.by_paradigm.get(&p), Some(&n), "{p:?}");
         }
-        assert!(!audit.fails(false, TestMode::Ratchet));
+        assert!(!audit.fails());
         Ok(())
     }
 }

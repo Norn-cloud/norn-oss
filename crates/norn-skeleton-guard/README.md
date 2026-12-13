@@ -50,10 +50,10 @@ TOML reads. Move structured inputs to typed code and delete their entries
 from `src/typed_inputs/backlog.rs`. Generate the release page with
 `norn-gate runnable-status --write`.
 
-Run `norn-gate check --only quality --no-cargo --base REF --verbose` for
-base and current example counts per package. The base supplies the ceiling.
-A new file, module, name or additional occurrence needs evidence even when
-another example disappears. Tables and loops alone receive no credit.
+Run `norn-gate check --only quality --no-cargo --verbose` for unclassified
+test counts per package. The test mode is deny: every unclassified test fails.
+Tables and loops receive no credit. `hegel-only-properties` rejects proptest,
+proptest-state-machine and quickcheck dependencies.
 
 Rust tests inside `proptest!` are properties. For attributed tests the guard
 recognizes calls to Hegel, property runners, Stateright searches, Verus,

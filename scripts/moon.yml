@@ -92,7 +92,6 @@ tasks:
     inputs:
       - "/tools/norn-ts/**/*"
       - "/packages/norn-sdk/**/*"
-      - "/NORN_STYLE.toml"
       - "/scripts/moon.yml"
     deps: ["authoring:install"]
     options:

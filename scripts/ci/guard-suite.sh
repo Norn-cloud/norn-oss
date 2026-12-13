@@ -438,7 +438,7 @@ source_reports() {
   "$norn_guard" zen-dependency-tree --root "$PWD"
   "$norn_guard" moon-crates --root "$PWD" --check
   "$norn_guard" size-budget --root "$PWD"
-  "$norn_guard" report --root "$PWD" --base "$base_sha" --tests
+  "$norn_guard" report --root "$PWD" --tests
 }
 
 public_api_boundary() {

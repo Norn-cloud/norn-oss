@@ -46,7 +46,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
   quality: --crate NAME
-  report: --base REF --clones --complexity --shape --tests --lcov PATH --strict
+  report: --clones --complexity --shape --tests --lcov PATH --strict
   runnable-status: --write or --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)
   moon-crates: --check
   rivetkit-channel: --base REF --require-lock
@@ -160,7 +160,6 @@ struct ReportArgs {
     sections: Sections,
     lcov: Option<PathBuf>,
     strict: bool,
-    base: Option<String>,
 }
 
 #[derive(Default)]
@@ -367,7 +366,6 @@ fn parse_command_flag(
         (CliCommand::Quality(quality), "--crate") => {
             quality.crate_name = Some(value()?);
         }
-        (CliCommand::Report(report), "--base") => report.base = Some(value()?),
         (CliCommand::Report(report), "--lcov") => report.lcov = Some(value()?.into()),
         (CliCommand::Report(report), _) if bare => match flag {
             "--clones" => report.sections.clones = true,
@@ -474,8 +472,8 @@ fn render_human(
     let mut rules = std::collections::BTreeSet::new();
     let mut prose = std::collections::BTreeSet::new();
     if verbose {
-        for (package, [base, current]) in &report.examples {
-            writeln!(out, "examples {package} {base} -> {current}")?;
+        for (package, count) in &report.examples {
+            writeln!(out, "examples {package} {count}")?;
         }
     }
     for check in &report.checks {
@@ -701,7 +699,6 @@ fn run(cli: Cli) -> Result<bool, String> {
         CliCommand::Report(args) => {
             let config = Config::load(&root, cli.config.as_deref())?;
             let cache = cache_dir(None, args.workspace.no_cache);
-            let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
             let top = args.workspace.top.unwrap_or(10);
             let report = Report::run(
                 &root,
@@ -710,7 +707,6 @@ fn run(cli: Cli) -> Result<bool, String> {
                     sections: args.sections,
                     cache: cache.as_deref(),
                     lcov: args.lcov.as_deref(),
-                    base: base.as_deref().unwrap_or("HEAD"),
                     strict: args.strict,
                     top: if args.workspace.json { 50 } else { top },
                 },

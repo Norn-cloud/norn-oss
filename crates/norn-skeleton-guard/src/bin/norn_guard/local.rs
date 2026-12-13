@@ -554,7 +554,8 @@ fn affected_ci(
         ).map_err(|err| err.to_string())?;
     }
     writeln!(io::stderr().lock(),
-        "Affected CI groups for {head} against {pin}, Rust 1.100.0. Hosted workflow checks remain separate."
+        "Affected CI groups for {head} against {pin}, Rust {}. Hosted workflow checks remain separate.",
+        norn_skeleton_guard::TOOLCHAIN
     ).map_err(|err| err.to_string())?;
     let mut passed = true;
     for group in ["core", "checks", "native-1", "native-2"] {
@@ -564,7 +565,7 @@ fn affected_ci(
             .env("NORN_CI_SCOPE", "affected")
             .env("NORN_CI_BASE", &pin)
             .env("NORN_GUARD_CACHE_HIT", "false")
-            .env("RUSTUP_TOOLCHAIN", "1.100.0");
+            .env("RUSTUP_TOOLCHAIN", norn_skeleton_guard::TOOLCHAIN);
         passed &= run_tool(root, &mut command, false)?;
         if !clean() || super::git(root, &["rev-parse", "HEAD"]).as_ref() != Some(&head) {
             return Err(format!(

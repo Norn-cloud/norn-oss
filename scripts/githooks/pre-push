@@ -122,7 +122,7 @@ check_candidate() (
       echo "pre-push: SKIP domain admission (install norn or set NORN_BIN)" >&2
     fi
   fi
-  "$bin" report --tests --root "$PWD" --base "$pin" --top 1 || result=1
+  "$bin" report --tests --root "$PWD" --top 1 || result=1
   python3 -I "$root/scripts/ci/name_gate.py" changed --base "$pin" || result=1
   if [[ $(git rev-parse HEAD) != "$candidate" || -n $(git status --porcelain --untracked-files=normal) ]]; then
     echo 'pre-push: checkout changed during validation' >&2

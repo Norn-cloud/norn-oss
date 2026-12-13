@@ -17,6 +17,8 @@ pub(super) fn check_soundness_guard(
         crate::v2_artifact_parity::check(root)
     } else if id == Guard::NoHardcodedLocaleMaps {
         crate::locale_maps::check(root, files)
+    } else if id == Guard::HegelOnlyProperties {
+        crate::property_tools::check(root, files)
     } else {
         Ok(Vec::new())
     }
