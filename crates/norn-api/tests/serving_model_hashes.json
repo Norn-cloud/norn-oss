@@ -13,7 +13,7 @@
     "error": "model: ddl projection: property `canon.Delivery.occurred_at` refs `iso8601.timestamp`, which is not in the input"
   },
   "registry/packs/cloud/artifacts": {
-    "model": "34cef2aac34674aaf45aef4947f12d9de9cb735ba242b3688539e8211e030ed5",
+    "model": "f96420f7e9e3c0ae0209417c11b6780b70fb8186a54b85b3a74aeca669d0f3e9",
     "ddl": "7edf04a46f4ddf71010249a971dd1292456f6fcc2ae15620d642f71b08dfc41d"
   },
   "registry/packs/compute-units/artifacts": {
