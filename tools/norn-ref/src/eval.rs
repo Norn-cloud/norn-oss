@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as Json;
 
 use crate::ir::{Block, DateMode, Op, Path, Policy, Program, Setting, Table};
-use crate::value::{Ty, Value};
+use crate::value::{Ty, Value, charge_list_item, list_canonical_budget};
 use crate::{Fault, Result, calendar, decode, ops};
 
 type Registers = BTreeMap<u32, Value>;
@@ -112,6 +112,32 @@ fn charge(fuel: &mut u64) -> Result<()> {
     Ok(())
 }
 
+// Conform elements before retaining them. Charge brackets and separators once,
+// then each canonical payload. Even after overflow, later element traps must
+// win over the aggregate size trap, as in ordinary conformance.
+fn eval_list(ty: &Ty, items: &[u32], regs: &Registers) -> Result<Value> {
+    let Ty::List { elem, .. } = ty else {
+        return Err(Fault::Code("type"));
+    };
+    ty.check_list_len(items.len())?;
+    let mut remaining = list_canonical_budget(items.len());
+    let mut out = Vec::new();
+    let mut checked = BTreeSet::new();
+    for id in items {
+        if remaining.is_none() && !checked.insert(*id) {
+            continue;
+        }
+        let raw = regs.get(id).ok_or(Fault::Code("unbound"))?;
+        let item = elem.conform(raw.clone())?;
+        remaining = charge_list_item(remaining, &item);
+        if remaining.is_some() {
+            out.push(item);
+        }
+    }
+    remaining.ok_or(Fault::Code("list-too-long"))?;
+    Ok(Value::List(out))
+}
+
 struct Machine<'a> {
     params: Vec<Value>,
     tables: &'a [Table],
@@ -132,7 +158,12 @@ impl Machine<'_> {
         for binding in &block.lets {
             charge(fuel)?;
             let v = self.op(&binding.op, &binding.ty, &regs, fuel, depth + 1)?;
-            if regs.insert(binding.id, binding.ty.conform(v)?).is_some() {
+            let v = if matches!(binding.op, Op::List { .. }) {
+                v
+            } else {
+                binding.ty.conform(v)?
+            };
+            if regs.insert(binding.id, v).is_some() {
                 return Err(Fault::Code("duplicate-register"));
             }
         }
@@ -203,14 +234,7 @@ impl Machine<'_> {
                 }
                 Ok(Value::Record(out))
             }
-            Op::List { items } => {
-                ty.check_list_len(items.len())?;
-                let mut out = Vec::with_capacity(items.len());
-                for id in items {
-                    out.push(get(id)?.clone());
-                }
-                Ok(Value::List(out))
-            }
+            Op::List { items } => eval_list(ty, items, regs),
             Op::Field { record, field } => {
                 let Value::Record(r) = get(record)? else {
                     return Err(Fault::Code("type"));

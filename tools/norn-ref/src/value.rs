@@ -153,7 +153,145 @@ fn numeric_text(raw: &Json) -> Result<String> {
 
 // Mirror the hard ceilings in norn-ir's limit profile without linking the engine.
 const MAX_LIST_ITEMS: usize = 10_000;
+const MAX_LIST_CANONICAL_BYTES: u64 = 1 << 20;
 const MAX_TEXT_BYTES: usize = 1 << 20;
+const MAX_JSON_NESTING_DEPTH: usize = 256;
+
+fn decimal_digits(mut n: u128) -> u64 {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn signed_int_bytes(n: i128) -> u64 {
+    u64::from(n < 0) + decimal_digits(n.unsigned_abs())
+}
+
+fn canonical_decimal_bytes(dec: Dec) -> u64 {
+    if dec.mantissa == 0 {
+        return 1;
+    }
+    let sign = u64::from(dec.mantissa < 0);
+    let mut abs = dec.mantissa.unsigned_abs();
+    let mut scale = dec.scale;
+    while scale > 0 && abs.is_multiple_of(10) {
+        abs /= 10;
+        scale -= 1;
+    }
+    let digits = decimal_digits(abs);
+    if scale == 0 {
+        sign + digits
+    } else if digits > u64::from(scale) {
+        sign + digits + 1
+    } else {
+        sign + 2 + u64::from(scale)
+    }
+}
+
+// Mirror Norn1's RFC 8259 string escaping without linking norn-canonical or a
+// Unicode normalization crate (tools/norn-ref keeps only serde, serde_json,
+// sha2). Exact for ASCII and already-NFC UTF-8; non-NFC text whose UTF-8 byte
+// length changes under NFC (for example NFD "e\u{0301}" or singleton
+// expansions such as "\u{0958}") is not normalized here.
+fn charge_canonical_string(text: &str, remaining: u64) -> Option<u64> {
+    let mut left = remaining.checked_sub(2)?;
+    for byte in text.bytes() {
+        let width = match byte {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+        left = left.checked_sub(width)?;
+    }
+    Some(left)
+}
+
+fn charge_canonical_value(value: &Value, depth: usize, remaining: u64) -> Option<u64> {
+    if depth > MAX_JSON_NESTING_DEPTH {
+        return None;
+    }
+    match value {
+        Value::Bool(flag) => remaining.checked_sub(if *flag { 4 } else { 5 }),
+        Value::Int(n) => remaining.checked_sub(signed_int_bytes(i128::from(*n))),
+        Value::Dec(dec) => remaining.checked_sub(canonical_decimal_bytes(*dec)),
+        Value::Text(text) | Value::Enum(text) => charge_canonical_string(text, remaining),
+        Value::Date(_) => remaining.checked_sub(12),
+        Value::Instant(nanos) | Value::Duration(nanos) => {
+            remaining.checked_sub(signed_int_bytes(*nanos))
+        }
+        Value::Option(None) => remaining.checked_sub(4),
+        Value::Option(Some(inner)) => charge_canonical_value(inner, depth, remaining),
+        Value::List(items) => {
+            let mut left = remaining.checked_sub(2)?;
+            if !items.is_empty() {
+                let child_depth = depth.checked_add(1)?;
+                if child_depth > MAX_JSON_NESTING_DEPTH {
+                    return None;
+                }
+                let commas = u64::try_from(items.len().saturating_sub(1)).ok()?;
+                left = left.checked_sub(commas)?;
+                for item in items {
+                    left = charge_canonical_value(item, child_depth, left)?;
+                }
+            }
+            Some(left)
+        }
+        Value::Record(fields) => {
+            // Without Unicode NFC tables, distinct non-ASCII record keys that
+            // collide only after NFC normalization are not rejected here.
+            let mut left = remaining.checked_sub(2)?;
+            if !fields.is_empty() {
+                let child_depth = depth.checked_add(1)?;
+                if child_depth > MAX_JSON_NESTING_DEPTH {
+                    return None;
+                }
+                let commas = u64::try_from(fields.len().saturating_sub(1)).ok()?;
+                left = left.checked_sub(commas)?;
+                for (name, field) in fields {
+                    left = charge_canonical_string(name, left)?;
+                    left = left.checked_sub(1)?;
+                    left = charge_canonical_value(field, child_depth, left)?;
+                }
+            }
+            Some(left)
+        }
+        Value::Json(raw) => charge_canonical_string(&raw.0.to_string(), remaining),
+    }
+}
+
+pub(crate) fn list_canonical_budget(len: usize) -> Option<u64> {
+    let separators = u64::try_from(len.saturating_sub(1)).ok()?;
+    MAX_LIST_CANONICAL_BYTES
+        .checked_sub(2)?
+        .checked_sub(separators)
+}
+
+pub(crate) fn charge_list_item(remaining: Option<u64>, item: &Value) -> Option<u64> {
+    charge_canonical_value(item, 1, remaining?)
+}
+
+fn collect_list<T>(
+    ty: &Ty,
+    items: impl ExactSizeIterator<Item = T>,
+    mut convert: impl FnMut(T) -> Result<Value>,
+) -> Result<Value> {
+    let len = items.len();
+    ty.check_list_len(len)?;
+    let mut remaining = list_canonical_budget(len);
+    let mut out = Vec::new();
+    for raw in items {
+        let item = convert(raw)?;
+        remaining = charge_list_item(remaining, &item);
+        if remaining.is_some() {
+            out.push(item);
+        }
+    }
+    remaining.ok_or(Fault::Code("list-too-long"))?;
+    Ok(Value::List(out))
+}
 
 impl Ty {
     pub fn check_list_len(&self, len: usize) -> Result<()> {
@@ -195,8 +333,7 @@ impl Ty {
             }),
             Self::List { elem, .. } => {
                 let items = raw.as_array().ok_or(Fault::Code("type"))?;
-                self.check_list_len(items.len())?;
-                Value::List(items.iter().map(|v| elem.read(v)).collect::<Result<_>>()?)
+                return collect_list(self, items.iter(), |v| elem.read(v));
             }
             Self::Record { members } => {
                 let fields = raw.as_object().ok_or(Fault::Code("type"))?;
@@ -261,13 +398,7 @@ impl Ty {
                 Ok(Value::Option(Some(Box::new(inner.conform(v)?))))
             }
             (Self::List { elem, .. }, Value::List(items)) => {
-                self.check_list_len(items.len())?;
-                Ok(Value::List(
-                    items
-                        .into_iter()
-                        .map(|v| elem.conform(v))
-                        .collect::<Result<_>>()?,
-                ))
+                collect_list(self, items.into_iter(), |v| elem.conform(v))
             }
             (Self::Record { members }, Value::Record(fields))
                 if members.keys().eq(fields.keys()) =>

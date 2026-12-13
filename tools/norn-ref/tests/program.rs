@@ -67,6 +67,181 @@ fn collection_constructors_and_inputs_obey_the_same_item_limits() {
             }
         }
     }
+
+    // Aggregate 1 MiB canonical byte bound and later-element trap precedence
+    // across Op::List, Ty::read (param), and Policy::Collect (Ty::conform).
+    let text = |max: usize| json!({"kind":"text","maxBytes":max});
+    let list_of = |max: usize, elem: &Value| json!({"kind":"list","maxLen":max,"elem":elem});
+    let wide = text(400_000);
+    let elem = text(350_000);
+    let bounded = list_of(4, &elem);
+
+    let mut constructed = program(
+        &[
+            bind(0, &wide, json!({"kind":"param","param":0})),
+            bind(1, &wide, json!({"kind":"param","param":1})),
+            bind(2, &bounded, json!({"kind":"list","items":[0,0,0,1]})),
+        ],
+        2,
+    );
+    constructed["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
+
+    let boolean = json!({"kind":"bool"});
+    let mut collected = program(
+        &[
+            bind(0, &wide, json!({"kind":"param","param":0})),
+            bind(1, &wide, json!({"kind":"param","param":1})),
+            constant(2, &boolean, "bool", json!(true)),
+            bind(
+                3,
+                &bounded,
+                json!({"kind":"match","table":0,"scrutinees":[2]}),
+            ),
+        ],
+        3,
+    );
+    collected["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
+    let arm = |id: u32| json!({"pats":[{"kind":"wild"}],"body":{"lets":[],"result":id}});
+    collected["tables"] = json!([{"columns":[boolean],"hitPolicy":"collect","arms":[
+        arm(0), arm(0), arm(0), arm(1)
+    ]}]);
+
+    let mut read_list = program(&[bind(0, &bounded, json!({"kind":"param","param":0}))], 0);
+    read_list["params"] = json!([{"name":"items","ty":bounded}]);
+
+    for (len, tail, trap) in [
+        (349_521, 0, None),
+        (349_521, 1, Some("list-too-long")),
+        (350_000, 350_001, Some("text-too-long")),
+    ] {
+        let a = "x".repeat(len);
+        let b = "y".repeat(tail);
+        for req in [
+            json!({"program":constructed,"input":{"a":a,"b":b}}),
+            json!({"program":collected,"input":{"a":a,"b":b}}),
+            json!({"program":read_list,"input":{"items":[a,a,a,b]}}),
+        ] {
+            let got = execute("eval-program", &req);
+            match trap {
+                Some(code) => assert_eq!(got.unwrap_err().code(), code),
+                None => assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 4),
+            }
+        }
+    }
+
+    // Item-count overflow traps list-too-long before inspecting elements.
+    let mut over_count = constructed.clone();
+    over_count["body"]["lets"][2]["ty"] = list_of(3, &elem);
+    let over_req = json!({
+        "program": over_count,
+        "input": {"a": "x".repeat(350_000), "b": "y".repeat(350_001)}
+    });
+    assert_eq!(
+        execute("eval-program", &over_req).unwrap_err().code(),
+        "list-too-long"
+    );
+
+    // Repeated overflowing operands skip redundant copies while still trapping a later bad item.
+    let mut many = vec![0; 9_999];
+    many.push(1);
+    let cap = list_of(10_000, &elem);
+    let mut repeated = program(
+        &[
+            bind(0, &wide, json!({"kind":"param","param":0})),
+            bind(1, &wide, json!({"kind":"param","param":1})),
+            bind(2, &cap, json!({"kind":"list","items":many})),
+        ],
+        2,
+    );
+    repeated["params"] = json!([{"name":"a","ty":wide},{"name":"b","ty":wide}]);
+    for (tail, code) in [(0, "list-too-long"), (350_001, "text-too-long")] {
+        let req = json!({
+            "program": repeated,
+            "input": {"a": "x".repeat(350_000), "b": "y".repeat(tail)}
+        });
+        assert_eq!(execute("eval-program", &req).unwrap_err().code(), code);
+    }
+
+    // Control-character escaping (2-byte and 6-byte) and precomposed NFC UTF-8 at exact 1 MiB.
+    let full_text = text(1_048_576);
+    let one = list_of(1, &full_text);
+    let mut one_construct = program(
+        &[
+            bind(0, &full_text, json!({"kind":"param","param":0})),
+            bind(1, &one, json!({"kind":"list","items":[0]})),
+        ],
+        1,
+    );
+    one_construct["params"] = json!([{"name":"s","ty":full_text}]);
+    let mut one_read = program(&[bind(0, &one, json!({"kind":"param","param":0}))], 0);
+    one_read["params"] = json!([{"name":"items","ty":one}]);
+    let mixed = "\"\\\u{08}\u{0c}\n\r\t\u{7f}\u{00}";
+    for (sample, accepted) in [
+        ("\u{001f}".repeat(174_762), true),
+        (format!("{}a", "\u{001f}".repeat(174_762)), false),
+        ("\n".repeat(524_286), true),
+        (format!("{}a", "\n".repeat(524_286)), false),
+        (format!("{mixed}{}", "x".repeat(1_048_551)), true),
+        (format!("{mixed}{}", "x".repeat(1_048_552)), false),
+        ("é".repeat(524_286), true),
+        (format!("{}a", "é".repeat(524_286)), false),
+    ] {
+        for req in [
+            json!({"program":one_construct,"input":{"s":sample}}),
+            json!({"program":one_read,"input":{"items":[sample]}}),
+        ] {
+            let got = execute("eval-program", &req);
+            if accepted {
+                assert_eq!(got.unwrap()["value"], json!([sample]));
+            } else {
+                assert_eq!(got.unwrap_err().code(), "list-too-long");
+            }
+        }
+    }
+
+    // Control-character expansion past 1 MiB still yields to a later element trap.
+    let ctrl_wide = text(200_000);
+    let ctrl_list = list_of(2, &text(175_000));
+    let mut ctrl_prog = program(
+        &[
+            bind(0, &ctrl_wide, json!({"kind":"param","param":0})),
+            bind(1, &ctrl_wide, json!({"kind":"param","param":1})),
+            bind(2, &ctrl_list, json!({"kind":"list","items":[0,1]})),
+        ],
+        2,
+    );
+    ctrl_prog["params"] = json!([{"name":"a","ty":ctrl_wide},{"name":"b","ty":ctrl_wide}]);
+    let ctrl_req = json!({
+        "program": ctrl_prog,
+        "input": {"a": "\u{001f}".repeat(174_763), "b": "z".repeat(175_001)}
+    });
+    assert_eq!(
+        execute("eval-program", &ctrl_req).unwrap_err().code(),
+        "text-too-long"
+    );
+
+    // Canonical record sizing uses normalized decimals ("1.00" -> 1 byte) and unquoted integers.
+    let rec_ty = json!({"kind":"record","members":{"d":dec(2),"n":int(),"pad":text(600_000)}});
+    let rec_list = list_of(2, &rec_ty);
+    let mut rec_read = program(&[bind(0, &rec_list, json!({"kind":"param","param":0}))], 0);
+    rec_read["params"] = json!([{"name":"rows","ty":rec_list}]);
+    let max_i64 = i64::MAX.to_string();
+    let min_i64 = i64::MIN.to_string();
+    let row0 = json!({"d":"1.00","n":max_i64,"pad":"x".repeat(524_247)});
+    for (d, n, accepted) in [
+        ("1.00", max_i64.as_str(), true),
+        ("10.00", max_i64.as_str(), false),
+        ("1.00", min_i64.as_str(), false),
+    ] {
+        let row1 = json!({"d":d,"n":n,"pad":"x".repeat(524_246)});
+        let req = json!({"program":rec_read,"input":{"rows":[row0,row1]}});
+        let got = execute("eval-program", &req);
+        if accepted {
+            assert_eq!(got.unwrap()["value"].as_array().unwrap().len(), 2);
+        } else {
+            assert_eq!(got.unwrap_err().code(), "list-too-long");
+        }
+    }
 }
 
 #[test]
