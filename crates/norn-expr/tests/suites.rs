@@ -24,6 +24,13 @@ mod support;
 
 #[path = "check.rs"]
 mod check;
+#[path = "corpus.rs"]
+mod corpus;
+#[rustfmt::skip]
+#[path = "cost.rs"]
+mod cost;
+#[path = "decimal_binding_zero.rs"]
+mod decimal_binding_zero;
 #[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fold assertions")]
 #[path = "decision/aggregate.rs"]
@@ -69,6 +76,8 @@ mod decision_support;
 #[rustfmt::skip]
 #[path = "decision/table_decimals.rs"]
 mod decision_table_decimals;
+#[path = "profile_conformance.rs"]
+mod profile_conformance;
 #[rustfmt::skip]
 #[path = "temporal_intervals.rs"]
 mod temporal_intervals;
