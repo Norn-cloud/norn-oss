@@ -247,7 +247,7 @@ impl CoreProgram {
 
         let mut out = BTreeSet::new();
         visit(&self.body, &mut out);
-        for table in &self.tables {
+        for table in self.tables.iter() {
             for arm in &table.arms {
                 if let Some(guard) = &arm.guard {
                     visit(guard, &mut out);

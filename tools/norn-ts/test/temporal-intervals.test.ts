@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative, resolve } from "node:path"
-import { compileDefinitionFiles, compileDefinitions } from "../src/native-compiler.ts"
+import { join, resolve } from "node:path"
+import { compileDefinitions } from "../src/native-compiler.ts"
 import { checkPack, compilePack } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 
 const REPO = resolve(TOOL_ROOT, "../..")
-const CLI = join(TOOL_ROOT, "src/cli.ts")
 
 function withTempDir<T>(fn: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "norn-temporal-intervals-"))
