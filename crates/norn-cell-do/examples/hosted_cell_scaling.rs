@@ -148,11 +148,17 @@ impl Cluster {
         }
     }
 
-    fn dispatch(&mut self, from: usize, to: usize, now: u64, lose_reply: bool) -> Run<Value> {
+    fn dispatch(
+        &mut self,
+        from: usize,
+        to: usize,
+        now: u64,
+        lose_reply: bool,
+    ) -> Run<(Value, String)> {
         let [sender, receiver] = self.hosts.get_disjoint_mut([from, to])?;
         let before = Instant::now();
         let mut request_bytes = 0_usize;
-        let mut reply_bytes = 0_usize;
+        let mut signed_ack = String::new();
         let sweep = sender
             .federation()
             .ok_or("missing sender actor")?
@@ -161,16 +167,20 @@ impl Cluster {
                 request_bytes = request_bytes.saturating_add(request.body.len());
                 let response = Self::post(receiver, request, now);
                 assert_eq!(response.status, 200);
-                reply_bytes = reply_bytes.saturating_add(response.body.len());
+                signed_ack.clone_from(&response.body);
                 (!lose_reply).then_some(response)
             })?;
         let elapsed = before.elapsed();
         assert_eq!(sweep.attempted, 1);
         assert_eq!(sweep.acknowledged, u32::from(!lose_reply));
-        Ok(json!({
-            "dispatch_ns": elapsed.as_nanos(), "signed_request_bytes": request_bytes,
-            "signed_ack_bytes": reply_bytes, "ack_dropped": lose_reply
-        }))
+        assert!(!signed_ack.is_empty());
+        Ok((
+            json!({
+                "dispatch_ns": elapsed.as_nanos(), "signed_request_bytes": request_bytes,
+                "signed_ack_bytes": signed_ack.len(), "ack_dropped": lose_reply
+            }),
+            signed_ack,
+        ))
     }
 
     /// Reserve rights, restart with the request pending, then restart again
@@ -193,7 +203,7 @@ impl Cluster {
         self.audit(count, amount, 0)?;
         self.reopen(count)?;
         self.audit(count, amount, 0)?;
-        let request = self.dispatch(donor, 0, now, false)?;
+        let (request, _) = self.dispatch(donor, 0, now, false)?;
         self.audit(count, amount, 0)?;
         let id = &reserve.outgoing.ok_or("missing reservation")?.commitment.id;
         self.actor(0)?.submit(
@@ -205,12 +215,15 @@ impl Cluster {
             },
         )?;
         self.audit(count, 0, 0)?;
-        let settlement = self.dispatch(0, donor, now, true)?;
+        let (settlement, dropped) = self.dispatch(0, donor, now, true)?;
+        let committed = self.actor(donor)?.actor().recovery_checkpoint()?;
         self.audit(count, 0, 0)?;
         let recovery = Instant::now();
         self.reopen(count)?;
-        let retry = self.dispatch(0, donor, now, false)?;
+        let (retry, replayed) = self.dispatch(0, donor, now, false)?;
         let recovered = recovery.elapsed();
+        assert_eq!(replayed, dropped);
+        assert_eq!(self.actor(donor)?.actor().recovery_checkpoint()?, committed);
         for index in [donor, 0] {
             let actor = self.actor(index)?;
             assert!(matches!(actor.actor().outbox(0, 1)?.value.as_slice(), []));
