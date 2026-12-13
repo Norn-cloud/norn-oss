@@ -2,7 +2,8 @@
 // A publish is an admission attempt with the saved pins. No host install or
 // durable activation is implied. Refusals end the attempted prefix.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { matchSpockTrace } from "./validate_traces.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -98,12 +99,9 @@ const start = [{ state: initial }, { action: "review", args: [], state: reviewed
 function compare(name, steps, result) {
   const bytes = steps.map(row => JSON.stringify(row)).join("\n") + "\n";
   archive(name + ".ndjson", bytes);
-  const run = spawnSync(spock, ["trace", spec, "-", "--model", "reconcile"],
-    { input: bytes, encoding: "utf8", timeout: 30000 });
-  if (run.error) throw run.error;
-  const report = run.stdout + run.stderr;
-  assert.equal(run.status, result.admitted ? 0 : 14, name + " " + report);
-  if (!result.admitted) assert.ok(report.includes("line " + steps.length + " of"), report);
+  const run = matchSpockTrace(spock, spec, "reconcile", bytes);
+  assert.equal(run.status, result.admitted ? 0 : 14, name + " " + run.output);
+  if (!result.admitted) assert.equal(run.line, steps.length, run.output);
   evidence.cases[name] = { sha256: hash(bytes), ...result, firstRefusal: result.admitted ? null : steps.length };
 }
 compare("original", start, accepted);

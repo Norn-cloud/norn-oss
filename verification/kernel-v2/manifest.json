@@ -155,7 +155,7 @@
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
       "crates/norn-cell/tests/kernel_quint.rs": "b7ba274f8bf0f6963e4c3306c6c790b46103f061d8e401f021cba45e94c63f71",
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
-      "formal/spock/reconciliation.mjs": "ea442d441d16f229ae3fbc111737f82e6c19b1c9e48fbb833dfde1591989d0ff",
+      "formal/spock/reconciliation.mjs": "f3e54b5bcbec5370af4901905df4f8ee5de2836a761705f8d54215234bfe153e",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",
       "crates/norn-checker/tests/fixtures/composition-bindings.json": "739a1e9a58bffa13d533c5a980e80573cffca3a9d4dce356a62e4e4f85a13c8b",
       "formal/spock/reconciliation.spock": "feb8f42e39ddd8143139d560ec6f400b27b3e38b5fa5e90e82b2f0b535e95c3a",
@@ -238,7 +238,7 @@
       "formal/spock/commit_reactivity.spock": "0376b0b383a924010844d19868b4cc0569975bc235078e70a50d7dabfa8477f0",
       "formal/spock/commitment.spock": "1f45f5e3163a23772261c4c5d79630668232c81c1d286c29cdabd4b28ac4568e",
       "formal/spock/native.mjs": "a8b80051be2773e314b2b9391a7e43f6dc3f835aa6c59fb7b24ef7d96bb5b68e",
-      "formal/spock/validate_traces.mjs": "d62bbc9e8143b073f437d1c01bbd1c2d138a89d18d29ff6062a78a7baf25bbd2",
+      "formal/spock/validate_traces.mjs": "7cbe981d0abee3dc39557a20e33ceceb6a270de31f0b30b7626bfd0ebf42d0df",
       "verification/protocols-v1/models/cell-commitment-escrow.qnt": "03275fafa505eeb18e1f99e4cea40078b0ea895dd34f9e59e6e747a1fcd184fc"
     }
   },

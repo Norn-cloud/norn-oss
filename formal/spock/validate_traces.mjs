@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -448,18 +449,58 @@ const findSpock = (explicit) => {
 };
 
 const runSpock = (bin, args, input) => {
-  const run = spawnSync(bin, args, { input, encoding: "utf8", maxBuffer: 64 << 20 });
+  const run = spawnSync(bin, args, { input, timeout: args[0] === "trace" ? 30000 : undefined, encoding: "utf8", maxBuffer: 64 << 20 });
   if (run.error) throw run.error;
-  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+  return { status: run.status, stdout: run.stdout, output: `${run.stdout}${run.stderr}` };
 };
+
+// Only divergence rejects an observation. Exits 12/13 mean the model
+// *matched* the trace and violated its own invariant or property instead.
+function traceVerdict({ status, stdout, output }, spec, model, states) {
+  if (status !== 0 && status !== 14) throw new Error("unexpected Spock trace exit " + status + ": " + output);
+  const report = JSON.parse(stdout);
+  assert.equal(report.version, 1);
+  assert.equal(report.spec, spec);
+  assert.equal(report.model, model);
+  assert.equal(report.trace, "<stdin>");
+  assert.ok(states > 0);
+  assert.equal(report.states, states);
+  const accepted = status === 0;
+  assert.equal(report.outcome.kind, accepted ? "matches" : "diverges");
+  const line = accepted ? null : report.outcome.line;
+  if (!accepted) assert.ok(Number.isInteger(line) && line >= 1 && line <= states);
+  assert.equal(report.matched, accepted ? states : line - 1);
+  return { accepted, status, line, output };
+}
+
+export function matchSpockTrace(bin, spec, model, input) {
+  const run = runSpock(bin, ["trace", spec, "-", "--model", model, "--json"], input);
+  return traceVerdict(run, spec, model, parse(input).length);
+}
 
 export const spockTrace = (bin, protocol, text) => {
   const { spec, model } = PROTOCOLS[protocol];
-  const { status, output } = runSpock(bin, ["trace", join(HERE, spec), "-", "--model", model], toSpockJsonl(text));
-  if (![0, 12, 13, 14].includes(status)) throw new Error(`spock trace ${spec} exited ${status}:\n${output}`);
-  const line = output.match(/matches line (\d+) of/) ?? output.match(/line (\d+)/);
-  return { accepted: status === 0, status, line: status === 0 ? null : Number(line?.[1] ?? NaN), output };
+  return matchSpockTrace(bin, join(HERE, spec), model, toSpockJsonl(text));
 };
+
+function reportControls() {
+  const report = { version: 1, spec: "s", model: "m", trace: "<stdin>", states: 3, matched: 1,
+    outcome: { kind: "diverges", line: 2 } };
+  const check = (status, edit = {}) => traceVerdict({
+    status, stdout: JSON.stringify({ ...report, ...edit }), output: "matches line 2 of <stdin>",
+  }, "s", "m", 3);
+  assert.equal(check(14).line, 2);
+  assert.ok(check(0, { matched: 3, outcome: { kind: "matches" } }).accepted);
+  for (const edit of [{ version: 2 }, { spec: "other" }, { model: "other" }, { trace: "file" },
+    { states: 2 }, { matched: 2 }, { outcome: { kind: "matches" } },
+    { outcome: { kind: "diverges", line: 4 }, matched: 3 }]) {
+    assert.throws(() => check(14, edit), assert.AssertionError);
+  }
+  assert.throws(() => check(0, { outcome: { kind: "matches" } }), assert.AssertionError);
+  for (const [status, kind] of [[12, "invariant"], [13, "step_property"]]) {
+    assert.throws(() => check(status, { outcome: { kind, line: 2 } }), /unexpected Spock trace exit/);
+  }
+}
 
 const verdict = (oracle, spock) => {
   const parts = [`oracle=${oracle.findings.length === 0 ? "accept" : `reject@${oracle.findings[0].line}:${oracle.findings[0].rule}`}`];
@@ -573,6 +614,7 @@ function forkControls(bin, rows) {
 }
 
 function selfTest(bin, requireSpock) {
+  reportControls();
   if (!bin && requireSpock) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
   // Refusals are omitted from Spock's JSONL. Losing a native refusal
   // must still fail at that event, even with entirely correct state.
@@ -650,7 +692,7 @@ function selfTest(bin, requireSpock) {
     const oracleOk = oracle.protocol === protocol && rows.length === length &&
       rows.every((row, i) => row.line === i + 1) && event?.action === action && event?.outcome === outcome &&
       (expectValid ? !first : first?.line === line && first?.rule === rule && !!rule);
-    const spockOk = !spock || (expectValid ? spock.accepted : !spock.accepted && spock.line === line);
+    const spockOk = !spock || (expectValid ? spock.accepted : spock.status === 14 && spock.line === line);
     const ok = oracleOk && spockOk;
     failures += ok ? 0 : 1;
     seen.get(protocol)[expectValid ? "valid" : "race"] += 1;
@@ -757,8 +799,8 @@ function handoffPrefix(rows, bin, retain) {
   const trace = (suffix, prefix, reject = false) => {
     const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
     retain?.("handoff." + suffix + ".ndjson", text);
-    const result = runSpock(bin, ["trace", join(HERE, "handoff.spock"), "-", "--model", "handoff"], text);
-    if (reject ? result.status !== 14 || !result.output.includes("line " + prefix.length + " of") : result.status !== 0) {
+    const result = matchSpockTrace(bin, join(HERE, "handoff.spock"), "handoff", text);
+    if (reject ? result.status !== 14 || result.line !== prefix.length : result.status !== 0) {
       throw new Error("unexpected handoff trace verdict " + suffix + ": " + result.output);
     }
   };
@@ -788,7 +830,7 @@ export function nativeTransfer(bin, file, retain, report) {
   const replay = (name, steps) => {
     const text = steps.map(({ refusal, ...step }) => JSON.stringify(step)).join("\n") + "\n";
     retain?.(name + ".ndjson", text);
-    return runSpock(bin, ["trace", spec, "-", "--model", "transfer"], text);
+    return matchSpockTrace(bin, spec, "transfer", text);
   };
   const schedules = transferSchedules;
   if (!eq(Object.keys(histories).sort(), [...schedules,"Handoff"].sort())) throw new Error("unexpected transfer schedules");
@@ -819,7 +861,7 @@ export function nativeTransfer(bin, file, retain, report) {
         throw new Error(`unexpected first divergence for ${result} ${suffix}`);
       }
       const mutant = replay(`transfer.${result}.${suffix}`, prefix);
-      if (mutant.status !== 14 || !mutant.output.includes(`line ${index + 1} of`)) {
+      if (mutant.status !== 14 || mutant.line !== index + 1) {
         throw new Error(`expected ${suffix} rejection on line ${index + 1}: ${mutant.output}`);
       }
     };
