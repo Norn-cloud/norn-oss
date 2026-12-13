@@ -196,6 +196,20 @@ impl Machine<'_> {
                 Value::Option(None) => Err(Fault::Code("unwrap-none")),
                 _ => Err(Fault::Code("type")),
             },
+            Op::Record { fields } => {
+                let mut out = BTreeMap::new();
+                for (name, id) in fields {
+                    out.insert(name.clone(), get(id)?.clone());
+                }
+                Ok(Value::Record(out))
+            }
+            Op::List { items } => {
+                let mut out = Vec::with_capacity(items.len());
+                for id in items {
+                    out.push(get(id)?.clone());
+                }
+                Ok(Value::List(out))
+            }
             Op::Field { record, field } => {
                 let Value::Record(r) = get(record)? else {
                     return Err(Fault::Code("type"));

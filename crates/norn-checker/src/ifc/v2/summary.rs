@@ -442,6 +442,8 @@ impl Walk<'_> {
             Op::Un { arg: value, .. } | Op::Unwrap { value } | Op::Field { record: value, .. } => {
                 (self.labels(*value), vec![*value])
             }
+            Op::Record { fields } => self.operands(&fields.values().copied().collect::<Vec<_>>()),
+            Op::List { items } => self.operands(items),
             Op::Bin { lhs, rhs, .. } => self.operands(&[*lhs, *rhs]),
             Op::Div { num, den, .. } => self.operands(&[*num, *den]),
             Op::DateAddMonths { date, months, .. } => self.operands(&[*date, *months]),

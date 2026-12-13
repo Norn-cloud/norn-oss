@@ -328,6 +328,8 @@ fn relations(
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => Vec::new(),
     }

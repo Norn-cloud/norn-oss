@@ -7,6 +7,8 @@
 //! projects a record element with [`Op::Field`]. A fold has no ZEN form, so
 //! its rule carries only the structured program.
 
+use std::collections::BTreeMap;
+
 use norn_ir::v2::core::{BinOp, CoreProgram, Op};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
@@ -22,6 +24,69 @@ use crate::compiler::v2::syntax::Scope;
 const MAX_WIDENINGS: usize = 4;
 
 impl<'a> Core<'a> {
+    /// Lower in source order. The record's canonical key order must not
+    /// rearrange the evaluation of its members.
+    pub(super) fn construct(
+        &mut self,
+        name: &str,
+        spec: P<Node>,
+        values: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let ty = crate::compiler::v2::types::core_type(self.scope, spec)?;
+        let op = match (name, &ty) {
+            ("record", CoreType::Record { members }) => {
+                let mut fields = BTreeMap::new();
+                for (key, node, prop) in self.scope.entries(values)? {
+                    let hint = members
+                        .get(key)
+                        .ok_or_else(|| ill_typed(prop, "unknown record field"))?;
+                    let id = self.construct_operand(node, hint, depth)?;
+                    fields.insert(key.to_owned(), id);
+                }
+                if fields.len() != members.len() {
+                    return Err(CompileError::new(
+                        "NORN-V2-TYPE",
+                        "E.record requires every declared member",
+                        values,
+                    ));
+                }
+                Op::Record { fields }
+            }
+            ("list", CoreType::List { elem, max_len }) => {
+                let nodes = self.scope.list(values)?;
+                let cap =
+                    norn_ir::ValueLimits::DEFAULT.effective_collection_max_items(Some(*max_len));
+                if !u32::try_from(nodes.len()).is_ok_and(|len| len <= cap) {
+                    return Err(unbounded(
+                        values,
+                        "E.list exceeds its declared or hard item limit",
+                    ));
+                }
+                let mut items = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    items.push(self.construct_operand(node, elem, depth)?);
+                }
+                Op::List { items }
+            }
+            _ => return Err(ill_typed(spec, name)),
+        };
+        self.bind(ty, op, at)
+    }
+
+    fn construct_operand(
+        &mut self,
+        node: P<Node>,
+        hint: &CoreType,
+        depth: usize,
+    ) -> Result<ValueId, CompileError> {
+        let value = self.lower(node, depth)?;
+        let (id, ty) = self.retype(value, hint);
+        crate::compiler::v2::dx_action::fit(&ty, Some(hint.clone()), node)?;
+        Ok(id)
+    }
+
     /// The value and type of the innermost fold parameter named `name`.
     pub(super) fn fold_param(&self, name: &str) -> Option<Lowered> {
         self.folds

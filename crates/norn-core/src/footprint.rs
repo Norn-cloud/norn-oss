@@ -122,6 +122,8 @@ pub(crate) fn infer(
                 | Op::DateAddMonths { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
                 | Op::Endorse { .. }
@@ -205,6 +207,11 @@ impl Deps<'_> {
             | Op::Field { record: value, .. }
             | Op::Declassify { value, .. }
             | Op::Endorse { value, .. } => (self.get(*value), None),
+            Op::Record { fields } => (
+                self.all(&fields.values().copied().collect::<Vec<_>>()),
+                None,
+            ),
+            Op::List { items } => (self.all(items), None),
             Op::Bin { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
             Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
             Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),

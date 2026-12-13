@@ -46,6 +46,8 @@ fn rewrite_snapshot_alias(program: &mut CoreProgram, alias: &str) {
                 | Op::DateAddMonths { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
                 | Op::Endorse { .. }

@@ -489,6 +489,7 @@ impl<'a> Core<'a> {
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
+            ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(

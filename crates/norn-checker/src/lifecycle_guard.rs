@@ -174,6 +174,8 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

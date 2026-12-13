@@ -101,6 +101,8 @@ impl CongruenceClosure {
             | Op::DateAddMonths { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -140,6 +142,8 @@ impl CongruenceClosure {
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

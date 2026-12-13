@@ -450,6 +450,8 @@ fn linear(
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => None,
     }
@@ -521,6 +523,8 @@ pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let
                 | Op::DateAddMonths { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
                 | Op::Endorse { .. }
@@ -599,6 +603,8 @@ pub fn holds(
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. }
         | Op::Declassify { .. }
         | Op::Endorse { .. } => {}
@@ -652,6 +658,8 @@ pub fn framed(
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. }
         | Op::Declassify { .. }
         | Op::Endorse { .. } => {}

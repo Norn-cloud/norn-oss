@@ -1007,6 +1007,183 @@
       }
     },
     {
+      "name": "core-construct-rows",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":3}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":1}}},{\"id\":4,\"ty\":{\"kind\":\"list\",\"elem\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"maxLen\":3},\"op\":{\"kind\":\"list\",\"items\":[2,3,2]}}],\"result\":4}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "list",
+          "value": [
+            {
+              "kind": "record",
+              "value": {
+                "amount": {
+                  "kind": "int",
+                  "value": 7
+                }
+              }
+            },
+            {
+              "kind": "record",
+              "value": {
+                "amount": {
+                  "kind": "int",
+                  "value": 3
+                }
+              }
+            },
+            {
+              "kind": "record",
+              "value": {
+                "amount": {
+                  "kind": "int",
+                  "value": 7
+                }
+              }
+            }
+          ]
+        },
+        "trap": null,
+        "fuelUsed": 26,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-construct-empty",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"list\",\"elem\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"maxLen\":3},\"op\":{\"kind\":\"list\",\"items\":[]}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "list",
+          "value": []
+        },
+        "trap": null,
+        "fuelUsed": 8,
+        "executedReads": {}
+      }
+    },
+    {
+      "name": "core-construct-project",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"field\",\"record\":2,\"field\":\"amount\"}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 7
+        },
+        "trap": null,
+        "fuelUsed": 8,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-construct-extra-key",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0,\"other\":0}}}],\"result\":2}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: Type at "
+    },
+    {
+      "name": "core-construct-missing-key",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{}}}],\"result\":0}}",
+      "inputsJson": "{}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: Type at "
+    },
+    {
+      "name": "core-construct-forward",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":1}}},{\"id\":1,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"int\",\"value\":3}}}],\"result\":1}}",
+      "inputsJson": "{}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: Unbound at "
+    },
+    {
+      "name": "core-construct-wrong-item",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":1,\"ty\":{\"kind\":\"list\",\"elem\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"maxLen\":3},\"op\":{\"kind\":\"list\",\"items\":[0]}}],\"result\":1}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: Type at "
+    },
+    {
+      "name": "core-construct-oversize",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"list\",\"elem\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"maxLen\":3},\"op\":{\"kind\":\"list\",\"items\":[2,2,2,2]}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: Type at "
+    },
+    {
+      "name": "core-construct-duplicate-field",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":1,\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"field\",\"record\":2,\"field\":\"amount\"}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: duplicate Core record member"
+    },
+    {
+      "name": "core-construct-duplicate-member",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"bool\"},\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"field\",\"record\":2,\"field\":\"amount\"}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: duplicate Core record member"
+    },
+    {
+      "name": "core-construct-trap",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":5}}},\"op\":{\"kind\":\"record\",\"fields\":{\"amount\":0}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"field\",\"record\":2,\"field\":\"amount\"}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": {
+        "exit": "trap",
+        "value": null,
+        "trap": {
+          "at": 2,
+          "kind": "out-of-range"
+        },
+        "fuelUsed": 6,
+        "executedReads": {
+          "reads": [
+            {
+              "alias": "input",
+              "property": "amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "core-construct-nfc",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[],\"body\":{\"lets\":[{\"id\":0,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"input\",\"property\":\"amount\"}}},{\"id\":2,\"ty\":{\"kind\":\"record\",\"members\":{\"amount\":{\"kind\":\"int\",\"lo\":0,\"hi\":9}}},\"op\":{\"kind\":\"record\",\"fields\":{\"\u00e9\":1,\"e\u0301\":0}}},{\"id\":3,\"ty\":{\"kind\":\"int\",\"lo\":0,\"hi\":9},\"op\":{\"kind\":\"field\",\"record\":2,\"field\":\"amount\"}}],\"result\":3}}",
+      "inputsJson": "{\"reads\":[{\"path\":{\"alias\":\"input\",\"property\":\"amount\"},\"value\":7}]}",
+      "expectedCore": "error",
+      "errorPrefix": "error: invalid programJson: duplicate Core record member"
+    },
+    {
       "name": "core-fold-empty",
       "call": "evaluateCoreProgram",
       "programFile": "crates/norn-checker-wasm/tests/parity/record-fold.json",

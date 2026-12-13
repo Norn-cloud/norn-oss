@@ -751,6 +751,8 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
             | Op::DateAddMonths { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

@@ -217,6 +217,8 @@ impl CoreProgram {
                 | Op::DateAddMonths { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. } => true,
             })
         }
@@ -255,6 +257,8 @@ impl CoreProgram {
                     | Op::DateAddMonths { .. }
                     | Op::Match { .. }
                     | Op::Unwrap { .. }
+                    | Op::Record { .. }
+                    | Op::List { .. }
                     | Op::Field { .. }
                     | Op::Declassify { .. }
                     | Op::Endorse { .. }
@@ -430,6 +434,16 @@ pub enum Op {
     },
     Unwrap {
         value: ValueId,
+    },
+    /// Construct a closed record from earlier bindings. Keys must exactly
+    /// match the declared members. No implicit reads or computed keys.
+    Record {
+        #[serde(deserialize_with = "super::ty::record_members")]
+        fields: BTreeMap<String, ValueId>,
+    },
+    /// Construct a bounded list in declared order, including repeated values.
+    List {
+        items: Vec<ValueId>,
     },
     Field {
         record: ValueId,

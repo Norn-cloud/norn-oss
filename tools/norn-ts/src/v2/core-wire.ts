@@ -38,6 +38,8 @@ export type CoreOp =
   | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: CoreRounding; readonly scale: number }
   | { readonly kind: "if"; readonly cond: number; readonly then: CoreBlock; readonly otherwise: CoreBlock }
   | { readonly kind: "unwrap"; readonly value: number }
+  | { readonly kind: "record"; readonly fields: Readonly<Record<string, number>> }
+  | { readonly kind: "list"; readonly items: ReadonlyArray<number> }
   | { readonly kind: "field"; readonly record: number; readonly field: string }
 
 export interface CoreLet {

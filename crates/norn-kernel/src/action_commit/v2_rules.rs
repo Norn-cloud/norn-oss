@@ -527,6 +527,8 @@ pub(super) fn footprint(
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::ReadSetting { .. } => {}
         }

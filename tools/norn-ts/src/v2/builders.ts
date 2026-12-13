@@ -87,6 +87,10 @@ export const E = {
   param: <V = unknown>(name: string): Expr<V> => expr("param", name),
   read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Expr<V> => expr("read", alias, ...path),
   exists: (alias: string, ...path: readonly [string, ...string[]]): Expr<boolean> => expr("exists", alias, ...path),
+  record: <V extends Readonly<Record<string, unknown>>>(ty: TypeSpec<V>, fields: { readonly [K in keyof V]: Operand<V[K]> }): Expr<V> =>
+    expr("record", ty, fields),
+  list: <V>(ty: TypeSpec<ReadonlyArray<V>>, items: ReadonlyArray<Operand<V>>): Expr<ReadonlyArray<V>> =>
+    expr("list", ty, items),
   bool: (value: boolean): Expr<boolean> => expr("bool", value),
   int: (value: number): Expr<number> => expr("int", value),
   dec: (value: DecimalString): Expr<Decimal> => expr("dec", value),

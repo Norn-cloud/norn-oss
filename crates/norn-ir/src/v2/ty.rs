@@ -90,7 +90,46 @@ pub enum CoreType {
     /// A list of at most `max_len` elements.
     List { elem: Box<CoreType>, max_len: u32 },
     /// A closed record; every member is present.
-    Record { members: BTreeMap<String, CoreType> },
+    Record {
+        #[serde(deserialize_with = "record_members")]
+        members: BTreeMap<String, CoreType>,
+    },
     /// Opaque JSON the checker does not interpret.
     JsonExt,
+}
+
+/// Keep the declared record shape and constructor operands unambiguous before
+/// the map would overwrite a key or canonical hashing would normalize it.
+pub(super) fn record_members<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Members<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Members<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a closed record with unique member names")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            use serde::de::Error as _;
+            let mut fields = BTreeMap::new();
+            let mut names = BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !names.insert(norn_canonical::nfc(&key)) {
+                    return Err(M::Error::custom("duplicate Core record member"));
+                }
+                fields.insert(key, map.next_value::<T>()?);
+            }
+            Ok(fields)
+        }
+    }
+
+    input.deserialize_map(Members::<T>(std::marker::PhantomData))
 }

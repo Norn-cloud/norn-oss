@@ -585,6 +585,8 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
             | Op::DateAddMonths { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Endorse { .. }
             | Op::ReadSetting { .. } => {}
@@ -618,6 +620,8 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                 | Op::DateAddMonths { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Endorse { .. }
                 | Op::ReadSetting { .. } => {}

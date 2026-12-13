@@ -169,6 +169,12 @@ pub(crate) enum Op {
     Unwrap {
         value: u32,
     },
+    Record {
+        fields: std::collections::BTreeMap<String, u32>,
+    },
+    List {
+        items: Vec<u32>,
+    },
     Field {
         record: u32,
         field: String,

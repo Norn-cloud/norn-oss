@@ -45,7 +45,7 @@ impl<'a> Core<'a> {
     }
 
     /// Re-types the literal (or conditional of literals) bound to `id` as `hint`.
-    fn retype(&mut self, (id, ty): Lowered, hint: &CoreType) -> Lowered {
+    pub(super) fn retype(&mut self, (id, ty): Lowered, hint: &CoreType) -> Lowered {
         (id, retype_in(&mut self.lets, id, hint).unwrap_or(ty))
     }
 
@@ -232,6 +232,8 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. }
         | Op::Declassify { .. }
         | Op::Endorse { .. }

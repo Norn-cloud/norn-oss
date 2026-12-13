@@ -392,6 +392,20 @@ impl<'a> Machine<'a> {
                 | Value::Record(_)
                 | Value::Json(_) => Err(Stop::Internal("unwrap")),
             },
+            Op::Record { fields } => {
+                let mut out = BTreeMap::new();
+                for (name, id) in fields {
+                    out.insert(name.clone(), self.get(*id)?.clone());
+                }
+                Ok(Value::Record(out))
+            }
+            Op::List { items } => {
+                let mut out = Vec::with_capacity(items.len());
+                for id in items {
+                    out.push(self.get(*id)?.clone());
+                }
+                Ok(Value::List(out))
+            }
             Op::Field { record, field } => {
                 let Value::Record(fields) = self.get(*record)? else {
                     return Err(Stop::Internal("field"));

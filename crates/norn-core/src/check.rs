@@ -357,6 +357,70 @@ impl<'p> Analyzer<'p> {
         Ok((abs, own.saturating_add(nested)))
     }
 
+    /// Charge each copied operand as well as the declared output. A narrow
+    /// destination cannot make repeated copies of wide values cheap.
+    fn record(
+        binding: &Let,
+        fields: &BTreeMap<String, ValueId>,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let CoreType::Record { members } = &binding.ty else {
+            return Err(typed("record requires a record type".into()));
+        };
+        if !fields.keys().eq(members.keys()) {
+            return Err(typed("record keys differ from declared members".into()));
+        }
+        let mut out = BTreeMap::new();
+        let mut cost = 0_u64;
+        for ((name, id), ty) in fields.iter().zip(members.values()) {
+            let source = lookup(env, at, *id)?;
+            cost = cost.saturating_add(source.weight());
+            out.insert(name.clone(), fit(source, ty, kinds).map_err(typed)?);
+        }
+        Ok((Abs::Record(out), cost, 0))
+    }
+    /// Charge each copied operand as well as the declared output. A narrow
+    /// destination cannot make repeated copies of wide values cheap.
+    fn list(
+        binding: &Let,
+        items: &[ValueId],
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let CoreType::List { elem, max_len } = &binding.ty else {
+            return Err(typed("list requires a list type".into()));
+        };
+        let len = u32::try_from(items.len()).map_err(|error| typed(error.to_string()))?;
+        if len > norn_ir::ValueLimits::DEFAULT.effective_collection_max_items(Some(*max_len)) {
+            return Err(typed("list exceeds its declared or hard item limit".into()));
+        }
+        let mut cost = 0_u64;
+        let mut range: Option<Abs> = None;
+        for id in items {
+            let source = lookup(env, at, *id)?;
+            cost = cost.saturating_add(source.weight());
+            let item = fit(source, elem, kinds).map_err(typed)?;
+            range = Some(join(range, &item, at)?);
+        }
+        let item = match range {
+            Some(item) => item,
+            None => Abs::of(elem).map_err(typed)?,
+        };
+        Ok((
+            Abs::List {
+                max_len: len,
+                elem: Box::new(item),
+            },
+            cost,
+            0,
+        ))
+    }
+
     fn op(
         &mut self,
         binding: &'p Let,
@@ -434,6 +498,8 @@ impl<'p> Analyzer<'p> {
                 }
                 plain((**inner).clone())
             }
+            Op::Record { fields } => Self::record(binding, fields, env, kinds),
+            Op::List { items } => Self::list(binding, items, env, kinds),
             Op::Field { record, field } => {
                 let member = match get(*record)? {
                     Abs::Record(members) => members.get(field),
@@ -544,6 +610,8 @@ impl<'p> Analyzer<'p> {
             | Op::Match { .. }
             | Op::Fold { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }

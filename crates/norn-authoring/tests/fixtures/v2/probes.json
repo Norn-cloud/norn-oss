@@ -1,5 +1,12 @@
 [
   { "file": "accepted.ts", "golden": "accepted.json" },
+  { "file": "core-collections.ts", "probes": {
+    "/corePrograms/shop.build_rows/body/lets/2/op": {"kind":"record","fields":{"amount":0,"active":1}},
+    "/corePrograms/shop.build_rows/body/lets/3/op": {"kind":"list","items":[2]},
+    "/corePrograms/shop.build_rows/body/result": 3,
+    "/corePrograms/shop.empty_rows/body/lets/0/op": {"kind":"list","items":[]},
+    "/diagnostics/0": null
+  } },
   { "file": "core-names.ts", "probes": {
     "/corePrograms/shop.enabled/params/0/name": "and",
     "/corePrograms/shop.enabled/params/1/name": "false",

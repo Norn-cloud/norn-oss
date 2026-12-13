@@ -162,6 +162,12 @@ impl ProgramIfc<'_> {
             }
             Op::Un { arg, .. } => self.label_of(*arg),
             Op::Unwrap { value } | Op::Endorse { value, .. } => self.label_of(*value),
+            Op::Record { fields } => fields.values().try_fold(DualLabel::default(), |label, id| {
+                Ok(label.join(&self.label_of(*id)?))
+            }),
+            Op::List { items } => items.iter().try_fold(DualLabel::default(), |label, id| {
+                Ok(label.join(&self.label_of(*id)?))
+            }),
             Op::Field { record, .. } => self.label_of(*record),
             Op::Read { path } | Op::Exists { path } => self
                 .col_labels

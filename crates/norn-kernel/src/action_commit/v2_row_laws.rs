@@ -95,6 +95,8 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         | Op::Div { .. }
         | Op::DateAddMonths { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
         | Op::Field { .. } => false,
     })
 }
@@ -217,6 +219,8 @@ fn footprint(
             | Op::DateAddMonths { .. }
             | Op::ReadSetting { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. } => {}
         }
     }
