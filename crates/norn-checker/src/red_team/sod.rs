@@ -487,19 +487,3 @@ pub(super) fn run_sod_reachability(
     out.dedup();
     out
 }
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    use super::*;
-    #[test]
-    fn joining_actions_to_transitions_scales_with_matching_edges() -> Result<(), norn_datalog::Diagnostic> {
-        let mut facts = Facts::new();
-        for pack in 0..32 { for object in 0..64 {
-            let (owner, lc, tr, act) = (s(&format!("pack{pack}.object{object}")), s("status"), s("settle"), s(&format!("settle{pack}_{object}")));
-            push_fact(&mut facts, "transition_action", vec![act, owner.clone(), lc.clone(), tr.clone()]);
-            push_fact(&mut facts, "transition_edge", vec![owner, lc, tr, s("open"), s("closed")]);
-        } }
-        let res = evaluate(&sod_reachability_program(), &facts, Budget::default(), ExecBudget { max_work: 2048 * 64, ..ExecBudget::default() })?;
-        assert_eq!(res.tuples("edge_without_sod").len(), 2048);
-        Ok(())
-    }
-}

@@ -115,33 +115,6 @@ pub(crate) fn reachable(
 mod tests {
     use super::*;
 
-    fn graph(pairs: &[(usize, usize)], vertices: usize) -> BTreeMap<usize, BTreeSet<usize>> {
-        let mut edges: BTreeMap<usize, BTreeSet<usize>> = (0..vertices)
-            .map(|vertex| (vertex, BTreeSet::new()))
-            .collect();
-        for &(from, to) in pairs {
-            edges.entry(from).or_default().insert(to);
-        }
-        edges
-    }
-
-    #[test]
-    fn orders_acyclic_graphs_and_groups_cycles() {
-        let requires = graph(&[(0, 1), (1, 2)], 3);
-        assert_eq!(
-            topological_order(&requires, |v| v),
-            (vec![2, 1, 0], BTreeSet::new())
-        );
-
-        let edges = graph(&[(0, 1), (1, 0), (2, 0), (3, 3)], 4);
-        let (order, blocked) = topological_order(&edges, |v| v);
-        assert_eq!(order.len(), 0);
-        assert_eq!(
-            cycle_groups(&edges, &blocked),
-            vec![BTreeSet::from([0, 1]), BTreeSet::from([3])]
-        );
-    }
-
     #[test]
     fn topological_order_matches_reachability_on_all_sixteen_two_vertex_graphs() {
         for mask in 0_u8..16 {

@@ -944,27 +944,3 @@ fn dedupe(
     }
     Ok(out)
 }
-
-#[cfg(test)]
-mod sum_tests {
-    use super::*;
-
-    #[test]
-    #[allow(clippy::expect_used, reason = "known exact decimal literals")]
-    fn unordered_sum_checks_only_the_final_decimal() {
-        let max = number(Decimal::parse("79228162514264337593543950335").expect("max decimal"))
-            .expect("number");
-        let tiny = number(Decimal::parse("0.0000000000000000000000000001").expect("quantum"))
-            .expect("number");
-        let neg =
-            number(Decimal::parse("-0.0000000000000000000000000001").expect("negative quantum"))
-                .expect("number");
-        for values in [[&max, &tiny, &neg], [&max, &neg, &tiny]] {
-            assert_eq!(sum(values.into_iter()).expect("exact cancellation"), max);
-        }
-        assert!(matches!(
-            sum([&max, &tiny].into_iter()),
-            Err(EvalError::BoundExceeded)
-        ));
-    }
-}

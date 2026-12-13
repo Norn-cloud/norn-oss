@@ -69,52 +69,6 @@ fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
         .collect()
 }
 
-#[rustfmt::skip]
-#[test]
-fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers() -> TestResult {
-    let prop = ir::primitive_property("code", "text");
-    let cases = [
-        ("retail.Sku.entity", sku(), "retail.Sub.entity", ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"}))),
-        ("retail.Auditable.interface", ir::interface(ir::object_type("retail.Auditable", json!([prop]))), "retail.Impl.entity", ir::entity(json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}))),
-        ("retail.Sku.entity", sku(), "acme.SkuExt.entity", extension()),
-        ("retail.Shared.types", json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}), "retail.Ref.entity", ir::entity(ir::object_type("retail.Ref", json!([ir::property("code", json!({"kind": "ref", "name": "retail.secret_code"}))])))),
-    ];
-    let global = json!({});
-    let partner = envelope("retail.Partner.entity", "entity", &global, partner())?;
-    for (provider_id, provider, consumer_id, consumer) in cases {
-        for dim in DIMENSIONS {
-            let alpha = json!({(dim): "alpha"});
-            let beta = json!({(dim): "beta"});
-            let provider = envelope(provider_id, "entity", &alpha, provider.clone())?;
-            for (scope, admitted) in [(&global, false), (&beta, false), (&alpha, true)] {
-                let consumer = envelope(consumer_id, "entity", scope, consumer.clone())?;
-                for (candidates, base) in [
-                    (vec![provider.clone(), consumer.clone()], vec![partner.clone()]),
-                    (vec![consumer.clone()], vec![partner.clone(), provider.clone()]),
-                    (vec![provider.clone()], vec![partner.clone(), consumer]),
-                ] {
-                    let findings = check_artifact_set_entity_model(
-                        &candidates,
-                        &EntityArtifactSetContext {
-                            registry: &BTreeSet::new(),
-                            base: &base,
-                            tenant: None,
-                        },
-                    );
-                    let scope_error = findings_for(&findings, consumer_id)
-                        .iter()
-                        .any(|code| code == INCOMPATIBLE_SCOPE);
-                    assert_eq!(
-                        scope_error, !admitted,
-                        "{consumer_id}: {dim} {scope}: {findings:#?}"
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 #[allow(
     clippy::indexing_slicing,
     reason = "the action fixture and its effect program are JSON objects"
@@ -173,19 +127,105 @@ fn action(
     envelope(id, "action", scope, payload)
 }
 
-#[test]
-fn actions_can_only_use_extension_members_in_their_scope() -> TestResult {
+fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(
+    provider_scope: &str,
+    consumer_scope: Option<&str>,
+) -> TestResult {
+    let prop = ir::primitive_property("code", "text");
+    let cases = [
+        (
+            "retail.Sku.entity",
+            sku(),
+            "retail.Sub.entity",
+            ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"})),
+        ),
+        (
+            "retail.Auditable.interface",
+            ir::interface(ir::object_type("retail.Auditable", json!([prop]))),
+            "retail.Impl.entity",
+            ir::entity(
+                json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}),
+            ),
+        ),
+        (
+            "retail.Sku.entity",
+            sku(),
+            "acme.SkuExt.entity",
+            extension(),
+        ),
+        (
+            "retail.Shared.types",
+            json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}),
+            "retail.Ref.entity",
+            ir::entity(ir::object_type(
+                "retail.Ref",
+                json!([ir::property(
+                    "code",
+                    json!({"kind": "ref", "name": "retail.secret_code"})
+                )]),
+            )),
+        ),
+    ];
+    let global = json!({});
+    let partner = envelope("retail.Partner.entity", "entity", &global, partner())?;
+    for (provider_id, provider, consumer_id, consumer) in cases {
+        for dim in DIMENSIONS {
+            let alpha = json!({(dim): provider_scope});
+            let reader = consumer_scope.map_or_else(|| global.clone(), |v| json!({(dim):v}));
+            let provider = envelope(provider_id, "entity", &alpha, provider.clone())?;
+            {
+                let scope = &reader;
+                let admitted = consumer_scope == Some(provider_scope);
+                let consumer = envelope(consumer_id, "entity", scope, consumer.clone())?;
+                for (candidates, base) in [
+                    (
+                        vec![provider.clone(), consumer.clone()],
+                        vec![partner.clone()],
+                    ),
+                    (
+                        vec![consumer.clone()],
+                        vec![partner.clone(), provider.clone()],
+                    ),
+                    (vec![provider], vec![partner.clone(), consumer]),
+                ] {
+                    let findings = check_artifact_set_entity_model(
+                        &candidates,
+                        &EntityArtifactSetContext {
+                            registry: &BTreeSet::new(),
+                            base: &base,
+                            tenant: None,
+                        },
+                    );
+                    let scope_error = findings_for(&findings, consumer_id)
+                        .iter()
+                        .any(|code| code == INCOMPATIBLE_SCOPE);
+                    assert_eq!(
+                        scope_error, !admitted,
+                        "{consumer_id}: {dim} {scope}: {findings:#?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn actions_can_only_use_extension_members_in_their_scope(
+    provider_scope: &str,
+    consumer_scope: Option<&str>,
+) -> TestResult {
     let global = json!({});
     let base = [
         envelope("retail.Sku.entity", "entity", &global, sku())?,
         envelope("retail.Partner.entity", "entity", &global, partner())?,
     ];
     for dim in DIMENSIONS {
-        let alpha = json!({(dim): "alpha"});
-        let beta = json!({(dim): "beta"});
+        let alpha = json!({(dim): provider_scope});
+        let reader = consumer_scope.map_or_else(|| global.clone(), |v| json!({(dim):v}));
         let extension = envelope("acme.SkuExt.entity", "entity", &alpha, extension())?;
         let installed = [base.as_slice(), std::slice::from_ref(&extension)].concat();
-        for (scope, admitted) in [(&global, false), (&beta, false), (&alpha, true)] {
+        {
+            let scope = &reader;
+            let admitted = consumer_scope == Some(provider_scope);
             for (id, read) in [("retail.read", true), ("retail.write", false)] {
                 let action = action(id, scope, read)?;
                 for findings in [
@@ -209,4 +249,23 @@ fn actions_can_only_use_extension_members_in_their_scope() -> TestResult {
         }
     }
     Ok(())
+}
+proptest::proptest! {
+
+    #[test]
+    fn scope_visibility_matches_dimension_inclusion(
+        owner in "[a-z]{1,10}",
+        other in proptest::option::of("[a-z]{1,10}"),
+        same in proptest::bool::ANY,
+    ) {
+        let reader = if same {
+            Some(owner.as_str())
+        } else {
+            other.as_deref()
+        };
+        entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(&owner, reader)
+            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        actions_can_only_use_extension_members_in_their_scope(&owner, reader)
+            .map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+    }
 }

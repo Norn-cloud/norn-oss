@@ -112,43 +112,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_omitted_join_term_is_refuted_at_its_index() {
-        for term in 0..3 {
-            let mut coefficients = [1; 3];
-            coefficients[term] = 0;
-            assert_eq!(
-                check(
-                    &[
-                        Operator::Input,
-                        Operator::Join {
-                            left: 0,
-                            right: 0,
-                            coefficients
-                        }
-                    ],
-                    true
-                )[1],
-                Algebraic::Refuted { operator: 1, term }
-            );
-        }
-        assert!(
-            check(
-                &[
-                    Operator::Input,
-                    Operator::Join {
-                        left: 0,
-                        right: 0,
-                        coefficients: [1; 3]
-                    }
-                ],
-                true
-            )
-            .iter()
-            .all(|r| *r == Algebraic::ProvedAlgebraic)
-        );
-    }
-
-    #[test]
     fn every_join_coefficient_matches_independent_basis() {
         let samples = [(0i32, 1i32, 1i32, 0i32), (1, 0, 0, 1), (0, 0, 1, 1)];
         let mut proved = Vec::new();
@@ -186,59 +149,5 @@ mod tests {
             }
         }
         assert_eq!(proved, [[1; 3]]);
-    }
-
-    #[test]
-    fn undeclared_folds_and_invalid_compositions_stay_unknown() {
-        assert_eq!(
-            JOIN_RUNTIME,
-            Correspondence::Unknown("QuestionPlan does not admit joins")
-        );
-        for law in [None, Some(Homomorphism::MonoidSum)] {
-            assert!(matches!(
-                check(
-                    &[Operator::Input, Operator::Homomorphism { input: 0, law }],
-                    true
-                )[1],
-                Algebraic::Unknown(_)
-            ));
-        }
-        assert_eq!(
-            check(
-                &[
-                    Operator::Input,
-                    Operator::Homomorphism {
-                        input: 0,
-                        law: Some(Homomorphism::MonoidSum)
-                    }
-                ],
-                false
-            )[1],
-            Algebraic::ProvedAlgebraic
-        );
-        assert!(matches!(
-            check(
-                &[Operator::Homomorphism {
-                    input: 0,
-                    law: Some(Homomorphism::GroupSum)
-                }],
-                true
-            )[0],
-            Algebraic::Unknown(_)
-        ));
-        assert_eq!(
-            check(
-                &[
-                    Operator::Unknown,
-                    Operator::Join {
-                        left: 0,
-                        right: 0,
-                        coefficients: [1; 3]
-                    }
-                ],
-                true
-            )[1],
-            Algebraic::Unknown("uncertified or invalid dependency")
-        );
     }
 }

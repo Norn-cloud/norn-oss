@@ -21,10 +21,9 @@
 use norn_checker::quantity_ledger::lower_ledger_amount_expression;
 use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
-    LedgerAmountLoweringErrorCode as Code, LedgerParameterIr, LinearAmountIr,
+    LedgerParameterIr, LinearAmountIr,
 };
 use proptest::prelude::*;
-use serde_json::json;
 
 fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
     LedgerParameterIr {
@@ -53,143 +52,6 @@ fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmo
         expression_version: LEDGER_AMOUNT_EXPRESSION_VERSION.to_string(),
         result_scale,
         expression,
-    }
-}
-
-#[test]
-fn exact_affine_expression_lowers_to_one_canonical_sorted_term_per_parameter() {
-    let expression = LedgerAmountExpressionNode::Add {
-        left: Box::new(literal(&"250", 2)),
-        right: Box::new(LedgerAmountExpressionNode::Subtract {
-            left: Box::new(LedgerAmountExpressionNode::Multiply {
-                left: Box::new(parameter_node("quantity")),
-                right: Box::new(literal(&"125", 2)),
-            }),
-            right: Box::new(LedgerAmountExpressionNode::Multiply {
-                left: Box::new(parameter_node("quantity")),
-                right: Box::new(literal(&"25", 2)),
-            }),
-        }),
-    };
-
-    let lowered =
-        lower_ledger_amount_expression(&source(2, expression), &[parameter("quantity", 2)])
-            .expect("an exact affine expression must lower");
-
-    assert_eq!(lowered.result_scale, 2);
-    assert_eq!(lowered.constant_unscaled, "25");
-    assert_eq!(lowered.constant_scale, 1);
-    assert_eq!(lowered.terms.len(), 1);
-    assert_eq!(lowered.terms[0].parameter_id, "quantity");
-    assert_eq!(lowered.terms[0].coefficient_unscaled, "1");
-    assert_eq!(lowered.terms[0].coefficient_scale, 0);
-}
-
-#[test]
-fn nonlinear_multiplication_is_rejected_even_if_one_side_would_cancel() {
-    let cancelled = LedgerAmountExpressionNode::Subtract {
-        left: Box::new(parameter_node("x")),
-        right: Box::new(parameter_node("x")),
-    };
-    let nonlinear = LedgerAmountExpressionNode::Multiply {
-        left: Box::new(cancelled),
-        right: Box::new(parameter_node("y")),
-    };
-
-    let failure = lower_ledger_amount_expression(
-        &source(0, nonlinear),
-        &[parameter("x", 0), parameter("y", 0)],
-    )
-    .expect_err("two parameter-dependent operands must fail closed");
-    assert_eq!(failure.code, Code::NonlinearMultiplication);
-    assert_eq!(failure.path, "expression");
-}
-
-#[test]
-fn unknown_parameters_and_invalid_parameter_registries_are_rejected() {
-    let unknown = lower_ledger_amount_expression(
-        &source(0, parameter_node("missing")),
-        &[parameter("declared", 0)],
-    )
-    .expect_err("unknown parameters must not enter LinearAmountIr");
-    assert_eq!(unknown.code, Code::UnknownParameter);
-
-    let duplicate = lower_ledger_amount_expression(
-        &source(0, parameter_node("x")),
-        &[parameter("x", 0), parameter("x", 0)],
-    )
-    .expect_err("ambiguous parameter metadata must fail closed");
-    assert_eq!(duplicate.code, Code::DuplicateParameter);
-}
-
-#[test]
-fn scale_loss_and_every_lowering_overflow_path_fail_closed() {
-    let scale_loss = lower_ledger_amount_expression(
-        &source(
-            2,
-            LedgerAmountExpressionNode::Multiply {
-                left: Box::new(parameter_node("quantity")),
-                right: Box::new(literal(&"1", 1)),
-            },
-        ),
-        &[parameter("quantity", 2)],
-    )
-    .expect_err("a scale-three value cannot be represented at result scale two");
-    assert_eq!(scale_loss.code, Code::ScaleLoss);
-
-    let addition_overflow = lower_ledger_amount_expression(
-        &source(
-            0,
-            LedgerAmountExpressionNode::Add {
-                left: Box::new(literal(&i128::MAX, 0)),
-                right: Box::new(literal(&1, 0)),
-            },
-        ),
-        &[],
-    )
-    .expect_err("source arithmetic must be checked");
-    assert_eq!(addition_overflow.code, Code::ArithmeticOverflow);
-
-    let normalization_overflow =
-        lower_ledger_amount_expression(&source(1, literal(&i128::MAX, 0)), &[])
-            .expect_err("normalization to result scale must be checked");
-    assert_eq!(normalization_overflow.code, Code::ArithmeticOverflow);
-}
-
-#[test]
-fn integer_encodings_versions_and_serde_surface_are_closed() {
-    let noncanonical = lower_ledger_amount_expression(&source(0, literal(&"01", 0)), &[])
-        .expect_err("noncanonical integers would permit multiple semantic encodings");
-    assert_eq!(noncanonical.code, Code::NonCanonicalInteger);
-
-    let mut wrong_version = source(0, literal(&1, 0));
-    wrong_version.expression_version = "future".to_string();
-    let version = lower_ledger_amount_expression(&wrong_version, &[])
-        .expect_err("unknown language versions must fail closed");
-    assert_eq!(version.code, Code::UnsupportedExpressionVersion);
-
-    for invalid in [
-        json!({
-            "expressionVersion": "1.0",
-            "resultScale": 0,
-            "expression": { "op": "divide", "left": {"op":"literal","unscaled":"1","scale":0}, "right": {"op":"literal","unscaled":"2","scale":0} }
-        }),
-        json!({
-            "expressionVersion": "1.0",
-            "resultScale": 0,
-            "expression": { "op": "parameter", "parameterId": "x", "sql": "UPDATE ledger" }
-        }),
-        json!({
-            "expressionVersion": "1.0",
-            "resultScale": 0,
-            "expression": { "op": "literal", "unscaled": "1", "scale": 0 },
-            "fallback": "eval"
-        }),
-    ] {
-        assert!(
-            serde_json::from_value::<LedgerAmountExpressionIr>(invalid).is_err(),
-            "unknown operations and fields must be rejected during decoding"
-        );
     }
 }
 

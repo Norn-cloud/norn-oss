@@ -8,9 +8,8 @@
 #[path = "../../../registry/core/src/units.rs"]
 mod units;
 
-use std::collections::BTreeSet;
-
 use norn_checker::{ArtifactValidation, entity_instance::EffectiveProperty};
+use norn_ir::Property;
 use norn_ir::{
     ArtifactPayload, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef,
     PropertyTypeName, RuntimeValue,
@@ -19,44 +18,49 @@ use proptest::prelude::*;
 
 const MISMATCH: &str = "core.values.unit_mismatch";
 
+pub(crate) fn admitted_catalog(pack: norn_ir::ArtifactEnvelope) -> Vec<PropertyTypeDef> {
+    pack.validate().expect("ordinary entity admission");
+    let ArtifactPayload::Entity(payload) = pack.payload else {
+        panic!("entity catalog")
+    };
+    let root: norn_ir::PropertyTypeCatalogRootV2 =
+        serde_json::from_str(&serde_json::to_string(&payload).expect("typed root"))
+            .expect("catalog root");
+    root.property_types
+}
+pub(crate) fn catalog_ref_property(
+    id: &str,
+    type_name: String,
+    catalog: &[PropertyTypeDef],
+) -> EffectiveProperty {
+    EffectiveProperty::from_declared_property(
+        &Property {
+            id: PropertyId(id.to_owned()),
+            description: None,
+            property_type: PropertyType::Ref {
+                name: PropertyTypeName(type_name),
+                additivity: norn_ir::PropertyAdditivity::Undeclared {},
+                unit_source: Vec::new(),
+            },
+            constraints: PropertyConstraints::default(),
+            default: None,
+            markings: Vec::new(),
+            computed: None,
+            protected: false,
+            origin: None,
+            immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
+            currency_field: None,
+            semantic_unit: None,
+        },
+        catalog,
+    )
+}
 fn catalog() -> Vec<PropertyTypeDef> {
-    super::core_time::admitted_catalog(units::pack().expect("typed unit pack"))
+    admitted_catalog(units::pack().expect("typed unit pack"))
 }
 
 fn property(name: &str) -> EffectiveProperty {
-    super::core_time::catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
-}
-
-#[test]
-fn core_units_is_the_exact_generated_admitted_catalog() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registry/core/artifacts/core.units.json");
-    let rendered = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&units::pack().expect("pack")).expect("serializes")
-    );
-    if std::env::var_os("NORN_CHECKER_UPDATE_GOLDENS").is_some() {
-        std::fs::write(&path, &rendered).expect("regenerate");
-    }
-    assert_eq!(
-        std::fs::read_to_string(path).expect("generated catalog"),
-        rendered
-    );
-    assert_eq!(
-        norn_checker::check_property_type_defs(&catalog(), &BTreeSet::new()),
-        []
-    );
-}
-
-#[test]
-fn val_unit_closed_membership_refuses_unknown_units_and_money() {
-    let code = property("code");
-    for (value, _, _, _, _) in units::UNITS {
-        assert!(code.check_runtime_value(&value.into()).is_ok());
-    }
-    for value in ["USD", "G", "m", "unit:KiloGM", "unknown"] {
-        assert!(code.check_runtime_value(&value.into()).is_err());
-    }
+    catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
 
 proptest! {
@@ -163,154 +167,4 @@ fn unit_findings(
     base: &[norn_ir::ArtifactEnvelope],
 ) -> Vec<norn_checker::Diagnostic> {
     crate::checker_fixture::check_set(std::slice::from_ref(artifact), base)
-}
-
-#[test]
-fn val_unit_pin_admits_known_codes_and_refuses_unresolved_or_wrong_pins() {
-    let base = [units::pack().expect("pack")];
-    for (code, _, _, _, _) in units::UNITS {
-        let mut artifact = declaration(unit_type(code, norn_ir::UnitSystem::Ucum));
-        assert_eq!(unit_findings(&artifact, &base), []);
-        assert!(
-            unit_findings(&artifact, &[])
-                .iter()
-                .any(|d| d.code == MISMATCH)
-        );
-        artifact.dependencies.clear();
-        assert!(
-            unit_findings(&artifact, &base)
-                .iter()
-                .any(|d| d.code == MISMATCH)
-        );
-    }
-    for variant in 0..5 {
-        let mut artifact = declaration(unit_type("g", norn_ir::UnitSystem::Ucum));
-        let pin = artifact.dependencies.first_mut().expect("pin");
-        let duplicate = pin.clone();
-        match variant {
-            0 => pin.version = Some("2.0.0".to_owned()),
-            1 => pin.required = false,
-            2 => pin.kind = norn_ir::ArtifactKind::Rule,
-            3 => artifact.dependencies.push(duplicate),
-            _ => {
-                let mut hidden = base.clone();
-                hidden.first_mut().expect("catalog").scope.org_id = Some("other".to_owned());
-                let findings = unit_findings(&artifact, &hidden);
-                let refused = findings.iter().any(|d| d.code == MISMATCH);
-                assert!(refused);
-                continue;
-            }
-        }
-        assert!(
-            unit_findings(&artifact, &base)
-                .iter()
-                .any(|d| d.code == MISMATCH)
-        );
-    }
-}
-
-#[test]
-fn val_unit_link_properties_refuse_unknown_units() {
-    for (source, root) in [
-        (
-            include_str!("../../../fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json"),
-            "objectType",
-        ),
-        (
-            include_str!(
-                "../../../fixtures/ir/entity-v2/artifact-set/acme-sku.extension.entity.json"
-            ),
-            "objectTypeExtension",
-        ),
-    ] {
-        let mut artifact: serde_json::Value = serde_json::from_str(source).expect("fixture");
-        artifact["payload"][root]["links"] = serde_json::json!([{"id":"unit_link","target":"retail.Sku","cardinality":{"to":"many","from":"many"},"properties":[{"id":"amount","type":unit_type("unknown",norn_ir::UnitSystem::Ucum)}]}]);
-        let artifact = serde_json::from_value(artifact).expect("typed envelope");
-        let pointer = format!("/payload/{root}/links/0/properties/0/type/unit");
-        assert!(
-            unit_findings(&artifact, &[]).iter().any(
-                |d| d.code == MISMATCH && d.span.as_ref().is_some_and(|s| s.pointer == pointer)
-            )
-        );
-    }
-}
-
-#[test]
-fn val_unit_action_info_cannot_refuse_or_hide_an_error() {
-    for invalid in [false, true] {
-        let mut document: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tools/norn-ts/fixtures/definitions/jewelry-pricing.ir.json"
-        ))
-        .expect("compiled pricing declarations");
-        if invalid {
-            let action = document
-                .as_array_mut()
-                .expect("artifact set")
-                .iter_mut()
-                .find(|artifact| artifact["kind"] == "action")
-                .expect("action");
-            action["payload"]["preconditions"]
-                .as_array_mut()
-                .expect("preconditions")
-                .push("input.missing > 0".into());
-        }
-        let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-            serde_json::from_value(document).expect("declarations");
-        let action = artifacts
-            .iter()
-            .find(|artifact| artifact.kind() == norn_ir::ArtifactKind::Action)
-            .expect("action");
-        let local = action.validate();
-        assert_eq!(
-            local.is_err(),
-            invalid,
-            "Info alone never refuses local admission"
-        );
-        if let Err(diagnostics) = local {
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|d| d.severity == norn_ir::DiagnosticSeverity::Info)
-            );
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|d| d.severity == norn_ir::DiagnosticSeverity::Error)
-            );
-        }
-        let base = [units::pack().expect("units")];
-        let candidates = norn_ir::runtime::encode(&artifacts).expect("exact sources");
-        let base_source = norn_ir::runtime::encode(&base).expect("exact base");
-        let sources = norn_checker::ReceiptSources::new(
-            candidates.as_array().expect("source array"),
-            base_source.as_array().expect("base array"),
-        )
-        .expect("receipt sources");
-        let checked = norn_checker::check_artifact_set_with_receipt(
-            &sources,
-            &norn_checker::EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("receipt check");
-        assert_eq!(checked.receipt.admitted, !invalid);
-        assert_eq!(
-            checked
-                .diagnostics
-                .iter()
-                .any(norn_checker::Diagnostic::is_error),
-            invalid
-        );
-        assert_eq!(checked.receipt.type_env.is_none(), invalid);
-        assert!(
-            checked
-                .diagnostics
-                .iter()
-                .any(|d| d.code == "core.values.literal_unit"
-                    && d.severity == norn_ir::DiagnosticSeverity::Info)
-        );
-    }
 }

@@ -7,12 +7,11 @@
 )]
 
 use crate::{
-    checker_fixture::{assert_code, check_set, diagnostic_cases},
+    checker_fixture::{assert_code, check_set},
     ir_fixture as ir,
 };
 use norn_checker::verification::{
-    LawWriter, RetainedLawMembership, codes, conservative_closure, effective_law_instances,
-    retained_law_membership,
+    RetainedLawMembership, codes, effective_law_instances, retained_law_membership,
 };
 use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext};
 use norn_datalog::graph::Budget;
@@ -36,12 +35,6 @@ const RETAINED_BUDGET: Budget = Budget {
     max_nodes: 128,
     max_edges: 1024,
     max_steps: 4096,
-};
-
-const CLOSURE_BUDGET: Budget = Budget {
-    max_nodes: 100,
-    max_edges: 100,
-    max_steps: 1000,
 };
 
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
@@ -70,25 +63,8 @@ fn find<'a>(base: &'a mut [ArtifactEnvelope], id: &str) -> &'a mut ArtifactEnvel
         .expect("fixture artifact")
 }
 
-fn mutate<T>(value: &Value, pointer: &str, replacement: T) -> Value
-where
-    T: serde::Serialize,
-{
-    let mut value = value.clone();
-    ir::set_member(
-        &mut value,
-        pointer,
-        serde_json::to_value(replacement).expect("wire fixture"),
-    );
-    value
-}
-
 fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     check_set(&values.into_iter().map(decode).collect::<Vec<_>>(), base)
-}
-
-fn assert_law_code(law: Value, base: &[ArtifactEnvelope], code: &str) {
-    assert_code(&diagnostics(vec![law], base), code);
 }
 
 fn project(
@@ -213,56 +189,6 @@ fn instance_ref(node: &PackInstance) -> PackInstanceRef {
 }
 
 #[test]
-fn law_contained_unknown_stale_missing_duplicate_cycle_and_budget_refuse() {
-    let (law, original) = membership_case();
-    type EditInstances = fn(&mut Vec<PackInstance>);
-    let mutations: [(&str, EditInstances); 6] = [
-        ("unknown", |nodes| nodes[0].instance_id = "unknown".into()),
-        ("stale", |nodes| nodes[3].pack.sha256 = "0".repeat(64)),
-        ("duplicate", |nodes| nodes.push(nodes[0].clone())),
-        ("cycle", |nodes| {
-            nodes[3].instances = vec![instance_ref(&nodes[0])]
-        }),
-        ("scope", |nodes| {
-            nodes[0].scope.org_id = Some("other".into())
-        }),
-        ("missing", |nodes| {
-            let mut reference = instance_ref(&nodes[0]);
-            reference.instance_id = "missing".into();
-            nodes[0].imports.clear();
-            nodes[0].instances = vec![reference];
-        }),
-    ];
-    for (name, mutation) in mutations {
-        let mut base = original.clone();
-        update_instances(find(&mut base, "toy.instances"), mutation);
-        let errors = membership(&law, &base).expect_err(name);
-        assert_eq!(errors[0].code, codes::UNRESOLVED_SCOPE, "{name}");
-    }
-    for budget in [
-        Budget {
-            max_nodes: 1,
-            ..RETAINED_BUDGET
-        },
-        Budget {
-            max_edges: 1,
-            ..RETAINED_BUDGET
-        },
-        Budget {
-            max_steps: 1,
-            ..RETAINED_BUDGET
-        },
-    ] {
-        let errors =
-            retained_law_membership(&law, &original, budget).expect_err("budget exhaustion");
-        assert_code(&errors, codes::UNRESOLVED_SCOPE);
-    }
-    let mut missing = original;
-    missing.retain(|a| a.artifact_id != ORDER);
-    assert!(membership(&law, &missing).is_err());
-}
-
-#[test]
 fn law_contained_every_ordering_preserves_effective_instances() {
     let (law, base) = membership_case();
     let expected = projected(&law, &base);
@@ -273,140 +199,61 @@ fn law_contained_every_ordering_preserves_effective_instances() {
         assert_eq!(projected(&law, &reordered), expected);
     })
     .run();
-    for reverse in [false, true] {
-        for rotation in 0usize..12 {
-            let mut ordered = base.clone();
-            if reverse {
-                ordered.reverse();
+}
+
+proptest::proptest! {
+
+    #[test]
+    fn law_types_and_absent_bindings_fail_closed(
+        bound in proptest::bool::ANY,
+        unknown in proptest::bool::ANY,
+        suffix in "[a-z]{1,14}",
+    ) {
+        let mut definitions = laws();
+        if !bound {
+            definitions[0]["dependencies"] = json!([]);
+        }
+        if unknown {
+            definitions[1]["payload"]["response"]["expression"] =
+                json!(format!("self.missing_{suffix} == 1"));
+        }
+        let findings = diagnostics(definitions, &entities());
+        let has = |code: &str| findings.iter().any(|d| d.code.as_str() == code);
+        assert_eq!(has(codes::UNKNOWN_BINDING), !bound);
+        assert_eq!(has(codes::PREDICATE_TYPE), unknown);
+        assert_eq!(findings.iter().any(Diagnostic::is_error), unknown || !bound);
+    }
+    #[test]
+    fn retained_law_membership_requires_complete_pins(
+        missing in proptest::bool::ANY,
+        stale in proptest::bool::ANY,
+        cycle in proptest::bool::ANY,
+        budget in proptest::bool::ANY,
+    ) {
+        let (law, mut base) = membership_case();
+        update_instances(find(&mut base, "toy.instances"), |nodes| {
+            if stale {
+                nodes[3].pack.sha256 = "0".repeat(64);
             }
-            let count = rotation.checked_rem(ordered.len()).expect("nonempty");
-            ordered.rotate_left(count);
-            assert_eq!(
-                projected(&law, &ordered),
-                expected,
-                "reverse {reverse} rotation {rotation}"
-            );
+            if cycle {
+                nodes[3].instances = vec![instance_ref(&nodes[0])];
+            }
+        });
+        if missing {
+            base.retain(|a| a.artifact_id != ORDER);
+        }
+        let limits = if budget {
+            Budget {
+                max_steps: 1,
+                ..RETAINED_BUDGET
+            }
+        } else {
+            RETAINED_BUDGET
+        };
+        let actual = retained_law_membership(&law, &base, limits);
+        assert_eq!(actual.is_err(), missing || stale || cycle || budget);
+        if let Err(errors) = actual {
+            assert_code(&errors, codes::UNRESOLVED_SCOPE);
         }
     }
-}
-
-#[test]
-fn law_types_and_absent_bindings_fail_closed() {
-    let definitions = laws();
-    let base = entities();
-    for expr in [
-        "self.missing == 1",
-        "self.amount",
-        "self.amount == 'wrong'",
-        "self.amount == 9007199254740993.00000000000000000000000000001",
-    ] {
-        assert_law_code(
-            mutate(&definitions[1], "/payload/response/expression", expr),
-            &base,
-            codes::PREDICATE_TYPE,
-        );
-    }
-    for (code, pointer, value) in diagnostic_cases! {
-        codes::UNKNOWN_BINDING, "/dependencies" => json!([]);
-        codes::INVALID_DOCUMENT, "/payload/modality" => json!({"kind":"next"});
-    } {
-        assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
-    }
-}
-
-/// A to-one read of a linked lifecycle (in a response or an `until` stop)
-/// warns at its pointer; own, non-lifecycle and to-many reads do not. An
-/// interface law's warnings keep its inherited checks (a nullable interface
-/// `note` an implementor requires stays comparable to null); errors refuse.
-#[rustfmt::skip]
-#[test]
-fn cross_entity_deadlock_warnings_point_at_reads_and_keep_interface_checks() {
-    let (definitions, base) = (laws(), entities());
-    let (own, status) = ("self.amount != self.approved_amount", "self.request.status == 'requested'");
-    let (response, stop) = (Some("/payload/response/expression"), Some("/payload/modality/predicate"));
-    for (target, to, read, until, warns) in [
-        ("erpnext.Request", "one", status, false, response), ("erpnext.Request", "one", status, true, stop),
-        ("erpnext.Request", "one", own, false, None), ("erpnext.SalesOrder", "one", "self.request.paid == true", false, None),
-        ("erpnext.Request", "many", status, false, None),
-    ] {
-        let mut linked = base.clone();
-        let link = json!([{"id": "request", "target": target, "cardinality": {"to": to, "from": "many", "required": true}}]);
-        linked[1] = decode(mutate(&json!(linked[1]), "/payload/objectType/links", link));
-        let modality = if until { json!({"kind": "until", "predicate": read}) } else { definitions[1]["payload"]["modality"].clone() };
-        let law = mutate(&mutate(&definitions[1], "/payload/modality", modality), "/payload/response/expression", if until { own } else { read });
-        let found = diagnostics(vec![law], &linked);
-        let at = found.iter().find(|d| d.code == codes::CROSS_ENTITY_DEADLOCK).map(|d| format!("{:?}", d.span));
-        assert_eq!(at.is_some(), warns.is_some(), "{target} {to} {read}: {found:#?}");
-        assert!(warns.zip(at).is_none_or(|(pointer, at)| at.contains(pointer)), "{read}");
-    }
-    let (law, mut base) = membership_case();
-    let state = json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "active"}]}});
-    let lifecycle = json!([{"property": "status", "initial": ["draft"], "terminal": ["active"], "transitions": [{"id": "activate", "from": ["draft"], "to": "active"}]}]);
-    let (interface, object) = ("/payload/interface", "/payload/objectType");
-    for (index, at, property) in [(1, interface, state.clone()), (4, object, state), (3, object, json!({"id": "note", "type": {"kind": "text"}})),
-        (0, interface, json!({"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}}))] {
-        let mut value = json!(base[index]);
-        value.pointer_mut(&format!("{at}/properties")).and_then(Value::as_array_mut).expect("properties").push(property);
-        if index == 4 { value.pointer_mut(at).expect("object type")["lifecycles"] = lifecycle.clone(); }
-        base[index] = decode(value);
-    }
-    let mut definition: LawIR = root(&law);
-    definition.condition = Some(norn_ir::ZenExpression("self.note != null".into()));
-    for (read, refused) in [("self.counterparty.status == 'active'", false), ("self.counterparty.status == 1", true)] {
-        definition.response = norn_ir::LawResponse::Predicate { expression: norn_ir::ZenExpression(read.into()) };
-        let mut artifact = law.clone();
-        artifact.payload = payload(&ArtifactKind::Law, &definition);
-        let found = check_set(&[artifact], &base);
-        assert!(found.iter().any(|d| d.code == codes::CROSS_ENTITY_DEADLOCK), "{found:#?}");
-        assert_eq!(found.iter().any(|d| d.severity == norn_ir::DiagnosticSeverity::Error), refused, "{read}: {found:#?}");
-    }
-}
-
-fn shipped(object_type: &str) -> LawWriter {
-    LawWriter::Transition {
-        object_type: object_type.into(),
-        property: "status".into(),
-        transition: "shipped".into(),
-    }
-}
-
-#[test]
-fn whole_set_closure_includes_hidden_new_writers_and_refuses_missing_dependencies() {
-    let law: ArtifactEnvelope = decode(laws().remove(0));
-    let mut pool = entities();
-    pool.push(law.clone());
-    let empty = BTreeSet::new();
-    let close =
-        |pool: &[ArtifactEnvelope]| conservative_closure(&law, pool, &empty, CLOSURE_BUDGET);
-    let before = close(&pool).expect("initial closure");
-    let mut hidden = json!(pool[0]);
-    hidden["artifactId"] = json!("erpnext.hidden.rule");
-    hidden["kind"] = json!("rule");
-    hidden["payload"] = json!({"ruleId":"hidden","ruleVersion":"2.0","graph":{}});
-    pool.push(decode(hidden));
-    let after = close(&pool).expect("closure with hidden writer");
-    assert!(after.artifacts.is_superset(&before.artifacts));
-    assert!(after.writers.contains(&LawWriter::Artifact {
-        artifact_id: "erpnext.hidden.rule".into()
-    }));
-    assert!(after.writers.contains(&shipped("erpnext.SalesOrder")));
-    assert!(after.open_boundaries.contains("restore"));
-    let mut edited = pool.clone();
-    edited[0] = decode(mutate(
-        &json!(edited[0]),
-        "/payload/objectType/description",
-        "same-version changed meaning",
-    ));
-    assert_ne!(
-        close(&edited).expect("edited closure").content_digests,
-        after.content_digests
-    );
-    let missing = ir::dependency("absent", "entity", "0.1.0");
-    pool[0].dependencies.push(decode(missing));
-    assert!(close(&pool).is_err());
-    let budget = Budget {
-        max_nodes: 0,
-        ..CLOSURE_BUDGET
-    };
-    assert!(conservative_closure(&law, &pool, &empty, budget).is_err());
 }

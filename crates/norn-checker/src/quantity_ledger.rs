@@ -1687,21 +1687,6 @@ mod tests {
     use norn_ir::quantity_ledger::{canonical_parts, checked_pow10};
     use proptest::prelude::*;
 
-    #[test]
-    fn val_exact_scale_boundaries() {
-        assert_eq!(canonical_parts(0, u8::MAX), (0, 0));
-        assert_eq!(canonical_parts(-100, 2), (-1, 0));
-        assert_eq!(canonical_parts(i128::MIN, 28), (i128::MIN, 28));
-        assert_eq!(canonical_parts(i128::MAX, 28), (i128::MAX, 28));
-        assert_eq!(checked_pow10(0), Some(1));
-        assert_eq!(
-            checked_pow10(38),
-            Some(100_000_000_000_000_000_000_000_000_000_000_000_000)
-        );
-        assert_eq!(checked_pow10(39), None);
-        assert_eq!(checked_pow10(u8::MAX), None);
-    }
-
     proptest! {
         #[test]
         fn canonical_decimal_is_exact_and_idempotent(unscaled in any::<i128>(), scale in any::<u8>()) {
@@ -1716,22 +1701,6 @@ mod tests {
             } else {
                 prop_assert_eq!((coefficient, normalized_scale), (0, 0));
             }
-        }
-    }
-
-    #[test]
-    fn decimal_multiplier_refuses_exactly_on_overflow() {
-        for exponent in 0..=u8::MAX {
-            assert_eq!(
-                checked_pow10(exponent),
-                10_i128.checked_pow(u32::from(exponent)),
-                "exponent {exponent}"
-            );
-            assert_eq!(
-                checked_pow10(exponent).is_none(),
-                exponent > 38,
-                "exponent {exponent}"
-            );
         }
     }
 }

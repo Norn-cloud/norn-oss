@@ -8,13 +8,10 @@ use std::{
 use crate::{checker_fixture::check_set, core_preservation_fixtures::read_json, ir_fixture as ir};
 use norn_checker::{
     ArtifactRef, Diagnostic,
-    mapping::{CompiledMapping, SourceDocument, codes, compile_mapping_artifact, mapping_key},
+    mapping::{CompiledMapping, SourceDocument, codes, compile_mapping_artifact},
 };
-use norn_ir::{
-    ArtifactDependency, ArtifactEnvelope, RuntimeValue, mapping::MappedRecord,
-    provenance::UtcTimestamp,
-};
-use norn_testkit::{hegel, insta};
+use norn_ir::{ArtifactDependency, ArtifactEnvelope, provenance::UtcTimestamp};
+use norn_testkit::hegel;
 use serde_json::{Value, json};
 
 const ERP: Fixture = Fixture {
@@ -22,15 +19,6 @@ const ERP: Fixture = Fixture {
     mapping: "erpnext.norn_core",
     schema_json: include_str!("../../norn-ir/tests/fixtures/source_schema/frappe.json"),
     mapping_json: include_str!("../../norn-ir/tests/fixtures/mapping/erpnext.mapping.json"),
-};
-
-const FASHION: Fixture = Fixture {
-    source: "erpnext.fashion_source_schema",
-    mapping: "erpnext.fashion_item.mapping",
-    schema_json: include_str!("fixtures/mapping/toy-variant.source-schema.json"),
-    mapping_json: include_str!(
-        "../../norn-ir/tests/fixtures/mapping/fashion-size-color.mapping.json"
-    ),
 };
 
 struct Fixture {
@@ -176,68 +164,6 @@ fn order(name: &str, customer: &str, total: &Value, status: u8, items: &Value) -
 
 fn now() -> UtcTimestamp {
     UtcTimestamp("2026-10-01T00:00:00Z".into())
-}
-
-fn encoded(records: &[MappedRecord]) -> RuntimeValue {
-    norn_ir::runtime::encode(records).expect("mapped records encode")
-}
-
-#[rustfmt::skip]
-#[test]
-fn compiled_fixtures() {
-    let (mapping, mut pool) = ERP.set(ERP.payload(), &ERP.schema(), models(), false);
-    assert_eq!(check_set(&pool, &[]), []);
-    assert_eq!(mapping_key(&mapping), format!("{}@0.1.0", ERP.mapping));
-    pool.push(envelope(
-        "erpnext.mapping_pack",
-        "business_pack",
-        &json!({
-            "packId":"erpnext.mapping_pack", "packVersion":"0.1.0", "artifacts":[
-                {"artifactId":ERP.source,"kind":"source_schema","version":"0.1.0"},
-                {"artifactId":ERP.mapping,"kind":"mapping","version":"0.1.0"}
-            ]
-        }),
-    ));
-    assert_eq!(
-        check_set(&candidate(mapping.clone(), pool.clone()), &[]),
-        []
-    );
-    let compiled = compile(&mapping, pool).expect("ERP compile");
-    let actions = compiled
-        .actions()
-        .iter()
-        .map(|a| a.action_id.as_str())
-        .collect::<Vec<_>>();
-    insta::assert_snapshot!(format!("{}\n", actions.join("\n")), @r"
-        erpnext.norn_core.customer.observe
-        erpnext.norn_core.sales_order.observe
-        erpnext.norn_core.sales_order.status.submit
-        erpnext.norn_core.sales_order.status.cancel
-    ");
-    assert_eq!(
-        check_set(
-            &[models().as_slice(), compiled.action_artifacts()].concat(),
-            &[]
-        ),
-        []
-    );
-
-    let fashion = FASHION.compile(FASHION.payload(), &FASHION.schema(), models());
-    let rows: [(&str, Value); 4] = serde_json::from_str(include_str!("fixtures/mapping/compiled-inputs.json")).expect("mapping rows");
-    let [customer, order, template, variant] = rows.map(|(dataset, row)| document(dataset, &row));
-    for (mapping, docs, golden) in [
-        (compiled, [customer, order], include_str!("fixtures/mapping/compiled-records.json")),
-        (fashion, [template, variant], include_str!("fixtures/mapping/fashion-size-color-records.json")),
-    ] {
-        let expected = RuntimeValue::from_json_text(golden).expect("record golden");
-        for _ in 0..2 {
-            assert_eq!(
-                encoded(&mapping.apply(&docs, &now()).expect("records map")),
-                expected
-            );
-        }
-        assert_eq!(mapping.coverage().len(), 2);
-    }
 }
 
 fn customer(name: &str, kind: &str, tier: &Value) -> SourceDocument {

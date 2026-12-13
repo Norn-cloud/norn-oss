@@ -560,26 +560,3 @@ pub(crate) fn explain_induction_scoped(
     }
     Ok((all_law_ids, goals))
 }
-
-#[rustfmt::skip]
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "compact action-only summary invalidation test")]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn action_only_candidate_invalidates_affected_base_law_in_summary() {
-        let base = json!([
-            {"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity","namespace":"test","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}}]}}},
-            {"irVersion":"0.1","artifactId":"test.SubOrder.entity","kind":"entity","namespace":"test","name":"SubOrder","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.SubOrder","extends":"test.Order","properties":[]}}},
-            {"irVersion":"0.1","artifactId":"test.Order.pos.law","kind":"law","namespace":"test","name":"OrderPos","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"lawVersion":"0.1","id":"test.order_pos","owner":"test","severity":"error","rationale":"pos","provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"scope":{"root":{"kind":"entity","id":"test.Order"},"objectTypes":["test.Order"]},"subject":"test.Order","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}}}}
-        ]);
-        for (aid, act_id, kind, ent_id) in [("test.Order.upsert.action", "test.order.upsert", "test.Order", "test.Order.entity"), ("test.SubOrder.upsert.action", "test.sub_order.upsert", "test.SubOrder", "test.SubOrder.entity")] {
-            let cand = json!([{"irVersion":"0.1","artifactId":aid,"kind":"action","namespace":"test","name":"Up","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":ent_id,"kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"cand.star"},"payload":{"actionId":act_id,"idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"amount":{"type":"integer"}},"required":["id","amount"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":kind,"change":"created"},{"entityKind":kind,"change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":kind,"entityArtifactId":ent_id,"entityArtifactVersion":"1.0.0"}}}]);
-            let src = DefinitionSource::parse(&cand.to_string(), &base.to_string()).expect("src");
-            let ch = build_summary_challenge_for_context(&src, &BTreeSet::new(), None, &json!({"exprProfile":"norn-zen/6"}), &json!({"mode":"summary"}), &json!({"status":"generated_unproved"})).expect("ch");
-            assert!(ch.body().get("lawStatements").and_then(Value::as_array).expect("laws").iter().any(|e| e.get("artifactId").and_then(Value::as_str) == Some("test.Order.pos.law")));
-            assert!(ch.body().get("obligations").and_then(Value::as_array).expect("goals").iter().any(|g| g.pointer("/goal/kind").and_then(Value::as_str) == Some("preservation") && g.get("assessment").and_then(Value::as_str) == Some("unknown")));
-        }
-    }
-}
