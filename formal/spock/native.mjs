@@ -14,10 +14,49 @@ const version = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
 assert.equal(version, "spock 0.17.0");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const models = ["cell_fork", "definitions_apply", "upload_worker", "commit_reactivity"];
-const firstRefusals = {
-  cell_fork: { action: "fork_write", outcome: "ForkClosed", code: "fork_closed" },
-  definitions_apply: { action: "apply", outcome: "StaleApply", code: "definition_version_conflict" },
+// Actor and refusal are native observations. Spock projects neither field,
+// so check every row before constructing a model event or persisting evidence.
+const actors = {
+  cell_fork: { init: "cell", commit: "live", create: "fork", fork_write: "fork", read: "fork", discard: "fork", expire: "fork" },
+  definitions_apply: { init: "cell", begin: "principal", finish: "principal", apply: "admin" },
+  upload_worker: { init: "cell", launch: "cell", deliver: "worker", restart: "cell" },
+  commit_reactivity: { init: "cell", subscribe: "subscriber", unsubscribe: "subscriber", commit: "writer" },
 };
+const refusalsByStep = {
+  cell_fork: [
+    { seq: 7, action: "fork_write", outcome: "ForkClosed", code: "fork_closed" },
+    { seq: 8, action: "read", outcome: "ForkClosed", code: "fork_closed" },
+  ],
+  definitions_apply: [
+    { seq: 4, action: "apply", outcome: "StaleApply", code: "definition_version_conflict" },
+    { seq: 6, action: "finish", outcome: "StaleAction", code: "definition_version_conflict" },
+  ],
+};
+
+function nativeObservations(protocol, rows) {
+  const refusals = [];
+  for (const [seq, row] of rows.entries()) {
+    const where = protocol + " step " + seq;
+    const roles = actors[protocol];
+    assert.ok(Object.hasOwn(roles, row.action), where + ": unexpected action");
+    assert.equal(row.actor, roles[row.action], where + ": wrong native actor");
+    const keys = ["action", "actor", "after", "args", "outcome"];
+    if (refusalsByStep[protocol]) keys.push("refusal");
+    assert.deepEqual(Object.keys(row).sort(), keys, where + ": wrong native fields");
+    if (row.refusal == null) continue;
+    const { action, outcome, refusal: code } = row;
+    refusals.push({ seq, action, outcome, code });
+    const before = rows[seq - 1]?.after;
+    assert.ok(before, where + ": refused initialization");
+    // Finishing a stale call clears the prior apply request's expected version.
+    // The projected catalog, calls, receipts and effect count must stay intact.
+    const expected = outcome === "StaleAction" ? { ...before, expected: 0 } : before;
+    assert.deepEqual(row.after, expected, where + ": refusal changed state");
+  }
+  assert.deepEqual(refusals, refusalsByStep[protocol] ?? [], protocol + ": wrong native refusals");
+  return refusals;
+}
+
 const digest = Object.fromEntries([...models, "commitment"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
@@ -45,6 +84,19 @@ function compare(protocol, events, reject) {
 }
 
 function check(protocol, seed, rows) {
+  const refusals = nativeObservations(protocol, rows);
+  const wrongRole = rows.slice();
+  wrongRole[0] = { ...rows[0], actor: rows.find((row) => row.actor !== "cell").actor };
+  assert.throws(() => nativeObservations(protocol, wrongRole), /wrong native actor/);
+  for (const { seq } of refusals) {
+    const missing = rows.slice();
+    missing[seq] = { ...rows[seq], refusal: null };
+    assert.throws(() => nativeObservations(protocol, missing), /wrong native refusals/);
+    const changed = structuredClone(rows);
+    if (protocol === "cell_fork") changed[seq].after.fork_writes.push(seed);
+    else changed[seq].after.effects += 1;
+    assert.throws(() => nativeObservations(protocol, changed), /refusal changed state/);
+  }
   const events = rows.map(({ refusal, ...row }, seq) => ({
     ...row, seq, protocol, before: seq === 0 ? null : rows[seq - 1].after,
   }));
@@ -52,6 +104,8 @@ function check(protocol, seed, rows) {
     const name = protocol + "." + seed;
     assert.deepEqual(events.map((e) => e.action),
       ["init", "subscribe", "commit", "commit", "commit", "unsubscribe", "commit", "subscribe"]);
+    assert.deepEqual(events.map((e) => e.outcome),
+      ["Ready", "Subscribed", "Committed", "Committed", "Committed", "Unsubscribed", "Committed", "Subscribed"]);
     const detached = events[5].after.subs[0];
     assert.equal(detached.active, false);
     assert.deepEqual(events[6].after.subs[0], detached);
@@ -125,25 +179,9 @@ function check(protocol, seed, rows) {
     : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed"]);
   assert.equal(events[1].args.at(-1), seed);
   const name = protocol + "." + seed;
-  const expectedRefusal = firstRefusals[protocol];
-  let firstRefusal = null;
-  if (expectedRefusal) {
-    const refusalIndex = rows.findIndex((event) => event.refusal !== undefined && event.refusal !== null);
-    assert.notEqual(refusalIndex, -1, `${name}: native trace has no refused event`);
-    const event = events[refusalIndex];
-    assert.equal(event.action, expectedRefusal.action);
-    assert.equal(event.outcome, expectedRefusal.outcome);
-    const code = rows[refusalIndex].refusal;
-    assert.equal(code, expectedRefusal.code);
-    assert.deepEqual(event.before, event.after, `${name}: refused native event changed state`);
-    const prefix = events.slice(0, refusalIndex + 1);
-    const bytes = compare(protocol, prefix);
-    archive(name + ".first-refusal.ndjson", bytes);
-    firstRefusal = {
-      seq: event.seq, action: event.action, outcome: event.outcome, code,
-      sha256: hash(bytes),
-    };
-  }
+  const first = refusals[0];
+  const bytes = compare(protocol, events.slice(0, first.seq + 1));
+  archive(name + ".first-refusal.ndjson", bytes);
   archive(name + ".ndjson", compare(protocol, events));
   // Retain only the prefix through the first injected divergence.
   const adverse = structuredClone(events.slice(0, fork ? 5 : 6));
@@ -153,7 +191,7 @@ function check(protocol, seed, rows) {
   const rule = fork ? "monotonic_head" : "no_torn_reads";
   archive(name + ".adverse.ndjson", compare(protocol, adverse, rule));
   console.log(mode, name, events.length, "steps, rejected", rule, "at", adverse.length);
-  return firstRefusal;
+  return { ...first, sha256: hash(bytes) };
 }
 
 const transfer = join(dir, "transfer.json");
@@ -170,12 +208,7 @@ for (const seed of [1, 2]) {
   assert.deepEqual(Object.keys(histories).sort(), [...models].sort());
   const refusals = Object.fromEntries(models.map((protocol) =>
     [protocol, check(protocol, seed, histories[protocol])]).filter(([, refusal]) => refusal !== null));
-  for (const [protocol, expected] of Object.entries(firstRefusals)) {
-    if (!refusals[protocol]) throw new Error(`${protocol}.${seed}: first refusal was not captured`);
-    assert.equal(refusals[protocol].action, expected.action);
-    assert.equal(refusals[protocol].outcome, expected.outcome);
-    assert.equal(refusals[protocol].code, expected.code);
-  }
+  assert.deepEqual(Object.keys(refusals).sort(), Object.keys(refusalsByStep).sort());
   evidence.captures.push({ seed, sha256: hash(raw), firstRefusals: refusals });
 }
 archive("manifest.json", JSON.stringify(evidence, null, 2) + "\n");
