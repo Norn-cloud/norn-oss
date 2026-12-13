@@ -529,65 +529,64 @@ mod tests {
         }
     }
     #[test]
-    fn default_deny_and_explicit_scope_precede_disclosure() {
-        let (actor, host) = (Some("reviewer@demo"), host());
-        assert_eq!(get_defs(&host, &query(), actor).unwrap_err().status, 403);
-        let host = host.with_authorizer(Fixture);
-        assert_eq!(get_defs(&host, &query(), None).unwrap_err().status, 403);
-        for org in [Some("foreign".into()), None] {
-            let mut bad = query();
-            bad.org_id = org;
-            let err = get_defs(&host, &bad, actor).unwrap_err();
-            assert_eq!(err.code, "authz.denied");
-        }
-    }
-    #[test]
-    fn denied_read_refusals_do_not_disclose_the_physical_scope() {
-        for host in [host(), host().with_authorizer(Fixture)] {
-            for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
-                let mut m = query();
-                m.version = Some(999);
-                let base = get_defs(&host, &m, actor).unwrap_err();
-                let exp = serde_json::to_string(&base).unwrap();
-                for org in [None, Some("foreign"), Some("org_demo")] {
-                    for env in [None, Some("foreign"), Some("dev")] {
-                        let req = DefinitionsQuery {
-                            org_id: org.map(str::to_owned),
-                            environment_id: env.map(str::to_owned),
-                            version: Some(999),
-                        };
-                        let err = get_defs(&host, &req, actor).unwrap_err();
-                        let wire = serde_json::to_string(&err).unwrap();
-                        if base.status == 403 {
-                            assert_eq!((err.status, wire.as_str()), (base.status, exp.as_str()));
-                        }
-                        assert!(!wire.contains(&host.scope().org_id), "{wire}");
-                        assert!(!wire.contains(&host.scope().environment_id), "{wire}");
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn authorization_runs_for_matching_foreign_and_missing_scopes() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    fn definition_reads_match_scope_and_actor_policy() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
         struct Counting(Arc<AtomicUsize>);
         impl Authorizer for Counting {
             fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                crate::authz::DenyAll.authorize(req)
+                Fixture.authorize(req)
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
-        let host = host().with_authorizer(Counting(Arc::clone(&calls)));
-        for org in [Some("org_demo"), Some("foreign"), None] {
-            let mut req = query();
-            req.org_id = org.map(str::to_owned);
-            let err = get_defs(&host, &req, None).unwrap_err();
-            assert_eq!(err.code, "authz.denied");
+        let denied = host();
+        let scoped = host().with_authorizer(Counting(Arc::clone(&calls)));
+        let baseline = get_defs(&denied, &query(), None).unwrap_err();
+        assert_eq!(
+            (baseline.status, baseline.code.as_str()),
+            (403, "authz.denied")
+        );
+        let opaque = serde_json::to_string(&baseline).unwrap();
+        let mut expected_calls = 0;
+        for (configured, service) in [(false, &denied), (true, &scoped)] {
+            for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
+                for org in [None, Some("foreign"), Some("org_demo")] {
+                    for env in [None, Some("foreign"), Some("dev")] {
+                        for version in [None, Some(999)] {
+                            let req = DefinitionsQuery {
+                                org_id: org.map(str::to_owned),
+                                environment_id: env.map(str::to_owned),
+                                version,
+                            };
+                            let allowed = configured
+                                && actor == Some("reviewer@demo")
+                                && org == Some("org_demo")
+                                && env == Some("dev");
+                            let response = get_defs(service, &req, actor);
+                            expected_calls += usize::from(configured);
+                            assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+                            assert_eq!(response.is_ok(), allowed && version.is_none());
+                            if let Err(err) = response {
+                                let wire = serde_json::to_string(&err).unwrap();
+                                if allowed {
+                                    assert_eq!(err.status, 404);
+                                } else {
+                                    assert_eq!(err.status, 403);
+                                    assert_eq!(wire, opaque);
+                                }
+                                assert!(
+                                    !wire.contains(&service.scope().org_id)
+                                        && !wire.contains(&service.scope().environment_id)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
     #[test]
     fn a_workspace_without_studio_definitions_is_served_the_record_page() {

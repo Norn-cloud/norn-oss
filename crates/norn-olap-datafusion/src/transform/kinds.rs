@@ -278,21 +278,17 @@ pub(super) fn texts(array: &dyn Array) -> Result<Vec<Option<String>>, CellError>
 mod tests {
     use super::scaled;
 
-    #[test]
-    fn a_value_is_scaled_exactly_or_not_at_all() {
-        for (text, scale, expected) in [
-            ("12.5", 2, Some(1250)),
-            ("-0.05", 2, Some(-5)),
-            ("7", 0, Some(7)),
-            ("1.005", 2, None),
-            ("1e5", 2, None),
-            ("", 0, None),
-            (".5", 1, None),
-        ] {
-            assert_eq!(scaled(text, scale), expected, "{text}@{scale}");
+    proptest::proptest! {
+        #[test]
+        fn scaling_matches_integer_arithmetic(whole in 1_i128..10_i128.pow(30), fraction in 0_i128..1000,
+            scale in 0_u32..=18, negative in proptest::bool::ANY) {
+            let sign = if negative { "-" } else { "" };
+            let text = format!("{sign}{whole}.{fraction:03}");
+            let expected = scale.checked_sub(3).and_then(|n| (whole*1000+fraction).checked_mul(10_i128.pow(n)))
+                .filter(|v| *v < 10_i128.pow(38)).map(|v| if negative { -v } else { v });
+            assert_eq!(scaled(&text,scale),expected);
+            assert_eq!(scaled(&format!("{whole}e{scale}"),scale),None);
+            assert_eq!(scaled(&format!(".{fraction}"),scale),None);
         }
-        assert!(scaled(&"9".repeat(38), 0).is_some());
-        assert_eq!(scaled(&"9".repeat(39), 0), None);
-        assert_eq!(scaled(&"9".repeat(21), 18), None, "39 digits at scale 18");
     }
 }

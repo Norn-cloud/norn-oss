@@ -516,18 +516,15 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
-mod tests {
-    use super::{identifier, local, unique};
-    use std::collections::BTreeSet;
-
+proptest::proptest! {
     #[test]
-    fn names_are_identifier_safe_and_unique() {
-        assert_eq!(local("{urn:x}Line@doc.xsd#4"), "Line");
-        assert_eq!(identifier("cac:Party-Name"), "cac_Party_Name");
-        assert_eq!(identifier("9lives"), "_9lives");
-        let mut taken = BTreeSet::new();
-        assert_eq!(unique("ID", &mut taken), "ID");
-        assert_eq!(unique("ID", &mut taken), "ID_2");
+    fn identifiers_remain_unique(names in proptest::collection::vec(".{0,8}",1..30)) {
+        let mut taken = std::collections::BTreeSet::new();
+        for name in names.iter().chain(&names) {
+            let id = unique(&identifier(local(name)),&mut taken);
+            assert!(!id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()));
+            assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c=='_'));
+        }
+        assert_eq!(taken.len(),names.len()*2);
     }
 }

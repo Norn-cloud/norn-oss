@@ -78,10 +78,13 @@ fn owl_closed_witness_policy_requires_the_ledger_witnesses() {
     );
 }
 
+proptest::proptest! {
 #[test]
-fn owl_unpinned_graph_fails_closed_with_complete_inventory() {
+fn owl_unpinned_graph_fails_closed_with_complete_inventory(index in 0_usize..64) {
     let mut config = config();
-    config.graph_sha256 = "0".repeat(64);
+    let digest = &mut config.graph_sha256;
+    let replacement = if digest.as_bytes()[index]==b'0' { "1" } else { "0" };
+    digest.replace_range(index..=index,replacement);
     let import = OwlReader.import(graph(), &config);
     assert!(import.source_schema.is_none() && import.layers.is_empty());
     assert!(
@@ -100,9 +103,12 @@ fn owl_unpinned_graph_fails_closed_with_complete_inventory() {
     assert_eq!(import.loss_report.summary().unexplained, 0);
 }
 
+}
+proptest::proptest! {
 #[test]
-fn owl_malformed_graph_is_refused() {
-    let bytes = b"<https://example.org/onto/Parties/A> <rel> <https://e.x/o> .\n";
+fn owl_malformed_graph_is_refused(relative in "[a-z]{1,32}") {
+    let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
+    let bytes = text.as_bytes();
     let mut config = config();
     config.graph_sha256 = sha256_hex(bytes);
     let import = OwlReader.import(
@@ -118,6 +124,7 @@ fn owl_malformed_graph_is_refused() {
         .find(|d| d.code == "format.owl.invalid")
         .unwrap();
     assert!(error.message.contains("not absolute"), "{}", error.message);
+}
 }
 
 /// A small ratio ontology for the restriction rules: two
@@ -275,15 +282,17 @@ fn property<'a>(
         .find(|property| property["id"] == id)
 }
 
+proptest::proptest! {
+#![proptest_config(proptest::test_runner::Config::with_cases(4))]
 #[test]
-fn owl_dag_blank_node_blowup_is_refused_within_budget() {
+fn owl_dag_blank_node_blowup_is_refused_within_budget(depth in 24_u32..30) {
     use std::fmt::Write as _;
 
     let mut nt = String::from(
         "<https://example.org/onto/Ratios/A> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n\
          <https://example.org/onto/Ratios/A> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:b0 .\n",
     );
-    for level in 0..24_u32 {
+    for level in 0..depth {
         let next = level.saturating_add(1);
         writeln!(
             nt,
@@ -292,7 +301,7 @@ fn owl_dag_blank_node_blowup_is_refused_within_budget() {
         )
         .unwrap();
     }
-    nt.push_str("_:b24 <https://example.org/onto/Ratios/leaf> \"x\" .\n");
+    writeln!(nt,"_:b{depth} <https://example.org/onto/Ratios/leaf> \"x\" .").unwrap();
     let config = ratios_config(nt.as_bytes(), WitnessPolicy::Open);
     let import = OwlReader.import(
         OwlGraph {
@@ -309,4 +318,5 @@ fn owl_dag_blank_node_blowup_is_refused_within_budget() {
         "{:?}",
         import.diagnostics
     );
+}
 }

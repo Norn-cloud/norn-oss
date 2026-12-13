@@ -35,58 +35,48 @@ fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> TestResult {
-    use std::os::unix::fs::symlink;
-    let (scratch, outside) = (
-        TempWorkspace::new("atomic-symlink")?,
-        TempWorkspace::new("atomic-outside")?,
-    );
-    let secret = outside.write("secret.txt", "original")?;
-    let (link_dir, link_file) = (
-        scratch.path().join("linked-dir"),
-        scratch.path().join("linked-file.txt"),
-    );
-    symlink(outside.path(), &link_dir)?;
-    symlink(&secret, &link_file)?;
-    for target in [link_dir.join("secret.txt"), link_file] {
-        assert_err_contains(write_file_atomic(&target, "pwned"), "symlink");
-        assert_eq!(std::fs::read_to_string(&secret)?, "original");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[cfg(unix)]
+    #[test]
+    fn atomic_writes_cannot_cross_links(values in proptest::collection::vec(".{1,50}",2..6)) {
+        use std::os::unix::fs::symlink;
+        let scratch = TempWorkspace::new("atomic")?;
+        let outside = TempWorkspace::new("outside")?;
+        let secret = outside.write("secret.txt","original").map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        let dir = scratch.path().join("dir");
+        let link = scratch.path().join("link");
+        symlink(outside.path(),&dir)?;
+        symlink(&secret,&link)?;
+        let real = scratch.path().join("file");
+        for value in values {
+            for target in [dir.join("secret.txt"),link.clone()] {
+                assert_err_contains(write_file_atomic(&target,&value),"symlink");
+                assert_eq!(std::fs::read_to_string(&secret)?,"original");
+            }
+            write_file_atomic(&real,&value).map_err(proptest::test_runner::TestCaseError::fail)?;
+            assert_eq!(std::fs::read_to_string(&real)?,value);
+        }
     }
-    let real_file = scratch.path().join("sub/real.txt");
-    std::fs::create_dir_all(scratch.path().join("sub"))?;
-    for v in ["v1", "v2"] {
-        write_file_atomic(&real_file, v)?;
-        assert_eq!(std::fs::read_to_string(&real_file)?, v);
-    }
-    Ok(())
-}
 
-#[test]
-fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestResult {
-    let scratch = TempWorkspace::new("budget")?;
-    for idx in 0..6_usize {
-        scratch.write(&format!("noise_{idx}.txt"), "ignored-by-filter")?;
+    #[test]
+    fn invocation_budget_is_shared(limit in 1_usize..12, bytes in 31_u64..62) {
+        let scratch = TempWorkspace::new("budget")?;
+        for i in 0..=limit {
+            scratch.write(&format!("noise_{i}.txt"),"ignored").map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        }
+        let dir = Arc::new(TrustedDir::open(scratch.path()).map_err(proptest::test_runner::TestCaseError::fail)?);
+        let mut scan = InvocationBudget::with_limits(limit,100,1024,4096,4096);
+        assert_err_contains(dir.walk_files_pinned(is_formattable_file,&mut scan),"entry invocation limit");
+        assert_eq!(scan.scanned_entries(),limit);
+        let mut budget = InvocationBudget::with_limits(100,100,64,bytes,4096);
+        for subdir in ["first","second"] {
+            scratch.write(&format!("{subdir}/a.ts"),&"x".repeat(31)).map_err(|e|proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+            let result = dir.open_subdir_rel(Path::new(subdir)).map_err(proptest::test_runner::TestCaseError::fail)?.scan_top_level(&mut budget);
+            if subdir=="first" { assert_eq!(result.map_err(proptest::test_runner::TestCaseError::fail)?.files.len(),1); assert_eq!(budget.bytes_read(),31); }
+            else { assert_err_contains(result,"byte read limit"); }
+        }
     }
-    let dir = Arc::new(TrustedDir::open(scratch.path())?);
-    let mut scan = InvocationBudget::with_limits(4, 100, 1024, 4096, 4096);
-    assert_err_contains(
-        dir.walk_files_pinned(is_formattable_file, &mut scan),
-        "entry invocation limit",
-    );
-    assert_eq!(scan.scanned_entries(), 4);
-    let multi = TempWorkspace::new("budget-bytes")?;
-    multi.write("first_batch/a.ts", "export const a = '1234567890';\n")?;
-    multi.write("second_batch/b.ts", "export const b = '1234567890';\n")?;
-    let root = TrustedDir::open(multi.path())?;
-    let first = root.open_subdir_rel(Path::new("first_batch"))?;
-    let second = root.open_subdir_rel(Path::new("second_batch"))?;
-    let mut bytes = InvocationBudget::with_limits(100, 100, 64, 45, 4096);
-    assert_eq!(first.scan_top_level(&mut bytes)?.files.len(), 1);
-    assert_eq!(bytes.bytes_read(), 31);
-    assert_err_contains(second.scan_top_level(&mut bytes), "byte read limit");
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -255,44 +245,26 @@ fn ts_directory_compile_charges_single_read_budget_and_resolves_imports() -> Tes
     Ok(())
 }
 
-#[test]
-fn bounded_json_is_canonical_and_aborts_before_exceeding_output_limit() -> TestResult {
-    let (mut budget, mut array) = (InvocationBudget::new(), BoundedJsonArray::new());
-    let sample = json!({"b":{"z":-0.0,"a":1.0},"a":1e21,"10":1.0,"2":1,"01":-0.0,"0":-0.0});
-    array.push_value("canonical test", &sample, &mut budget)?;
-    assert_eq!(
-        array.finish("canonical test", &mut budget)?,
-        "[{\"0\":0,\"2\":1,\"10\":1,\"01\":0,\"a\":1e+21,\"b\":{\"a\":1,\"z\":0}}]\n"
-    );
-    let mut writer_budget = InvocationBudget::with_limits(100, 100, 1024, 4096, 32);
-    let mut buf = Vec::new();
-    let big = json!({"artifactId":"demo.Large.entity","payload":"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"});
-    let res = {
-        let mut w = BoundedJsonWriter::new("test output", &mut buf, &mut writer_budget);
-        super::fs_io::write_canonical_json_value(&mut w, &big)
-    };
-    assert_err_contains(res, "output limit");
-    assert!(buf.len() <= 32, "buffer exceeded 32 bytes: {}", buf.len());
-    let tight = InvocationBudget::with_limits(100, 100, 1024, 4096, 24);
-    for (label, value, mut b, needle) in [
-        (
-            "proto test",
-            json!({ "__proto__": 1 }),
-            InvocationBudget::new(),
-            "__proto__",
-        ),
-        (
-            "int test",
-            json!({ "big": 9_007_199_254_740_993_u64 }),
-            InvocationBudget::new(),
-            "safe integer",
-        ),
-        ("test array", big, tight, "output limit"),
-    ] {
-        assert_err_contains(
-            BoundedJsonArray::new().push_value(label, &value, &mut b),
-            needle,
-        );
+proptest::proptest! {
+    #[test]
+    fn bounded_json_matches_canonical_bytes(text in ".{0,80}", limit in 1_usize..150) {
+        let sample = json!({"payload":text,"2":-0.0,"10":1});
+        let expected = format!(r#"{{"2":0,"10":1,"payload":{}}}"#,json!(text));
+        let budget = ||InvocationBudget::with_limits(100,100,1024,4096,limit);
+        let mut buf = Vec::new();
+        let mut b = budget();
+        let mut writer = BoundedJsonWriter::new("output",&mut buf,&mut b);
+        let result = super::fs_io::write_canonical_json_value(&mut writer,&sample);
+        assert_eq!(result.is_ok(),expected.len()<=limit);
+        assert!(buf.len()<=limit);
+        if result.is_ok() { assert_eq!(buf,expected.as_bytes()); }
+        let mut array = BoundedJsonArray::new();
+        let mut b = budget();
+        let actual = array.push_value("test",&sample,&mut b).and_then(|()|array.finish("test",&mut b));
+        let expected = format!("[{expected}]\n");
+        assert_eq!(actual.ok(),(expected.len()<=limit).then_some(expected));
+        for value in [json!({"__proto__":text}), json!({"big":9_007_199_254_740_993_u64})] {
+            assert!(BoundedJsonArray::new().push_value("invalid",&value,&mut InvocationBudget::new()).is_err());
+        }
     }
-    Ok(())
 }

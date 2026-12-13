@@ -157,52 +157,27 @@ mod tests {
             .map(|span| span.pointer.as_str())
     }
 
-    #[test]
-    fn a_submitted_principal_member_refuses_400_at_its_pointer() {
-        for (body, nested, expected) in [
-            (
-                r#"{"principal":{"isApprover":true},"input":{}}"#,
-                Some("input"),
-                "/principal",
-            ),
-            (
-                r#"{"idempotencyKey":"k","input":{"amount":7,"principal":{"isApprover":true}}}"#,
-                Some("input"),
-                "/input/principal",
-            ),
-            (
-                r#"{"choice":"approve","principal":"user:eve"}"#,
-                None,
-                "/principal",
-            ),
-        ] {
-            let refusal = refuse_principal_member(body, nested).expect_err("refused");
-            assert_eq!(refusal.status, 400);
-            assert_eq!(refusal.code, codes::INVALID_REQUEST);
-            assert_eq!(pointer(&refusal), Some(expected));
-            let document = serde_json::to_string(&refusal).expect("refusal serializes");
-            assert!(!document.contains("isApprover") && !document.contains("user:eve"));
-        }
-    }
-
-    #[test]
-    fn other_members_and_deeper_business_fields_are_left_to_the_decoder() {
-        for (body, nested) in [
-            (
-                r#"{"input":{"amount":"10.00"},"idempotencyKey":"k"}"#,
-                Some("input"),
-            ),
-            (
-                r#"{"input":{"loan":{"principal":"900.00"}}}"#,
-                Some("input"),
-            ),
-            (r#"{"principal":1} trailing"#, Some("input")),
-            (r#"{"input":[1, true, null, "principal"]}"#, Some("input")),
-            (r#"{"input":[{"principal":1}]}"#, Some("input")),
-            ("not json", Some("input")),
-            (r#"["principal"]"#, None),
-        ] {
-            assert!(refuse_principal_member(body, nested).is_ok(), "{body}");
+    proptest::proptest! {
+        #[test]
+        fn only_reserved_paths_refuse_without_echoing_input(
+            top in proptest::bool::ANY, nested in proptest::bool::ANY,
+            inspect in proptest::bool::ANY, trailing in proptest::bool::ANY,
+            secret in "private_[a-z]{12}", array in proptest::bool::ANY,
+        ) {
+            use serde_json::json;
+            let mut input = json!({"loan":{"principal":secret}});
+            if nested { input["principal"] = json!({"actor":secret}); }
+            let mut body = json!({"input":if array { json!([input]) } else { input }});
+            if top { body["principal"] = json!(secret); }
+            let text = body.to_string() + if trailing { "!" } else { "" };
+            let expected = if trailing { None } else if top { Some("/principal") }
+                else if inspect && nested && !array { Some("/input/principal") } else { None };
+            let result = refuse_principal_member(&text, inspect.then_some("input"));
+            assert_eq!(result.is_err(), expected.is_some());
+            if let Err(err) = result {
+                assert_eq!((err.status,err.code.as_str(),pointer(&err)), (400,codes::INVALID_REQUEST,expected));
+                assert!(!serde_json::to_string(&err).expect("wire").contains(&secret));
+            }
         }
     }
 }

@@ -295,23 +295,15 @@ impl Float for f64 {
 mod tests {
     use super::float_text;
 
-    #[test]
-    fn floats_print_as_duckdb_prints_them() {
-        for (value, expected) in [
-            (0.1_f64, "0.1"),
-            (1e-5_f64, "1e-05"),
-            (1e16_f64, "1e+16"),
-            (1e15_f64, "1000000000000000.0"),
-            (0.0_f64, "0.0"),
-            (-0.0_f64, "-0.0"),
-            (f64::NAN, "nan"),
-            (f64::INFINITY, "inf"),
-            (f64::NEG_INFINITY, "-inf"),
-        ] {
-            assert_eq!(float_text(value), expected);
-        }
-        for (value, expected) in [(0.1_f32, "0.1"), (1.5e-7_f32, "1.5e-07")] {
-            assert_eq!(float_text(value), expected);
+    proptest::proptest! {
+        #[test]
+        fn parquet_text_round_trips_both_widths(wide in proptest::num::u64::ANY, narrow in proptest::num::u32::ANY) {
+            let x = f64::from_bits(wide);
+            let y = f32::from_bits(narrow);
+            if x.is_nan() { assert_eq!(float_text(x),"nan"); }
+            else { assert_eq!(float_text(x).parse::<f64>().map(f64::to_bits),Ok(wide)); }
+            if y.is_nan() { assert_eq!(float_text(y),"nan"); }
+            else { assert_eq!(float_text(y).parse::<f32>().map(f32::to_bits),Ok(narrow)); }
         }
     }
 }

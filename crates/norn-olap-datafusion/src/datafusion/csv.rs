@@ -242,21 +242,17 @@ mod tests {
             .code
     }
 
-    #[test]
-    fn csv_splitting_and_bounds_cases() {
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+        #[test]
+        fn quoted_rows_round_trip_across_buffer_boundaries(
+            fields in proptest::collection::vec("[a-z,\"\n ]{0,30}",2..10),capacity in 1_usize..32,
+        ) {
         let open = meter(1 << 20, Duration::from_secs(60));
-        let text = b"\xEF\xBB\xBFa,b\r\n\r\ngo\"ld,\"x,\"\"y\"\"\nz\"\n\n\"\",\n";
-        let (mut reader, mut rows) = (BufReader::new(&text[..]), Vec::new());
-        while let Some(record) = next_record(&mut reader, &open, 4096).expect("a record") {
-            let fields = record
-                .fields
-                .iter()
-                .map(|f| String::from_utf8_lossy(f).into_owned());
-            rows.push(fields.collect::<Vec<_>>());
-        }
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1], ["go\"ld", "x,\"y\"\nz"]);
-        assert_eq!(rows[2], ["", ""]);
+        let text = fields.iter().map(|s|format!("\"{}\"",s.replace('"',"\"\""))).collect::<Vec<_>>().join(",")+"\r\n";
+        let mut reader = BufReader::with_capacity(capacity,text.as_bytes());
+        let row = next_record(&mut reader,&open,4096).expect("record").expect("present");
+        assert_eq!(row.fields,fields.into_iter().map(String::into_bytes).collect::<Vec<_>>());
         let after = next_record(&mut BufReader::new(&b"\"a\"b\n"[..]), &open, 4096);
         assert!(after.is_err(), "text after a closing quote");
         let bounds = [
@@ -289,5 +285,6 @@ mod tests {
         assert_eq!(refusal(&mut endless, &open), EXHAUSTED);
         let late = meter(1 << 20, Duration::ZERO);
         assert_eq!(refusal(&mut BufReader::new(&b"a\n"[..]), &late), EXHAUSTED);
+        }
     }
 }

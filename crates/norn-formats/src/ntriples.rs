@@ -177,30 +177,27 @@ fn validate_absolute_iri(iri: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn statements_parse_with_escapes_languages_and_datatypes() {
-        let text = concat!(
-            "# a comment\n",
-            "<https://e.x/A> <http://www.w3.org/2000/01/rdf-schema#label> \"A \\\"quoted\\\" \\u00e9\"@EN .\n",
-            "\n",
-            "_:b0 <https://e.x/p> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n",
-            "<https://e.x/A> <https://e.x/q> _:b0 .\n",
-            "<https://e.x/A> <https://e.x/q> _:b0 .\n",
-        );
-        let triples = parse(text.as_bytes()).expect("parses");
-        assert_eq!(triples.len(), 3, "duplicates collapse");
-        assert!(triples.iter().any(|t| t.object
-            == Term::Literal {
-                value: "A \"quoted\" é".into(),
-                datatype: RDF_LANG_STRING.into(),
-                language: Some("en".into()),
-            }));
-        assert!(triples.iter().any(|t| t.subject == Term::Blank("b0".into())
-            && t.object
-                == Term::Literal {
-                    value: "1".into(),
-                    datatype: "http://www.w3.org/2001/XMLSchema#integer".into(),
-                    language: None,
-                }));
+    proptest::proptest! {
+        #[test]
+        fn printed_statements_round_trip_as_a_set(
+            values in proptest::collection::vec((r#"[a-zé0-9 \n\t\r"\\]{0,24}"#,0_u8..4),1..16),
+        ) {
+            let mut triples = Vec::new();
+            let mut doc = String::new();
+            for (value,kind) in values {
+                let object = match kind {
+                    0 => Term::Blank("node".into()),
+                    1 => Term::Iri("urn:object".into()),
+                    _ => Term::Literal { value, datatype: if kind==2 { RDF_LANG_STRING } else { "urn:custom" }.into(), language:(kind==2).then(||"en".into()) },
+                };
+                let subject = Term::Blank("subject".into());
+                let line = format!("{subject} <urn:p> {object} .\n");
+                doc.push_str(&line.repeat(2));
+                triples.push(Triple {subject,predicate:"urn:p".into(),object});
+            }
+            triples.sort();
+            triples.dedup();
+            assert_eq!(parse(doc.as_bytes()),Ok(triples));
+        }
     }
 }

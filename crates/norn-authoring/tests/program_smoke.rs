@@ -15,28 +15,21 @@ fn assert_invalid_path<T: std::fmt::Debug>(res: &Result<T, AuthoringError>) {
     );
 }
 
-#[test]
-fn bounded_vfs_enforces_quotas_fail_closed() -> Result<(), AuthoringError> {
-    let mut vfs = BoundedVfs::new(VfsLimits {
-        max_files: 2,
-        max_total_bytes: 32,
-        max_file_bytes: 20,
-        ..VfsLimits::default()
-    });
-    assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
-    vfs.add_file("/a.ts", "export const a = 1")?;
-    assert!(!vfs.quota_breached());
-    assert!(matches!(
-        vfs.add_file("/b.ts", "export const too_long_for_single_file = 12345"),
-        Err(AuthoringError::VfsQuotaExceeded(_))
-    ));
-    assert!(vfs.quota_breached() && !vfs.file_exists("/a.ts") && vfs.read_file("/a.ts").is_none());
-    assert!(matches!(
-        vfs.add_file("/c.ts", "1"),
-        Err(AuthoringError::VfsQuotaExceeded(_))
-    ));
-    assert_invalid_path(&BoundedVfs::default().add_file("/a/../escape.ts", "export const x = 1"));
-    Ok(())
+proptest::proptest! {
+    #[test]
+    fn vfs_quotas_latch_and_hide_prior_files(limit in 1_usize..200, size in 0_usize..400, path in "[a-z]{1,10}") {
+        let mut vfs = BoundedVfs::new(VfsLimits {max_files:2,max_total_bytes:limit+1,max_file_bytes:limit,..VfsLimits::default()});
+        assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
+        vfs.add_file("/a.ts","x")?;
+        let text = "a".repeat(size);
+        let added = vfs.add_file("/b.ts",&text);
+        assert_eq!(added.is_ok(),size<=limit);
+        assert_eq!(vfs.quota_breached(),size>limit);
+        assert_eq!(vfs.file_exists("/a.ts"),size<=limit);
+        assert!(matches!(vfs.add_file("/c.ts","z"),Err(AuthoringError::VfsQuotaExceeded(_))));
+        assert!(vfs.quota_breached() && vfs.read_file("/a.ts").is_none());
+        assert_invalid_path(&BoundedVfs::default().add_file(&format!("/{path}/../escape.ts"),"x"));
+    }
 }
 
 #[test]

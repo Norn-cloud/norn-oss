@@ -873,26 +873,24 @@ mod tests {
         Ok(dir)
     }
 
-    #[test]
-    fn credentials_go_only_over_https_or_loopback() {
-        for (urls, admitted) in [
-            (&["http://127.0.0.1:8787", "http://[::1]:8787", "http://localhost:8787", "https://cells.example.com", "https://studio.example/api/host", "http://localhost/api/host"][..], true),
-            (&["http://127.0.0.1@evil.example", "http://localhost@evil.example", "http://user:pass@127.0.0.1:8787", "http://example.com", "http://studio.example/api/host", "http://localhost.example", "http://127.0.0.1.example", "ftp://127.0.0.1"][..], false),
-        ] {
-            for url in urls {
-                assert_eq!(Endpoint::parse(url).is_ok_and(|endpoint| endpoint.carries_credentials()), admitted, "{url}");
+    proptest::proptest! {
+        #[test]
+        fn credentials_and_proxy_follow_transport_policy(
+            host in "(localhost|127[.]0[.]0[.]1|\\[::1\\]|[a-z]{1,10}[.]example|localhost[.]example|127[.]0[.]0[.]1[.]example)",
+            scheme in "https?|ftp", port in 1_u16..=65535, user in proptest::bool::ANY,
+        ) {
+            let prefix = if user { "user:secret@" } else { "" };
+            let url = format!("{scheme}://{prefix}{host}:{port}/api/host");
+            let endpoint = Endpoint::parse(&url);
+            assert_eq!(endpoint.is_ok(), !user && scheme!="ftp");
+            if let Ok(endpoint) = endpoint {
+                let direct = scheme=="http" && matches!(host.as_str(),"localhost"|"127.0.0.1"|"[::1]");
+                assert_eq!(endpoint.carries_credentials(),scheme=="https" || direct);
+                let proxy = ureq::Proxy::new("http://proxy.example:3128").unwrap();
+                let config = endpoint.configure(ureq::Agent::config_builder().proxy(Some(proxy))).build();
+                assert_eq!(config.proxy().is_none(),direct);
             }
         }
-    }
-
-    #[test]
-    fn loopback_http_is_never_proxied() -> TestResult {
-        let proxy = ureq::Proxy::new("http://proxy.example:3128")?;
-        for (url, direct) in [("http://127.0.0.1:8787", true), ("http://[::1]:8787", true), ("http://localhost:8787", true), ("https://cells.example.com", false)] {
-            let config = Endpoint::parse(url)?.configure(ureq::Agent::config_builder().proxy(Some(proxy.clone()))).build();
-            assert_eq!(config.proxy().is_none(), direct, "{url}");
-        }
-        Ok(())
     }
 
     #[cfg(unix)]

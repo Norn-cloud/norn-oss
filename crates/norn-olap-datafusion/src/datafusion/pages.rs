@@ -403,32 +403,29 @@ pub(super) fn group_rows(
 mod tests {
     use super::*;
 
-    fn chunk(dictionary: u64, pages: &[(u64, u64)]) -> Chunk {
-        Chunk {
-            dictionary,
-            pages: pages.to_vec(),
+    proptest::proptest! {
+        #[test]
+        fn page_budget_matches_all_row_windows(
+            pages in proptest::collection::vec((1_u64..10,1_u64..10000),0..20),
+            rows in 1_u64..100, dictionary in 0_u64..10000,
+        ) {
+            let expanded: Vec<_> = pages.iter().enumerate().flat_map(|(id,&(count,bytes))|
+                (0..count).map(move |_| (id,bytes))).collect();
+            let width = usize::try_from(rows).unwrap_or_default();
+            let widest = (0..expanded.len()).map(|start| expanded.iter().skip(start).take(width)
+                .copied().collect::<std::collections::BTreeMap<_,_>>().values().sum::<u64>()).max().unwrap_or_default();
+            assert_eq!(widest_window(&pages,rows),widest);
+            assert_eq!(widest_batch(&[Chunk{dictionary,pages}],rows),dictionary+widest+rows*16);
         }
-    }
-
-    /// A run pays for every page its rows can touch, and for its column's
-    /// dictionary and a view per value.
-    fn a_run_pays_for_every_page_it_touches() {
-        let tiny_and_giant = [(10, 100), (1, 5_000), (10, 100)];
-        assert_eq!(widest_window(&tiny_and_giant, 21), 5_200);
-        assert_eq!(widest_window(&tiny_and_giant, 10), 5_200);
-        assert_eq!(widest_window(&tiny_and_giant, 2), 5_100);
-        assert_eq!(widest_window(&tiny_and_giant, 1), 5_000);
-        assert_eq!(widest_window(&[(4, 10), (4, 10), (4, 10)], 5), 20);
-        assert_eq!(widest_window(&[], 5), 0);
-        let chunks = [chunk(700, &[(4, 10), (4, 10)]), chunk(0, &[(8, 64)])];
-        assert_eq!(widest_batch(&chunks, 4), 700 + 20 + 64 + 2 * 4 * 16);
     }
 
     /// A v1 data page header (Thrift compact) is read for its sizes and rows,
     /// with statistics and other fields skipped.
-    fn a_page_header_is_read_for_its_sizes_and_rows() {
+    proptest::proptest! {
+    #[test]
+    fn header_round_trips_and_rejects_all_truncations(rows in 1_u8..64) {
         let bytes: Vec<u8> = vec![
-            0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15, 0x0e, 0x15, 0x00, 0x3c,
+            0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15, rows << 1, 0x15, 0x00, 0x3c,
             0x18, 0x02, b'a', b'b', 0x00, 0x00, 0x00,
         ];
         let length = u64::try_from(bytes.len()).unwrap_or(0);
@@ -442,7 +439,7 @@ mod tests {
                 kind: DATA_PAGE,
                 uncompressed: 300,
                 compressed: 150,
-                rows: Some(7),
+                rows: Some(rows.into()),
             })
         );
         assert_eq!(thrift.left, 0);
@@ -469,17 +466,5 @@ mod tests {
         assert!(bounded.page_header().is_err());
     }
 
-    #[test]
-    fn page_header_and_accounting_cases() {
-        let cases: [fn(); 2] = [
-            a_run_pays_for_every_page_it_touches,
-            a_page_header_is_read_for_its_sizes_and_rows,
-        ];
-        let mut ran = 0_usize;
-        for case in cases {
-            case();
-            ran += 1;
-        }
-        assert_eq!(ran, cases.len());
     }
 }

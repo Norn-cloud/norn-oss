@@ -24,6 +24,34 @@ use crate::snapshot_bus::{
 };
 use crate::v2_view::ViewError;
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn recursive_reach_matches_sql_union(edges in proptest::collection::btree_set((0_u8..4,0_u8..4),1..12)) {
+        let parents = edges.iter().map(|(a,_)|format!("a{a}")).chain((0..4).map(|b|format!("b{b}"))).collect::<Vec<_>>();
+        let children = edges.iter().map(|(_,b)|format!("b{b}")).chain((0..4).map(|b|format!("c{b}"))).collect::<Vec<_>>();
+        let bus = ArrowSnapshotBus::new(1);
+        bus.publish(1,&[table(&format!("Bom parent:0:t={} child:1:t={}",parents.join(","),children.join(",")))]).unwrap();
+        let slice = bus.read(&level(1),&fp("Bom",&["parent","child"])).unwrap();
+        let batch = slice.table("Bom").unwrap();
+        let input = DatalogRelation { predicate:"bom",batch,columns:&["parent","child"],acyclic:true };
+        let out = DatalogOutput { predicate:"reach",columns:&[("ancestor",Text),("component",Text)] };
+        let closure = evaluate_recursive(REACH,&[input],&out,BUDGET).unwrap();
+        let sql = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let ctx = SessionContext::new();
+            ctx.register_batch("bom",batch.clone()).unwrap();
+            ctx.sql("SELECT parent AS ancestor, child AS component FROM bom UNION SELECT a.parent, b.child FROM bom a JOIN bom b ON a.child = b.parent").await.unwrap().collect().await.unwrap()
+        });
+        let pairs = |batch: &RecordBatch| as_str_iter(batch,"ancestor").unwrap().zip(as_str_iter(batch,"component").unwrap())
+            .map(|(a,b)|(a.unwrap().to_owned(),b.unwrap().to_owned())).collect::<Vec<_>>();
+        let mut expected = sql.iter().flat_map(pairs).collect::<Vec<_>>();
+        let mut actual = pairs(&closure.batch);
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual,expected);
+    }
+}
+
 const COSTS: &str = "100,250,300,400,500,600,999";
 const REACH: &str = "reach(A, B) :- bom(A, B).\nreach(A, C) :- reach(A, B), bom(B, C).";
 const BUDGET: DatalogBudget = DatalogBudget::new(64, 64);

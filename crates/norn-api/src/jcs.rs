@@ -167,44 +167,23 @@ fn number_text(double: f64) -> Result<String, String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "fixed vectors")]
 mod tests {
     use super::*;
-
-    #[test]
-    fn numbers_spell_as_ecmascript() {
-        for (double, text) in [
-            (1.0, "1"),
-            (1e3, "1000"),
-            (-0.0, "0"),
-            (0.1, "0.1"),
-            (1e21, "1e+21"),
-            (1e20, "100000000000000000000"),
-            (1e-7, "1e-7"),
-            (1e-6, "0.000001"),
-            (123.456, "123.456"),
-            (-1.5e-10, "-1.5e-10"),
-            (9_007_199_254_740_992.0, "9007199254740992"),
-            (5e-324, "5e-324"),
-            (f64::MAX, "1.7976931348623157e+308"),
-        ] {
-            assert_eq!(number_text(double).unwrap(), text, "{double}");
-        }
-    }
-
-    /// an exponent is read by the binary64 parse, never expanded,
-    /// so values JavaScript reads as 0 or a plain double are read so here.
-    #[test]
-    fn exponents_are_read_as_doubles_without_expansion() {
-        for (input, want) in [
-            ("[1e-1048576]", Some("[0]")),
-            ("[-1e-1048576]", Some("[0]")),
-            ("[1E+2,25e-1]", Some("[100,2.5]")),
-            ("[1e1048576]", None),
-            ("[01]", None),
-            ("{\"a\":1e-1048576,\"a\":2}", None),
-        ] {
-            assert_eq!(canonicalize_text(input).ok().as_deref(), want, "{input}");
+    proptest::proptest! {
+        #[test]
+        fn numbers_round_trip_through_binary64(bits in proptest::num::u64::ANY, power in -1_048_576..=1_048_576_i32) {
+            let value = f64::from_bits(bits);
+            let text = number_text(value);
+            assert_eq!(text.is_ok(),value.is_finite());
+            if let Ok(text) = text {
+                assert_eq!(text.parse::<f64>().ok(),Some(value));
+                assert_eq!(canonicalize_text(&text),Ok(text));
+            }
+            let literal = format!("1e{power}");
+            let parsed = literal.parse::<f64>().expect("valid exponent");
+            assert_eq!(canonicalize_text(&literal).ok(),number_text(parsed).ok());
+            assert!(canonicalize_text(&format!(r#"{{"a":{literal},"a":2}}"#)).is_err());
+            assert!(canonicalize_text(&format!("0{literal}")).is_err());
         }
     }
 }

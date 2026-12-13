@@ -224,19 +224,28 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
 
 /// Compare engine pins against explicit row order, including tied sort keys,
 /// nullable decimals beyond binary64 precision and both sides of the epoch.
-fn parquet_scan_preserves_exact_values_and_order() {
+#[test]
+fn parquet_scan_matches_arrow_ordering() {
     use super::scan::col;
     use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
     use datafusion::arrow::compute::{concat_batches, take_record_batch};
     use datafusion::common::ScalarValue;
     use datafusion::logical_expr::lit;
     let (_dir, engine) = engine("32MB");
+    a_skewed_row_group_loads_in_batches_its_pages_allow();
+    a_huge_dictionary_page_refuses_before_it_decodes();
+    a_typed_row_without_its_number_refuses_the_trusted_pass();
+    held_rows_and_chunks_stay_within_the_batch_bound();
+    a_chunk_is_handed_on_before_it_passes_its_flush_bound();
     let big = Some(9_007_199_254_740_993_i128);
     let adjacent = Some(9_007_199_254_740_992_i128);
-    let amounts = Decimal128Array::from(vec![big, None, Some(-1), big, adjacent]);
+    let values = [big, None, Some(-1), big, adjacent];
+    let stamps = [Some(-1_i64), None, Some(0), Some(1), Some(-2)];
+    let ids = [4_u64, 3, 2, 1, 5];
+    let amounts = Decimal128Array::from(values.to_vec());
     let amount = amounts.with_precision_and_scale(20, 4).expect("decimal");
-    let time = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(0), Some(1), Some(-2)]);
-    let keys = UInt64Array::from(vec![4, 3, 2, 1, 5]);
+    let time = TimestampMicrosecondArray::from(stamps.to_vec());
+    let keys = UInt64Array::from(ids.to_vec());
     let batch = RecordBatch::try_from_iter_with_nullable([
         ("amount", array_ref(amount), true),
         ("stamp", array_ref(time), true),
@@ -250,17 +259,44 @@ fn parquet_scan_preserves_exact_values_and_order() {
             let writer = WriterProperties::builder().set_max_row_group_row_count(Some(2));
             std::fs::write(&path, parquet(&batch, writer.build())).expect("write rows");
             let threshold = lit(ScalarValue::Decimal128(adjacent, 20, 4));
-            let above = col("amount").gt(threshold.clone());
-            let exact = col("amount").eq(threshold);
-            for (column, first, filter, indices) in [
-                ("amount", true, None, vec![1_u32, 2, 4, 3, 0]),
-                ("amount", false, None, vec![2, 4, 3, 0, 1]),
-                ("stamp", true, None, vec![1, 4, 0, 2, 3]),
-                ("stamp", false, None, vec![4, 0, 2, 3, 1]),
-                ("amount", false, Some(above), vec![3, 0]),
-                ("amount", false, Some(exact), vec![4]),
-                ("stamp", true, Some(col("amount").is_null()), vec![1]),
-            ] {
+            for (column, first, mode) in ["amount", "stamp"].into_iter().flat_map(|column| {
+                [true, false]
+                    .into_iter()
+                    .flat_map(move |first| (0..4).map(move |mode| (column, first, mode)))
+            }) {
+                let filter = match mode {
+                    0 => None,
+                    1 => Some(col("amount").gt(threshold.clone())),
+                    2 => Some(col("amount").eq(threshold.clone())),
+                    _ => Some(col("amount").is_null()),
+                };
+                let mut model = values
+                    .iter()
+                    .zip(stamps)
+                    .zip(ids)
+                    .enumerate()
+                    .filter(|(_, ((v, _), _))| match mode {
+                        0 => true,
+                        1 => **v > adjacent,
+                        2 => **v == adjacent,
+                        _ => v.is_none(),
+                    })
+                    .map(|(i, ((v, s), key))| {
+                        let value = if column == "amount" {
+                            *v
+                        } else {
+                            s.map(i128::from)
+                        };
+                        (
+                            value.is_none() != first,
+                            value,
+                            key,
+                            u32::try_from(i).expect("index"),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                model.sort();
+                let indices = model.into_iter().map(|(_, _, _, i)| i).collect::<Vec<_>>();
                 let plan = super::scan::Plan::Scan {
                     files: vec![path.clone()],
                     filter,
@@ -280,22 +316,4 @@ fn parquet_scan_preserves_exact_values_and_order() {
         })
         .expect("scan");
     assert_eq!(engine.pool.reserved(), 0);
-}
-
-#[test]
-fn datafusion_bounds_cases() {
-    let cases: [fn(); 6] = [
-        parquet_scan_preserves_exact_values_and_order,
-        a_skewed_row_group_loads_in_batches_its_pages_allow,
-        a_huge_dictionary_page_refuses_before_it_decodes,
-        a_typed_row_without_its_number_refuses_the_trusted_pass,
-        held_rows_and_chunks_stay_within_the_batch_bound,
-        a_chunk_is_handed_on_before_it_passes_its_flush_bound,
-    ];
-    let mut ran = 0_usize;
-    for case in cases {
-        case();
-        ran += 1;
-    }
-    assert_eq!(ran, cases.len());
 }

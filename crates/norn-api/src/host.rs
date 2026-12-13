@@ -1155,36 +1155,38 @@ mod page_tests {
         MappingInput { mapping: "erpnext.rest.mapping".into(), dataset: dataset.into(), connector_instance: "sandbox".into(), partition: dataset.into(), recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-12T00:00:00.000Z".into()) }
     }
 
-    /// OBS-PAGE-1 / INGEST-GROUP-1 / S2: splits at bound, dataset change, and
-    /// repeated key; groups independent interleaved datasets; keeps batch order
-    /// for overlapping inputs.
-    #[test]
-    fn pages_framing_splits_groups_and_keeps_order() {
-        let (items, bins) = (input("items"), input("bins"));
-        let many: Vec<_> = (0..1_200).map(|n| (row(&format!("r{n}")), items.clone())).collect();
-        assert_eq!(pages(&many, true).iter().map(|(_, p)| p.len()).collect::<Vec<_>>(), vec![PAGE_ROWS; 1_200 / PAGE_ROWS]);
-        for (case, batch, expected) in [
-            ("mixed", vec![(row("x"), items.clone()), (row("y"), items.clone()), (row("x"), items.clone()), (row("z"), bins), (row("z"), items)], vec![("items", vec!["x", "y"]), ("items", vec!["x"]), ("bins", vec!["z"]), ("items", vec!["z"])]),
-            ("overlapping", vec![(row("a1"), input("first")), (row("b"), input("second")), (row("a2"), input("first"))], vec![("first", vec!["a1"]), ("second", vec!["b"]), ("first", vec!["a2"])]),
-        ] {
-            let framed: Vec<(&str, Vec<&str>)> = pages(&batch, false).into_iter().map(|(inp, page)| (inp.dataset.as_str(), page.iter().map(|(_, r)| r.provenance.source_id.as_str()).collect())).collect();
-            assert_eq!(framed, expected, "{case}");
+    proptest::proptest! {
+        #[test]
+        fn framing_preserves_order_identity_and_bounds(
+            rows in proptest::collection::vec((0_u8..3,0_u16..80),0..150),
+            independent in proptest::bool::ANY, shared in proptest::bool::ANY,
+            count in 1..=1200_usize,
+        ) {
+            let batch: Vec<_> = rows.iter().map(|(d,k)| (row(&if shared { k.to_string() } else { format!("{d}:{k}") }),input(&d.to_string()))).collect();
+            let framed = pages(&batch, independent);
+            let mut indices = Vec::new();
+            for (dataset, page) in &framed {
+                assert!(!page.is_empty() && page.len() <= PAGE_ROWS);
+                assert!(page.windows(2).all(|p| p[0].0 < p[1].0));
+                let mut ids = std::collections::BTreeSet::new();
+                for (i,r) in page {
+                    assert_eq!(*dataset,&batch[*i].1);
+                    assert!(ids.insert(&r.provenance.source_id));
+                    indices.push(*i);
+                }
+            }
+            let overlap = shared && rows.iter().any(|(d,k)| rows.iter().any(|(e,j)| k==j && d!=e));
+            if independent && !overlap {
+                indices.sort_unstable();
+                let mut seen = std::collections::BTreeSet::new();
+                let mut order = framed.iter().map(|(d,_)| &d.dataset).collect::<Vec<_>>();
+                order.dedup();
+                assert_eq!(order,batch.iter().map(|(_,d)| &d.dataset).filter(|d| seen.insert(*d)).collect::<Vec<_>>());
+            }
+            assert_eq!(indices,(0..batch.len()).collect::<Vec<_>>());
+
+            let many: Vec<_> = (0..count).map(|i| (row(&i.to_string()),input("items"))).collect();
+            assert_eq!(pages(&many,true).len(),count.div_ceil(PAGE_ROWS));
         }
-        let (cases, events) = (input("case"), input("event"));
-        let mut batch = Vec::new();
-        for case in 0..30 {
-            batch.push((row(&format!("c{case}")), cases.clone()));
-            for event in 0..3 { batch.push((row(&format!("c{case}#{event}")), events.clone())); }
-        }
-        let framed = pages(&batch, true);
-        assert_eq!((framed.len(), page_count(&batch)), (2, 60));
-        assert_eq!((framed[0].0.dataset.as_str(), framed[0].1.len(), framed[1].0.dataset.as_str(), framed[1].1.len()), ("case", 30, "event", 90));
-        for (_, page) in &framed { assert!(page.windows(2).all(|p| p[0].0 < p[1].0)); }
-        let mut idx: Vec<usize> = framed.iter().flat_map(|(_, p)| p.iter().map(|(at, _)| *at)).collect();
-        idx.sort_unstable();
-        assert_eq!(idx, (0..batch.len()).collect::<Vec<_>>());
-        batch.push((row("c0"), cases));
-        let framed = pages(&batch, true);
-        assert_eq!((framed.len(), framed[1].1.len(), framed[1].0.dataset.as_str()), (3, 1, "case"));
     }
 }

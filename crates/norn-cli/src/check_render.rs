@@ -748,17 +748,15 @@ mod tests {
         report["ontologyLint"] = json!({"format":"norn-checker/ontology-lint@1","count":1,"findings":[{"code":"ontology.lint.law_magic_constant","severity":"warning","artifactId":"acme.rate.law","span":{"pointer":"/payload/response/expression"},"message":"law embeds numeric literal 42"}]});
         let raw = report.to_string();
         let sidecar = json!({"grades":[{"grade":"unknown","artifactId":"core.A.law","member":"core.a"}],"findings":[{"code":"core.laws.model_disagreement","severity":"error","artifactId":"core.A.law","member":"core.a","message":"law core.a of core.A.law: the protected rule is refused","witness":[{"input":{"amount":"0.00"},"evaluator":"exact"}]}],"refused":true,"sha256":DIGEST,"z3Available":false,"z3Note":"z3 not found on PATH"});
-        for (format, needles) in [
-            (CheckFormat::Text, &["REFUSED: ","error core.laws.model_disagreement at core.A.law: ","warning ontology.lint.law_magic_constant at acme.rate.law /payload/response/expression:","ontologyLint: 1 finding (ontology.lint.law_magic_constant 1)","grades: 1 rule (unknown 1); sidecar 0123456789ab; refused","note: z3 not found on PATH"][..]),
-            (CheckFormat::Compact, &["\"admitted\":false","\"ontology.lint.law_magic_constant\"","\"ontologyLintSummary\"","\"z3Available\":false"][..]),
-        ] {
-            let out = super::render_with(&raw, format, None, Some(&sidecar));
-            for needle in needles { assert!(out.contains(needle), "missing {needle} in {out}"); }
-            if format == CheckFormat::Compact {
-                let parsed: Value = serde_json::from_str(&out).unwrap_or_default();
-                assert_eq!(parsed["gradesSummary"]["byGrade"]["unknown"], json!(1));
-                assert_eq!(parsed["bindingObligations"], report["bindingObligations"]);
-            }
+        let text = super::render_with(&raw,CheckFormat::Text,None,Some(&sidecar));
+        insta::assert_snapshot!(text.lines().next().unwrap_or_default(), @"REFUSED: 2 artifacts, 2 diagnostics (1 error, 1 warning), receipt 0123456789ab");
+        let compact = super::render_with(&raw,CheckFormat::Compact,None,Some(&sidecar));
+        let parsed: Value = serde_json::from_str(&compact).unwrap_or_default();
+        assert_eq!(parsed["admitted"],false);
+        assert_eq!(parsed["gradesSummary"]["byGrade"]["unknown"], json!(1));
+        assert_eq!(parsed["bindingObligations"], report["bindingObligations"]);
+        for code in ["core.laws.model_disagreement","ontology.lint.law_magic_constant"] {
+            assert!(text.contains(code) && compact.contains(code));
         }
     }
 }

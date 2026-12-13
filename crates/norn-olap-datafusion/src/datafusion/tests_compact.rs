@@ -89,7 +89,11 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
 }
 
 /// Streaming merge matches whole-history resolution within its memory bound.
-fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
+#[test]
+fn streaming_merge_matches_whole_history() {
+    a_merge_past_its_bound_or_out_of_order_refuses();
+    compaction_keeps_up_under_a_memory_limit_below_the_history();
+    a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none();
     let (dir, engine) = engine("64MB");
     let table = table();
     let paths = history(&engine, 12);
@@ -250,20 +254,4 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
         .sync(&batch(0, 1, 5, 16, "m2"))
         .expect("a fresh sync");
     assert!(objects(dir.path()).len() == 2 && kept.exists());
-}
-
-#[test]
-fn datafusion_compact_cases() {
-    let cases: [fn(); 4] = [
-        a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound,
-        a_merge_past_its_bound_or_out_of_order_refuses,
-        compaction_keeps_up_under_a_memory_limit_below_the_history,
-        a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none,
-    ];
-    let mut ran = 0_usize;
-    for case in cases {
-        case();
-        ran += 1;
-    }
-    assert_eq!(ran, cases.len());
 }
