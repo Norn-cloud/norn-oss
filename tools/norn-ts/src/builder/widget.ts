@@ -1,3 +1,4 @@
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
 import { UI_SDK } from "../../generated/ui-sdk.ts"
 import { type CoreWireProgram, coreConstText } from "./core-program.ts"
@@ -233,9 +234,7 @@ export function widget(def: Omit<WidgetDef, "_tag">): WidgetDef {
   return { _tag: "Widget", ...def }
 }
 
-export class MissingListStates extends Error {
-  readonly _tag = "MissingListStates"
-}
+export class MissingListStates extends Data.TaggedError("MissingListStates")<{ readonly message: string }> {}
 
 const readsOf = (machine: Machine): ReadonlySet<string> => {
   const calls = [
@@ -248,31 +247,37 @@ const readsOf = (machine: Machine): ReadonlySet<string> => {
   ])
 }
 
-const requireListStates = (page: Page): void => {
-  if (page.machine === undefined) return
+const requireListStates = (page: Page): Effect.Effect<void, MissingListStates> => {
+  if (page.machine === undefined) return Effect.void
   const reads = readsOf(page.machine)
-  const visit = (value: WidgetNode): void => {
+  const visit = (value: WidgetNode): Effect.Effect<void, MissingListStates> => {
     const component = value.component
     if (component.kind === "list" && reads.has(component.dataBindingId)) {
       const declared = new Set(component.states ?? [])
       const missing = LIST_STATES.filter((state) => !declared.has(state))
       if (missing.length > 0) {
-        throw new MissingListStates(
-          `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
-        )
+        return Effect.fail(new MissingListStates({
+          message: `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
+        }))
       }
     }
-    for (const child of value.children ?? []) visit(child)
+    return Effect.forEach(value.children ?? [], visit, { discard: true })
   }
-  visit(page.root)
+  return visit(page.root)
 }
 
 const node = (value: WidgetNode): Json => ({ ...value, children: (value.children ?? []).map(node) }) as unknown as Json
 
 /** Lower a widget definition to its `widget` artifact envelope. */
 export function lowerWidget(def: WidgetDef, options: EnvelopeOptions): Json {
+  return Effect.runSync(checkWidget(def, options))
+}
+
+export const checkWidget = (def: WidgetDef, options: EnvelopeOptions): Effect.Effect<Json, MissingListStates> =>
+  Effect.forEach(def.pages, requireListStates, { discard: true }).pipe(Effect.map(() => widgetEnvelope(def, options)))
+
+function widgetEnvelope(def: WidgetDef, options: EnvelopeOptions): Json {
   const contract = def.contract ?? {}
-  def.pages.forEach(requireListStates)
   const ux = {
     uxVersion: "0.1",
     pages: def.pages.map((page) => ({

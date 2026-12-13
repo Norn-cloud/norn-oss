@@ -6,6 +6,7 @@
  * forecasting specs, what-if scenario levers, and the Ring-0 lexicographic
  * multi-objective optimization compiler (`G`). Pure declarative IR, zero IO.
  */
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
 import {
   type GoalObjectiveDecl,
@@ -59,10 +60,14 @@ export interface ScenarioDef {
 
 export const kpi = (def: Omit<KpiDef, "_tag">): KpiDef => ({ _tag: "Kpi", ...def })
 
-export const forecast = (def: Omit<ForecastDef, "_tag">): ForecastDef => {
-  if (def.horizonSteps <= 0) throw new Error(`forecast ${def.id} requires horizonSteps > 0`)
-  return { _tag: "Forecast", ...def }
-}
+export class ForecastSpecError extends Data.TaggedError("ForecastSpecError")<{ readonly message: string }> {}
+
+export const checkForecast = (def: Omit<ForecastDef, "_tag">): Effect.Effect<ForecastDef, ForecastSpecError> =>
+  def.horizonSteps <= 0
+    ? Effect.fail(new ForecastSpecError({ message: `forecast ${def.id} requires horizonSteps > 0` }))
+    : Effect.succeed({ _tag: "Forecast", ...def })
+
+export const forecast = (def: Omit<ForecastDef, "_tag">): ForecastDef => Effect.runSync(checkForecast(def))
 
 export const scenario = (def: Omit<ScenarioDef, "_tag">): ScenarioDef => ({ _tag: "Scenario", ...def })
 

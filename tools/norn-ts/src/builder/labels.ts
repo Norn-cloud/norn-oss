@@ -1,3 +1,4 @@
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -119,12 +120,16 @@ const entry = (
   }
 }
 
-/** The entries a definition declares for its own target and, for a type, its members. */
+export class UnlabelledDescription extends Data.TaggedError("UnlabelledDescription")<{ readonly message: string }> {}
+
 export function labelEntries(own: LabelTarget, def: Localized & MemberLabels): ReadonlyArray<LabelEntry> {
+  return Effect.runSync(checkLabelEntries(own, def))
+}
+
+export const checkLabelEntries = (own: LabelTarget, def: Localized & MemberLabels): Effect.Effect<ReadonlyArray<LabelEntry>, UnlabelledDescription> => Effect.suspend(() => {
   const needsReview = def.needsReview ?? []
   const entries: LabelEntry[] = []
-  // A description is shown under its label, and the checker refuses one without it: never drop it silently.
-  if (def.label === undefined && def.localizedDescription !== undefined) throw new Error("a localizedDescription needs a label in the same locales")
+  if (def.label === undefined && def.localizedDescription !== undefined) return Effect.fail(new UnlabelledDescription({ message: "a localizedDescription needs a label in the same locales" }))
   if (def.label !== undefined) entries.push(entry(own, def.label, def.localizedDescription, needsReview, def.aliases, def.plural))
   if (own.kind === "objectType") {
     for (const [property, label] of Object.entries(def.propertyLabels ?? {})) {
@@ -136,8 +141,8 @@ export function labelEntries(own: LabelTarget, def: Localized & MemberLabels): R
       }
     }
   }
-  return entries
-}
+  return Effect.succeed(entries)
+})
 
 /** The owner's envelope identity the labels artifact is named after. */
 export interface LabelOwner {

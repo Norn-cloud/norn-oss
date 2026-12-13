@@ -3,6 +3,7 @@
  * the canonical JSON wire contract consumed by `norn_projections::optimization`
  * (`solver.rs`, `cvar.rs`, `economics.rs`, `bridge.rs`).
  */
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
 import type { HardNonCompensatoryTier, PriorityTier } from "./goals.ts"
 
@@ -234,174 +235,156 @@ function normalizeFloat(value: number): number {
   return Math.abs(value) <= ZERO_SNAP_TOL ? 0 : value
 }
 
-function encodeBound(value: number, label: string): WireBound {
-  if (Number.isNaN(value)) throw new Error(`${label} must not be NaN`)
-  if (value === Number.POSITIVE_INFINITY) return "inf"
-  if (value === Number.NEGATIVE_INFINITY) return "-inf"
-  return normalizeFloat(value)
-}
+export class OptimizationSpecError extends Data.TaggedError("OptimizationSpecError")<{ readonly message: string }> {}
+type Checked<A> = Effect.Effect<A, OptimizationSpecError>
+const refuse = (message: string): Checked<never> => Effect.fail(new OptimizationSpecError({ message }))
 
-function requireFinite(value: number, label: string): number {
-  if (!Number.isFinite(value)) throw new Error(`${label} must be finite, got ${value}`)
-  return normalizeFloat(value)
-}
+const encodeBound = (value: number, label: string): Checked<WireBound> =>
+  Number.isNaN(value) ? refuse(`${label} must not be NaN`)
+    : Effect.succeed(value === Number.POSITIVE_INFINITY ? "inf" : value === Number.NEGATIVE_INFINITY ? "-inf" : normalizeFloat(value))
 
-function requireNonEmpty(value: string, label: string): string {
-  if (value.trim().length === 0) throw new Error(`${label} must not be empty`)
-  return value
-}
+const requireFinite = (value: number, label: string): Checked<number> =>
+  Number.isFinite(value) ? Effect.succeed(normalizeFloat(value)) : refuse(`${label} must be finite, got ${value}`)
 
-function sortedTerms(
+const requireNonEmpty = (value: string, label: string): Checked<string> =>
+  value.trim().length === 0 ? refuse(`${label} must not be empty`) : Effect.succeed(value)
+
+const sortedTerms = (
   terms: Readonly<Record<string, number>>,
   declaredVars: ReadonlySet<string> | null,
   context: string,
-): Record<string, number> {
+): Checked<Record<string, number>> => Effect.gen(function* () {
   const out: Record<string, number> = {}
   for (const name of Object.keys(terms).sort()) {
     const coeff = terms[name]
     if (coeff === undefined) continue
     if (declaredVars !== null && !declaredVars.has(name)) {
-      throw new Error(`${context} references undeclared variable "${name}"`)
+      return yield* refuse(`${context} references undeclared variable "${name}"`)
     }
-    out[name] = requireFinite(coeff, `${context}.terms["${name}"]`)
+    out[name] = yield* requireFinite(coeff, `${context}.terms["${name}"]`)
   }
   return out
-}
+})
 
-function validateVariables(
+const validateVariables = (
   inputs: ReadonlyArray<DecisionVariableInput>,
   continuousOnly: boolean,
-): { readonly wire: ReadonlyArray<WireVariable>; readonly names: ReadonlySet<string> } {
+): Checked<{ readonly wire: ReadonlyArray<WireVariable>; readonly names: ReadonlySet<string> }> => Effect.gen(function* () {
   const names = new Set<string>()
   const wire: Array<WireVariable> = []
   for (const v of inputs) {
-    const name = requireNonEmpty(v.name, "variable.name")
-    if (names.has(name)) throw new Error(`duplicate decision variable "${name}"`)
+    const name = yield* requireNonEmpty(v.name, "variable.name")
+    if (names.has(name)) return yield* refuse(`duplicate decision variable "${name}"`)
     const kind: VariableKind = v.kind ?? "continuous"
     if (continuousOnly && kind !== "continuous") {
-      throw new Error(`linearProgram variable "${name}" has kind "${kind}"; use OPT.milp instead`)
+      return yield* refuse(`linearProgram variable "${name}" has kind "${kind}"; use OPT.milp instead`)
     }
     const rawLower = v.lower ?? (kind === "binary" ? 0 : 0)
     const rawUpper = v.upper ?? (kind === "binary" ? 1 : Number.POSITIVE_INFINITY)
     if (Number.isNaN(rawLower) || Number.isNaN(rawUpper)) {
-      throw new Error(`variable "${name}" bounds must not be NaN`)
+      return yield* refuse(`variable "${name}" bounds must not be NaN`)
     }
     const lower = kind === "binary" ? Math.max(0, rawLower) : rawLower
     const upper = kind === "binary" ? Math.min(1, rawUpper) : rawUpper
     if (lower > upper) {
-      throw new Error(`variable "${name}" lower bound (${lower}) exceeds upper bound (${upper})`)
+      return yield* refuse(`variable "${name}" lower bound (${lower}) exceeds upper bound (${upper})`)
     }
     names.add(name)
     wire.push({
       name,
       kind,
-      lower: encodeBound(lower, `variable "${name}".lower`),
-      upper: encodeBound(upper, `variable "${name}".upper`),
+      lower: yield* encodeBound(lower, `variable "${name}".lower`),
+      upper: yield* encodeBound(upper, `variable "${name}".upper`),
     })
   }
   wire.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   return { wire, names }
-}
+})
 
-function validateConstraints(
+const validateConstraints = (
   inputs: ReadonlyArray<LinearConstraintInput>,
   declaredVars: ReadonlySet<string>,
-): ReadonlyArray<WireConstraint> {
-  return inputs.map((c) => {
-    const name = requireNonEmpty(c.name, "constraint.name")
-    return {
-      name,
-      sense: c.sense,
-      rhs: requireFinite(c.rhs, `constraint "${name}".rhs`),
-      terms: sortedTerms(c.terms, declaredVars, `constraint "${name}"`),
-    }
-  })
-}
+): Checked<ReadonlyArray<WireConstraint>> => Effect.forEach(inputs, (c) => Effect.gen(function* () {
+  const name = yield* requireNonEmpty(c.name, "constraint.name")
+  return {
+    name,
+    sense: c.sense,
+    rhs: yield* requireFinite(c.rhs, `constraint "${name}".rhs`),
+    terms: yield* sortedTerms(c.terms, declaredVars, `constraint "${name}"`),
+  }
+}))
 
-/**
- * Validate and lower a Rockafellar-Uryasev `CVaR` tail-risk constraint into the
- * canonical wire format consumed by `crates/norn-projections/src/optimization/cvar.rs`.
- */
-export function cvarConstraint(
+export const checkCvarConstraint = (
   spec: CvarConstraintInput,
   declaredVars: ReadonlySet<string> | null = null,
-): WireCvarConstraint {
-  const name = requireNonEmpty(spec.name, "cvarConstraint.name")
+): Checked<WireCvarConstraint> => Effect.gen(function* () {
+  const name = yield* requireNonEmpty(spec.name, "cvarConstraint.name")
   if (!Number.isInteger(spec.alphaBps) || spec.alphaBps < 1 || spec.alphaBps > 9999) {
-    throw new Error(`cvarConstraint "${name}" alphaBps (${spec.alphaBps}) must be an integer in 1..=9999`)
+    return yield* refuse(`cvarConstraint "${name}" alphaBps (${spec.alphaBps}) must be an integer in 1..=9999`)
   }
-  const maxTailLoss = requireFinite(spec.maxTailLoss, `cvarConstraint "${name}".maxTailLoss`)
+  const maxTailLoss = yield* requireFinite(spec.maxTailLoss, `cvarConstraint "${name}".maxTailLoss`)
   if (spec.scenarios.length === 0) {
-    throw new Error(`cvarConstraint "${name}" requires at least one scenario`)
+    return yield* refuse(`cvarConstraint "${name}" requires at least one scenario`)
   }
   const seen = new Set<string>()
   let probSum = 0
   const scenarios: Array<WireScenarioDraw> = []
   for (const s of spec.scenarios) {
-    const scenarioId = requireNonEmpty(s.scenarioId, `cvarConstraint "${name}".scenarioId`)
+    const scenarioId = yield* requireNonEmpty(s.scenarioId, `cvarConstraint "${name}".scenarioId`)
     if (seen.has(scenarioId)) {
-      throw new Error(`cvarConstraint "${name}" has duplicate scenarioId "${scenarioId}"`)
+      return yield* refuse(`cvarConstraint "${name}" has duplicate scenarioId "${scenarioId}"`)
     }
     seen.add(scenarioId)
     if (!Number.isFinite(s.probability) || s.probability <= 0) {
-      throw new Error(`scenario "${scenarioId}" probability (${s.probability}) must be finite and > 0`)
+      return yield* refuse(`scenario "${scenarioId}" probability (${s.probability}) must be finite and > 0`)
     }
     probSum += s.probability
     scenarios.push({
       scenarioId,
       probability: normalizeFloat(s.probability),
-      coefficients: sortedTerms(s.coefficients, declaredVars, `scenario "${scenarioId}"`),
-      rhs: requireFinite(s.rhs, `scenario "${scenarioId}".rhs`),
+      coefficients: yield* sortedTerms(s.coefficients, declaredVars, `scenario "${scenarioId}"`),
+      rhs: yield* requireFinite(s.rhs, `scenario "${scenarioId}".rhs`),
     })
   }
   if (Math.abs(probSum - 1) > PROB_SUM_TOL) {
-    throw new Error(`cvarConstraint "${name}" scenario probabilities sum to ${probSum}, expected 1.0`)
+    return yield* refuse(`cvarConstraint "${name}" scenario probabilities sum to ${probSum}, expected 1.0`)
   }
   scenarios.sort((a, b) => (a.scenarioId < b.scenarioId ? -1 : a.scenarioId > b.scenarioId ? 1 : 0))
   return { name, alphaBps: spec.alphaBps, maxTailLoss, scenarios }
+})
+
+export function cvarConstraint(spec: CvarConstraintInput, declaredVars: ReadonlySet<string> | null = null): WireCvarConstraint {
+  return Effect.runSync(checkCvarConstraint(spec, declaredVars))
 }
 
-function validatePositiveCost(field: string, value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`decisionEconomics.${field} must be finite and > 0, got ${value}`)
-  }
-  return normalizeFloat(value)
-}
+const validatePositiveCost = (field: string, value: number): Checked<number> =>
+  !Number.isFinite(value) || value <= 0 ? refuse(`decisionEconomics.${field} must be finite and > 0, got ${value}`) : Effect.succeed(normalizeFloat(value))
 
-function validateSafetyFloor(floor: SafetyFloorOverrideInput): SafetyFloorOverrideInput {
+const validateSafetyFloor = (floor: SafetyFloorOverrideInput): Checked<SafetyFloorOverrideInput> => {
   if (!HARD_TIERS.has(floor.tier)) {
-    throw new Error(
-      `safetyFloor.tier "${floor.tier}" is compensable; expected constitutional_hard or safety_harm_floor`,
-    )
+    return refuse(`safetyFloor.tier "${floor.tier}" is compensable; expected constitutional_hard or safety_harm_floor`)
   }
   if (!Number.isFinite(floor.enforcedValue) || floor.enforcedValue <= 0 || floor.enforcedValue >= 1) {
-    throw new Error(`safetyFloor.enforcedValue (${floor.enforcedValue}) must lie strictly within (0, 1)`)
+    return refuse(`safetyFloor.enforcedValue (${floor.enforcedValue}) must lie strictly within (0, 1)`)
   }
-  requireNonEmpty(floor.rationale, "safetyFloor.rationale")
-  return floor
+  return Effect.as(requireNonEmpty(floor.rationale, "safetyFloor.rationale"), floor)
 }
 
-/**
- * Derive a fail-closed asymmetric `DecisionEconomicsPolicy` wire contract
- * matching `crates/norn-projections/src/optimization/economics.rs`.
- *
- * Refuses undeclared asymmetric risk: naive `0.5` or `q50` defaults are forbidden.
- */
-export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEconomicsPolicy {
-  const decisionId = requireNonEmpty(spec.decisionId, "decisionEconomics.decisionId")
-  const floor = spec.safetyFloor === undefined ? undefined : validateSafetyFloor(spec.safetyFloor)
+export const checkDecisionEconomics = (spec: DecisionEconomicsInput): Checked<WireDecisionEconomicsPolicy> => Effect.gen(function* () {
+  const decisionId = yield* requireNonEmpty(spec.decisionId, "decisionEconomics.decisionId")
+  const floor = spec.safetyFloor === undefined ? undefined : yield* validateSafetyFloor(spec.safetyFloor)
   const hasBayes = spec.falsePositiveCost !== undefined || spec.falseNegativeCost !== undefined
   const hasNewsvendor = spec.underageCost !== undefined || spec.overageCost !== undefined
 
   if (hasBayes && hasNewsvendor) {
-    throw new Error(`decisionEconomics "${decisionId}" cannot mix binary (C_FP/C_FN) and Newsvendor (C_u/C_o) costs`)
+    return yield* refuse(`decisionEconomics "${decisionId}" cannot mix binary (C_FP/C_FN) and Newsvendor (C_u/C_o) costs`)
   }
   if (hasBayes) {
     if (spec.falsePositiveCost === undefined || spec.falseNegativeCost === undefined) {
-      throw new Error(`decisionEconomics "${decisionId}" requires both falsePositiveCost and falseNegativeCost`)
+      return yield* refuse(`decisionEconomics "${decisionId}" requires both falsePositiveCost and falseNegativeCost`)
     }
-    const cFp = validatePositiveCost("falsePositiveCost", spec.falsePositiveCost)
-    const cFn = validatePositiveCost("falseNegativeCost", spec.falseNegativeCost)
+    const cFp = yield* validatePositiveCost("falsePositiveCost", spec.falsePositiveCost)
+    const cFn = yield* validatePositiveCost("falseNegativeCost", spec.falseNegativeCost)
     const pStar = normalizeFloat(cFp / (cFp + cFn))
     if (floor !== undefined && floor.enforcedValue < pStar) {
       return {
@@ -411,16 +394,16 @@ export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEco
         enforcedValue: normalizeFloat(floor.enforcedValue),
         overridesExpectedCostValue: pStar,
         rationale: floor.rationale,
-      }
+      } as const
     }
-    return { decisionId, kind: "bayes_optimal_threshold", falsePositiveCost: cFp, falseNegativeCost: cFn, threshold: pStar }
+    return { decisionId, kind: "bayes_optimal_threshold", falsePositiveCost: cFp, falseNegativeCost: cFn, threshold: pStar } as const
   }
   if (hasNewsvendor) {
     if (spec.underageCost === undefined || spec.overageCost === undefined) {
-      throw new Error(`decisionEconomics "${decisionId}" requires both underageCost and overageCost`)
+      return yield* refuse(`decisionEconomics "${decisionId}" requires both underageCost and overageCost`)
     }
-    const cU = validatePositiveCost("underageCost", spec.underageCost)
-    const cO = validatePositiveCost("overageCost", spec.overageCost)
+    const cU = yield* validatePositiveCost("underageCost", spec.underageCost)
+    const cO = yield* validatePositiveCost("overageCost", spec.overageCost)
     const qStar = normalizeFloat(cU / (cU + cO))
     if (floor !== undefined && floor.enforcedValue > qStar) {
       return {
@@ -430,9 +413,9 @@ export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEco
         enforcedValue: normalizeFloat(floor.enforcedValue),
         overridesExpectedCostValue: qStar,
         rationale: floor.rationale,
-      }
+      } as const
     }
-    return { decisionId, kind: "newsvendor_quantile", underageCost: cU, overageCost: cO, criticalFractile: qStar }
+    return { decisionId, kind: "newsvendor_quantile", underageCost: cU, overageCost: cO, criticalFractile: qStar } as const
   }
   if (floor !== undefined) {
     return {
@@ -442,106 +425,100 @@ export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEco
       enforcedValue: normalizeFloat(floor.enforcedValue),
       overridesExpectedCostValue: null,
       rationale: floor.rationale,
-    }
+    } as const
   }
-  throw new Error(
+  return yield* refuse(
     `refused to auto-decide "${decisionId}": undeclared asymmetric risk requires explicit costs or a safetyFloor (naive 0.5/q50 defaults are forbidden)`,
   )
+})
+
+export function decisionEconomics(spec: DecisionEconomicsInput): WireDecisionEconomicsPolicy {
+  return Effect.runSync(checkDecisionEconomics(spec))
 }
 
-function attachGovernance(
+const attachGovernance = (
   base: Omit<WireOptimizationProblem, "cvarConstraints" | "decisionEconomics">,
   declaredVars: ReadonlySet<string>,
   cvars?: ReadonlyArray<CvarConstraintInput>,
   econ?: DecisionEconomicsInput,
-): WireOptimizationProblem {
+): Checked<WireOptimizationProblem> => Effect.gen(function* () {
+  const cvarConstraints = cvars === undefined ? undefined : yield* Effect.forEach(cvars, (c) => checkCvarConstraint(c, declaredVars))
+  const economics = econ === undefined ? undefined : yield* checkDecisionEconomics(econ)
   return {
     ...base,
-    ...(cvars === undefined ? {} : { cvarConstraints: cvars.map((c) => cvarConstraint(c, declaredVars)) }),
-    ...(econ === undefined ? {} : { decisionEconomics: decisionEconomics(econ) }),
+    ...(cvarConstraints === undefined ? {} : { cvarConstraints }),
+    ...(economics === undefined ? {} : { decisionEconomics: economics }),
   }
-}
+})
 
-/** Validate and lower a continuous `LinearProgram` to canonical solver JSON. */
+const singleObjective = (kind: "lp" | "milp", spec: SingleObjectiveProgramInput): Checked<WireOptimizationProblem> => Effect.gen(function* () {
+  const { wire: variables, names } = yield* validateVariables(spec.variables, kind === "lp")
+  const constraints = yield* validateConstraints(spec.constraints, names)
+  const stage: WireStage = {
+    tier: "operational_target",
+    label: "primary",
+    sense: spec.objective.sense,
+    constant: yield* requireFinite(spec.objective.constant ?? 0, "objective.constant"),
+    epsilonTolerance: 0,
+    terms: yield* sortedTerms(spec.objective.terms, names, "objective"),
+  }
+  return yield* attachGovernance(
+    { kind, variables, constraints, stages: [stage] },
+    names,
+    spec.cvarConstraints,
+    spec.decisionEconomics,
+  )
+})
+
+export const checkLinearProgram = (spec: SingleObjectiveProgramInput): Checked<WireOptimizationProblem> => singleObjective("lp", spec)
 export function linearProgram(spec: SingleObjectiveProgramInput): WireOptimizationProblem {
-  const { wire: variables, names } = validateVariables(spec.variables, true)
-  const constraints = validateConstraints(spec.constraints, names)
-  const stage: WireStage = {
-    tier: "operational_target",
-    label: "primary",
-    sense: spec.objective.sense,
-    constant: requireFinite(spec.objective.constant ?? 0, "objective.constant"),
-    epsilonTolerance: 0,
-    terms: sortedTerms(spec.objective.terms, names, "objective"),
-  }
-  return attachGovernance(
-    { kind: "lp", variables, constraints, stages: [stage] },
-    names,
-    spec.cvarConstraints,
-    spec.decisionEconomics,
-  )
+  return Effect.runSync(checkLinearProgram(spec))
 }
 
-/** Validate and lower a `MilpProblem` (continuous/integer/binary) to canonical solver JSON. */
+export const checkMilp = (spec: SingleObjectiveProgramInput): Checked<WireOptimizationProblem> => singleObjective("milp", spec)
 export function milp(spec: SingleObjectiveProgramInput): WireOptimizationProblem {
-  const { wire: variables, names } = validateVariables(spec.variables, false)
-  const constraints = validateConstraints(spec.constraints, names)
-  const stage: WireStage = {
-    tier: "operational_target",
-    label: "primary",
-    sense: spec.objective.sense,
-    constant: requireFinite(spec.objective.constant ?? 0, "objective.constant"),
-    epsilonTolerance: 0,
-    terms: sortedTerms(spec.objective.terms, names, "objective"),
-  }
-  return attachGovernance(
-    { kind: "milp", variables, constraints, stages: [stage] },
-    names,
-    spec.cvarConstraints,
-    spec.decisionEconomics,
-  )
+  return Effect.runSync(checkMilp(spec))
 }
 
-/**
- * Validate and lower a preemptive multi-stage `LexicographicProblem` enforcing
- * strict `PriorityTier` dominance and non-compensatory safety tiers.
- */
-export function lexicographic(spec: LexicographicProgramInput): WireOptimizationProblem {
+export const checkLexicographic = (spec: LexicographicProgramInput): Checked<WireOptimizationProblem> => Effect.gen(function* () {
   if (spec.stages.length === 0) {
-    throw new Error("lexicographic problem requires at least one stage")
+    return yield* refuse("lexicographic problem requires at least one stage")
   }
-  const { wire: variables, names } = validateVariables(spec.variables, false)
-  const constraints = validateConstraints(spec.constraints, names)
-  const indexed = spec.stages.map((s, idx) => {
+  const { wire: variables, names } = yield* validateVariables(spec.variables, false)
+  const constraints = yield* validateConstraints(spec.constraints, names)
+  const indexed = yield* Effect.forEach(spec.stages, (s, idx) => Effect.gen(function* () {
     const rank = TIER_RANK[s.tier]
     if (rank === undefined) {
-      throw new Error(`unknown priority tier "${String(s.tier)}"`)
+      return yield* refuse(`unknown priority tier "${String(s.tier)}"`)
     }
-    const label = requireNonEmpty(s.label, `stage[${idx}].label`)
-    const eps = requireFinite(s.epsilonTolerance ?? 0, `stage "${label}".epsilonTolerance`)
+    const label = yield* requireNonEmpty(s.label, `stage[${idx}].label`)
+    const eps = yield* requireFinite(s.epsilonTolerance ?? 0, `stage "${label}".epsilonTolerance`)
     if (eps < 0) {
-      throw new Error(`stage "${label}" epsilonTolerance (${eps}) must be >= 0`)
+      return yield* refuse(`stage "${label}" epsilonTolerance (${eps}) must be >= 0`)
     }
     if (HARD_TIERS.has(s.tier) && eps > 0) {
-      throw new Error(`non-compensatory tier "${s.tier}" stage "${label}" cannot declare epsilonTolerance > 0`)
+      return yield* refuse(`non-compensatory tier "${s.tier}" stage "${label}" cannot declare epsilonTolerance > 0`)
     }
     const wireStage: WireStage = {
       tier: s.tier,
       label,
       sense: s.objective.sense,
-      constant: requireFinite(s.objective.constant ?? 0, `stage "${label}".objective.constant`),
+      constant: yield* requireFinite(s.objective.constant ?? 0, `stage "${label}".objective.constant`),
       epsilonTolerance: eps,
-      terms: sortedTerms(s.objective.terms, names, `stage "${label}".objective`),
+      terms: yield* sortedTerms(s.objective.terms, names, `stage "${label}".objective`),
     }
     return { idx, rank, wireStage }
-  })
-  indexed.sort((a, b) => a.rank - b.rank || a.idx - b.idx)
-  return attachGovernance(
-    { kind: "lexicographic_milp", variables, constraints, stages: indexed.map((entry) => entry.wireStage) },
+  }))
+  const ordered = [...indexed].sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+  return yield* attachGovernance(
+    { kind: "lexicographic_milp", variables, constraints, stages: ordered.map((entry) => entry.wireStage) },
     names,
     spec.cvarConstraints,
     spec.decisionEconomics,
   )
+})
+export function lexicographic(spec: LexicographicProgramInput): WireOptimizationProblem {
+  return Effect.runSync(checkLexicographic(spec))
 }
 
 /** Cast a lowered wire optimization problem as canonical `Json`. */

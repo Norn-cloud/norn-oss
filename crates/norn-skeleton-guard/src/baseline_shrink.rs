@@ -96,7 +96,6 @@ pub(crate) fn check(
             crate::laws::ADMIT_BASELINE_PATH,
             crate::laws::MANIFEST,
             crate::norn_style::MANIFEST,
-            crate::effect::LIMITS,
             crate::disclosure_boundary::BASELINE,
             SHELFWARE,
             NON_TOML_ALLOWLIST,
@@ -220,8 +219,7 @@ fn compare_production(
 }
 
 type Compare = fn(&str, &str) -> crate::workspace_policy::Findings;
-const CONTRACTS: [(&str, Compare); 4] = [
-    (crate::effect::LIMITS, crate::effect::monotonic),
+const CONTRACTS: [(&str, Compare); 3] = [
     (crate::norn_style::MANIFEST, crate::norn_style::monotonic),
     (crate::laws::MANIFEST, crate::laws::monotonic),
     (

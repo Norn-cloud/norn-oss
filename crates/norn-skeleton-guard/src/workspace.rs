@@ -732,7 +732,6 @@ impl Workspace<'_> {
     fn check_style(&self, summaries: &Summaries) -> Findings {
         let mut findings =
             crate::norn_style::check(self.root, GUARDS.iter().map(|guard| guard.name))?;
-        findings.extend(crate::effect::check(self.root)?);
         for (path, summary) in summaries {
             if self.selected(path) {
                 findings.extend(

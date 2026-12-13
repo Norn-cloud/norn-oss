@@ -5,6 +5,7 @@
  * `zen_parser.rs` so TS builder lowering produces byte-identical
  * `CoreProgram` wire IR with zero ZEN text rendering.
  */
+import { Effect } from "effect"
 import type { CoreRounding, CoreType } from "../v2/core-wire.ts"
 import {
   type CoreWireBinOp,
@@ -20,7 +21,7 @@ import {
   I64_MIN_TEXT,
   coreEmptyList,
 } from "./core-program.ts"
-import { type Expr, ExprError, type Scope, resolveBinding } from "./expr.ts"
+import { type Expr, type ExprError, type Scope, bindingOf, exprFail } from "./expr.ts"
 import type { ValueSchema } from "./schema.ts"
 
 const MAX_LOWER_DEPTH = 64
@@ -92,17 +93,17 @@ export function valueSchemaToCoreType(schema: ValueSchema): CoreType {
 
 type Lowered = readonly [number, CoreType]
 
-function parseDecimalLiteral(text: string): readonly [number, string] {
+function parseDecimalLiteral(text: string): Effect.Effect<readonly [number, string], ExprError> {
   const trimmed = text.trim()
-  if (!trimmed || /e/i.test(trimmed)) throw new ExprError("NORN-FLOW-EXPRESSION", `numeric literal ${JSON.stringify(text)} is not a canonical exact decimal`)
+  const malformed = exprFail("NORN-FLOW-EXPRESSION", `numeric literal ${JSON.stringify(text)} is not a canonical exact decimal`)
+  if (!trimmed || /e/i.test(trimmed)) return malformed
   const unsigned = trimmed.startsWith("-") ? trimmed.slice(1) : trimmed
   const parts = unsigned.split(".")
-  if (parts.length === 1 && /^\d+$/.test(parts[0]!)) return [0, trimmed]
+  if (parts.length === 1 && /^\d+$/.test(parts[0]!)) return Effect.succeed([0, trimmed])
   if (parts.length === 2 && /^\d+$/.test(parts[0]!) && /^\d+$/.test(parts[1]!)) {
-    if (parts[1]!.length > MAX_DECIMAL_SCALE) throw new ExprError("NORN-FLOW-TYPE", "decimal literal exceeds scale 28")
-    return [parts[1]!.length, trimmed]
+    return parts[1]!.length > MAX_DECIMAL_SCALE ? exprFail("NORN-FLOW-TYPE", "decimal literal exceeds scale 28") : Effect.succeed([parts[1]!.length, trimmed])
   }
-  throw new ExprError("NORN-FLOW-EXPRESSION", `numeric literal ${JSON.stringify(text)} is not a canonical exact decimal`)
+  return malformed
 }
 
 function joinCoreTypes(a: CoreType, b: CoreType): CoreType | undefined {
@@ -165,18 +166,16 @@ class CoreLowerer {
     return [id, ty]
   }
 
-  private lowerBlock(expr: Expr, scope: Scope, depth: number): readonly [CoreWireBlock, CoreType] {
-    const outer = this.lets
-    this.lets = []
-    try {
-      const [result, ty] = this.lower(expr, scope, depth)
-      const inner = this.lets
-      this.lets = outer
-      return [{ lets: inner, result }, ty]
-    } catch (err) {
-      this.lets = outer
-      throw err
-    }
+  private lowerBlock(expr: Expr, scope: Scope, depth: number): Effect.Effect<readonly [CoreWireBlock, CoreType], ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      const outer = self.lets
+      self.lets = []
+      const [result, ty] = yield* self.lower(expr, scope, depth).pipe(Effect.onError(() => Effect.sync(() => { self.lets = outer })))
+      const inner = self.lets
+      self.lets = outer
+      return [{ lets: inner, result }, ty] as const
+    })
   }
 
   private constBoolBlock(value: boolean): CoreWireBlock {
@@ -184,140 +183,155 @@ class CoreLowerer {
     return { lets: [{ id: result, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } }], result }
   }
 
-  lower(expr: Expr, scope: Scope, depth = 0): Lowered {
-    if (depth > MAX_LOWER_DEPTH) throw new ExprError("NORN-FLOW-UNBOUNDED", "expression nests deeper than the compiler bound")
-    const next = depth + 1
-    switch (expr._tag) {
-      case "Literal": return this.lowerLiteral(expr.value)
-      case "Input": return this.lowerInput(expr.name, expr.path, scope, next)
-      case "Bound": return this.lowerBound(expr.binder as number, expr.path)
-      case "Not": {
-        const [arg] = this.lower(expr.operand, scope, next)
-        return this.bind({ kind: "bool" }, { kind: "un", fun: "not", arg })
-      }
-      case "Logical": {
-        const [lhs] = this.lower(expr.left, scope, next)
-        if (expr.op === "and") {
-          const [rhs] = this.lowerBlock(expr.right, scope, next)
-          return this.bind({ kind: "bool" }, { kind: "if", cond: lhs, then: rhs, otherwise: this.constBoolBlock(false) })
+  lower(expr: Expr, scope: Scope, depth = 0): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      if (depth > MAX_LOWER_DEPTH) return yield* exprFail("NORN-FLOW-UNBOUNDED", "expression nests deeper than the compiler bound")
+      const next = depth + 1
+      switch (expr._tag) {
+        case "Literal": return yield* self.lowerLiteral(expr.value)
+        case "Input": return yield* self.lowerInput(expr.name, expr.path, scope, next)
+        case "Bound": return yield* self.lowerBound(expr.binder as number, expr.path)
+        case "Not": {
+          const [arg] = yield* self.lower(expr.operand, scope, next)
+          return self.bind({ kind: "bool" }, { kind: "un", fun: "not", arg })
         }
-        const [rhs] = this.lowerBlock(expr.right, scope, next)
-        return this.bind({ kind: "bool" }, { kind: "if", cond: lhs, then: this.constBoolBlock(true), otherwise: rhs })
-      }
-      case "Compare": return this.lowerCompare(expr.op, expr.left, expr.right, scope, next)
-      case "Binary": return this.lowerBinary(expr.op, expr.left, expr.right, scope, next)
-      case "Conditional": {
-        const [cond] = this.lower(expr.condition, scope, next)
-        const [thenBlock, yesTy] = this.lowerBlock(expr.yes, scope, next)
-        const [elseBlock, noTy] = this.lowerBlock(expr.no, scope, next)
-        const ty = joinCoreTypes(yesTy, noTy) ?? yesTy
-        return this.bind(ty, { kind: "if", cond, then: thenBlock, otherwise: elseBlock })
-      }
-      case "Coalesce": {
-        const [valId, valTy] = this.lower(expr.value, scope, next)
-        if (valTy.kind !== "option") return [valId, valTy]
-        const [isSome] = this.bind({ kind: "bool" }, { kind: "un", fun: "is-some", arg: valId })
-        const outer = this.lets
-        this.lets = []
-        const [unwrapId, unwrapTy] = this.bind(valTy.inner, { kind: "unwrap", value: valId })
-        const thenBlock: CoreWireBlock = { lets: this.lets, result: unwrapId }
-        this.lets = outer
-        const [elseBlock, fbTy] = this.lowerBlock(expr.fallback, scope, next)
-        const ty = joinCoreTypes(unwrapTy, fbTy) ?? unwrapTy
-        return this.bind(ty, { kind: "if", cond: isSome, then: thenBlock, otherwise: elseBlock })
-      }
-      case "Record": {
-        const fields: Record<string, number> = {}
-        const members: Record<string, CoreType> = {}
-        for (const [key, val] of expr.fields) {
-          const [id, ty] = this.lower(val, scope, next)
-          fields[key] = id
-          members[key] = ty
+        case "Logical": {
+          const [lhs] = yield* self.lower(expr.left, scope, next)
+          if (expr.op === "and") {
+            const [rhs] = yield* self.lowerBlock(expr.right, scope, next)
+            return self.bind({ kind: "bool" }, { kind: "if", cond: lhs, then: rhs, otherwise: self.constBoolBlock(false) })
+          }
+          const [rhs] = yield* self.lowerBlock(expr.right, scope, next)
+          return self.bind({ kind: "bool" }, { kind: "if", cond: lhs, then: self.constBoolBlock(true), otherwise: rhs })
         }
-        return this.bind({ kind: "record", members }, { kind: "record", fields })
-      }
-      case "List": {
-        if (expr.items.length === 0) return this.bind({ kind: "list", elem: { kind: "json-ext" }, maxLen: 0 }, { kind: "list", items: [] })
-        const ids: number[] = []
-        let elemTy: CoreType | undefined
-        for (const item of expr.items) {
-          const [id, ty] = this.lower(item, scope, next)
-          elemTy = elemTy ? (joinCoreTypes(elemTy, ty) ?? { kind: "json-ext" }) : ty
-          ids.push(id)
+        case "Compare": return yield* self.lowerCompare(expr.op, expr.left, expr.right, scope, next)
+        case "Binary": return yield* self.lowerBinary(expr.op, expr.left, expr.right, scope, next)
+        case "Conditional": {
+          const [cond] = yield* self.lower(expr.condition, scope, next)
+          const [thenBlock, yesTy] = yield* self.lowerBlock(expr.yes, scope, next)
+          const [elseBlock, noTy] = yield* self.lowerBlock(expr.no, scope, next)
+          const ty = joinCoreTypes(yesTy, noTy) ?? yesTy
+          return self.bind(ty, { kind: "if", cond, then: thenBlock, otherwise: elseBlock })
         }
-        return this.bind({ kind: "list", elem: elemTy!, maxLen: ids.length }, { kind: "list", items: ids })
+        case "Coalesce": {
+          const [valId, valTy] = yield* self.lower(expr.value, scope, next)
+          if (valTy.kind !== "option") return [valId, valTy]
+          const [isSome] = self.bind({ kind: "bool" }, { kind: "un", fun: "is-some", arg: valId })
+          const outer = self.lets
+          self.lets = []
+          const [unwrapId, unwrapTy] = self.bind(valTy.inner, { kind: "unwrap", value: valId })
+          const thenBlock: CoreWireBlock = { lets: self.lets, result: unwrapId }
+          self.lets = outer
+          const [elseBlock, fbTy] = yield* self.lowerBlock(expr.fallback, scope, next)
+          const ty = joinCoreTypes(unwrapTy, fbTy) ?? unwrapTy
+          return self.bind(ty, { kind: "if", cond: isSome, then: thenBlock, otherwise: elseBlock })
+        }
+        case "Record": {
+          const fields: Record<string, number> = {}
+          const members: Record<string, CoreType> = {}
+          for (const [key, val] of expr.fields) {
+            const [id, ty] = yield* self.lower(val, scope, next)
+            fields[key] = id
+            members[key] = ty
+          }
+          return self.bind({ kind: "record", members }, { kind: "record", fields })
+        }
+        case "List": {
+          if (expr.items.length === 0) return self.bind({ kind: "list", elem: { kind: "json-ext" }, maxLen: 0 }, { kind: "list", items: [] })
+          const ids: number[] = []
+          let elemTy: CoreType | undefined
+          for (const item of expr.items) {
+            const [id, ty] = yield* self.lower(item, scope, next)
+            elemTy = elemTy ? (joinCoreTypes(elemTy, ty) ?? { kind: "json-ext" }) : ty
+            ids.push(id)
+          }
+          return self.bind({ kind: "list", elem: elemTy!, maxLen: ids.length }, { kind: "list", items: ids })
+        }
+        case "Closure": return yield* self.lowerClosure(expr, scope, next)
+        case "Call": return yield* self.lowerCall(expr, scope, next)
       }
-      case "Closure": return this.lowerClosure(expr, scope, next)
-      case "Call": return this.lowerCall(expr, scope, next)
-    }
+    })
   }
 
-  private lowerLiteral(val: string | number | boolean | null): Lowered {
-    if (val === null) return this.bind(untypedNone(), { kind: "const", value: { kind: "none" } })
-    if (typeof val === "boolean") return this.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: val } })
-    if (typeof val === "string") return this.bind({ kind: "text", maxBytes: utf8Bytes(val) }, { kind: "const", value: { kind: "text", value: val } })
-    if (Number.isInteger(val) && Number.isSafeInteger(val)) {
-      return this.bind({ kind: "int", lo: val, hi: val }, { kind: "const", value: { kind: "int", value: val } })
-    }
-    const [scale, dec] = parseDecimalLiteral(String(val))
-    return this.bind({ kind: "decimal", scale, lo: dec, hi: dec }, { kind: "const", value: { kind: "decimal", value: dec } })
-  }
-
-  private lowerInput(name: string, path: ReadonlyArray<string>, scope: Scope, depth: number): Lowered {
-    const resolved = resolveBinding(scope.get(name), name, path)
-    if (resolved.kind === "inline") return this.lower(resolved.expr, resolved.scope, depth)
-    const segments = resolved.segments
-    const ty = valueSchemaToCoreType(resolved.schema)
-    if (segments.length === 2 && (segments[0] === "actor" || segments[0] === "clock")) {
-      const [root, field] = segments as [string, string]
-      const [recId] = this.bind({ kind: "record", members: { [field]: ty } }, { kind: "read", path: { alias: "self", property: root } })
-      return this.bind(ty, { kind: "field", record: recId, field })
-    }
-    if (segments.length === 2 && segments[0] === "settings") {
-      return this.bind(ty, { kind: "read-setting", key: segments[1]! })
-    }
-    if (segments.length === 1) {
-      return this.bind(ty, { kind: "read", path: { alias: "input", property: segments[0]! } })
-    }
-    if (segments.length >= 2) {
-      const alias = segments[0]!
-      const hops = segments.slice(1, -1)
-      const property = segments[segments.length - 1]!
-      return this.bind(ty, { kind: "read", path: hops.length > 0 ? { alias, hops, property } : { alias, property } })
-    }
-    throw new ExprError("NORN-FLOW-EXPRESSION", "empty read path")
-  }
-
-  private lowerBound(binder: number, path: ReadonlyArray<string>): Lowered {
-    const entry = [...this.binders].reverse().find((b) => b.id === binder)
-    if (!entry) throw new ExprError("NORN-FLOW-EXPRESSION", "unbound closure variable")
-    let id = entry.valId
-    let ty = entry.ty
-    for (const seg of path) {
-      if (ty.kind !== "record" || !Object.hasOwn(ty.members, seg)) {
-        throw new ExprError("NORN-FLOW-SLICE", `closure record has no field ${JSON.stringify(seg)}`)
+  private lowerLiteral(val: string | number | boolean | null): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      if (val === null) return self.bind(untypedNone(), { kind: "const", value: { kind: "none" } })
+      if (typeof val === "boolean") return self.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: val } })
+      if (typeof val === "string") return self.bind({ kind: "text", maxBytes: utf8Bytes(val) }, { kind: "const", value: { kind: "text", value: val } })
+      if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+        return self.bind({ kind: "int", lo: val, hi: val }, { kind: "const", value: { kind: "int", value: val } })
       }
-      ;[id, ty] = this.bind(ty.members[seg]!, { kind: "field", record: id, field: seg })
-    }
-    return [id, ty]
+      const [scale, dec] = yield* parseDecimalLiteral(String(val))
+      return self.bind({ kind: "decimal", scale, lo: dec, hi: dec }, { kind: "const", value: { kind: "decimal", value: dec } })
+    })
   }
 
-  private lowerCompare(op: "==" | "!=" | "<" | "<=" | ">" | ">=", left: Expr, right: Expr, scope: Scope, depth: number): Lowered {
-    if (op === "==" || op === "!=") {
-      const target = right._tag === "Literal" && right.value === null ? left : left._tag === "Literal" && left.value === null ? right : undefined
-      if (target) {
-        const [valId, valTy] = this.lower(target, scope, depth)
-        if (valTy.kind === "option") {
-          const [isSome] = this.bind({ kind: "bool" }, { kind: "un", fun: "is-some", arg: valId })
-          return op === "!=" ? [isSome, { kind: "bool" }] : this.bind({ kind: "bool" }, { kind: "un", fun: "not", arg: isSome })
+  private lowerInput(name: string, path: ReadonlyArray<string>, scope: Scope, depth: number): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      const resolved = yield* bindingOf(scope.get(name), name, path)
+      if (resolved.kind === "inline") return yield* self.lower(resolved.expr, resolved.scope, depth)
+      const segments = resolved.segments
+      const ty = valueSchemaToCoreType(resolved.schema)
+      if (segments.length === 2 && (segments[0] === "actor" || segments[0] === "clock")) {
+        const [root, field] = segments as [string, string]
+        const [recId] = self.bind({ kind: "record", members: { [field]: ty } }, { kind: "read", path: { alias: "self", property: root } })
+        return self.bind(ty, { kind: "field", record: recId, field })
+      }
+      if (segments.length === 2 && segments[0] === "settings") {
+        return self.bind(ty, { kind: "read-setting", key: segments[1]! })
+      }
+      if (segments.length === 1) {
+        return self.bind(ty, { kind: "read", path: { alias: "input", property: segments[0]! } })
+      }
+      if (segments.length >= 2) {
+        const alias = segments[0]!
+        const hops = segments.slice(1, -1)
+        const property = segments[segments.length - 1]!
+        return self.bind(ty, { kind: "read", path: hops.length > 0 ? { alias, hops, property } : { alias, property } })
+      }
+      return yield* exprFail("NORN-FLOW-EXPRESSION", "empty read path")
+    })
+  }
+
+  private lowerBound(binder: number, path: ReadonlyArray<string>): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      const entry = [...self.binders].reverse().find((b) => b.id === binder)
+      if (!entry) return yield* exprFail("NORN-FLOW-EXPRESSION", "unbound closure variable")
+      let id = entry.valId
+      let ty = entry.ty
+      for (const seg of path) {
+        if (ty.kind !== "record" || !Object.hasOwn(ty.members, seg)) {
+          return yield* exprFail("NORN-FLOW-SLICE", `closure record has no field ${JSON.stringify(seg)}`)
+        }
+        ;[id, ty] = self.bind(ty.members[seg]!, { kind: "field", record: id, field: seg })
+      }
+      return [id, ty]
+    })
+  }
+
+  private lowerCompare(op: "==" | "!=" | "<" | "<=" | ">" | ">=", left: Expr, right: Expr, scope: Scope, depth: number): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      if (op === "==" || op === "!=") {
+        const target = right._tag === "Literal" && right.value === null ? left : left._tag === "Literal" && left.value === null ? right : undefined
+        if (target) {
+          const [valId, valTy] = yield* self.lower(target, scope, depth)
+          if (valTy.kind === "option") {
+            const [isSome] = self.bind({ kind: "bool" }, { kind: "un", fun: "is-some", arg: valId })
+            return op === "!=" ? [isSome, { kind: "bool" }] : self.bind({ kind: "bool" }, { kind: "un", fun: "not", arg: isSome })
+          }
         }
       }
-    }
-    const [lhsId, lhsTy] = this.lower(left, scope, depth)
-    const [rhsId, rhsTy] = this.lower(right, scope, depth)
-    const [a, b] = this.align(lhsId, lhsTy, rhsId, rhsTy)
-    const map: Record<typeof op, CoreWireBinOp> = { "==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge" }
-    return this.bind({ kind: "bool" }, { kind: "bin", fun: map[op], lhs: a[0], rhs: b[0] })
+      const [lhsId, lhsTy] = yield* self.lower(left, scope, depth)
+      const [rhsId, rhsTy] = yield* self.lower(right, scope, depth)
+      const [a, b] = self.align(lhsId, lhsTy, rhsId, rhsTy)
+      const map: Record<typeof op, CoreWireBinOp> = { "==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge" }
+      return self.bind({ kind: "bool" }, { kind: "bin", fun: map[op], lhs: a[0], rhs: b[0] })
+    })
   }
 
   private align(lhsId: number, lhsTy: CoreType, rhsId: number, rhsTy: CoreType): readonly [Lowered, Lowered] {
@@ -340,188 +354,198 @@ class CoreLowerer {
     return [[lhsId, lhsTy], [rhsId, rhsTy]]
   }
 
-  private lowerBinary(op: "+" | "-" | "*" | "/" | "%" | "in", left: Expr, right: Expr, scope: Scope, depth: number): Lowered {
-    if (op === "in") {
-      const [needleId, needleTy] = this.lower(left, scope, depth)
-      if (right._tag === "List") {
-        if (right.items.length === 0) return this.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: false } })
-        let acc: number | undefined
-        for (const item of right.items) {
-          const [candId, candTy] = this.lower(item, scope, depth)
-          const [a, b] = this.align(needleId, needleTy, candId, candTy)
-          const [eq] = this.bind({ kind: "bool" }, { kind: "bin", fun: "eq", lhs: a[0], rhs: b[0] })
-          acc = acc === undefined ? eq : this.bind({ kind: "bool" }, { kind: "bin", fun: "or", lhs: acc, rhs: eq })[0]
+  private lowerBinary(op: "+" | "-" | "*" | "/" | "%" | "in", left: Expr, right: Expr, scope: Scope, depth: number): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      if (op === "in") {
+        const [needleId, needleTy] = yield* self.lower(left, scope, depth)
+        if (right._tag === "List") {
+          if (right.items.length === 0) return self.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: false } })
+          let acc: number | undefined
+          for (const item of right.items) {
+            const [candId, candTy] = yield* self.lower(item, scope, depth)
+            const [a, b] = self.align(needleId, needleTy, candId, candTy)
+            const [eq] = self.bind({ kind: "bool" }, { kind: "bin", fun: "eq", lhs: a[0], rhs: b[0] })
+            acc = acc === undefined ? eq : self.bind({ kind: "bool" }, { kind: "bin", fun: "or", lhs: acc, rhs: eq })[0]
+          }
+          return [acc!, { kind: "bool" }]
         }
-        return [acc!, { kind: "bool" }]
+        return yield* exprFail("NORN-FLOW-TYPE", "membership requires a list")
       }
-      throw new ExprError("NORN-FLOW-TYPE", "membership requires a list")
-    }
-    if (op === "%") throw new ExprError("NORN-FLOW-EXPRESSION", `${op} is not supported in typed CoreProgram`)
-    if (op === "/") {
-      if (!this.scaled) throw new ExprError("NORN-FLOW-EXPRESSION", "/ requires explicit rounding in typed CoreProgram")
-      const [lhsId, lhsTy] = this.lower(left, scope, depth)
-      const [rhsId, rhsTy] = this.lower(right, scope, depth)
-      if (!isNumericCoreTy(lhsTy) || !isNumericCoreTy(rhsTy)) {
-        throw new ExprError("NORN-FLOW-TYPE", "scaled division requires numeric operands")
+      if (op === "%") return yield* exprFail("NORN-FLOW-EXPRESSION", `${op} is not supported in typed CoreProgram`)
+      if (op === "/") {
+        if (!self.scaled) return yield* exprFail("NORN-FLOW-EXPRESSION", "/ requires explicit rounding in typed CoreProgram")
+        const [lhsId, lhsTy] = yield* self.lower(left, scope, depth)
+        const [rhsId, rhsTy] = yield* self.lower(right, scope, depth)
+        if (!isNumericCoreTy(lhsTy) || !isNumericCoreTy(rhsTy)) {
+          return yield* exprFail("NORN-FLOW-TYPE", "scaled division requires numeric operands")
+        }
+        return self.bind({ kind: "decimal", ...widestDecimal(self.scaled.scale) }, {
+          kind: "scaled-binary",
+          fun: "divide",
+          lhs: lhsId,
+          rhs: rhsId,
+          scale: self.scaled.scale,
+          rounding: self.scaled.rounding,
+        })
       }
-      return this.bind({ kind: "decimal", ...widestDecimal(this.scaled.scale) }, {
-        kind: "scaled-binary",
-        fun: "divide",
-        lhs: lhsId,
-        rhs: rhsId,
-        scale: this.scaled.scale,
-        rounding: this.scaled.rounding,
-      })
-    }
-    const [lhsId, lhsTy] = this.lower(left, scope, depth)
-    const [rhsId, rhsTy] = this.lower(right, scope, depth)
-    if (op === "+" && lhsTy.kind === "text" && rhsTy.kind === "text") {
-      return this.bind({ kind: "text", maxBytes: lhsTy.maxBytes + rhsTy.maxBytes }, { kind: "bin", fun: "add", lhs: lhsId, rhs: rhsId })
-    }
-    if (this.scaled && !(lhsTy.kind === "int" && rhsTy.kind === "int") && isNumericCoreTy(lhsTy) && isNumericCoreTy(rhsTy)) {
-      const scaledFun: CoreWireScaledOp = op === "+" ? "add" : op === "-" ? "subtract" : "multiply"
-      return this.bind({ kind: "decimal", ...widestDecimal(this.scaled.scale) }, {
-        kind: "scaled-binary",
-        fun: scaledFun,
-        lhs: lhsId,
-        rhs: rhsId,
-        scale: this.scaled.scale,
-        rounding: this.scaled.rounding,
-      })
-    }
-    const fun: CoreWireBinOp = op === "+" ? "add" : op === "-" ? "sub" : "mul"
-    const ty: CoreType = lhsTy.kind === "int" && rhsTy.kind === "int" ? { kind: "int", lo: I64_MIN_TEXT, hi: I64_MAX_TEXT } : lhsTy
-    return this.bind(ty, { kind: "bin", fun, lhs: lhsId, rhs: rhsId })
+      const [lhsId, lhsTy] = yield* self.lower(left, scope, depth)
+      const [rhsId, rhsTy] = yield* self.lower(right, scope, depth)
+      if (op === "+" && lhsTy.kind === "text" && rhsTy.kind === "text") {
+        return self.bind({ kind: "text", maxBytes: lhsTy.maxBytes + rhsTy.maxBytes }, { kind: "bin", fun: "add", lhs: lhsId, rhs: rhsId })
+      }
+      if (self.scaled && !(lhsTy.kind === "int" && rhsTy.kind === "int") && isNumericCoreTy(lhsTy) && isNumericCoreTy(rhsTy)) {
+        const scaledFun: CoreWireScaledOp = op === "+" ? "add" : op === "-" ? "subtract" : "multiply"
+        return self.bind({ kind: "decimal", ...widestDecimal(self.scaled.scale) }, {
+          kind: "scaled-binary",
+          fun: scaledFun,
+          lhs: lhsId,
+          rhs: rhsId,
+          scale: self.scaled.scale,
+          rounding: self.scaled.rounding,
+        })
+      }
+      const fun: CoreWireBinOp = op === "+" ? "add" : op === "-" ? "sub" : "mul"
+      const ty: CoreType = lhsTy.kind === "int" && rhsTy.kind === "int" ? { kind: "int", lo: I64_MIN_TEXT, hi: I64_MAX_TEXT } : lhsTy
+      return self.bind(ty, { kind: "bin", fun, lhs: lhsId, rhs: rhsId })
+    })
   }
 
-  private lowerClosure(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, depth: number): Lowered {
-    if (expr.fn !== "all" && expr.fn !== "some") {
-      throw new ExprError("NORN-FLOW-EXPRESSION", `unfused ${expr.fn} closure has no direct CoreProgram list builder`)
-    }
-    const [listId, listTy] = this.lower(expr.list, scope, depth)
-    if (listTy.kind !== "list") throw new ExprError("NORN-FLOW-TYPE", "closure requires a bounded list")
-    const isAll = expr.fn === "all"
-    const [init] = this.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: isAll } })
-    const acc = this.fresh()
-    const elemId = this.fresh()
-    const outer = this.lets
-    this.lets = []
-    this.binders.push({ id: expr.binder as number, valId: elemId, ty: listTy.elem })
-    try {
-      const [pred] = this.lower(expr.body, scope, depth)
-      const [combined] = this.bind({ kind: "bool" }, { kind: "bin", fun: isAll ? "and" : "or", lhs: acc, rhs: pred })
-      const step: CoreWireBlock = { lets: this.lets, result: combined }
-      this.lets = outer
-      return this.bind({ kind: "bool" }, { kind: "fold", list: listId, init, acc, elem: elemId, step })
-    } finally {
-      this.binders.pop()
-      this.lets = outer
-    }
+  private lowerClosure(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, depth: number): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      if (expr.fn !== "all" && expr.fn !== "some") {
+        return yield* exprFail("NORN-FLOW-EXPRESSION", `unfused ${expr.fn} closure has no direct CoreProgram list builder`)
+      }
+      const [listId, listTy] = yield* self.lower(expr.list, scope, depth)
+      if (listTy.kind !== "list") return yield* exprFail("NORN-FLOW-TYPE", "closure requires a bounded list")
+      const isAll = expr.fn === "all"
+      const [init] = self.bind({ kind: "bool" }, { kind: "const", value: { kind: "bool", value: isAll } })
+      const acc = self.fresh()
+      const elemId = self.fresh()
+      const outer = self.lets
+      self.lets = []
+      self.binders.push({ id: expr.binder as number, valId: elemId, ty: listTy.elem })
+      const step = yield* self.foldStep(expr.body, scope, depth, acc, isAll).pipe(Effect.ensuring(Effect.sync(() => { self.binders.pop(); self.lets = outer })))
+      return self.bind({ kind: "bool" }, { kind: "fold", list: listId, init, acc, elem: elemId, step })
+    })
   }
 
-  private lowerCall(expr: Extract<Expr, { _tag: "Call" }>, scope: Scope, depth: number): Lowered {
-    const args = expr.args
-    switch (expr.fn) {
-      case "trim": {
-        const [arg, ty] = this.lower(args[0]!, scope, depth)
-        return this.bind(ty, { kind: "un", fun: "trim", arg })
-      }
-      case "len": {
-        const [arg, ty] = this.lower(args[0]!, scope, depth)
-        const hi = ty.kind === "text" ? ty.maxBytes : ty.kind === "list" ? ty.maxLen : DEFAULT_LIST_MAX_LEN
-        return this.bind({ kind: "int", lo: 0, hi }, { kind: "un", fun: "len", arg })
-      }
-      case "startsWith": {
-        const [text] = this.lower(args[0]!, scope, depth)
-        const [prefix] = this.lower(args[1]!, scope, depth)
-        return this.bind({ kind: "bool" }, { kind: "starts-with", text, prefix })
-      }
-      case "take": {
-        const [text, ty] = this.lower(args[0]!, scope, depth)
-        const count = args[1]?._tag === "Literal" && typeof args[1].value === "number" ? args[1].value : 0
-        const maxBytes = ty.kind === "text" ? Math.min(ty.maxBytes, count * 4) : count * 4
-        return this.bind({ kind: "text", maxBytes }, { kind: "take", text, count })
-      }
-      case "days_between": {
-        const [from] = this.lower(args[0]!, scope, depth)
-        const [to] = this.lower(args[1]!, scope, depth)
-        return this.bind({ kind: "int", lo: DAYS_BETWEEN_MIN, hi: DAYS_BETWEEN_MAX }, { kind: "days-between", from, to })
-      }
-      case "seconds_between": {
-        const [from, fromTy] = this.lower(args[0]!, scope, depth)
-        const [to, toTy] = this.lower(args[1]!, scope, depth)
-        if (fromTy.kind !== "instant" || toTy.kind !== "instant") {
-          throw new ExprError("NORN-FLOW-TYPE", `seconds_between requires two instant operands, not ${fromTy.kind} and ${toTy.kind}`)
+  private foldStep(body: Expr, scope: Scope, depth: number, acc: number, isAll: boolean): Effect.Effect<CoreWireBlock, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      const [pred] = yield* self.lower(body, scope, depth)
+      const [combined] = self.bind({ kind: "bool" }, { kind: "bin", fun: isAll ? "and" : "or", lhs: acc, rhs: pred })
+      return { lets: self.lets, result: combined }
+    })
+  }
+
+  private lowerCall(expr: Extract<Expr, { _tag: "Call" }>, scope: Scope, depth: number): Effect.Effect<Lowered, ExprError> {
+    const self = this
+    return Effect.gen(function* () {
+      const args = expr.args
+      switch (expr.fn) {
+        case "trim": {
+          const [arg, ty] = yield* self.lower(args[0]!, scope, depth)
+          return self.bind(ty, { kind: "un", fun: "trim", arg })
         }
-        return this.bind({ kind: "decimal", ...widestDecimal(SECONDS_BETWEEN_SCALE) }, { kind: "seconds-between", from, to })
-      }
-      case "add_days": {
-        const [date] = this.lower(args[0]!, scope, depth)
-        const [days] = this.lower(args[1]!, scope, depth)
-        return this.bind({ kind: "date" }, { kind: "add-days", date, days })
-      }
-      case "add_seconds": {
-        const [instant, instantTy] = this.lower(args[0]!, scope, depth)
-        if (instantTy.kind !== "instant") {
-          throw new ExprError("NORN-FLOW-TYPE", `add_seconds requires an instant operand, not ${instantTy.kind}`)
+        case "len": {
+          const [arg, ty] = yield* self.lower(args[0]!, scope, depth)
+          const hi = ty.kind === "text" ? ty.maxBytes : ty.kind === "list" ? ty.maxLen : DEFAULT_LIST_MAX_LEN
+          return self.bind({ kind: "int", lo: 0, hi }, { kind: "un", fun: "len", arg })
         }
-        const [seconds] = this.lower(args[1]!, scope, depth)
-        return this.bind({ kind: "instant" }, { kind: "add-seconds", instant, seconds })
-      }
-      case "intervals_overlap": {
-        const [aStart] = this.lower(args[0]!, scope, depth)
-        const [aEnd] = this.lower(args[1]!, scope, depth)
-        const [bStart] = this.lower(args[2]!, scope, depth)
-        const [bEnd] = this.lower(args[3]!, scope, depth)
-        return this.bind({ kind: "bool" }, { kind: "intervals-overlap", aStart, aEnd, bStart, bEnd })
-      }
-      case "resolve_local_timestamp": {
-        const [local] = this.lower(args[0]!, scope, depth)
-        const [zone] = this.lower(args[1]!, scope, depth)
-        const policyArg = args[2]!
-        const validDst = (v: string): boolean => v === "reject" || v === "earlier" || v === "later"
-        let policy: number
-        if (policyArg._tag === "Literal" && typeof policyArg.value === "string") {
-          if (!validDst(policyArg.value)) {
-            throw new ExprError("NORN-FLOW-LITERAL", `resolveLocalTimestamp DST policy must be "reject", "earlier", or "later", not ${JSON.stringify(policyArg.value)}`)
+        case "startsWith": {
+          const [text] = yield* self.lower(args[0]!, scope, depth)
+          const [prefix] = yield* self.lower(args[1]!, scope, depth)
+          return self.bind({ kind: "bool" }, { kind: "starts-with", text, prefix })
+        }
+        case "take": {
+          const [text, ty] = yield* self.lower(args[0]!, scope, depth)
+          const count = args[1]?._tag === "Literal" && typeof args[1].value === "number" ? args[1].value : 0
+          const maxBytes = ty.kind === "text" ? Math.min(ty.maxBytes, count * 4) : count * 4
+          return self.bind({ kind: "text", maxBytes }, { kind: "take", text, count })
+        }
+        case "days_between": {
+          const [from] = yield* self.lower(args[0]!, scope, depth)
+          const [to] = yield* self.lower(args[1]!, scope, depth)
+          return self.bind({ kind: "int", lo: DAYS_BETWEEN_MIN, hi: DAYS_BETWEEN_MAX }, { kind: "days-between", from, to })
+        }
+        case "seconds_between": {
+          const [from, fromTy] = yield* self.lower(args[0]!, scope, depth)
+          const [to, toTy] = yield* self.lower(args[1]!, scope, depth)
+          if (fromTy.kind !== "instant" || toTy.kind !== "instant") {
+            return yield* exprFail("NORN-FLOW-TYPE", `seconds_between requires two instant operands, not ${fromTy.kind} and ${toTy.kind}`)
           }
-          ;[policy] = this.lower(policyArg, scope, depth)
-        } else {
-          const [policyId, policyTy] = this.lower(policyArg, scope, depth)
-          if (policyTy.kind !== "enum" || policyTy.values.length === 0 || !policyTy.values.every(validDst)) {
-            throw new ExprError("NORN-FLOW-TYPE", "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")")
+          return self.bind({ kind: "decimal", ...widestDecimal(SECONDS_BETWEEN_SCALE) }, { kind: "seconds-between", from, to })
+        }
+        case "add_days": {
+          const [date] = yield* self.lower(args[0]!, scope, depth)
+          const [days] = yield* self.lower(args[1]!, scope, depth)
+          return self.bind({ kind: "date" }, { kind: "add-days", date, days })
+        }
+        case "add_seconds": {
+          const [instant, instantTy] = yield* self.lower(args[0]!, scope, depth)
+          if (instantTy.kind !== "instant") {
+            return yield* exprFail("NORN-FLOW-TYPE", `add_seconds requires an instant operand, not ${instantTy.kind}`)
           }
-          policy = policyId
+          const [seconds] = yield* self.lower(args[1]!, scope, depth)
+          return self.bind({ kind: "instant" }, { kind: "add-seconds", instant, seconds })
         }
-        return this.bind({ kind: "instant" }, { kind: "resolve-local-timestamp", local, zone, policy })
-      }
-      case "date": {
-        if (args[0]?._tag === "Literal" && typeof args[0].value === "string") {
-          return this.bind({ kind: "date" }, { kind: "const", value: { kind: "date", value: args[0].value } })
+        case "intervals_overlap": {
+          const [aStart] = yield* self.lower(args[0]!, scope, depth)
+          const [aEnd] = yield* self.lower(args[1]!, scope, depth)
+          const [bStart] = yield* self.lower(args[2]!, scope, depth)
+          const [bEnd] = yield* self.lower(args[3]!, scope, depth)
+          return self.bind({ kind: "bool" }, { kind: "intervals-overlap", aStart, aEnd, bStart, bEnd })
         }
-        return this.lower(args[0]!, scope, depth)
-      }
-      case "timestamp": return this.lower(args[0]!, scope, depth)
-      case "dateBefore":
-      case "timestampBefore": return this.lowerCompare("<", args[0]!, args[1]!, scope, depth)
-      case "timestampAtOrBefore": return this.lowerCompare("<=", args[0]!, args[1]!, scope, depth)
-      case "concat": {
-        const [lhsId, lhsTy] = this.lower(args[0]!, scope, depth)
-        const [rhsId, rhsTy] = this.lower(args[1]!, scope, depth)
-        if (lhsTy.kind !== "list" || rhsTy.kind !== "list") {
-          throw new ExprError("NORN-FLOW-TYPE", "concat requires two list operands")
+        case "resolve_local_timestamp": {
+          const [local] = yield* self.lower(args[0]!, scope, depth)
+          const [zone] = yield* self.lower(args[1]!, scope, depth)
+          const policyArg = args[2]!
+          const validDst = (v: string): boolean => v === "reject" || v === "earlier" || v === "later"
+          let policy: number
+          if (policyArg._tag === "Literal" && typeof policyArg.value === "string") {
+            if (!validDst(policyArg.value)) {
+              return yield* exprFail("NORN-FLOW-LITERAL", `resolveLocalTimestamp DST policy must be "reject", "earlier", or "later", not ${JSON.stringify(policyArg.value)}`)
+            }
+            ;[policy] = yield* self.lower(policyArg, scope, depth)
+          } else {
+            const [policyId, policyTy] = yield* self.lower(policyArg, scope, depth)
+            if (policyTy.kind !== "enum" || policyTy.values.length === 0 || !policyTy.values.every(validDst)) {
+              return yield* exprFail("NORN-FLOW-TYPE", "resolveLocalTimestamp DST policy must be a core.time.dst_policy enum or valid string literal (\"reject\", \"earlier\", or \"later\")")
+            }
+            policy = policyId
+          }
+          return self.bind({ kind: "instant" }, { kind: "resolve-local-timestamp", local, zone, policy })
         }
-        const elem = lhsTy.elem.kind === "json-ext" && lhsTy.maxLen === 0
-          ? rhsTy.elem
-          : rhsTy.elem.kind === "json-ext" && rhsTy.maxLen === 0
-            ? lhsTy.elem
-            : (joinCoreTypes(lhsTy.elem, rhsTy.elem) ?? { kind: "json-ext" })
-        const maxLen = Math.min(lhsTy.maxLen + rhsTy.maxLen, 10_000)
-        return this.bind({ kind: "list", elem, maxLen }, { kind: "list-concat", lhs: lhsId, rhs: rhsId })
+        case "date": {
+          if (args[0]?._tag === "Literal" && typeof args[0].value === "string") {
+            return self.bind({ kind: "date" }, { kind: "const", value: { kind: "date", value: args[0].value } })
+          }
+          return yield* self.lower(args[0]!, scope, depth)
+        }
+        case "timestamp": return yield* self.lower(args[0]!, scope, depth)
+        case "dateBefore":
+        case "timestampBefore": return yield* self.lowerCompare("<", args[0]!, args[1]!, scope, depth)
+        case "timestampAtOrBefore": return yield* self.lowerCompare("<=", args[0]!, args[1]!, scope, depth)
+        case "concat": {
+          const [lhsId, lhsTy] = yield* self.lower(args[0]!, scope, depth)
+          const [rhsId, rhsTy] = yield* self.lower(args[1]!, scope, depth)
+          if (lhsTy.kind !== "list" || rhsTy.kind !== "list") {
+            return yield* exprFail("NORN-FLOW-TYPE", "concat requires two list operands")
+          }
+          const elem = lhsTy.elem.kind === "json-ext" && lhsTy.maxLen === 0
+            ? rhsTy.elem
+            : rhsTy.elem.kind === "json-ext" && rhsTy.maxLen === 0
+              ? lhsTy.elem
+              : (joinCoreTypes(lhsTy.elem, rhsTy.elem) ?? { kind: "json-ext" })
+          const maxLen = Math.min(lhsTy.maxLen + rhsTy.maxLen, 10_000)
+          return self.bind({ kind: "list", elem, maxLen }, { kind: "list-concat", lhs: lhsId, rhs: rhsId })
+        }
+        default:
+          return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} has no typed CoreProgram operation yet`)
       }
-      default:
-        throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} has no typed CoreProgram operation yet`)
-    }
+    })
   }
 
   finish(result: number): CoreWireProgram {
@@ -533,11 +557,13 @@ function isNumericCoreTy(ty: CoreType): boolean {
   return ty.kind === "int" || ty.kind === "decimal" || ty.kind === "quantity"
 }
 
-/** Lower a type-checked `Expr` in `scope` directly to a parameter-free `CoreProgram`. */
+export const lowerCoreProgram = (expr: Expr, scope: Scope, scaled?: CoreWireScaledProfile): Effect.Effect<CoreWireProgram, ExprError> =>
+  Effect.suspend(() => {
+    const lowerer = new CoreLowerer(scaled)
+    return Effect.map(lowerer.lower(expr, scope, 0), ([result]) => lowerer.finish(result))
+  })
 export function lowerCore(expr: Expr, scope: Scope, scaled?: CoreWireScaledProfile): CoreWireProgram {
-  const lowerer = new CoreLowerer(scaled)
-  const [result] = lowerer.lower(expr, scope, 0)
-  return lowerer.finish(result)
+  return Effect.runSync(lowerCoreProgram(expr, scope, scaled))
 }
 
 export { coreEmptyList }

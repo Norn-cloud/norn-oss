@@ -126,7 +126,6 @@
     "crates/norn-cli/tests/fixtures/v2/sealed.ts",
     "crates/norn-cli/tests/fixtures/v2/till.ts",
     "crates/norn-cli/tests/fixtures/v2/vault.ts",
-    "crates/norn-skeleton-guard/effect-exceptions.ts",
     "registry/core/src/evidence.ts",
     "registry/core/src/identity.ts",
     "registry/core/src/observations.ts",

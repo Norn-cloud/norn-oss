@@ -35,7 +35,6 @@ const GENERATED: &str = "packages/norn-sdk/src/generated/";
 const OXLINT_CONFIG: &str = "tools/lint/oxlint.json";
 pub(crate) const TEST_POLICY: &str = "tools/norn-ts/test-policy.ts";
 const EFFECT_PLUGIN_JS: &str = "tools/lint/plugins/effect.js";
-const EFFECT_LIMITS: &str = "crates/norn-skeleton-guard/effect-exceptions.ts";
 const AUTHORED_DATA: [&str; 6] = [
     "fixtures/",
     "tools/norn-ts/fixtures/",
@@ -444,7 +443,7 @@ impl Run<'_> {
             .partition(|path| AUTHORED_DATA.iter().any(|dir| path.starts_with(dir)));
         let mut paths: BTreeSet<String> = closure.iter().cloned().collect();
         paths.extend(self.files.iter().map(|path| (*path).to_owned()));
-        paths.extend([OXLINT_CONFIG, EFFECT_PLUGIN_JS, EFFECT_LIMITS].map(str::to_owned));
+        paths.extend([OXLINT_CONFIG, EFFECT_PLUGIN_JS].map(str::to_owned));
         let effect = format!("{}/{EFFECT_PLUGIN_JS}", self.root.display());
         let configs = [ban_config(None), ban_config(Some(&effect))];
         let key = hash(&[
