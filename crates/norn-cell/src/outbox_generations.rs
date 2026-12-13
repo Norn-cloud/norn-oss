@@ -873,44 +873,59 @@ mod native_tests {
 
     #[test]
     fn restore_fence_load_fails_closed_on_corrupt_meta_rows() -> Result<(), CellError> {
-        let engine = NativeEngine::open_in_memory()?;
-        engine.execute_batch(
-            r#"CREATE TABLE "_norn_meta" ("key" TEXT PRIMARY KEY, "value" NOT NULL);"#,
-        )?;
-        assert_eq!(
-            RestoreFence::load(&engine, "missing")?,
-            RestoreFence::Unfenced
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(6),
+            &(1u64..1_000_000),
+            |generation| {
+                let run = || -> Result<(), CellError> {
+                    let engine = NativeEngine::open_in_memory()?;
+                    engine.execute_batch(
+                        r#"CREATE TABLE "_norn_meta" ("key" TEXT PRIMARY KEY, "value" NOT NULL);"#,
+                    )?;
+                    assert_eq!(
+                        RestoreFence::load(&engine, "missing")?,
+                        RestoreFence::Unfenced
+                    );
+                    engine.execute(
+                        "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES (?1, ?2)",
+                        &[
+                            SqlValue::Text("restore:perform_fence:good".to_owned()),
+                            SqlValue::Text(generation.to_string()),
+                        ],
+                    )?;
+                    assert_eq!(
+                        RestoreFence::load(&engine, "good")?,
+                        RestoreFence::FencedAt { generation }
+                    );
+                    for (id, bad_val) in [
+                        ("non_canonical", SqlValue::Text(format!("0{generation}"))),
+                        ("signed", SqlValue::Text(format!("+{generation}"))),
+                        ("int_storage", SqlValue::Integer(i64::try_from(generation)?)),
+                        (
+                            "blob_storage",
+                            SqlValue::Blob(generation.to_string().into_bytes()),
+                        ),
+                    ] {
+                        engine.execute(
+                            "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES (?1, ?2)",
+                            &[
+                                SqlValue::Text(format!("restore:perform_fence:{id}")),
+                                bad_val,
+                            ],
+                        )?;
+                        let err = RestoreFence::load(&engine, id);
+                        assert!(
+                            matches!(err, Err(CellError::LedgerCorrupt { seq: 0, .. })),
+                            "expected LedgerCorrupt for {id}, got {err:?}"
+                        );
+                    }
+                    Ok(())
+                };
+                let result = run();
+                result
+                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
         );
-        engine.execute(
-            "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES (?1, ?2)",
-            &[
-                SqlValue::Text("restore:perform_fence:good".to_owned()),
-                SqlValue::Text("3".to_owned()),
-            ],
-        )?;
-        assert_eq!(
-            RestoreFence::load(&engine, "good")?,
-            RestoreFence::FencedAt { generation: 3 }
-        );
-        for (id, bad_val) in [
-            ("non_canonical", SqlValue::Text("03".to_owned())),
-            ("signed", SqlValue::Text("+3".to_owned())),
-            ("int_storage", SqlValue::Integer(3)),
-            ("blob_storage", SqlValue::Blob(vec![b'3'])),
-        ] {
-            engine.execute(
-                "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES (?1, ?2)",
-                &[
-                    SqlValue::Text(format!("restore:perform_fence:{id}")),
-                    bad_val,
-                ],
-            )?;
-            let err = RestoreFence::load(&engine, id);
-            assert!(
-                matches!(err, Err(CellError::LedgerCorrupt { seq: 0, .. })),
-                "expected LedgerCorrupt for {id}, got {err:?}"
-            );
-        }
         Ok(())
     }
 }
