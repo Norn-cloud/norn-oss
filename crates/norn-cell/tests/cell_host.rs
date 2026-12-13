@@ -269,7 +269,7 @@ fn assert_laws<H: SimulatedCell>(cases: u32, labels: &[&str], faults: &[&str]) {
 }
 type FaultHost<S, const NETWORK: bool = false> = LawSqlite<true, FaultEngine<S>, NETWORK>;
 
-fn host_cases(cases: &[fn()]) {
+fn host_oracle_cases(cases: &[fn()]) {
     let config = Settings::new(file!()).config();
     std::thread::scope(|scope| {
         for case in cases {
@@ -283,7 +283,7 @@ fn host_cases(cases: &[fn()]) {
 }
 #[test]
 fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
-    host_cases(&[
+    host_oracle_cases(&[
         || assert_laws::<LawSqlite<false>>(256, CELL_HOST_LABELS, &[]),
         || assert_laws::<LawSqlite<true>>(256, CELL_HOST_LABELS, &[]),
         || assert_laws::<LawSqlite<false, RestrictedEngine>>(256, CELL_HOST_LABELS, &[]),
@@ -303,7 +303,7 @@ fn faulted_hosts_refine_the_cell_model() {
         "cell:fault.io_error",
         "cell:fault.commit_failed",
     ];
-    host_cases(&[
+    host_oracle_cases(&[
         || assert_laws::<FaultHost<NativeEngine>>(16, CELL_FAULT_LABELS, CRASH),
         || assert_laws::<FaultHost<RestrictedEngine>>(16, CELL_FAULT_LABELS, CRASH),
         || assert_laws::<FaultHost<DoLawEngine>>(16, CELL_FAULT_LABELS, DO),
@@ -379,43 +379,46 @@ fn admission_across_hosts() {
     }
 }
 
-#[test]
-fn admission_canary_replay() {
-    fn step<S: LawEngine>(host: &mut FaultHost<S>, inject: bool) -> u64 {
-        if inject {
-            host.sim_arm_fault(FaultPlan {
-                kind: FaultKind::IoError,
-                transaction: 0,
-                at_statement: u8::MAX,
-            });
-        }
-        assert_eq!(host.commit(put_version(0)).is_err(), inject);
-        assert_eq!(host.sim_disarm_fault(), inject);
-        host.load(&law_key(0)).expect("reopen").version.0
-    }
-    fn replay(mut enabled: bool) -> Vec<(&'static str, u64)> {
-        let mut control = FaultHost::<NativeEngine>::sim_new();
-        let mut candidate = FaultHost::<CommitsAfterFault<NativeEngine>>::sim_new();
-        let mut trace = Vec::new();
-        for inject in [true, false] {
-            let revision = if enabled {
-                step(&mut candidate, inject)
-            } else {
-                step(&mut control, inject)
-            };
-            if inject && revision != 0 {
-                enabled = false;
-                trace.push(("stop:refusal-mutated", revision));
-            } else {
-                trace.push(("control", revision));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn admission_canary_replay(failures in 1usize..6) {
+        fn step<S: LawEngine>(host: &mut FaultHost<S>, inject: bool) -> u64 {
+            if inject {
+                host.sim_arm_fault(FaultPlan {
+                    kind: FaultKind::IoError,
+                    transaction: 0,
+                    at_statement: u8::MAX,
+                });
             }
+            assert_eq!(host.commit(put_version(0)).is_err(), inject);
+            assert_eq!(host.sim_disarm_fault(), inject);
+            host.load(&law_key(0)).expect("reopen").version.0
         }
-        trace
-    }
-    for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
-        let trace = replay(enabled);
-        assert_eq!(trace, [first, ("control", 1)]);
-        assert_eq!(replay(enabled), trace);
+        fn replay(mut enabled: bool, failures: usize) -> Vec<(&'static str, u64)> {
+            let mut control = FaultHost::<NativeEngine>::sim_new();
+            let mut candidate = FaultHost::<CommitsAfterFault<NativeEngine>>::sim_new();
+            let mut trace = Vec::new();
+            for inject in std::iter::repeat_n(true, failures).chain([false]) {
+                let revision = if enabled {
+                    step(&mut candidate, inject)
+                } else {
+                    step(&mut control, inject)
+                };
+                if inject && revision != 0 {
+                    enabled = false;
+                    trace.push(("stop:refusal-mutated", revision));
+                } else {
+                    trace.push(("control", revision));
+                }
+            }
+            trace
+        }
+        for (enabled, first) in [(false, ("control", 0)), (true, ("stop:refusal-mutated", 1))] {
+            let trace = replay(enabled, failures);
+            let mut expected = vec![("control", 0); failures]; expected[0] = first; expected.push(("control", 1)); assert_eq!(trace, expected);
+            assert_eq!(replay(enabled, failures), trace);
+        }
     }
 }
 
@@ -494,7 +497,7 @@ fn nightly_host_refusals_are_atomic() {
     });
 }
 
-fn assert_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> bool) {
+fn assert_oracle_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> bool) {
     let f = run_cell_host::<H>(
         &Settings::new(file!())
             .without_persistence()
@@ -511,19 +514,21 @@ fn rollback_and_result_mutants_violate_the_model() {
     const LOST: &str =
         "law violated: a perform whose claim or result is lost delivered or executed";
     let faulted = |op: &CellOp| matches!(op, CellOp::Faulted(_));
-    assert_mutant::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(LOST, faulted);
-    assert_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
+    assert_oracle_mutant::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
         LOST, faulted,
     );
-    assert_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
+    assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
+        LOST, faulted,
+    );
+    assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
         LOST,
         |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
     );
-    assert_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
+    assert_oracle_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
         "commit outcome differs",
         |_| true,
     );
-    assert_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
+    assert_oracle_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
         "host state does not refine the cell model",
         |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
     );
