@@ -1,5 +1,5 @@
 use super::*;
-use norn_kernel::world::outbox_ledger::GenerationRecord;
+use norn_kernel::world::outbox_ledger::{CompensationStatus, GenerationRecord};
 use serde_json::{Value, json};
 #[path = "stream.rs"]
 mod stream;

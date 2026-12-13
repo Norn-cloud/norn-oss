@@ -121,8 +121,14 @@ impl CommitView for View<'_, '_> {
     }
 }
 
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/lookups.rs"]
+mod lookups;
+
 #[test]
 fn commit_admission_quint_traces() {
+    #[cfg(kernel_trace)]
+    lookups::check_order();
     let covered = replay_admission(traces("commit-admission"));
     for verdict in [
         "commit", "replay", "conflict", "stale", "rollback", "lost_ack",
@@ -196,7 +202,10 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
                 .expect("prior receipt");
             let result = store.commit_guarded(
                 &batch,
-                |reader| check_commit(&commit, &commit_model, &View(reader)).map(|_| ()),
+                |reader| {
+                    assert!(prior.is_none(), "a recorded key must short-circuit CAS");
+                    check_commit(&commit, &commit_model, &View(reader)).map(|_| ())
+                },
                 &mut |at| {
                     if seam != 0 && at == point {
                         Err(CellError::Engine("proof interruption".into()))

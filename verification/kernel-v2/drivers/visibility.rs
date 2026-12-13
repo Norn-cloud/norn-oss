@@ -28,7 +28,9 @@ fn page(cell: &LocalCell, who: &LocalActor, limit: usize) -> TestResult<(usize, 
 
 #[test]
 fn trace_visibility() -> TestResult {
-    let cell = open_cell(&reveal_documents()?)?;
+    let docs = reveal_documents()?;
+    let cell = open_cell(&docs)?;
+    let public = open_cell(&docs)?;
     let lead = actor("lead", &["cleared", "admin", "member"]);
     let staff = actor("staff", &["admin", "member"]);
     let hidden = actor("guest", &[]);
@@ -36,9 +38,9 @@ fn trace_visibility() -> TestResult {
     let mut cleared = false;
     let mut rows = 0_usize;
     stream::record(|action, args| {
-        let seed = |id: &str| {
+        let seed = |world: &LocalCell, id: &str| {
             call_in(
-                &cell,
+                world,
                 &lead,
                 "demo.seed",
                 &format!("s-{id}"),
@@ -49,7 +51,8 @@ fn trace_visibility() -> TestResult {
         match action {
             "row" => {
                 let id = if rows == 0 { "parent" } else { "other" };
-                seed(id)?;
+                seed(&cell, id)?;
+                seed(&public, id)?;
                 let held = cell.host.cell().map_err(rerr)?;
                 assert!(
                     held.owner()
@@ -60,7 +63,7 @@ fn trace_visibility() -> TestResult {
                 rows = rows.saturating_add(1);
             }
             "link" if args.get(0) == Some(&json!(true)) => {
-                seed("child")?;
+                seed(&cell, "child")?;
                 call_in(
                     &cell,
                     &lead,
@@ -72,14 +75,16 @@ fn trace_visibility() -> TestResult {
             }
             "link" => {
                 let id = format!("pub-{}", page(&cell, &staff, 4)?.0);
-                call_in(
-                    &cell,
-                    &lead,
-                    "demo.link",
-                    &id,
-                    json!({"item_id":id,"active":true,"parent_id":"parent"}),
-                )
-                .map_err(rerr)?;
+                for world in [&public, &cell] {
+                    call_in(
+                        world,
+                        &lead,
+                        "demo.link",
+                        &id,
+                        json!({"item_id":id,"active":true,"parent_id":"parent"}),
+                    )
+                    .map_err(rerr)?;
+                }
             }
             "hide" => visible = false,
             "reveal" => {
@@ -107,11 +112,10 @@ fn trace_visibility() -> TestResult {
             .0
             .checked_sub(low)
             .ok_or("visibility")?;
+        let viewer = if visible { &staff } else { &hidden };
+        assert_eq!(page(&public, viewer, 1)?, page(&cell, viewer, 1)?);
         let limit = if visible { low } else { 0 };
-        assert_eq!(
-            page(&cell, if visible { &staff } else { &hidden }, 1)?,
-            (limit.min(1), limit > 1)
-        );
+        assert_eq!(page(&cell, viewer, 1)?, (limit.min(1), limit > 1));
         Ok(json!({"rows":rows,"low":low,"high":high,"visible":visible,"cleared":cleared}))
     })
 }

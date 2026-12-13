@@ -6,6 +6,10 @@ mod stream;
 type Host = LawSqlite<false, FaultEngine<NativeEngine>>;
 type Batch = CellCommit<LawEvent, LawCommand, LawInput>;
 
+fn absent(version: u64) -> i32 {
+    if version == 0 { 0 } else { -1 }
+}
+
 fn edge_key() -> LinkKey {
     LinkKey::new(law_key(0), "rel", law_key(1))
 }
@@ -36,7 +40,7 @@ fn snapshot(host: &Host, batch: &Batch) -> stream::Result<JVal> {
                 (Some(values.clone()), version)
             }
         };
-        let value = values.map_or_else(|| json!(-i32::from(v > 0)), |r| json!(r)["v"].clone());
+        let value = values.map_or_else(|| json!(absent(v)), |r| json!(r)["v"].clone());
         rows[name] = json!({"value":value,"version":v});
     }
     let link = host.load_link(&edge_key())?;
@@ -50,7 +54,7 @@ fn snapshot(host: &Host, batch: &Batch) -> stream::Result<JVal> {
         }
         v = v.saturating_add(1);
     }
-    rows["edge"] = json!({"version":v,"value":if live {1_i32} else {-i32::from(v>0)}});
+    rows["edge"] = json!({"version":v,"value":if live {1_i32} else {absent(v)}});
     Ok(rows)
 }
 

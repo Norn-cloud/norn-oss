@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,8 +9,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const spock = process.argv[2] ?? "spock";
 const selected = process.argv.slice(3);
 const want = name => !selected.length || selected.includes(name);
-function run(bin, args, input, cwd = root) {
-  const result = spawnSync(bin, args, { cwd, input, encoding: "utf8", maxBuffer: 64 << 20 });
+function run(bin, args, input, cwd = root, env = process.env) {
+  const result = spawnSync(bin, args, { cwd, input, env, encoding: "utf8", maxBuffer: 64 << 20 });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, [bin, ...args, result.stderr, result.stdout.slice(-3000)].join(" "));
   return result.stdout.trim();
@@ -27,11 +29,44 @@ function driver(pkg, target, test, input) {
     assert.equal(files.length, 1, JSON.stringify(files));
     binaries.set(key, files[0]);
   }
-  return () => {
-    const text = run(binaries.get(key), [test, "--nocapture", "--test-threads=1"], input, join(root, "crates", pkg));
+  return (env = process.env) => {
+    const text = run(binaries.get(key), [test, "--nocapture", "--test-threads=1"], input, join(root, "crates", pkg), env);
     assert.match(text, /test result: ok\. 1 passed/);
     return text.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
   };
+}
+
+function generate(spec, args) {
+  return JSON.parse(run(spock, ["generate", spec, ...args, "--criteria", "actions", "--search", "--max-distinct", "128"]));
+}
+
+function admissionCases(replay) {
+  const spec = "verification/kernel-v2/models/commit-admission.spock";
+  const args = ["--model", "admission", "--json"];
+  const [opportunity] = generate(spec, args).opportunities;
+  assert.equal(opportunity.status, "reached");
+  const submit = opportunity.replay.trigger;
+  const calls = [submit.args, submit.args, [0, 0, 0, 2, 0], [0, 0, 1, 2, 0],
+    ...[1, 2, 3, 4, 5, 6].map(seam => [1, 0, 1, 2, seam])];
+  const lines = [{ state: {} }, ...calls.map(args => ({ action: submit.action, args, state: {} }))];
+  const oracle = JSON.parse(run(spock, ["trace", spec, "-", ...args, "--require-all-actions"],
+    lines.map(line => JSON.stringify(line)).join("\n") + "\n"));
+  assert.equal(oracle.matched, lines.length);
+  const states = oracle.behavior.map(({ state: { data, request, outcome } }) => {
+    const { a, b, k0, k1, k2, k3, commits, events, effects } = data;
+    const receipts = [k0, k1, k2, k3];
+    return { request, outcome: outcome === "LostAck" ? "lost_ack" : outcome.toLowerCase(), durable: {
+      commits, events, effects, values: [a.value, b.value], versions: [a.version, b.version],
+      inputs: receipts.map(r => r.input), owners: receipts.map(r => r.owner), expected: receipts.map(r => r.expected),
+    } };
+  });
+  const dir = mkdtempSync(join(tmpdir(), "admission-cases-"));
+  try {
+    writeFileSync(join(dir, "commit-admission-generated.json"), JSON.stringify({ states }));
+    replay({ ...process.env, NORN_QUINT_TRACE_DIR: dir });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 for (const [file, test] of [
@@ -42,6 +77,7 @@ for (const [file, test] of [
   if (!want(file)) continue;
   const replay = driver("norn-cell", "lib", "kernel_quint::" + test);
   console.time(file);
+  if (file === "commit-admission") admissionCases(replay);
   replay();
   console.timeEnd(file);
 }
@@ -53,16 +89,22 @@ const schedule = (right, delay) => step("schedule", right, delay);
 const paths = {
   approval: [["grant", "rewrite", "retry", "renew", "retry"]],
   timers: [
+    ...[false, true].flatMap(side => [0, 1].flatMap(delay => [
+      [schedule(side, delay), schedule(!side, 1), step("cancel", side), step("clock", 2), "fire"],
+      [schedule(side, delay), step("clock", 1), schedule(!side, 0), "fire", "fire"],
+    ])),
     [schedule(false, 0), step("cancel", false), schedule(false, 1), step("clock", 1), "fire"],
     [schedule(true, 1), schedule(false, 1), step("clock", 1), step("clock", 0), "fire", "fire"],
     [schedule(false, 1), schedule(false, 2), step("clock", 2), "overflow_probe", "fire"],
   ],
   visibility: [
     ["row", "row", step("link", false), step("link", true), "reveal", step("link", false), "hide"],
-    ["populate", "add"], ["add", "populate", "widen", "tighten"],
+    ["add", "widen", "tighten"], ["populate", "add"], ["add", "populate", "widen", "tighten"],
     ["add", "widen", "populate", "tighten"],
   ],
   overlay: [
+    ...[0, 1, 2].flatMap(i => [0, 1, 2].filter(j => j !== i).map(j =>
+      ["begin", stage(i), "read", stage(j), "read", stage(3 - i - j), "read", step("finish", false)])),
     ["begin", stage(0), "read", step("finish", true)],
     ["begin", stage(1, "Stale"), "read", step("finish", false)],
     ["begin", stage(0), stage(1), stage(2), "read", step("finish", false),
@@ -96,7 +138,7 @@ for (const [model, extra] of Object.entries(paths)) {
   if (!want(model)) continue;
   const spec = "verification/kernel-v2/models/" + model + ".spock";
   const args = ["--model", model, "--json"];
-  const generated = JSON.parse(run(spock, ["generate", spec, ...args, "--criteria", "actions", "--search", "--max-distinct", "128"]));
+  const generated = generate(spec, args);
   const tests = generated.opportunities.map(({ status, replay }) => {
     assert.equal(status, "reached");
     assert.equal(replay.expected, "allowed");
@@ -123,6 +165,17 @@ for (const [model, extra] of Object.entries(paths)) {
       }
     }
     const lines = states.map((state, i) => JSON.stringify({ ...steps[i - 1], state }));
+    if (model === "outbox") {
+      const { data } = states.at(-1);
+      if (steps.some(s => s.args[0] === "Consume")) assert.equal(data.a.consumed, 50);
+      if (steps.some(s => s.args[0] === "Compensate")) assert.equal(data.compensation, "Compensated");
+      if (steps.some(s => s.args[0] === "Authorize")) assert.equal(data.head, 1);
+      if (steps.some(s => s.args[0] === "Outcome" && s.args[1] === 1)) {
+        assert.equal(data.head, 2);
+        assert.equal(data.b.result, 1);
+        assert.equal(data.c.result, 0);
+      }
+    }
     const required = [...new Set(steps.map(s => s.action))].join(",");
     const report = JSON.parse(run(spock, ["trace", spec, "-", ...args, "--require-all-fields", "--require-actions", required], lines.join("\n") + "\n"));
     elapsed += performance.now() - start;

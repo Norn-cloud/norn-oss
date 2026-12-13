@@ -107,7 +107,7 @@
       "verification/kernel-v2/projection.mjs": "1b44e06e0fc9ed12ea97f55ae89b840e56f665ff1afa205c0c217e2af1989288",
       "verification/kernel-v2/models/projection-trust.spock": "979b0ea03350ae4631369b28a82dc93f40d595dff1738def49f67dc14b4a9b5c",
       "verification/kernel-v2/traces/index.json": "280b2f8f0e28d84900ff54fbe7f6f2bf33447780bb068ee82cb1409852dba9d3",
-      "crates/norn-cell/tests/kernel_quint.rs": "b7ba274f8bf0f6963e4c3306c6c790b46103f061d8e401f021cba45e94c63f71",
+      "crates/norn-cell/tests/kernel_quint.rs": "d4d9bcbc1ff06b02228c6374f9f464b5db94e37ebbd3e333f0e17c1709a4f758",
       "formal/spock/handoff.spock": "b3f54d3d5ef4111fb83622f0dc577c56879f9ddccb6f244a08fdd12f7bf20917",
       "formal/spock/reconciliation.mjs": "f3e54b5bcbec5370af4901905df4f8ee5de2836a761705f8d54215234bfe153e",
       "crates/norn-checker-wasm/examples/pack_admission.rs": "a845398868a419b0a8c1a2145c885eee92d6827250d56b19dbe791820156c3c6",
@@ -125,14 +125,15 @@
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "eaaf9f9316debda197031e1197665a7025f30c827e147fea48816cb5942f1e9f",
+      "verification/kernel-v2/conformance.mjs": "037184e28b4c032a34b3dfe3354c4da4f2f6bbcf41bbb199921bab3e8e458d76",
       "verification/kernel-v2/drivers/approval.rs": "92c80627e8cba6fc40272ac96975a91ebcd7bb9a0a905e8b0390321923ee5780",
       "verification/kernel-v2/drivers/migration.rs": "e61a3ec1bf6af12aa0927044c37084e1fbc66de83856e007eafbef28922a14d4",
-      "verification/kernel-v2/drivers/outbox.rs": "b77d58790013aaa694480877de1a55fa214390bc52071c507e24d586d6f7608a",
-      "verification/kernel-v2/drivers/overlay.rs": "25a2456465e19fb7877f74636cc437fb745a920cef74637505f4943835c58aeb",
+      "verification/kernel-v2/drivers/outbox.rs": "228c0e338f63b259978a667932caac451e4d8e3a68aab16b98acfa7693e92bc5",
+      "verification/kernel-v2/drivers/overlay.rs": "8faa867485f9b2a31dbca90773efdf3de2d2fd31b1bdfbaf7858615ebdfcfc1b",
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
       "verification/kernel-v2/drivers/timers.rs": "b5aa23246a91d9d50fe2917105a0298e4c06b67e0e19e7e949ae1fe5bad73ad6",
-      "verification/kernel-v2/drivers/visibility.rs": "d7474f9acd67224691a26769686cf73299ada918d9dc23e5f668e61756d25f5e"
+      "verification/kernel-v2/drivers/visibility.rs": "eade9a714bf04621a43f3f18f98c66115cbac757e548aee8930b67f2376db39c",
+      "verification/kernel-v2/drivers/lookups.rs": "d557132b1bf2b745b4aa25cfc0d24b83bc9721c605dcd47c97a1ac57eff994a7"
     }
   },
   "commitAdmissionCorrespondence": {
