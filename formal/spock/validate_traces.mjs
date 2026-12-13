@@ -220,6 +220,25 @@ const verdict = (oracle, spock) => {
   return parts.join(" ");
 };
 
+// Full history length, then the first rejected event (or the final valid event).
+// Counting files alone lets a duplicate race stand in for a missing scenario.
+const histories = {
+  "cell_fork.valid": [20, "commit", "Applied"],
+  "cell_fork.race-fork-mutation-leak": [6, "fork_write", "Applied", 5, "monotonic_head"],
+  "cell_fork.race-refused-write-mutates": [16, "fork_write", "ForkClosed", 16, "tombstone_rejects_writes"],
+  "cell_fork.race-tombstone-write": [8, "finish", "Returned", 7, "closed_serves_nothing"],
+  "commit_reactivity.valid": [18, "send", "Sent"],
+  "commit_reactivity.race-lost-invalidation": [5, "commit", "Committed", 4, "no_lost_invalidations"],
+  "commit_reactivity.race-reconnect-skips-catchup": [8, "subscribe", "Subscribed", 7, "no_lost_invalidations"],
+  "definitions_apply.valid": [15, "finish", "Replayed"],
+  "definitions_apply.race-conflicting-payload": [11, "finish", "Replayed", 11, "no_cross_version_replay"],
+  "definitions_apply.race-cross-version-replay": [6, "finish", "Replayed", 6, "no_cross_version_replay"],
+  "definitions_apply.race-torn-cutover": [4, "apply", "Installed", 3, "no_torn_reads"],
+  "upload_worker.valid": [13, "deliver", "Duplicate"],
+  "upload_worker.race-orphaned-lock": [6, "tick", "Ticked", 6, "no_orphaned_lock"],
+  "upload_worker.race-stale-receipt": [7, "deliver", "Accepted", 6, "stale_receipt_rejected"],
+};
+
 function selfTest(bin, requireSpock) {
   if (!bin && requireSpock) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
   // Refusals are omitted from Spock's JSONL. Losing a native refusal
@@ -239,6 +258,12 @@ function selfTest(bin, requireSpock) {
   }
   const dir = join(HERE, "fixtures");
   const fixtures = readdirSync(dir).filter((f) => f.endsWith(".ndjson")).sort();
+  const requiredFiles = Object.keys(histories).map((name) => name + ".ndjson");
+  const missingFiles = requiredFiles.filter((file) => !fixtures.includes(file));
+  const unknownFiles = fixtures.filter((file) => !requiredFiles.includes(file));
+  if (missingFiles.length || unknownFiles.length) {
+    throw new Error(`missing fixtures [${missingFiles}], fixtures without expectations [${unknownFiles}]`);
+  }
   let failures = 0;
   const seen = new Map(Object.keys(PROTOCOLS).map((p) => [p, { valid: 0, race: 0 }]));
   if (bin) {
@@ -276,17 +301,24 @@ function selfTest(bin, requireSpock) {
     console.log(`${ok ? "PASS" : "FAIL"}  spock check: ${suite.output.trim().split("\n").at(-1)}`);
   }
   for (const file of fixtures) {
-    const [protocol, label] = basename(file, ".ndjson").split(".");
-    const expectValid = label.startsWith("valid");
+    const name = basename(file, ".ndjson");
+    const [protocol, label] = name.split(".");
+    const [length, action, outcome, line, rule] = histories[name];
+    const expectValid = label === "valid";
     const text = readFileSync(join(dir, file), "utf8");
+    const rows = parse(text);
+    const event = JSON.parse(rows[(line ?? length) - 1]?.raw ?? "null");
     const oracle = checkTrace(text);
-    const spock = bin ? spockTrace(bin, oracle.protocol, text) : null;
-    const oracleOk = expectValid === (oracle.findings.length === 0) && oracle.protocol === protocol;
-    const spockOk = !spock || (expectValid ? spock.accepted : !spock.accepted && spock.line === oracle.findings[0]?.line);
+    const spock = bin ? spockTrace(bin, protocol, text) : null;
+    const first = oracle.findings[0];
+    const oracleOk = oracle.protocol === protocol && rows.length === length &&
+      rows.every((row, i) => row.line === i + 1) && event?.action === action && event?.outcome === outcome &&
+      (expectValid ? !first : first?.line === line && first?.rule === rule && !!rule);
+    const spockOk = !spock || (expectValid ? spock.accepted : !spock.accepted && spock.line === line);
     const ok = oracleOk && spockOk;
     failures += ok ? 0 : 1;
     seen.get(protocol)[expectValid ? "valid" : "race"] += 1;
-    console.log(`${ok ? "PASS" : "FAIL"}  ${file.padEnd(52)} expect=${expectValid ? "accept" : "reject"} ${verdict(oracle, spock)}`);
+    console.log(`${ok ? "PASS" : "FAIL"}  ${file.padEnd(52)} expect=${length} events, ${action}/${outcome} ${expectValid ? "accept" : "reject@" + line + ":" + rule} ${verdict(oracle, spock)}`);
   }
   for (const [protocol, count] of seen) {
     if (count.valid === 0 || count.race < 2) {
