@@ -150,8 +150,13 @@ jobs:
           json.dump(rows, open(sys.argv[1], "w"), indent=2)
           print(len(rows), "law pin transitions")
           PY
-          NORN_LAW_PIN_TRANSITIONS="$manifest" cargo test -p norn-ir --test suites -- --exact \
-            law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin 2>&1 | tail -c 20000
+          if [ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$manifest")" -gt 0 ]; then
+            NORN_LAW_PIN_TRANSITIONS="$manifest" cargo test -p norn-ir --test suites -- --exact \
+              law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin 2>&1 | tail -c 20000
+          else
+            cargo test -p norn-ir --test suites -- --exact \
+              law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin 2>&1 | tail -c 20000
+          fi
       - name: Collect changed files
         if: ${{ !cancelled() }}
         run: |
@@ -160,7 +165,9 @@ jobs:
           mkdir -p "$out"
           { git diff --name-only; git ls-files --others --exclude-standard -- registry fixtures crates sdks; } | sort -u > "$out/changed.txt"
           git diff --stat > "$out/diffstat.txt"
-          tar -cf "$out/regenerated.tar" -T "$out/changed.txt"
+          if [ -s "$out/changed.txt" ]; then
+            tar -cf "$out/regenerated.tar" -T "$out/changed.txt"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
