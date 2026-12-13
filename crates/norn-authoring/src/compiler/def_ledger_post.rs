@@ -139,6 +139,6 @@ fn is_decimal_binding(
 /// [`norn_ir::v2::core::CoreProgram`] JSON value that rescales to exact
 /// scale-0 with `Rounding::Refuse` (trapping if fractional digits exceed `scale`).
 pub(super) fn decimal_to_unscaled(field: &str, scale: usize) -> Value {
-    let program = super::zen_parser::decimal_to_unscaled_core(field, scale);
+    let program = norn_ir::action::decimal_to_unscaled_core(field, scale);
     serde_json::to_value(&program).unwrap_or(Value::Null)
 }

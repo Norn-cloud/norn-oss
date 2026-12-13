@@ -17,6 +17,7 @@ use norn_kernel::{FactKey, LinkKey, ObservationEvent, ObservationId, Observed};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use crate::suites::core_builders;
 #[path = "support/mapped_cell.rs"]
 mod mapped_cell;
 type Cell = SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>;
@@ -65,7 +66,8 @@ mod fixture {
         let sha = norn_checker::ArtifactRef::of(arts.iter().find(|art| art.artifact_id == source).expect("source artifact")).expect("source ref").sha256;
         edit_art(arts, MAPPING, |payload| {
             payload["source"]["sha256"] = json!(sha);
-            mapping(payload, "party")["links"] = json!([{"key":"input.refers_ref","link":"refers","targetMap":"party"}]);
+            let refers = core_builders::link_map("refers", "party", core_builders::read_input_optional_text("refers_ref"));
+            mapping(payload, "party")["links"] = serde_json::to_value([refers]).expect("refers link");
         });
     }
     pub(super) fn mapping<'a>(payload: &'a mut Value, id: &str) -> &'a mut Value { payload["maps"].as_array_mut().expect("maps").iter_mut().find(|map| map["id"] == id).expect("map") }

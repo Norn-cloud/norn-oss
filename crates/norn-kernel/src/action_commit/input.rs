@@ -721,7 +721,17 @@ pub(super) fn prepare_action_derivation<X>(
         CoreEvalError::BudgetExceeded => fail("expression budget exhausted".to_owned()),
         CoreEvalError::Failed(reason) => fail(reason),
     })?;
-    let value = core_value_to_runtime(&evaluated).map_err(&fail)?;
+    let value = if matches!(field_schema, Schema::String(None)) && derivation.is_unscaled_amount() {
+        let norn_core::Value::Dec(amount) = &evaluated else {
+            return Err(fail("unscaled amount must be a decimal".to_owned()));
+        };
+        if amount.scale() != 0 {
+            return Err(fail("unscaled amount must be integral".to_owned()));
+        }
+        RuntimeValue::String(amount.mantissa().to_string())
+    } else {
+        core_value_to_runtime(&evaluated).map_err(&fail)?
+    };
     if !matches!(field_schema, Schema::Nullable(_)) && value.is_null() {
         return Err(fail(
             "derived value cannot be null for non-nullable field".to_owned(),

@@ -7,6 +7,8 @@
 
 mod builders;
 mod common;
+#[path = "support/core_builders.rs"]
+mod core_builders;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "support/dataset_cell.rs"]
 mod dataset_cell;

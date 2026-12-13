@@ -1,6 +1,7 @@
 #![cfg(feature = "native")]
 use super::common::AllowAll;
 use super::{builders::install_input, governed_create::action_request};
+use crate::core_builders;
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};
@@ -740,27 +741,46 @@ fn account_feed(system: &str, name: &str, kind: &str) -> [ArtifactEnvelope; 2] {
     let interface = format!("{INTERFACE}.interface");
     let dependency =
         |id: &str, kind| json!({"artifactId":id,"kind":kind,"required":true,"version":"0.1.0"});
-    let properties = [
-        ("id", "id"),
-        ("display_name", "name"),
-        ("credit_limit", "credit_limit"),
+    let mut properties = vec![
+        core_builders::property_map("id", core_builders::read_input_text("id")),
+        core_builders::property_map("display_name", core_builders::read_input_text("name")),
     ];
-    let properties = properties[..length]
-        .iter()
-        .map(|(property, field)| json!({"property":property,"value":format!("input.{field}")}))
-        .collect::<Vec<_>>();
+    if system == "billing" {
+        properties.push(core_builders::property_map(
+            "credit_limit",
+            core_builders::read_input_decimal("credit_limit", 2),
+        ));
+    }
+    let map_id = if system == "billing" {
+        "enterprise_account"
+    } else {
+        "account"
+    };
+    let mapping_ir = core_builders::generic_mapping(
+        norn_ir::mapping::SourceBinding {
+            schema_id: pin.artifact_id,
+            version: pin.version,
+            sha256: pin.sha256,
+        },
+        vec![interface.clone()],
+        vec![core_builders::object_map(
+            map_id,
+            name,
+            (&entity, &interface),
+            (
+                core_builders::read_input_text("id"),
+                core_builders::prefix_input_text(&format!("{system}/demo/{name}/"), "id"),
+            ),
+            properties,
+            Vec::new(),
+        )],
+    );
     let mapping = envelope(
         &format!("{system}.feed.mapping"),
         "mapping",
-        json!({
-            "format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},
-            "source":{"schemaId":pin.artifact_id,"version":pin.version,"sha256":pin.sha256},"interfaces":[interface],
-            "maps":[{"id":if system == "billing" {"enterprise_account"} else {"account"},
-                "source":{"dataset":name},"target":{"entity":entity,"interface":interface},
-                "subject":"input.id","sourceRecord":format!("'{system}/demo/{name}/' + input.id"),"properties":properties}]
-        }),
+        serde_json::to_value(&mapping_ir).expect("account feed mapping"),
         json!([
-            dependency(pin.artifact_id.as_str(), "source_schema"),
+            dependency(mapping_ir.source.schema_id.as_str(), "source_schema"),
             dependency(&entity, "entity"),
             dependency(&interface, "entity")
         ]),

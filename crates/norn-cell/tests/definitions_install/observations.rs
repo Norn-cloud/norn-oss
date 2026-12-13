@@ -30,6 +30,8 @@ use norn_kernel::{
 };
 use serde_json::{from_str, from_value};
 
+use crate::suites::core_builders;
+
 const MEAS: &str = "quality.Measurement";
 const MID: &str = "MEAS-1";
 const T0: u64 = 1_793_527_260_000;
@@ -134,9 +136,10 @@ mod helpers {
             map["dependencies"] = from_str(r#"[{"artifactId":"quality.source","kind":"source_schema","version":"1.0.0","required":true},{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true},{"artifactId":"quality.Measured.interface","kind":"entity","version":"0.1.0","required":true}]"#).expect("d");
             map["payload"]["source"] = json!({"schemaId":"quality.source","version":"1.0.0","sha256":norn_checker::ArtifactRef::of(&senv).expect("p").sha256});
             map["payload"]["interfaces"] = json!(["quality.Measured.interface"]);
-            map["payload"]["maps"] = from_str(r#"[{"id":"measurement","source":{"dataset":"Rows"},"target":{"entity":"quality.Measurement.entity","interface":"quality.Measured.interface"},"subject":"input.name","sourceRecord":"input.name","properties":[{"property":"purity","value":"input.purity"}]}]"#).expect("m");
+            let meas_map = core_builders::object_map("measurement", "Rows", ("quality.Measurement.entity", "quality.Measured.interface"), (core_builders::read_input_text("name"), core_builders::read_input_text("name")), vec![core_builders::property_map("purity", core_builders::read_input_decimal("purity", 6))], Vec::new());
+            map["payload"]["maps"] = serde_json::to_value([&meas_map]).expect("m");
             arts.push(senv);
-            let mut alt = map.clone(); alt["artifactId"] = json!("quality.alternate"); alt["payload"]["maps"][0]["subject"] = json!("input.name + '-ALT'");
+            let mut alt = map.clone(); alt["artifactId"] = json!("quality.alternate"); alt["payload"]["maps"][0]["subject"] = serde_json::to_value(core_builders::suffix_input_text("name", "-ALT")).expect("s");
             arts.extend([from_value(alt).expect("a"), from_value(map).expect("m")]);
             let obj = serde_json::to_value(&arts[0]).expect("o")["payload"]["objectType"].clone();
             let m = Model::from_definitions_with_interfaces(&[from_value(obj).expect("o"), norn_cell::observed_tombstone_record_type()], &[], &[from_value(iface).expect("i")]).expect("m").with_governing_laws(&arts).expect("l");
@@ -580,7 +583,8 @@ fn identity_dispute_predicate_authz(tc: TestCase) {
     let w2 = FactWrite { key: mk(other.as_str()), expected: FactVersion(0), mutation: FactMutation::Put { values: from_str(r#"{"purity":"0.95"}"#).expect("v") } };
     fc.commit(CellCommit { writes: vec![w2], ..CellCommit::empty() }).expect("s");
     let mut host = R2Host(fc);
-    let act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":["len(slice.all_measurements) >= 0"],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
+    let mut act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":[],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
+    act.preconditions = vec![core_builders::slice_len_non_negative("all_measurements", 10, BTreeMap::from([("purity".to_owned(), core_builders::widest_decimal_ty(6))]))];
     let req = ActionCall {
         action: &act, action_artifact_id: "quality.measurement.check.action", action_version: "1.0.0",
         scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]),

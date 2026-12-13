@@ -200,7 +200,12 @@ fn check_single_post_slice_step(
 ) -> Option<(Type, u64)> {
     let path = format!("payload.derive[{index}].expression");
     let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
-    match admit_program_against_env(&derivation.expression, environment, expected, budget) {
+    let result_type = if matches!(expected, Type::Text { .. }) && derivation.is_unscaled_amount() {
+        &Type::Number
+    } else {
+        expected
+    };
+    match admit_program_against_env(&derivation.expression, environment, result_type, budget) {
         Ok(admitted) => Some((
             refined_derivation_type(expected.clone(), admitted.range()),
             admitted.report().cost_bound,

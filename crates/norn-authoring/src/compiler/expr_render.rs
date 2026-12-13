@@ -25,7 +25,6 @@ use super::value_types::Rounding as AuthoringRounding;
 
 pub(super) const MAX_LOWER_DEPTH: usize = 64;
 const MAX_DECIMAL_SCALE: u8 = 28;
-const MAX_MANTISSA_DIGITS: &str = "79228162514264337593543950335";
 const DEFAULT_NUMBER_DECIMAL_SCALE: u8 = 6;
 
 pub(super) type Lowered = (ValueId, CoreType);
@@ -62,28 +61,7 @@ pub(crate) fn default_collection_max_items() -> u32 {
     ValueLimits::DEFAULT.effective_collection_max_items(None)
 }
 
-/// Widest exact 96-bit decimal at `scale` fraction digits.
-#[must_use]
-pub(crate) fn widest_decimal(scale: u8) -> DecimalTy {
-    let clamped = scale.min(MAX_DECIMAL_SCALE);
-    let split = MAX_MANTISSA_DIGITS
-        .len()
-        .saturating_sub(usize::from(clamped));
-    let (whole, frac) = MAX_MANTISSA_DIGITS
-        .split_at_checked(split)
-        .unwrap_or((MAX_MANTISSA_DIGITS, ""));
-    let hi = if frac.is_empty() {
-        whole.to_owned()
-    } else {
-        format!("{whole}.{frac}")
-    };
-    DecimalTy {
-        scale: clamped,
-        lo: DecimalLiteral(format!("-{hi}")),
-        hi: DecimalLiteral(hi),
-        rounding: None,
-    }
-}
+pub(crate) use norn_ir::v2::ty::widest_decimal;
 
 pub(super) fn untyped_none() -> CoreType {
     CoreType::Option {

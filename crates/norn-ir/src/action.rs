@@ -11,6 +11,9 @@
 //! or malformed members become `norn-checker` diagnostics); the checker decodes
 //! its members into these types.
 
+mod unscaled;
+pub use unscaled::decimal_to_unscaled_core;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;

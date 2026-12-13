@@ -2,7 +2,7 @@ use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 
 use norn_cell::{HostStore, Model, SqliteCell};
-use norn_ir::{ActionRoot, ArtifactEnvelope, ObjectTypeDef, RuntimeObject};
+use norn_ir::{ActionInputDerivation, ActionRoot, ArtifactEnvelope, ObjectTypeDef, RuntimeObject};
 use norn_kernel::{
     ActionOutcome, CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation,
     FactVersion, FactWrite, LogicalTime, TypeCatalog, commit_action,
@@ -159,6 +159,7 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
         ("ord-expl-1", "post-expl-1", "15.00", true),
     ] {
         let mut raw = root["derivedPostAction"].clone();
+        raw["inputSchema"]["properties"]["rate"]["nornType"]["scale"] = json!(0);
         let pid = format!("post-{id}");
         let mut inp = json!({"id": id, "status": "draft", "effective_date": "2026-06-01", "rate": r, "posting_id": pid});
         if exp_bv {
@@ -175,7 +176,12 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
                 .quantity_balance_versions("main", &qreq)?;
             inp["balanceVersions"] = serde_json::to_value(bv)?;
         }
-        let act: ActionRoot = dec(&raw)?;
+        let mut act: ActionRoot = dec(&raw)?;
+        act.derive = vec![ActionInputDerivation {
+            field: "$nornLedgerAmount0".to_owned(),
+            expression: norn_ir::action::decimal_to_unscaled_core("rate", 0),
+            input_required: false,
+        }];
         let out = run(&mut cell, &act, pid_act, k, 3_000, &inp)?;
         assert!(matches!(out, ActionOutcome::Committed { .. }), "{k}");
         let stored = cell.load(&FactKey::new("w3.Order", id))?;

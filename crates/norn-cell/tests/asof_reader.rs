@@ -1,4 +1,7 @@
 #[cfg(feature = "native")]
+use crate::core_builders;
+
+#[cfg(feature = "native")]
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -259,16 +262,69 @@ mod tests {
 
     fn linked_law_mapping(source: &ArtifactEnvelope) -> ArtifactEnvelope {
         let pin = norn_checker::ArtifactRef::of(source).expect("source pin");
-        let mut p = j(
-            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Trackable.interface"],"maps":[{"id":"receipt","source":{"dataset":"Receipt"},"target":{"entity":"demo.Receipt.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Receipt/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"received_qty","value":"input.received_qty"}]},{"id":"inspection","source":{"dataset":"Inspection"},"target":{"entity":"demo.Inspection.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Inspection/' + input.id","links":[{"link":"receipt","key":"input.receipt_id","targetMap":"receipt"}],"properties":[{"property":"id","value":"input.id"},{"property":"inspected_qty","value":"input.inspected_qty"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        let map = super::core_builders::generic_mapping(
+            norn_ir::mapping::SourceBinding {
+                schema_id: pin.artifact_id,
+                version: pin.version,
+                sha256: pin.sha256,
+            },
+            vec!["demo.Trackable.interface".to_owned()],
+            vec![
+                super::core_builders::object_map(
+                    "receipt",
+                    "Receipt",
+                    ("demo.Receipt.entity", "demo.Trackable.interface"),
+                    (
+                        super::core_builders::read_input_text("id"),
+                        super::core_builders::prefix_input_text("demo/Receipt/", "id"),
+                    ),
+                    vec![
+                        super::core_builders::property_map(
+                            "id",
+                            super::core_builders::read_input_text("id"),
+                        ),
+                        super::core_builders::property_map(
+                            "received_qty",
+                            super::core_builders::read_input_decimal("received_qty", 2),
+                        ),
+                    ],
+                    Vec::new(),
+                ),
+                super::core_builders::object_map(
+                    "inspection",
+                    "Inspection",
+                    ("demo.Inspection.entity", "demo.Trackable.interface"),
+                    (
+                        super::core_builders::read_input_text("id"),
+                        super::core_builders::prefix_input_text("demo/Inspection/", "id"),
+                    ),
+                    vec![
+                        super::core_builders::property_map(
+                            "id",
+                            super::core_builders::read_input_text("id"),
+                        ),
+                        super::core_builders::property_map(
+                            "inspected_qty",
+                            super::core_builders::read_input_decimal("inspected_qty", 2),
+                        ),
+                        super::core_builders::property_map(
+                            "occurred_at",
+                            super::core_builders::read_input_instant("occurred_at"),
+                        ),
+                    ],
+                    vec![super::core_builders::link_map(
+                        "receipt",
+                        "receipt",
+                        super::core_builders::read_input_text("receipt_id"),
+                    )],
+                ),
+            ],
         );
-        p["source"] =
-            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         envelope(
             "demo.linked.mapping",
             "mapping",
             "demo",
-            p,
+            serde_json::to_value(&map).expect("linked mapping"),
             j(
                 r#"[{"artifactId":"demo.linked.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Trackable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Receipt.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
@@ -425,16 +481,43 @@ mod tests {
         src["rawMetadata"]["sha256"] = json!("bb".repeat(32));
         let source = envelope("demo.inv.source", "source_schema", "demo", src, json!([]));
         let pin = norn_checker::ArtifactRef::of(&source).expect("source pin");
-        let mut map = j(
-            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Billable.interface"],"maps":[{"id":"invoice","source":{"dataset":"Invoice"},"target":{"entity":"demo.Invoice.entity","interface":"demo.Billable.interface"},"subject":"input.id","sourceRecord":"'demo/Invoice/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"amount","value":"input.amount"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        let map = super::core_builders::generic_mapping(
+            norn_ir::mapping::SourceBinding {
+                schema_id: pin.artifact_id,
+                version: pin.version,
+                sha256: pin.sha256,
+            },
+            vec!["demo.Billable.interface".to_owned()],
+            vec![super::core_builders::object_map(
+                "invoice",
+                "Invoice",
+                ("demo.Invoice.entity", "demo.Billable.interface"),
+                (
+                    super::core_builders::read_input_text("id"),
+                    super::core_builders::prefix_input_text("demo/Invoice/", "id"),
+                ),
+                vec![
+                    super::core_builders::property_map(
+                        "id",
+                        super::core_builders::read_input_text("id"),
+                    ),
+                    super::core_builders::property_map(
+                        "amount",
+                        super::core_builders::read_input_decimal("amount", 2),
+                    ),
+                    super::core_builders::property_map(
+                        "occurred_at",
+                        super::core_builders::read_input_instant("occurred_at"),
+                    ),
+                ],
+                Vec::new(),
+            )],
         );
-        map["source"] =
-            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         let mapping = envelope(
             "demo.inv.mapping",
             "mapping",
             "demo",
-            map,
+            serde_json::to_value(&map).expect("invoice mapping"),
             j(
                 r#"[{"artifactId":"demo.inv.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Billable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),

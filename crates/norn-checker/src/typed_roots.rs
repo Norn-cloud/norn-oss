@@ -981,7 +981,13 @@ fn validate_action_derivation_steps(
         };
         let path = format!("payload.derive[{index}].expression");
         let budget = action_input_expression_limits().turn.fuel_units;
-        match admit_program_against_env(&derivation.expression, &environment, &expected, budget) {
+        let result_type =
+            if matches!(expected, Type::Text { .. }) && derivation.is_unscaled_amount() {
+                &Type::Number
+            } else {
+                &expected
+            };
+        match admit_program_against_env(&derivation.expression, &environment, result_type, budget) {
             Ok(admitted) => {
                 result.cost = result.cost.saturating_add(admitted.report().cost_bound);
                 result

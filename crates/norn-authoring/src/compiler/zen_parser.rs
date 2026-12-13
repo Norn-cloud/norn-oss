@@ -6,10 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, ScaledOp, UnOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ScaledOp, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
-use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{DecimalLiteral, PropertyId, Rounding};
+use norn_ir::v2::ty::{CoreType, IntRange};
 use serde_json::Value;
 
 use self::calls::{
@@ -871,67 +870,6 @@ pub(crate) fn core_empty_list(elem: CoreType) -> CoreProgram {
                 op: Op::List { items: Vec::new() },
             }],
             result: ValueId::from_raw(0),
-        },
-    }
-}
-
-/// Lowers an exact decimal input field `input.<field>` at `scale` to an exact
-/// scale-0 unscaled decimal [`CoreProgram`], trapping with `RoundingRequired`
-/// if fractional digits exceed `scale`.
-#[must_use]
-pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram {
-    let scale_u8 = u8::try_from(scale).unwrap_or(18).min(18);
-    let mut in_dec = widest_decimal(scale_u8);
-    in_dec.rounding = Some(Rounding::Refuse);
-    let read_let = Let {
-        id: ValueId::from_raw(0),
-        ty: CoreType::Decimal(Box::new(in_dec)),
-        op: Op::Read {
-            path: ReadPath {
-                alias: "input".to_owned(),
-                hops: Vec::new(),
-                property: PropertyId(field.to_owned()),
-            },
-        },
-    };
-    let unit_step = if scale_u8 == 0 {
-        DecimalLiteral("1".to_owned())
-    } else {
-        DecimalLiteral(format!(
-            "0.{}1",
-            "0".repeat(usize::from(scale_u8.saturating_sub(1)))
-        ))
-    };
-    let den_let = Let {
-        id: ValueId::from_raw(1),
-        ty: CoreType::Decimal(Box::new(DecimalTy {
-            scale: scale_u8,
-            lo: unit_step.clone(),
-            hi: unit_step.clone(),
-            rounding: None,
-        })),
-        op: Op::Const {
-            value: Literal::Decimal(unit_step),
-        },
-    };
-    let mut out_dec = widest_decimal(0);
-    out_dec.rounding = Some(Rounding::Refuse);
-    let div_let = Let {
-        id: ValueId::from_raw(2),
-        ty: CoreType::Decimal(Box::new(out_dec)),
-        op: Op::Div {
-            num: ValueId::from_raw(0),
-            den: ValueId::from_raw(1),
-            rounding: Rounding::Refuse,
-            scale: 0,
-        },
-    };
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![read_let, den_let, div_let],
-            result: ValueId::from_raw(2),
         },
     }
 }
