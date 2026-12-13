@@ -121,6 +121,54 @@ fn assessment(kind: &str, status: &str, reason: &str) -> (GuaranteeVerdict, Guar
     (verdict, level)
 }
 
+/// A digest of a result file alone cannot distinguish swapped job outputs.
+/// Cross-check the backend's own report against the independently pinned job.
+fn check_result(output: &Value, status: &str, bounds_json: &str) -> Result<()> {
+    if !matches!(status, "ok" | "violation") {
+        return Ok(());
+    }
+    let job: Value = serde_json::from_str(bounds_json)?;
+    let checker = output.get("checker").ok_or("missing backend report")?;
+    let code = output
+        .get("exitCode")
+        .and_then(Value::as_i64)
+        .ok_or("missing exit code")?;
+    if field(output, "modelSha256")? != field(&job, "modelSha256")?
+        || field(checker, "status")? != status
+        || output.get("timedOut").and_then(Value::as_bool) != Some(false)
+        || field(output, "traceBackend")? != "quint-veil"
+        || !output
+            .get("errors")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return Err("result disagrees with checked model or backend status".into());
+    }
+    if status == "violation" {
+        if code == 0 || checker.get("violated") != Some(&json!([field(&job, "invariant")?])) {
+            return Err("wrong violated invariant or exit code".into());
+        }
+    } else {
+        let expected = match field(&job, "step")? {
+            "idle" => 1,
+            "step" => job
+                .get("expectedStates")
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0)
+                .ok_or("missing state count")?,
+            _ => return Err("unknown bounded step".into()),
+        };
+        if code != 0
+            || checker.get("exploredStates").and_then(Value::as_u64) != Some(expected)
+            || checker.get("violated") != Some(&Value::Null)
+            || output.get("trace") != Some(&Value::Null)
+        {
+            return Err("incomplete bounded run".into());
+        }
+    }
+    Ok(())
+}
+
 fn supported_goal(
     index: u32,
     kind: &str,
@@ -143,6 +191,15 @@ fn supported_goal(
     let (verdict, level) = if status == "violation" && reconstructed.is_none() {
         assessment(kind, "unknown", "backend violation omitted required trace")
     } else {
+        check_result(&output, status, &record.pins.bounds_json)?;
+        if status == "violation"
+            && kind == "initialization"
+            && reconstructed
+                .as_ref()
+                .is_some_and(|s| s.states.iter().any(|state| state.exists))
+        {
+            return Err("idle initialization trace contains a created object".into());
+        }
         assessment(kind, status, reason)
     };
     Ok(GoalGuarantee {
@@ -529,43 +586,30 @@ mod tests {
     }
     #[test]
     fn missing_witness_and_unsupported_goals_keep_unknown_assurance() {
-        for (kind, status) in [
-            ("non_vacuity", "ok"),
-            ("law_semantics", "ok"),
-            ("preservation", "unknown"),
-        ] {
-            assert_eq!(
-                assessment(kind, status, "missing witness"),
-                (
-                    GuaranteeVerdict::Unknown {
-                        reason: "missing witness".into()
-                    },
-                    GuaranteeLevel::Unknown {
-                        reason: "missing witness".into()
-                    }
-                )
-            );
-        }
-        for (kind, status) in [
-            ("non_vacuity", "violation"),
-            ("initialization", "ok"),
-            ("preservation", "ok"),
-        ] {
-            assert_eq!(
-                assessment(kind, status, "backend parity"),
-                (
-                    GuaranteeVerdict::BoundedPass {},
-                    GuaranteeLevel::ExhaustiveFiniteBounded {}
-                )
-            );
-        }
-        assert_eq!(
-            assessment("preservation", "violation", "backend parity"),
-            (
-                GuaranteeVerdict::Refuted {},
-                GuaranteeLevel::ExhaustiveFiniteBounded {}
-            )
+        use GuaranteeLevel::ExhaustiveFiniteBounded as Bounded;
+        use GuaranteeVerdict::{BoundedPass as Pass, Refuted};
+        let reason = "missing witness";
+        let unknown = (
+            GuaranteeVerdict::Unknown {
+                reason: reason.into(),
+            },
+            GuaranteeLevel::Unknown {
+                reason: reason.into(),
+            },
         );
+        let pass = (Pass {}, Bounded {});
+        let refuted = (Refuted {}, Bounded {});
+        for (kind, status, expected) in [
+            ("non_vacuity", "ok", &unknown),
+            ("law_semantics", "ok", &unknown),
+            ("preservation", "unknown", &unknown),
+            ("non_vacuity", "violation", &pass),
+            ("initialization", "ok", &pass),
+            ("preservation", "ok", &pass),
+            ("preservation", "violation", &refuted),
+        ] {
+            assert_eq!(assessment(kind, status, reason), *expected);
+        }
     }
     #[test]
     fn qualifying_violations_require_a_nonempty_reconstructed_scenario() {
@@ -595,13 +639,26 @@ mod tests {
                 assert!(goal.scenario.is_none());
             }
         }
-        for kind in ["initialization", "preservation"] {
-            let mut changed = record.clone();
-            changed.result_json = r#"{"status":"ok","reason":"backend parity"}"#.into();
-            let goal = super::supported_goal(0, kind, changed, &bounds["profile"])
-                .expect("trace-free success");
-            assert!(matches!(goal.verdict, GuaranteeVerdict::BoundedPass {}));
-            assert!(goal.scenario.is_none());
+        for goal in document.goals.iter().filter(|g| g.eligible) {
+            let mut item = goal.evidence.clone().expect("eligible");
+            let mut output: serde_json::Value =
+                serde_json::from_str(&item.result_json).expect("result");
+            let profile = &bounds["profile"];
+            let check = |r| super::supported_goal(goal.index, &goal.goal_kind, r, profile);
+            let bound = check(item.clone()).expect("qualified result");
+            assert!(matches!(bound.verdict, GuaranteeVerdict::BoundedPass {}));
+            assert_eq!(bound.scenario.is_none(), output["status"] == "ok");
+            let mut swapped = output.clone();
+            swapped["modelSha256"] = json!("foreign");
+            if output["status"] == "ok" {
+                output["checker"]["exploredStates"] = json!(0);
+            } else {
+                output["checker"]["violated"] = json!(["wrong"]);
+            }
+            for bad in [swapped, output] {
+                item.result_json = bad.to_string();
+                assert!(check(item.clone()).is_err());
+            }
         }
     }
     #[test]
