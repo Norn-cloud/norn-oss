@@ -909,7 +909,24 @@ mod tests {
     }
 
     #[test]
-    fn run_phase_verify_history_transitions_and_restart() -> Result<(), CellError> {
+    fn scrub_requires_verified_history_before_seeding_each_revision() {
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(5),
+            &(1u64..100_000),
+            |revision| {
+                let run = || -> Result<(), CellError> {
+                    assert_run_phase_verify_history_transitions_and_restart(revision)?;
+                    run_phase_seed_only_requires_verified_pins_before_seeded(revision)?;
+                    Ok(())
+                };
+                run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
+        );
+    }
+
+    fn assert_run_phase_verify_history_transitions_and_restart(
+        revision: u64,
+    ) -> Result<(), CellError> {
         let log = RefCell::new(ReceiptLog::new());
         let mut run = Run::new(
             None,
@@ -917,18 +934,22 @@ mod tests {
             head(2, 4),
             None,
             PostReceipts::VerifyHistory,
-            Some(1),
+            Some(revision),
         );
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::Seeded(None), Some(1))),
+            apply_step(&mut run, &log, (StepOutcome::Seeded(None), Some(revision))),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::WakePending, Some(1))),
+            apply_step(&mut run, &log, (StepOutcome::WakePending, Some(revision))),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::QuantityTailVerified, Some(1))),
+            apply_step(
+                &mut run,
+                &log,
+                (StepOutcome::QuantityTailVerified, Some(revision))
+            ),
             Err(CellError::LedgerCorrupt { .. })
         ));
 
@@ -943,25 +964,29 @@ mod tests {
                     quantity: "q2".to_owned(),
                     done: true,
                 }),
-                Some(1),
+                Some(revision),
             ),
         )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::History { .. }));
 
-        let step = apply_step(&mut run, &log, (StepOutcome::WakePending, Some(1)))?;
+        let step = apply_step(&mut run, &log, (StepOutcome::WakePending, Some(revision)))?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::History { .. }));
 
         let step = apply_step(
             &mut run,
             &log,
-            (StepOutcome::HistoryVerified(pins()), Some(1)),
+            (StepOutcome::HistoryVerified(pins()), Some(revision)),
         )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::QuantityTail { .. }));
 
-        let step = apply_step(&mut run, &log, (StepOutcome::QuantityTailVerified, Some(1)))?;
+        let step = apply_step(
+            &mut run,
+            &log,
+            (StepOutcome::QuantityTailVerified, Some(revision)),
+        )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::Seed(SeedState::Ready(_))));
 
@@ -970,11 +995,11 @@ mod tests {
             &log,
             (
                 StepOutcome::Restart {
-                    data_version: Some(2),
+                    data_version: Some(revision.saturating_add(1)),
                     target: head(3, 6),
                     boundary: None,
                 },
-                Some(2),
+                Some(revision.saturating_add(1)),
             ),
         )?;
         assert!(matches!(step, StepProgress::Continue));
@@ -989,8 +1014,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn run_phase_seed_only_requires_verified_pins_before_seeded() -> Result<(), CellError> {
+    fn run_phase_seed_only_requires_verified_pins_before_seeded(
+        revision: u64,
+    ) -> Result<(), CellError> {
         let log = RefCell::new(ReceiptLog::new());
         let mut seed_only = Run::new(
             None,
@@ -998,7 +1024,7 @@ mod tests {
             head(1, 2),
             None,
             PostReceipts::SeedOnly,
-            Some(1),
+            Some(revision),
         );
         assert!(matches!(
             apply_step(
@@ -1012,7 +1038,7 @@ mod tests {
                         quantity: "q1".to_owned(),
                         done: true,
                     }),
-                    Some(1),
+                    Some(revision),
                 ),
             )?,
             StepProgress::Continue
@@ -1022,7 +1048,11 @@ mod tests {
             RunPhase::Seed(SeedState::FoldingDefinitions(_))
         ));
         assert!(matches!(
-            apply_step(&mut seed_only, &log, (StepOutcome::Seeded(None), Some(1))),
+            apply_step(
+                &mut seed_only,
+                &log,
+                (StepOutcome::Seeded(None), Some(revision))
+            ),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
@@ -1031,7 +1061,7 @@ mod tests {
                 &log,
                 (
                     StepOutcome::SeedPins(support::SeedDefsStep::Ready(pins())),
-                    Some(1)
+                    Some(revision)
                 ),
             )?,
             StepProgress::Continue
@@ -1045,7 +1075,7 @@ mod tests {
             &log,
             (
                 StepOutcome::Seeded(Some(Box::new(checkpoint(1, 2)))),
-                Some(1),
+                Some(revision),
             ),
         )?;
         assert!(matches!(done, StepProgress::Done(Some(_))));
@@ -1085,13 +1115,13 @@ mod wake_fault_tests {
         }
     }
 
-    fn populate(path: &Path) {
+    fn populate(path: &Path, amount: i128) {
         let mut store = HostStore::open(path, model(), options()).expect("create cell");
         store.bind("scope", "tenant/dev").expect("scope");
         for (logical_time, mut request) in [
             (1, quantity_support::define()),
             (2, quantity_support::post(1, "fund", "fund", 12)),
-            (3, quantity_support::reserve(2, "hold", 7, 1_000)),
+            (3, quantity_support::reserve(2, "hold", amount, 1_000)),
         ] {
             if logical_time == 3 {
                 start_full_scrub(&store);
@@ -1155,94 +1185,97 @@ mod wake_fault_tests {
         }
     }
 
-    #[test]
-    fn failed_history_commit_restores_wake_state_and_retries_to_the_same_checkpoint() {
-        let dir = tempfile::tempdir().expect("directory");
-        let retry_path = dir.path().join("retry.sqlite");
-        let clean_path = dir.path().join("clean.sqlite");
-        populate(&retry_path);
-        std::fs::copy(&retry_path, &clean_path).expect("copy closed cell");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn failed_history_commit_restores_wake_state_and_retries_to_the_same_checkpoint(amount in 1i128..=12) {
+                let dir = tempfile::tempdir().expect("directory");
+                let retry_path = dir.path().join("retry.sqlite");
+                let clean_path = dir.path().join("clean.sqlite");
+                populate(&retry_path,amount);
+                std::fs::copy(&retry_path, &clean_path).expect("copy closed cell");
 
-        let switch = FaultSwitch::default();
-        let retry = HostStore::from_engine(
-            FaultEngine::new(
-                NativeEngine::open(&retry_path, options()).expect("engine"),
-                switch.clone(),
-            ),
-            model(),
-        )
-        .expect("open cell");
-        let clean = HostStore::open(&clean_path, model(), options()).expect("open clean cell");
-        start_full_scrub(&clean);
+                let switch = FaultSwitch::default();
+                let retry = HostStore::from_engine(
+                    FaultEngine::new(
+                        NativeEngine::open(&retry_path, options()).expect("engine"),
+                        switch.clone(),
+                    ),
+                    model(),
+                )
+                .expect("open cell");
+                let clean = HostStore::open(&clean_path, model(), options()).expect("open clean cell");
+                start_full_scrub(&clean);
 
-        let anchor = retry
-            .scrub
-            .borrow()
-            .validated_checkpoint()
-            .expect("checkpoint");
-        let (target, boundary) = retry.restart_scrub_target(0).expect("live tail");
-        let dv = retry.conn.external_data_version().expect("data version");
-        retry.scrub.borrow_mut().install_test_run(Run::new(
-            Some(anchor.clone()),
-            Some(anchor),
-            target,
-            boundary,
-            PostReceipts::VerifyHistory,
-            dv,
-        ));
-        assert!(matches!(
-            retry.scrub_step(),
-            ScrubStatus::Verifying {
-                phase: "receipts",
-                ..
-            }
-        ));
-        for _ in 0..2 {
-            assert!(matches!(
-                retry.scrub_step(),
-                ScrubStatus::Verifying {
-                    phase: "history",
-                    verified: 2,
-                    ..
+                let anchor = retry
+                    .scrub
+                    .borrow()
+                    .validated_checkpoint()
+                    .expect("checkpoint");
+                let (target, boundary) = retry.restart_scrub_target(0).expect("live tail");
+                let dv = retry.conn.external_data_version().expect("data version");
+                retry.scrub.borrow_mut().install_test_run(Run::new(
+                    Some(anchor.clone()),
+                    Some(anchor),
+                    target,
+                    boundary,
+                    PostReceipts::VerifyHistory,
+                    dv,
+                ));
+                assert!(matches!(
+                    retry.scrub_step(),
+                    ScrubStatus::Verifying {
+                        phase: "receipts",
+                        ..
+                    }
+                ));
+                for _ in 0..2 {
+                    assert!(matches!(
+                        retry.scrub_step(),
+                        ScrubStatus::Verifying {
+                            phase: "history",
+                            verified: 2,
+                            ..
+                        }
+                    ));
                 }
-            ));
-        }
 
-        let before = wake_state(&retry);
-        switch.arm(EngineFault {
-            kind: EngineFaultKind::Io,
-            transaction: 0,
-            at_statement: u32::MAX,
-        });
-        let status = retry.scrub_status();
-        assert_eq!(retry.scrub_step(), status);
-        assert!(switch.disarm());
-        assert_eq!(wake_state(&retry).as_bytes(), before.as_bytes());
+                let before = wake_state(&retry);
+                switch.arm(EngineFault {
+                    kind: EngineFaultKind::Io,
+                    transaction: 0,
+                    at_statement: u32::MAX,
+                });
+                let status = retry.scrub_status();
+                assert_eq!(retry.scrub_step(), status);
+                assert!(switch.disarm());
+                assert_eq!(wake_state(&retry).as_bytes(), before.as_bytes());
 
-        assert!(matches!(
-            retry.scrub_step(),
-            ScrubStatus::Verifying {
-                phase: "history",
-                verified: 3,
-                ..
+                assert!(matches!(
+                    retry.scrub_step(),
+                    ScrubStatus::Verifying {
+                        phase: "history",
+                        verified: 3,
+                        ..
+                    }
+                ));
+                assert_ne!(wake_state(&retry), before);
+                assert!(matches!(
+                    retry.scrub.borrow().active_run().expect("live run").phase,
+                    RunPhase::QuantityTail { .. }
+                ));
+
+                assert_eq!(retry.scrub_to_end(), ScrubStatus::Idle);
+                assert_eq!(clean.scrub_to_end(), ScrubStatus::Idle);
+                let checkpoint = |engine: &NativeEngine| {
+                    engine
+                        .query("SELECT * FROM _norn_open_checkpoint", &[])
+                        .expect("checkpoint")
+                };
+                let expected = checkpoint(&clean.conn);
+                assert_eq!(expected.len(), 1);
+                assert_eq!(checkpoint(retry.conn.inner()), expected);
             }
-        ));
-        assert_ne!(wake_state(&retry), before);
-        assert!(matches!(
-            retry.scrub.borrow().active_run().expect("live run").phase,
-            RunPhase::QuantityTail { .. }
-        ));
-
-        assert_eq!(retry.scrub_to_end(), ScrubStatus::Idle);
-        assert_eq!(clean.scrub_to_end(), ScrubStatus::Idle);
-        let checkpoint = |engine: &NativeEngine| {
-            engine
-                .query("SELECT * FROM _norn_open_checkpoint", &[])
-                .expect("checkpoint")
-        };
-        let expected = checkpoint(&clean.conn);
-        assert_eq!(expected.len(), 1);
-        assert_eq!(checkpoint(retry.conn.inner()), expected);
     }
 
     fn item_model() -> Model {
