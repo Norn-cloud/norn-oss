@@ -146,7 +146,45 @@
       "on": "refused",
       "target": "refused",
       "assign": {
-        "lastCode": "input.event.code"
+        "lastCode": {
+          "params": [],
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "ty": {
+                  "kind": "record",
+                  "members": {
+                    "code": {
+                      "kind": "text",
+                      "maxBytes": 256
+                    }
+                  }
+                },
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "event"
+                  }
+                }
+              },
+              {
+                "id": 1,
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 256
+                },
+                "op": {
+                  "kind": "field",
+                  "record": 0,
+                  "field": "code"
+                }
+              }
+            ],
+            "result": 1
+          }
+        }
       }
     },
     {

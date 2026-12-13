@@ -232,8 +232,42 @@
           "bindingId": "approve",
           "action": { "id": "commerce.order.approve.action", "version": "0.1.0" },
           "inputMapping": {
-            "orderId": "input.draft.orderId",
-            "reason": "input.draft.reason"
+            "orderId": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { "orderId": { "kind": "text", "maxBytes": 256 } } },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "draft" } }
+                  },
+                  {
+                    "id": 1,
+                    "ty": { "kind": "text", "maxBytes": 256 },
+                    "op": { "kind": "field", "record": 0, "field": "orderId" }
+                  }
+                ],
+                "result": 1
+              }
+            },
+            "reason": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { "reason": { "kind": "text", "maxBytes": 256 } } },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "draft" } }
+                  },
+                  {
+                    "id": 1,
+                    "ty": { "kind": "text", "maxBytes": 256 },
+                    "op": { "kind": "field", "record": 0, "field": "reason" }
+                  }
+                ],
+                "result": 1
+              }
+            }
           },
           "inputs": { "recordBindingId": "orders", "draftFormId": "approve-form" },
           "requiredCapability": "commerce.order.approve"
@@ -249,7 +283,34 @@
           "label": { "en": "Order#" },
           "control": "text",
           "visibleWhen": {
-            "expression": "input.record.status == \"draft\"",
+            "expression": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { "status": { "kind": "text", "maxBytes": 256 } } },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "record" } }
+                  },
+                  {
+                    "id": 1,
+                    "ty": { "kind": "text", "maxBytes": 256 },
+                    "op": { "kind": "field", "record": 0, "field": "status" }
+                  },
+                  {
+                    "id": 2,
+                    "ty": { "kind": "text", "maxBytes": 64 },
+                    "op": { "kind": "const", "value": { "kind": "text", "value": "draft" } }
+                  },
+                  {
+                    "id": 3,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "bin", "fun": "eq", "lhs": 1, "rhs": 2 }
+                  }
+                ],
+                "result": 3
+              }
+            },
             "inputs": { "recordBindingId": "orders" }
           }
         },
@@ -280,7 +341,34 @@
           "label": { "en": "Customer name" },
           "control": "text",
           "visibleWhen": {
-            "expression": "input.context.customerNumber != \"\"",
+            "expression": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { "customerNumber": { "kind": "text", "maxBytes": 256 } } },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "context" } }
+                  },
+                  {
+                    "id": 1,
+                    "ty": { "kind": "text", "maxBytes": 256 },
+                    "op": { "kind": "field", "record": 0, "field": "customerNumber" }
+                  },
+                  {
+                    "id": 2,
+                    "ty": { "kind": "text", "maxBytes": 16 },
+                    "op": { "kind": "const", "value": { "kind": "text", "value": "" } }
+                  },
+                  {
+                    "id": 3,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "bin", "fun": "ne", "lhs": 1, "rhs": 2 }
+                  }
+                ],
+                "result": 3
+              }
+            },
             "inputs": { "contextPageId": "customer" }
           }
         },
@@ -334,7 +422,34 @@
           "selectionBindingId": "orders",
           "selectionInputMapping": {},
           "enabledWhen": {
-            "expression": "input.record.status == \"draft\"",
+            "expression": {
+              "params": [],
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { "status": { "kind": "text", "maxBytes": 256 } } },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "record" } }
+                  },
+                  {
+                    "id": 1,
+                    "ty": { "kind": "text", "maxBytes": 256 },
+                    "op": { "kind": "field", "record": 0, "field": "status" }
+                  },
+                  {
+                    "id": 2,
+                    "ty": { "kind": "text", "maxBytes": 64 },
+                    "op": { "kind": "const", "value": { "kind": "text", "value": "draft" } }
+                  },
+                  {
+                    "id": 3,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "bin", "fun": "eq", "lhs": 1, "rhs": 2 }
+                  }
+                ],
+                "result": 3
+              }
+            },
             "inputs": { "recordBindingId": "orders" }
           },
           "confirmation": {
