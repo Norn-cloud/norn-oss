@@ -94,6 +94,17 @@ for (const c of cases) {
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
   }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
+  if (c.expectedRuleErrors) {
+    for (const raw of [native, output]) {
+      const report = JSON.parse(raw);
+      assert.equal(report.admitted, c.expectedAdmission.admitted, c.name);
+      const errors = report.diagnostics.diagnostics.filter((d) =>
+        d.code === "rule.validation.invalid_payload" && d.severity === "error");
+      for (const pointer of c.expectedRuleErrors) {
+        assert.ok(errors.some((d) => d.span?.pointer === pointer), c.name + " missing " + pointer);
+      }
+    }
+  }
   if (c.call === "checkPolicyOverlay") {
     for (const raw of [native, output]) {
       const report = JSON.parse(raw);

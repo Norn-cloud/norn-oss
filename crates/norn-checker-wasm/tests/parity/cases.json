@@ -2,6 +2,63 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "rule-unversioned-text",
+      "call": "checkArtifactSet",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"example.version.rule\",\"kind\":\"rule\",\"namespace\":\"example\",\"name\":\"Rule version probe\",\"version\":\"0.1.0\",\"lifecycle\":\"active\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"version.ts\"},\"payload\":{\"ruleId\":\"example.rule.version\",\"appliesTo\":\"example.Item\",\"expression\":\"true\",\"severity\":\"error\"}}]",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "expectedRuleErrors": [
+        "/payload/ruleVersion",
+        "/payload/appliesTo",
+        "/payload/expression",
+        "/payload/severity"
+      ]
+    },
+    {
+      "name": "rule-unversioned-decision",
+      "call": "checkArtifactSet",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"example.version.rule\",\"kind\":\"rule\",\"namespace\":\"example\",\"name\":\"Rule version probe\",\"version\":\"0.1.0\",\"lifecycle\":\"active\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"version.ts\"},\"payload\":{\"ruleId\":\"example.rule.version\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"outputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"scopeRequired\":[\"orgId\",\"environmentId\"],\"decision\":{\"kind\":\"literal\",\"value\":{}}}}]",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "expectedRuleErrors": [
+        "/payload/ruleVersion"
+      ]
+    },
+    {
+      "name": "rule-closed-mixed-text",
+      "call": "checkArtifactSet",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"example.version.rule\",\"kind\":\"rule\",\"namespace\":\"example\",\"name\":\"Rule version probe\",\"version\":\"0.1.0\",\"lifecycle\":\"active\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"version.ts\"},\"payload\":{\"ruleId\":\"example.rule.version\",\"ruleVersion\":\"0.1\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"outputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"scopeRequired\":[\"orgId\",\"environmentId\"],\"decision\":{\"kind\":\"literal\",\"value\":{}},\"expression\":\"true\"}}]",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "expectedRuleErrors": [
+        "/payload/expression"
+      ]
+    },
+    {
+      "name": "rule-closed-mixed-metadata",
+      "call": "checkArtifactSet",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"example.version.rule\",\"kind\":\"rule\",\"namespace\":\"example\",\"name\":\"Rule version probe\",\"version\":\"0.1.0\",\"lifecycle\":\"active\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"version.ts\"},\"payload\":{\"ruleId\":\"example.rule.version\",\"ruleVersion\":\"0.1\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"outputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"scopeRequired\":[\"orgId\",\"environmentId\"],\"decision\":{\"kind\":\"literal\",\"value\":{}},\"appliesTo\":\"example.Item\",\"severity\":\"error\"}}]",
+      "expectedAdmission": {
+        "admitted": false
+      },
+      "expectedRuleErrors": [
+        "/payload/appliesTo",
+        "/payload/severity"
+      ]
+    },
+    {
+      "name": "rule-closed-decision",
+      "call": "checkArtifactSet",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"example.version.rule\",\"kind\":\"rule\",\"namespace\":\"example\",\"name\":\"Rule version probe\",\"version\":\"0.1.0\",\"lifecycle\":\"active\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"version.ts\"},\"payload\":{\"ruleId\":\"example.rule.version\",\"ruleVersion\":\"0.1\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"outputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"scopeRequired\":[\"orgId\",\"environmentId\"],\"decision\":{\"kind\":\"literal\",\"value\":{}}}}]",
+      "expectedAdmission": {
+        "admitted": true
+      },
+      "expectedRuleErrors": []
+    },
+    {
       "name": "core-policy-implicit",
       "connector": "fixtures/ir/retail-inventory.connector.json",
       "call": "checkPolicyOverlay",

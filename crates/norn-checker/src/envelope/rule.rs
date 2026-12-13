@@ -1,4 +1,4 @@
-//! Rule artifact payload validation (modern decision graphs and legacy tables).
+//! Rule artifacts require an explicit version and a closed decision or graph.
 
 use std::collections::BTreeMap;
 
@@ -29,23 +29,23 @@ pub(super) fn validate_rule_payload(
             diagnostics,
             artifact_id,
         );
-    } else if is_modern_rule_payload(payload) {
-        validate_modern_rule_payload(payload, diagnostics, artifact_id);
-        crate::typed_roots::reject_rule_ir_v2_members_in_v1(payload, diagnostics, artifact_id);
     } else {
-        validate_legacy_rule_payload(payload, diagnostics, artifact_id);
+        for field in ["appliesTo", "expression", "severity"] {
+            if payload.contains_key(field) {
+                diagnostics.push(invalid_diagnostic(
+                    CODE,
+                    format!("retired rule member {field}: supply a versioned decision or graph"),
+                    format!("payload.{field}"),
+                    artifact_id,
+                ));
+            }
+        }
+        validate_closed_rule_payload(payload, diagnostics, artifact_id);
         crate::typed_roots::reject_rule_ir_v2_members_in_v1(payload, diagnostics, artifact_id);
     }
 }
 
-fn is_modern_rule_payload(payload: &BTreeMap<String, JsonValue>) -> bool {
-    payload.contains_key("ruleVersion")
-        || payload.contains_key("inputSchema")
-        || payload.contains_key("outputSchema")
-        || payload.contains_key("decision")
-}
-
-fn validate_modern_rule_payload(
+fn validate_closed_rule_payload(
     payload: &BTreeMap<String, JsonValue>,
     diagnostics: &mut Vec<Diagnostic>,
     artifact_id: Option<&str>,
@@ -54,7 +54,7 @@ fn validate_modern_rule_payload(
     require_literal_field(
         payload,
         "ruleVersion",
-        &["0.1"],
+        &[norn_ir::RULE_IR_V1_VERSION],
         "payload.ruleVersion",
         diagnostics,
         artifact_id,
@@ -93,48 +93,6 @@ fn validate_modern_rule_payload(
         CODE,
     );
     validate_rule_decision(payload.get("decision"), diagnostics, artifact_id);
-    reject_rule_side_effect_fields(payload, diagnostics, artifact_id);
-}
-
-fn validate_legacy_rule_payload(
-    payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
-    artifact_id: Option<&str>,
-) {
-    const CODE: &str = "rule.validation.invalid_payload";
-    require_non_empty_field(
-        payload,
-        "ruleId",
-        "payload.ruleId",
-        diagnostics,
-        artifact_id,
-        CODE,
-    );
-    require_non_empty_field(
-        payload,
-        "appliesTo",
-        "payload.appliesTo",
-        diagnostics,
-        artifact_id,
-        CODE,
-    );
-    require_non_empty_field(
-        payload,
-        "expression",
-        "payload.expression",
-        diagnostics,
-        artifact_id,
-        CODE,
-    );
-    require_literal_field(
-        payload,
-        "severity",
-        &["info", "warning", "error"],
-        "payload.severity",
-        diagnostics,
-        artifact_id,
-        CODE,
-    );
     reject_rule_side_effect_fields(payload, diagnostics, artifact_id);
 }
 
