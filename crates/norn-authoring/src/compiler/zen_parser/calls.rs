@@ -19,7 +19,7 @@ const DAYS_BETWEEN_MIN: i64 = -3_652_058;
 const DAYS_BETWEEN_MAX: i64 = 3_652_058;
 
 impl CoreLowerer {
-    pub(super) fn lower_call(
+    pub(in crate::compiler) fn lower_call(
         &mut self,
         func: CallFn,
         args: &[Expr],

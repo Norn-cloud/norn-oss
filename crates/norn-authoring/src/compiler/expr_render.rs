@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, Param, ReadPath, UnOp};
-use norn_ir::v2::idx::{IdxVec, ParamId, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding, UnitRef, UnitSystem, ValueLimits};
 use serde_json::Value;
@@ -247,7 +247,7 @@ pub(crate) fn action_stamp_core_program(
         body: Block {
             lets: vec![
                 Let {
-                    id: ValueId::new(0),
+                    id: ValueId::from_raw(0),
                     ty: CoreType::Record { members },
                     op: Op::Read {
                         path: ReadPath {
@@ -258,15 +258,15 @@ pub(crate) fn action_stamp_core_program(
                     },
                 },
                 Let {
-                    id: ValueId::new(1),
+                    id: ValueId::from_raw(1),
                     ty: field_ty,
                     op: Op::Field {
-                        record: ValueId::new(0),
+                        record: ValueId::from_raw(0),
                         field: field.to_owned(),
                     },
                 },
             ],
-            result: ValueId::new(1),
+            result: ValueId::from_raw(1),
         },
     }
 }
@@ -326,7 +326,7 @@ impl CoreLowerer {
     }
 
     pub(super) fn fresh(&mut self) -> Result<ValueId, ExprError> {
-        let id = ValueId::new(self.next);
+        let id = ValueId::from_raw(self.next);
         self.next = self.next.checked_add(1).ok_or_else(|| {
             ExprError::new("NORN-FLOW-UNBOUNDED", "CoreProgram value id overflow")
         })?;
@@ -787,7 +787,7 @@ pub(crate) fn lower_unary_cell_core(
     scope: &Scope,
 ) -> Result<CoreProgram, ExprError> {
     let mut lowerer = CoreLowerer::new();
-    let param_id = ParamId::new(0);
+    let param_id = ParamId::from_raw(0);
     lowerer.params.push(Param {
         name: "$".to_owned(),
         ty: param_ty.clone(),

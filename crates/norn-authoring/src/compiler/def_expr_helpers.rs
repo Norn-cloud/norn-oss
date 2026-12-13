@@ -211,7 +211,7 @@ impl DefinitionCompiler<'_> {
         };
         let mut syntax = self.syntax_compiler(sf);
         let rows = syntax.decision_rows(body, checker, expansion, None)?;
-        self.warnings.extend(syntax.warnings);
+        self.warnings.append(&mut syntax.warnings);
         let [row] = rows.as_slice() else {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",

@@ -326,7 +326,7 @@ impl FlowLowering<'_> {
         else {
             return Ok(());
         };
-        assert_expression_budget(self.budget, &value, &path.scope)?;
+        assert_expression_budget(&value, &path.scope, self.budget)?;
         match assignment_error(&value, &schema, &path.scope, "$") {
             Ok(None) => {}
             Ok(Some(problem)) => {
@@ -500,7 +500,7 @@ impl FlowLowering<'_> {
             );
             return Ok(());
         };
-        assert_expression_budget(self.budget, fields, &path.scope)?;
+        assert_expression_budget(fields, &path.scope, self.budget)?;
         let expected = ValueSchema::object(error.fields.clone());
         match assignment_error(fields, &expected, &path.scope, "$") {
             Ok(None) => {}
@@ -545,7 +545,7 @@ impl FlowLowering<'_> {
         at: Option<&SourceLocation>,
         source_map: Option<&FlowSourceMapAnnotation>,
     ) -> Result<(), LowerBreak> {
-        assert_expression_budget(self.budget, value, &path.scope)?;
+        assert_expression_budget(value, &path.scope, self.budget)?;
         let schema = match type_of(value, &path.scope) {
             Ok(s) => s,
             Err(err) => {
@@ -580,7 +580,7 @@ impl FlowLowering<'_> {
     }
 
     fn resolve_condition(&mut self, when: &Expr, scope: &Scope) -> Result<Expr, ExprError> {
-        if let Err(BudgetExceeded(msg)) = assert_expression_budget(self.budget, when, scope) {
+        if let Err(BudgetExceeded(msg)) = assert_expression_budget(when, scope, self.budget) {
             return Err(ExprError::new("NORN-FLOW-UNBOUNDED", msg));
         }
         let ty = type_of(when, scope)?;
@@ -675,7 +675,7 @@ impl FlowLowering<'_> {
         policy: Option<RetryPolicy>,
         owners: Vec<String>,
     ) -> Result<(), LowerBreak> {
-        assert_expression_budget(self.budget, &node.input, &path.scope)?;
+        assert_expression_budget(&node.input, &path.scope, self.budget)?;
         let expected_input = ValueSchema::object(node.func.input.clone());
         match assignment_error(&node.input, &expected_input, &path.scope, "$") {
             Ok(None) => {}

@@ -510,9 +510,7 @@ impl DefinitionCompiler<'_> {
         );
         let mut calls: Vec<Value> = Vec::new();
         let mut syntax = self.syntax_compiler(sf);
-        let mut fold_scaled: Option<ScaledProfile> = None;
-        let mut fold_scaled_conflict = false;
-        let rows = {
+        let (rows, fold_scaled, fold_scaled_conflict) = {
             let mut hooks = CallbackDecisionHooks {
                 compiler: self,
                 body_fn: spec.body,
@@ -524,9 +522,7 @@ impl DefinitionCompiler<'_> {
                 fold_scaled_conflict: false,
             };
             let rows = syntax.decision_rows(spec.body, checker, expansion, Some(&mut hooks))?;
-            fold_scaled = hooks.fold_scaled;
-            fold_scaled_conflict = hooks.fold_scaled_conflict;
-            rows
+            (rows, hooks.fold_scaled, hooks.fold_scaled_conflict)
         };
         let effective_scaled = spec
             .step_scaled
@@ -577,7 +573,7 @@ impl DefinitionCompiler<'_> {
     }
 
     pub(super) fn parse_ordered_fold_arithmetic(
-        &self,
+        &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         arith_node: P<Node>,

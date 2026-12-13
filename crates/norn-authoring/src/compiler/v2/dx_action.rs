@@ -753,7 +753,10 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::Tally { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }

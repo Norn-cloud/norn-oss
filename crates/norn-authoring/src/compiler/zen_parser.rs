@@ -734,13 +734,13 @@ pub(crate) fn core_const_text(text: &str) -> CoreProgram {
         tables: IdxVec::new(),
         body: Block {
             lets: vec![Let {
-                id: ValueId::new(0),
+                id: ValueId::from_raw(0),
                 ty: CoreType::Text { max_bytes },
                 op: Op::Const {
                     value: Literal::Text(text.to_owned()),
                 },
             }],
-            result: ValueId::new(0),
+            result: ValueId::from_raw(0),
         },
     }
 }
@@ -754,13 +754,13 @@ pub(crate) fn core_const_enum(value: &str, allowed: &[&str]) -> CoreProgram {
         tables: IdxVec::new(),
         body: Block {
             lets: vec![Let {
-                id: ValueId::new(0),
+                id: ValueId::from_raw(0),
                 ty: CoreType::Enum { values },
                 op: Op::Const {
                     value: Literal::Enum(value.to_owned()),
                 },
             }],
-            result: ValueId::new(0),
+            result: ValueId::from_raw(0),
         },
     }
 }
@@ -773,7 +773,7 @@ pub(crate) fn core_const_int(value: i64) -> CoreProgram {
         tables: IdxVec::new(),
         body: Block {
             lets: vec![Let {
-                id: ValueId::new(0),
+                id: ValueId::from_raw(0),
                 ty: CoreType::Int(IntRange {
                     lo: value,
                     hi: value,
@@ -782,7 +782,7 @@ pub(crate) fn core_const_int(value: i64) -> CoreProgram {
                     value: Literal::Int(value),
                 },
             }],
-            result: ValueId::new(0),
+            result: ValueId::from_raw(0),
         },
     }
 }
@@ -795,14 +795,14 @@ pub(crate) fn core_empty_list(elem: CoreType) -> CoreProgram {
         tables: IdxVec::new(),
         body: Block {
             lets: vec![Let {
-                id: ValueId::new(0),
+                id: ValueId::from_raw(0),
                 ty: CoreType::List {
                     elem: Box::new(elem),
                     max_len: 0,
                 },
                 op: Op::List { items: Vec::new() },
             }],
-            result: ValueId::new(0),
+            result: ValueId::from_raw(0),
         },
     }
 }
@@ -816,7 +816,7 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
     let mut in_dec = widest_decimal(scale_u8);
     in_dec.rounding = Some(Rounding::Refuse);
     let read_let = Let {
-        id: ValueId::new(0),
+        id: ValueId::from_raw(0),
         ty: CoreType::Decimal(Box::new(in_dec)),
         op: Op::Read {
             path: ReadPath {
@@ -835,7 +835,7 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
         ))
     };
     let den_let = Let {
-        id: ValueId::new(1),
+        id: ValueId::from_raw(1),
         ty: CoreType::Decimal(Box::new(DecimalTy {
             scale: scale_u8,
             lo: unit_step.clone(),
@@ -849,11 +849,11 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
     let mut out_dec = widest_decimal(0);
     out_dec.rounding = Some(Rounding::Refuse);
     let div_let = Let {
-        id: ValueId::new(2),
+        id: ValueId::from_raw(2),
         ty: CoreType::Decimal(Box::new(out_dec)),
         op: Op::Div {
-            num: ValueId::new(0),
-            den: ValueId::new(1),
+            num: ValueId::from_raw(0),
+            den: ValueId::from_raw(1),
             rounding: Rounding::Refuse,
             scale: 0,
         },
@@ -863,7 +863,7 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
         tables: IdxVec::new(),
         body: Block {
             lets: vec![read_let, den_let, div_let],
-            result: ValueId::new(2),
+            result: ValueId::from_raw(2),
         },
     }
 }

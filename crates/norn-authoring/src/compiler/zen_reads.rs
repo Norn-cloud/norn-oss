@@ -83,7 +83,10 @@ fn check_block_bounds(block: &Block, depth: usize, let_count: &mut usize) -> boo
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
+            | Op::Tokens { .. }
             | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::Tally { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }
@@ -138,7 +141,10 @@ fn block_reads_actor(block: &Block) -> bool {
         | Op::IntervalsOverlap { .. }
         | Op::StartsWith { .. }
         | Op::Take { .. }
+        | Op::Tokens { .. }
         | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::Tally { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }

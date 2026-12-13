@@ -248,7 +248,10 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::IntervalsOverlap { .. }
         | Op::StartsWith { .. }
         | Op::Take { .. }
+        | Op::Tokens { .. }
         | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::Tally { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }

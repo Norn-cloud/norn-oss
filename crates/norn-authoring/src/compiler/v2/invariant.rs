@@ -48,7 +48,10 @@ fn rewrite_snapshot_alias(program: &mut CoreProgram, alias: &str) {
                 | Op::IntervalsOverlap { .. }
                 | Op::StartsWith { .. }
                 | Op::Take { .. }
+                | Op::Tokens { .. }
                 | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::Tally { .. }
                 | Op::AddDays { .. }
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }

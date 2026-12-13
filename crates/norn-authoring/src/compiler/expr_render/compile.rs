@@ -221,7 +221,7 @@ impl DefinitionCompiler<'_> {
         };
         let mut syntax = self.syntax_compiler(sf);
         let rows = syntax.decision_rows(fn_node, checker, expansion, None)?;
-        self.warnings.extend(syntax.warnings);
+        self.warnings.append(&mut syntax.warnings);
         let Some(row) = rows.first() else {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -279,7 +279,7 @@ impl DefinitionCompiler<'_> {
         };
         let mut syntax = self.syntax_compiler(sf);
         let rows = syntax.decision_rows(fn_node, checker, expansion, None)?;
-        self.warnings.extend(syntax.warnings);
+        self.warnings.append(&mut syntax.warnings);
         let Some(row) = rows.first() else {
             return Err(CompileError::new(
                 "NORN-FLOW-EXPRESSION",
@@ -384,7 +384,7 @@ pub(crate) fn assert_expression_budget(
     budget: &mut ExpansionBudget,
 ) -> Result<(), BudgetExceeded> {
     let (nodes, bytes) = expression_cost(expr, scope, budget, 0)?;
-    budget.charge(nodes, bytes)
+    budget.charge_expr_cost(nodes, bytes)
 }
 
 fn expression_cost(
@@ -394,9 +394,9 @@ fn expression_cost(
     depth: usize,
 ) -> Result<(usize, usize), BudgetExceeded> {
     if depth > 64 {
-        return Err(BudgetExceeded {
-            message: "expression expansion exceeds the nesting bound".to_owned(),
-        });
+        return Err(BudgetExceeded(
+            "expression expansion exceeds the nesting bound".to_owned(),
+        ));
     }
     let mut acc = (1_usize, 8_usize);
     let mut add = |acc: &mut (usize, usize),
@@ -406,7 +406,7 @@ fn expression_cost(
         let (n, b) = expression_cost(child, child_scope, budget, depth.saturating_add(1))?;
         acc.0 = acc.0.saturating_add(n);
         acc.1 = acc.1.saturating_add(b);
-        budget.charge(acc.0, acc.1)
+        budget.charge_expr_cost(acc.0, acc.1)
     };
     match expr {
         Expr::Literal(val) => {

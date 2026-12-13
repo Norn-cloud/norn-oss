@@ -351,7 +351,7 @@ impl DefinitionCompiler<'_> {
     }
 
     fn infer_ordered_fold_step_profile(
-        &self,
+        &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         step_call: P<Node>,
@@ -360,7 +360,7 @@ impl DefinitionCompiler<'_> {
             return Ok(None);
         };
         let mut calls = Vec::new();
-        collect_call_nodes(sf, &mut calls);
+        collect_call_nodes(sf.as_node(), &mut calls);
         let mut found: Option<ScaledProfile> = None;
         for node in calls {
             if self.call_id(checker, node).as_deref() != Some("@norn/authoring#Norn.orderedFold") {
@@ -725,6 +725,7 @@ fn collect_call_nodes(node: P<Node>, out: &mut Vec<P<Node>>) {
     }
     node.for_each_child(&mut |child| {
         collect_call_nodes(child, out);
+        false
     });
 }
 
