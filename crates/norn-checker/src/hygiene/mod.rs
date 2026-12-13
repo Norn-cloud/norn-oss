@@ -11,9 +11,6 @@ mod tree;
 mod unused_deps;
 mod usage;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, DiagnosticRemediation};

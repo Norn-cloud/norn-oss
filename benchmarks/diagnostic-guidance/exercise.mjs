@@ -1,9 +1,10 @@
+import { currentProcess, execFileSync } from "../../tools/norn-ts/src/runtime-process.ts"
+import { printLine } from "../../tools/norn-ts/src/script-runtime.ts"
 // Run from this directory. Keep evaluator inputs out of the reviewer process.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { evaluate } from "./metrics.mjs";
 
-const invoke = (args, input = "") => execFileSync(process.execPath, args, { input, encoding: "utf8" });
+const invoke = (args, input = "") => execFileSync(currentProcess().execPath, args, { input, encoding: "utf8" });
 const arms = ["without", "with"];
 const data = arms.map(arm => invoke(["holdout.mjs", "export", arm]));
 const rows = data.map(text => text.trim().split("\n").map(line => {
@@ -16,7 +17,7 @@ assert.deepEqual(...rows);
 const pairs = Array.from({ length: 3 }, () => Object.fromEntries(arms.map((arm, i) =>
   [arm, JSON.parse(invoke(["reviewer.mjs"], data[i]))])));
 const { runs, ...summary } = JSON.parse(invoke(["holdout.mjs", "score"], JSON.stringify(pairs)));
-console.log(JSON.stringify({ ...summary, first: runs[0], repeats: runs.length }));
+printLine(JSON.stringify({ ...summary, first: runs[0], repeats: runs.length }));
 
 const batch = new Map(rows[0].map(({ id }) => [id, { label: "good" }]));
 const check = (answers, costMicrousd = null) => evaluate(batch, { answers, costMicrousd });

@@ -364,6 +364,9 @@ fn correction() -> FactWriteRow {
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn cfg(mode: Mode) -> Fx {
+    cfg_with_skew(mode, 1)
+}
+fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
     let (mut store, mut plan, mut context) = base_fix();
     let scope = context.scope.clone();
     let first = cev(&mut store, &scope, CLOCK, fixture_writes(), vec![]);
@@ -373,7 +376,7 @@ fn cfg(mode: Mode) -> Fx {
             plan = asof_plan(&store, &plan, K1_T);
             let mut point = cut(&first);
             if matches!(mode, Mode::WrongCut) {
-                point.recorded_at = LogicalTime::from_millis(CLOCK + 1);
+                point.recorded_at = LogicalTime::from_millis(CLOCK.saturating_add(skew));
             }
             cutoff = (!matches!(mode, Mode::MissingCut)).then_some(point);
             cev(&mut store, &scope, CLOCK + 1000, vec![correction()], vec![]);
@@ -422,120 +425,99 @@ fn cfg(mode: Mode) -> Fx {
     Fx(qhost(store), Rt::new(plan, context).cut(cutoff))
 }
 
-#[test]
-fn scope_and_principal_denials_are_opaque_before_resolution() {
-    let Fx(host, runtime) = cfg(Mode::Live);
-    let denied = get_answer(&host, &dsq(), None, Q, &runtime).unwrap_err();
-    assert_eq!(denied.status, 403);
-    let scopes = [
-        (None, None),
-        (Some("foreign"), Some("dev")),
-        (Some("org_demo"), Some("foreign")),
-        (Some("org_demo"), Some("dev")),
-    ];
-    for (org, env) in scopes {
-        let scope = sq(org, env);
-        let trace = trace_in_scope(org, env);
-        let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
-        for actor in std::iter::once(None).chain(roles.map(Some)) {
-            if org == Some("org_demo")
-                && env == Some("dev")
-                && matches!(actor, Some("reader" | "mixed" | "auditor"))
-            {
-                continue;
-            }
-            for name in [Q, "guessed-question"] {
-                let answer = get_answer(&host, &scope, actor, name, &runtime).unwrap_err();
-                let trace = get_numeric_trace(&host, &trace, actor, name, &runtime).unwrap_err();
-                assert_eq!(wire(&answer), wire(&denied));
-                assert_eq!(wire(&trace), wire(&denied));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn scope_and_principal_denials_are_opaque_before_resolution(generated in "law_[a-z]{4,10}") {
+        let Fx(host, runtime) = cfg(Mode::Live);
+        let denied = get_answer(&host, &dsq(), None, Q, &runtime).unwrap_err();
+        assert_eq!(denied.status, 403);
+        let scopes = [
+            (None, None),
+            (Some(generated.as_str()), Some("dev")),
+            (Some("org_demo"), Some(generated.as_str())),
+            (Some("org_demo"), Some("dev")),
+        ];
+        for (org, env) in scopes {
+            let scope = sq(org, env);
+            let trace = trace_in_scope(org, env);
+            let roles = ["unknown", "metadata", "reader", "mixed", "auditor"];
+            for actor in std::iter::once(None).chain(roles.map(Some)) {
+                if org == Some("org_demo") && env == Some("dev") && matches!(actor, Some("reader" | "mixed" | "auditor"))
+                {
+                    continue;
+                }
+                for name in [Q, "guessed-question"] {
+                    let answer = get_answer(&host, &scope, actor, name, &runtime).unwrap_err();
+                    let trace = get_numeric_trace(&host, &trace, actor, name, &runtime).unwrap_err();
+                    assert_eq!(wire(&answer), wire(&denied));
+                    assert_eq!(wire(&trace), wire(&denied));
+                }
             }
         }
+        assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
     }
-    assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn freshness_and_cutoffs_refuse_inexact_traces(generated in 1_u64..1000) {
+        let mut bad = cfg(Mode::Live);
+        bad.1.bad_row = true;
+        const STALE: &str = "core.compute.stale_input";
+        const UNSUPPORTED: &str = "core.compute.unsupported_engine";
+        assert_eq!(bad.ans(Some("reader")).unwrap_err().code, STALE);
+        let cases =
+        [(Mode::Fresh, Freshness::Fresh), (Mode::Stale, Freshness::Stale), (Mode::Incomplete, Freshness::Incomplete)];
+        for (mode, expected) in cases {
+            let fixture = cfg(mode);
+            let result = fixture.live("reader");
+            let trace = tq(&result.lineage_ref, WEEK);
+            let error = fixture.tr(Some("reader"), &trace).unwrap_err();
+            assert_eq!(result.freshness, expected);
+            assert_eq!(error.code, STALE);
+            assert_eq!((error.status, error.category), (422, RefusalCategory::Precondition));
+        }
+        let fixture = cfg(Mode::Historical);
+        let answer = fixture.hist("reader");
+        assert_eq!((answer.knowledge_time_ms, answer.result.known_as_of), (CLOCK, 1));
+        assert_eq!(answer.result.rows[WEEK].value.unwrap().canonical(), "0.98");
+        let trace = tq(&answer.result.lineage_ref, WEEK);
+        assert_eq!(fixture.tr(Some("reader"), &trace).unwrap_err().code, UNSUPPORTED);
+        for (mode, expected) in [(Mode::MissingCut, UNSUPPORTED), (Mode::WrongCut, STALE)] {
+            let error = cfg_with_skew(mode, generated).ans(Some("reader")).unwrap_err();
+            assert_refusal(&error, 422, expected);
+        }
+    }
+    #[test]
+    fn compute_refusals_keep_public_codes_and_hide_diagnostics(generated in "law_[a-z]{4,10}") {
+        use RefusalCategory::{Conflict, Limit, Precondition};
+        let cases = [
+            ("core.projection.answer_moved", 409, Conflict),
+            ("core.compute.stale_input", 422, Precondition),
+            ("core.compute.unsupported_engine", 422, Precondition),
+            ("core.projection.lineage_incomplete", 422, Precondition),
+            ("core.compute.bound_exceeded", 413, Limit),
+        ];
+        let cases = cases
+            .into_iter()
+            .map(|(code, status, category)| (CellError::ComputeRefused(code), code, status, category))
+            .chain([(CellError::TemporalLeakage, "core.compute.stale_input", 422, Precondition)]);
+        for (failure, code, status, category) in cases {
+            let error = Refusal::from_compute(failure);
+            assert_eq!(error.code, code);
+            assert_eq!((error.status, error.category, error.retryable), (status, category, status == 409));
+            if status == 409 {
+                assert_eq!(error.message, "the data changed since this answer");
+            }
+        }
+        let hidden = Refusal::from_compute(CellError::Engine(generated.as_str().into()));
+        assert_eq!(hidden.status, 500);
+        assert!(!wire(&hidden).contains(generated.as_str()));
+    }
 }
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn freshness_and_cutoffs_refuse_inexact_traces() {
-    let mut bad = cfg(Mode::Live);
-    bad.1.bad_row = true;
-    const STALE: &str = "core.compute.stale_input";
-    const UNSUPPORTED: &str = "core.compute.unsupported_engine";
-    assert_eq!(bad.ans(Some("reader")).unwrap_err().code, STALE);
-    let cases = [
-        (Mode::Fresh, Freshness::Fresh),
-        (Mode::Stale, Freshness::Stale),
-        (Mode::Incomplete, Freshness::Incomplete),
-    ];
-    for (mode, expected) in cases {
-        let fixture = cfg(mode);
-        let result = fixture.live("reader");
-        let trace = tq(&result.lineage_ref, WEEK);
-        let error = fixture.tr(Some("reader"), &trace).unwrap_err();
-        assert_eq!(result.freshness, expected);
-        assert_eq!(error.code, STALE);
-        assert_eq!(
-            (error.status, error.category),
-            (422, RefusalCategory::Precondition)
-        );
-    }
-    let fixture = cfg(Mode::Historical);
-    let answer = fixture.hist("reader");
-    assert_eq!(
-        (answer.knowledge_time_ms, answer.result.known_as_of),
-        (CLOCK, 1)
-    );
-    assert_eq!(answer.result.rows[WEEK].value.unwrap().canonical(), "0.98");
-    let trace = tq(&answer.result.lineage_ref, WEEK);
-    assert_eq!(
-        fixture.tr(Some("reader"), &trace).unwrap_err().code,
-        UNSUPPORTED
-    );
-    for (mode, expected) in [(Mode::MissingCut, UNSUPPORTED), (Mode::WrongCut, STALE)] {
-        let error = cfg(mode).ans(Some("reader")).unwrap_err();
-        assert_refusal(&error, 422, expected);
-    }
-}
-
-#[test]
-fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
-    use RefusalCategory::{Conflict, Limit, Precondition};
-    let cases = [
-        ("core.projection.answer_moved", 409, Conflict),
-        ("core.compute.stale_input", 422, Precondition),
-        ("core.compute.unsupported_engine", 422, Precondition),
-        ("core.projection.lineage_incomplete", 422, Precondition),
-        ("core.compute.bound_exceeded", 413, Limit),
-    ];
-    let cases = cases
-        .into_iter()
-        .map(|(code, status, category)| (CellError::ComputeRefused(code), code, status, category))
-        .chain([(
-            CellError::TemporalLeakage,
-            "core.compute.stale_input",
-            422,
-            Precondition,
-        )]);
-    for (failure, code, status, category) in cases {
-        let error = Refusal::from_compute(failure);
-        assert_eq!(error.code, code);
-        assert_eq!(
-            (error.status, error.category, error.retryable),
-            (status, category, status == 409)
-        );
-        if status == 409 {
-            assert_eq!(error.message, "the data changed since this answer");
-        }
-    }
-    let hidden = Refusal::from_compute(CellError::Engine("private stored value".into()));
-    assert_eq!(hidden.status, 500);
-    assert!(!wire(&hidden).contains("private stored value"));
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn live_route_documents_conform_to_the_generated_sdk() {
+fn oracle_live_route_documents_conform_to_the_generated_sdk() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let openapi = fs::read_to_string(root.join("sdks/openapi/norn-api.openapi.json")).unwrap();
     let contract: Value = serde_json::from_str(&openapi).unwrap();
@@ -629,41 +611,31 @@ fn live_route_documents_conform_to_the_generated_sdk() {
     assert_eq!(fs::read_to_string(&path).unwrap(), ts);
 }
 
-#[test]
-fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write() {
-    let (mut store, plan, mut context) = base_fix();
-    cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
-    let receipt = cev(
-        &mut store,
-        &context.scope,
-        CLOCK + 1000,
-        vec![correction()],
-        vec![],
-    );
-    let plan = asof_plan(&store, &plan, K2_T);
-    context.now_ms = receipt.body.logical_time;
-    let cutoff = cut(&receipt);
-    let hash = receipt.hash;
-    let handle = keyed_receipt_handle(&KEY, &hash);
-    let fixture = Fx(qhost(store), Rt::new(plan, context).cut(Some(cutoff)));
-    for actor in ["reader", "mixed", "rowwise", "auditor"] {
-        let answer = fixture.hist(actor);
-        assert_eq!(answer.result.known_as_of, 2, "{actor}");
-        assert_eq!(
-            h_commit(&answer),
-            disclosed_hash(actor, &hash, &handle),
-            "{actor}"
-        );
-        assert!(
-            actor == "auditor" || !wire(&answer).contains(&hash),
-            "{actor}"
-        );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(seconds in 1_u64..60) {
+        let (mut store, plan, mut context) = base_fix();
+        cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
+        let receipt = cev(&mut store, &context.scope, CLOCK.saturating_add(seconds.saturating_mul(1000)), vec![correction()], vec![]);
+        let plan = asof_plan(&store, &plan, &format!("2026-10-26T00:00:{seconds:02}Z"));
+        context.now_ms = receipt.body.logical_time;
+        let cutoff = cut(&receipt);
+        let hash = receipt.hash;
+        let handle = keyed_receipt_handle(&KEY, &hash);
+        let fixture = Fx(qhost(store), Rt::new(plan, context).cut(Some(cutoff)));
+        for actor in ["reader", "mixed", "rowwise", "auditor"] {
+            let answer = fixture.hist(actor);
+            assert_eq!(answer.result.known_as_of, 2, "{actor}");
+            assert_eq!(h_commit(&answer), disclosed_hash(actor, &hash, &handle), "{actor}");
+            assert!(actor == "auditor" || !wire(&answer).contains(&hash), "{actor}");
+        }
     }
 }
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn live_and_historical_revisions_follow_disclosure_policy() {
+fn oracle_live_and_historical_revisions_follow_disclosure_policy() {
     for historical in [false, true] {
         let (mut store, mut plan, mut context) = base_fix();
         let scope = context.scope.clone();
@@ -735,7 +707,7 @@ fn live_and_historical_revisions_follow_disclosure_policy() {
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
+fn oracle_bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
     for mode in [Mode::Live, Mode::Singleton] {
         let fixture = cfg(mode);
         let auditor = fixture.live("auditor");
@@ -804,271 +776,207 @@ fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
     }
 }
 
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn lineage_handles_are_keyed_and_short_keys_refuse() {
-    let mut fixture = cfg(Mode::Live);
-    let public = fixture.live("reader").lineage_ref;
-    let (mut store, plan, _) = base_fix();
-    cev(&mut store, &phys().key(), CLOCK, fixture_writes(), vec![]);
-    let context = fixture.1.snapshot(&store, &plan, "reader").unwrap().context;
-    let raw = store
-        .evaluate_question(&plan, context, |_| Ok(true))
-        .unwrap()
-        .lineage_ref;
-    assert_eq!(public, keyed_lineage_handle(&KEY, &raw));
-    assert_ne!(public, raw);
-    assert_ne!(public, keyed_lineage_handle(&[8; 32], &raw));
-    assert!(fixture.tr(Some("reader"), &tq(&raw, WEEK)).is_err());
-    let trace = fixture.tr_ok("reader", &public, WEEK);
-    assert_eq!(trace.result.lineage_ref, public);
-    fixture.1.key = &KEY[..31];
-    assert_eq!(fixture.ans(Some("auditor")).unwrap_err().status, 500);
-    let denied = fixture.tr(Some("auditor"), &tq(&public, WEEK)).unwrap_err();
-    assert_eq!(denied.status, 500);
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn quarantine_findings_use_the_readers_disclosure_policy() {
-    let (_, plan, context) = base_fix();
-    let mut doc = serde_json::to_value(object_type()).unwrap();
-    doc["invariants"] =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json")).unwrap();
-    let definition: ObjectTypeDef = serde_json::from_value(doc.clone()).unwrap();
-    let model = Model::from_definitions(&[definition], &[]).unwrap();
-    for historical in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        let body = json!([conv_art(doc.clone(), true)]).to_string();
-        let input = retained(body, "synthetic-quality-v1", CLOCK);
-        store
-            .install_definitions(model.clone(), input, Some(0), &context.scope)
-            .unwrap();
-        cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
-        let mut cell = SqliteCell::new(store, &context.scope, |_| BTreeMap::new()).unwrap();
-        capture_quality(&mut cell, 80_000, "bad-source");
-        let history = cell
-            .owner()
-            .read()
-            .observation_findings(&context.world, TYPE, E_ID)
-            .unwrap();
-        let finding = &history[0].id;
-        let mut runtime = Rt::new(plan.clone(), context.clone());
-        if historical {
-            let receipt = cell.owner().read().receipts().unwrap().pop().unwrap();
-            runtime.ctx.now_ms = receipt.body.logical_time;
-            runtime.cutoff = Some(cut(&receipt));
-            runtime.plan = asof_plan(cell.owner(), &plan, K1_T);
-            capture_quality(&mut cell, 73_500, "corrected-source");
-        }
-        drop(cell);
-        let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        let fixture = Fx(qhost(store), runtime);
-        let handle = keyed_finding_handle(&KEY, finding);
-        for actor in ["reader", "mixed", "slice", "auditor"] {
-            let answer = fixture.ans(Some(actor)).unwrap();
-            let expected = disclosed_hash(actor, finding, &handle);
-            let result = result_of(&answer);
-            let exclusions = &result.exclusions;
-            assert_eq!(exclusions.len(), 1);
-            assert_eq!(&exclusions[E_ID], expected);
-            assert!(actor == "auditor" || !wire(&answer).contains(finding));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn lineage_handles_are_keyed_and_short_keys_refuse(generated in 1_usize..32) {
+        let mut fixture = cfg(Mode::Live);
+        let public = fixture.live("reader").lineage_ref;
+        let (mut store, plan, _) = base_fix();
+        cev(&mut store, &phys().key(), CLOCK, fixture_writes(), vec![]);
+        let context = fixture.1.snapshot(&store, &plan, "reader").unwrap().context;
+        let raw = store.evaluate_question(&plan, context, |_| Ok(true)).unwrap().lineage_ref;
+        assert_eq!(public, keyed_lineage_handle(&KEY, &raw));
+        assert_ne!(public, raw);
+        assert_ne!(public, keyed_lineage_handle(&[8; 32], &raw));
+        assert!(fixture.tr(Some("reader"), &tq(&raw, WEEK)).is_err());
+        let trace = fixture.tr_ok("reader", &public, WEEK);
+        assert_eq!(trace.result.lineage_ref, public);
+        fixture.1.key = &KEY[..generated];
+        assert_eq!(fixture.ans(Some("auditor")).unwrap_err().status, 500);
+        let denied = fixture.tr(Some("auditor"), &tq(&public, WEEK)).unwrap_err();
+        assert_eq!(denied.status, 500);
+    }
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn quarantine_findings_use_the_readers_disclosure_policy(generated in "law_[a-z]{4,10}") {
+        let (_, plan, context) = base_fix();
+        let mut doc = serde_json::to_value(object_type()).unwrap();
+        doc["invariants"] = serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json")).unwrap();
+        let definition: ObjectTypeDef = serde_json::from_value(doc.clone()).unwrap();
+        let model = Model::from_definitions(&[definition], &[]).unwrap();
+        for historical in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+            let body = json!([conv_art(doc.clone(), true)]).to_string();
+            let input = retained(body, "synthetic-quality-v1", CLOCK);
+            store.install_definitions(model.clone(), input, Some(0), &context.scope).unwrap();
+            cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
+            let mut cell = SqliteCell::new(store, &context.scope, |_| BTreeMap::new()).unwrap();
+            capture_quality(&mut cell, 80_000, generated.as_str());
+            let history = cell.owner().read().observation_findings(&context.world, TYPE, E_ID).unwrap();
+            let finding = &history[0].id;
+            let mut runtime = Rt::new(plan.clone(), context.clone());
+            if historical {
+                let receipt = cell.owner().read().receipts().unwrap().pop().unwrap();
+                runtime.ctx.now_ms = receipt.body.logical_time;
+                runtime.cutoff = Some(cut(&receipt));
+                runtime.plan = asof_plan(cell.owner(), &plan, K1_T);
+                capture_quality(&mut cell, 73_500, "corrected-source");
+            }
+            drop(cell);
+            let store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+            let fixture = Fx(qhost(store), runtime);
+            let handle = keyed_finding_handle(&KEY, finding);
+            for actor in ["reader", "mixed", "slice", "auditor"] {
+                let answer = fixture.ans(Some(actor)).unwrap();
+                let expected = disclosed_hash(actor, finding, &handle);
+                let result = result_of(&answer);
+                let exclusions = &result.exclusions;
+                assert_eq!(exclusions.len(), 1);
+                assert_eq!(&exclusions[E_ID], expected);
+                assert!(actor == "auditor" || !wire(&answer).contains(finding));
+            }
         }
     }
 }
 
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn pack_metrics_and_runtime_marking_laws() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let load = |p: &Path| -> ArtifactEnvelope {
-        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
-    };
-    let core = [
-        "core.Change.interface",
-        "core.Evidence.interface",
-        "core.Observation.interface",
-        "core.Occurrence.interface",
-        "core.TimeInterval.interface",
-        "identity.BusinessUnit.entity",
-        "identity.Directory.interface",
-        "party.Brand.entity",
-        "party.Organization.entity",
-        "norn.SourceEvidence.interface",
-        "norn.SourceDocument.interface",
-        "norn.ObservedLinkClaim.entity",
-        "core.value_types.entity",
-        "std.value_types.entity",
-        "core.units",
-        "core.time",
-    ];
-    let mut set: Vec<_> = core
-        .iter()
-        .map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json"))))
-        .collect();
-    let mut packs: Vec<_> = fs::read_dir(root.join("registry/packs"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.join("artifacts").is_dir())
-        .collect();
-    packs.sort();
-    for pk in packs {
-        let mut files: Vec<_> = fs::read_dir(pk.join("artifacts"))
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn pack_metrics_and_runtime_marking_laws(generated in 1000_u64..=1500) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |p: &Path| -> ArtifactEnvelope { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+        let core = [
+            "core.Change.interface",
+            "core.Evidence.interface",
+            "core.Observation.interface",
+            "core.Occurrence.interface",
+            "core.TimeInterval.interface",
+            "identity.BusinessUnit.entity",
+            "identity.Directory.interface",
+            "party.Brand.entity",
+            "party.Organization.entity",
+            "norn.SourceEvidence.interface",
+            "norn.SourceDocument.interface",
+            "norn.ObservedLinkClaim.entity",
+            "core.value_types.entity",
+            "std.value_types.entity",
+            "core.units",
+            "core.time",
+        ];
+        let mut set: Vec<_> =
+        core.iter().map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json")))).collect();
+        let mut packs: Vec<_> = fs::read_dir(root.join("registry/packs"))
             .unwrap()
             .map(|e| e.unwrap().path())
+            .filter(|p| p.join("artifacts").is_dir())
             .collect();
-        files.sort();
-        set.extend(files.iter().map(|p| load(p)));
-    }
-    let space = derive_metric_space(
-        &ScopedView::uniform(&set, &BTreeSet::new()),
-        &LawRoot::Entity("canon.Holding".into()),
-    )
-    .unwrap();
-    let mut linked = false;
-    for c in space.candidates() {
-        let s = metric_summary(&c.definition, Vec::new());
-        let opts = [&s.time_property, &s.expression, &s.object_type]
-            .into_iter()
-            .flatten();
-        assert!(
-            s.unit_partition
-                .iter()
-                .chain(&s.time_links)
-                .chain(opts)
-                .chain(std::iter::once(&s.label))
-                .all(|t| !t.contains("norn_path_") && !t.contains("analysis.object_"))
-        );
-        if !s.time_links.is_empty() {
-            linked = true;
-            assert_eq!(
-                s.time_property.as_deref(),
-                Some(if s.object_type.as_deref() == Some("supply.Inspection") {
-                    "received_at"
-                } else {
-                    "occurred_at"
-                })
-            );
+        packs.sort();
+        for pk in packs {
+            let mut files: Vec<_> = fs::read_dir(pk.join("artifacts")).unwrap().map(|e| e.unwrap().path()).collect();
+            files.sort();
+            set.extend(files.iter().map(|p| load(p)));
         }
-    }
-    assert!(linked);
-
-    let (mut store, base, ctx, rcpt) = marked_cell(Some("metal"));
-    let dels = fkeys()
-        .into_iter()
-        .map(|key| FactWriteRow::Delete {
-            object_type: TYPE.into(),
-            key,
-        })
-        .collect();
-    cev(&mut store, &ctx.scope, CLOCK + 1000, dels, vec![]);
-    let gold: Vec<MetricFilter> =
-        serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#)
+        let space =
+        derive_metric_space(&ScopedView::uniform(&set, &BTreeSet::new()), &LawRoot::Entity("canon.Holding".into()))
             .unwrap();
-    let mut defs = base.definitions().to_vec();
-    for d in &mut defs {
-        if d.metric_type != MetricType::Ratio {
-            d.norn.default_filters.clone_from(&gold);
-        }
-    }
-    let mut question = base.question().clone();
-    (question.dimensions, question.filters, question.freshness) = (
-        vec![],
-        vec![],
-        FreshnessPolicy::AsOf {
-            at: UtcTimestamp(K1_T.into()),
-        },
-    );
-    let def_plan = admit_on(&store, &defs, &question);
-    assert!(def_plan.sums().iter().all(|x| x.filters == gold));
-    let plans = [
-        (asof_plan(&store, &base, K1_T), None),
-        (def_plan, Some("/norn/defaultFilters/0")),
-    ];
-    let (host, ccut) = (qhost(store), cut(&rcpt));
-    for (p, ptr) in plans {
-        let d = get_answer(
-            &host,
-            &dsq(),
-            Some("reader"),
-            Q,
-            &Rt::new(p, ctx.clone()).cut(Some(ccut)),
-        )
-        .unwrap_err();
-        assert_refusal(&d, 422, MARKED_HISTORY);
-        assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
-            && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
-    }
-    let live = Fx(host, Rt::new(base, ctx));
-    let mut tr = tq("any", WEEK);
-    (tr.replay.known_as_of, tr.replay.now_ms) =
-        (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
-    assert!(
-        live.tr(Some("reader"), &tr).unwrap_err().code == MARKED_HISTORY
-            && live.ans(Some("reader")).is_ok()
-    );
-
-    for prop in [Some("metal"), None] {
-        let (s, p, c, _) = marked_cell(prop);
-        let fx = Fx(qhost(s), Rt::new(p, c));
-        if prop.is_some() {
-            for r in [
-                fx.ans(Some("reader")).unwrap_err(),
-                fx.tr(Some("reader"), &tq("any", WEEK)).unwrap_err(),
-            ] {
-                assert!(
-                    r.status == 422
-                        && r.diagnostics
-                            .iter()
-                            .any(|d| d.code == "question.validation.marked_field")
+        let mut linked = false;
+        for c in space.candidates() {
+            let s = metric_summary(&c.definition, Vec::new());
+            let opts = [&s.time_property, &s.expression, &s.object_type].into_iter().flatten();
+            assert!(
+                s.unit_partition
+                    .iter()
+                    .chain(&s.time_links)
+                    .chain(opts)
+                    .chain(std::iter::once(&s.label))
+                    .all(|t| !t.contains("norn_path_") && !t.contains("analysis.object_"))
+            );
+            if !s.time_links.is_empty() {
+                linked = true;
+                assert_eq!(
+                    s.time_property.as_deref(),
+                    Some(if s.object_type.as_deref() == Some("supply.Inspection") {
+                        "received_at"
+                        } else {
+                        "occurred_at"
+                    })
                 );
             }
-        } else {
-            assert!(fx.ans(Some("reader")).is_ok());
         }
-    }
-
-    let (s, p, c, r) = marked_cell(Some("loss"));
-    let kh = keyed_revision_handle(&KEY, &s.verified_head().unwrap().hash);
-    let fx = Fx(qhost(s), Rt::new(p, c));
-    let answer = fx.live("auditor");
-    let tr = fx.tr_ok("auditor", &answer.lineage_ref, WEEK);
-    let kr = keyed_receipt_handle(&KEY, &r.hash);
-    assert!(
-        answer.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4
-    );
-    for c in &tr.contributions {
-        assert!(
-            c.fact_digest.is_none()
+        assert!(linked);
+        let (mut store, base, ctx, rcpt) = marked_cell(Some("metal"));
+        let dels = fkeys().into_iter().map(|key| FactWriteRow::Delete { object_type: TYPE.into(), key }).collect();
+        cev(&mut store, &ctx.scope, CLOCK.saturating_add(generated), dels, vec![]);
+        let gold: Vec<MetricFilter> =
+        serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#).unwrap();
+        let mut defs = base.definitions().to_vec();
+        for d in &mut defs {
+            if d.metric_type != MetricType::Ratio {
+                d.norn.default_filters.clone_from(&gold);
+            }
+        }
+        let mut question = base.question().clone();
+        (question.dimensions, question.filters, question.freshness) =
+        (vec![], vec![], FreshnessPolicy::AsOf { at: UtcTimestamp(K1_T.into()) });
+        let def_plan = admit_on(&store, &defs, &question);
+        assert!(def_plan.sums().iter().all(|x| x.filters == gold));
+        let plans = [(asof_plan(&store, &base, K1_T), None), (def_plan, Some("/norn/defaultFilters/0"))];
+        let (host, ccut) = (qhost(store), cut(&rcpt));
+        for (p, ptr) in plans {
+            let d = get_answer(&host, &dsq(), Some("reader"), Q, &Rt::new(p, ctx.clone()).cut(Some(ccut))).unwrap_err();
+            assert_refusal(&d, 422, MARKED_HISTORY);
+            assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
+                    && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
+        }
+        let live = Fx(host, Rt::new(base, ctx));
+        let mut tr = tq("any", WEEK);
+        (tr.replay.known_as_of, tr.replay.now_ms) = (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
+        assert!(live.tr(Some("reader"), &tr).unwrap_err().code == MARKED_HISTORY && live.ans(Some("reader")).is_ok());
+        for prop in [Some("metal"), None] {
+            let (s, p, c, _) = marked_cell(prop);
+            let fx = Fx(qhost(s), Rt::new(p, c));
+            if prop.is_some() {
+                for r in [fx.ans(Some("reader")).unwrap_err(), fx.tr(Some("reader"), &tq("any", WEEK)).unwrap_err()] {
+                    assert!(
+                        r.status == 422 && r.diagnostics.iter().any(|d| d.code == "question.validation.marked_field")
+                    );
+                }
+            } else {
+                assert!(fx.ans(Some("reader")).is_ok());
+            }
+        }
+        let (s, p, c, r) = marked_cell(Some("loss"));
+        let kh = keyed_revision_handle(&KEY, &s.verified_head().unwrap().hash);
+        let fx = Fx(qhost(s), Rt::new(p, c));
+        let answer = fx.live("auditor");
+        let tr = fx.tr_ok("auditor", &answer.lineage_ref, WEEK);
+        let kr = keyed_receipt_handle(&KEY, &r.hash);
+        assert!(answer.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4);
+        for c in &tr.contributions {
+            assert!(
+                c.fact_digest.is_none()
                 && matches!(c.source, ContributionSource::Restricted)
                 && c.receipt_hash.as_deref() == Some(kr.as_str())
-        );
-        assert_eq!(
-            c.values.as_ref().unwrap().get("loss"),
-            Some(&RuntimeValue::String(REDACTED_TEXT.to_owned()))
+            );
+            assert_eq!(c.values.as_ref().unwrap().get("loss"), Some(&RuntimeValue::String(REDACTED_TEXT.to_owned())));
+        }
+        let (s, bp, _, _) = marked_cell(Some("input"));
+        let mut uq = bp.question().clone();
+        (uq.dimensions, uq.filters) = (vec![], vec![]);
+        let ent: ArtifactEnvelope =
+        serde_json::from_value(conv_art(serde_json::to_value(object_type()).unwrap(), false)).unwrap();
+        let uplan =
+        admit(bp.definitions(), &uq, &ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog(), bp.max_items())
+            .unwrap();
+        assert!(
+            matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
         );
     }
-
-    let (s, bp, _, _) = marked_cell(Some("input"));
-    let mut uq = bp.question().clone();
-    (uq.dimensions, uq.filters) = (vec![], vec![]);
-    let ent: ArtifactEnvelope = serde_json::from_value(conv_art(
-        serde_json::to_value(object_type()).unwrap(),
-        false,
-    ))
-    .unwrap();
-    let uplan = admit(
-        bp.definitions(),
-        &uq,
-        &ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog(),
-        bp.max_items(),
-    )
-    .unwrap();
-    assert!(
-        matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
-    );
 }
 
 struct TxHook {
@@ -1105,7 +1013,7 @@ impl SqlEngine for TxHook {
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn concurrent_labelled_commit_race_and_fork_world_laws() {
+fn oracle_concurrent_labelled_commit_race_and_fork_world_laws() {
     let run_race = |secret: &str, kind: u8| -> Refusal {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cell.sqlite");

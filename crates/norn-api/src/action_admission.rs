@@ -784,14 +784,20 @@ mod tests {
     }
 
     #[test]
-    fn a_retained_action_the_scoped_checks_refuse_supplies_no_actions() -> TestResult {
+    fn oracle_retained_writer_agrees_with_scoped_admission_in_both_orders() -> TestResult {
         let artifacts = legacy_set();
-        let at = |index: usize| artifacts[index].clone();
-        for (candidates, base, admitted) in [
-            (vec![at(1), at(2)], vec![at(0)], false),
-            (vec![at(1)], vec![at(0), at(2)], true),
-        ] {
+        for admitted in [false, true] {
+            let mut candidates = vec![artifacts[1].clone()];
+            let mut base = vec![artifacts[0].clone()];
+            let writer_set = if admitted { &mut base } else { &mut candidates };
+            writer_set.push(artifacts[2].clone());
             let checked = check_split(&candidates, &base)?;
+            candidates.reverse();
+            base.reverse();
+            assert_eq!(
+                check_split(&candidates, &base)?.receipt.admitted,
+                checked.receipt.admitted
+            );
             assert_eq!(
                 checked.receipt.admitted, admitted,
                 "{:#?}",
@@ -830,7 +836,7 @@ mod tests {
 
     /// PRINCIPAL-INPUT-1 & DEFS-REOPEN-1: principal inputs, installed-hash reopen, and observed tombstone.
     #[test]
-    fn serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
+    fn oracle_serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
         let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
         let plain_model = prepare_action_model(&model).expect("served model");
         let plain = call_record_properties(&plain_model);

@@ -1,687 +1,482 @@
-//! Table-driven edge cases: month-end arithmetic, overflow, `MIN / -1`, zero
-//! and narrowed divisors, rounding, 96-bit decimals, options, fuel caps,
-//! admission refusals and footprints.
+//! Edge cases over the shared typed vectors; each case's keys (`admitError`,
+//! `exactTraps`, `exit`, `exactFuel`, `costBound`, ..) name the checks `assert_sections` runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::lower_core::lower_core;
+use norn_core::persisted::{core as persisted_core, parse_instant_nanos};
 use norn_core::{
-    AdmittedCore, ContractError, CoreEnv, Date, Dec, ErrorCode, EvalExit, MAX_MANTISSA,
-    SettingVersion, Settings, Totality, ValidatedInputs, Value, add_months, admit_core, eval,
+    AdmittedCore, ContractError, Date, Dec, DstPolicy, ErrorCode, EvalExit, INSTANT_MAX_NANOS,
+    PinnedTzdb, SettingVersion, Settings, TZDB_RELEASE_2025B, TZDB_SHA256_2025B, Totality,
+    ValidatedInputs, Value, add_months, admit_core, eval, eval_elided, eval_with_budget,
+    resolve_local_timestamp,
 };
 use norn_ir::LinkId;
-use norn_ir::Rounding;
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadSource, TrapKind, TrapSite,
-    UnOp,
+    Block, CoreProgram, DateOverflowMode, Footprint, Let, Literal, Op, Param, ReadPath, ReadSource,
+    TrapKind, TrapSite,
 };
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, TableId};
-use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId};
 use norn_ir::v2::row::{RowArithmetic, RowExpr};
-use norn_ir::v2::ty::{CoreType, IntRange};
+use norn_ir::v2::ty::CoreType;
+use serde_json::{Value as Json, from_value, json};
 
-use crate::programs::{bind, dec, int, opt, path, v};
+use crate::programs::{env, list_of, number, opt, path, program, root, row, rows, text, v};
 
-fn program(params: &[CoreType], lets: Vec<Let>, result: u32) -> CoreProgram {
-    let mut ids = IdxVec::new();
-    for (index, ty) in params.iter().enumerate() {
-        ids.push(norn_ir::v2::core::Param {
-            name: format!("p{index}"),
-            ty: ty.clone(),
-        })
-        .unwrap();
-    }
-    CoreProgram {
-        params: ids,
-        tables: IdxVec::new(),
-        body: Block {
-            lets,
-            result: v(result),
-        },
+fn named(name: &str, budget: u64) -> AdmittedCore {
+    let prog = program(&Json::from(format!("@{name}")), &Json::Null);
+    admit_core(prog, &env(budget)).unwrap()
+}
+
+fn run_args(core: &AdmittedCore, params: Vec<Value>) -> EvalExit {
+    let inputs = ValidatedInputs::new(core, params, BTreeMap::new()).unwrap();
+    eval(core, &inputs).unwrap().exit
+}
+
+fn instant(raw: &Json) -> i128 {
+    match raw.as_str() {
+        Some(stamp) if stamp.contains('T') => parse_instant_nanos(stamp).unwrap(),
+        _ => number(raw),
     }
 }
 
-pub(crate) fn env(budget: u64) -> CoreEnv {
-    CoreEnv {
-        aliases: BTreeMap::from([("row".to_owned(), ReadSource::Snapshot)]),
-        budget,
+fn value(raw: &Json) -> Value {
+    if raw.as_str() == Some("none") {
+        return Value::None;
+    }
+    let (tag, item) = raw.as_object().unwrap().iter().next().unwrap();
+    match tag.as_str() {
+        "bool" => Value::Bool(item.as_bool().unwrap()),
+        "int" => Value::Int(number(item)),
+        "dec" => Value::Dec(Dec::parse(text(item)).unwrap()),
+        "text" => Value::Text(text(item).to_owned()),
+        "repeat" => Value::Text(text(&item[0]).repeat(number(&item[1]))),
+        "date" => Value::Date(Date::parse(text(item)).unwrap()),
+        "instant" => Value::Instant(instant(item)),
+        "list" => Value::List(rows(item).iter().map(value).collect()),
+        "listRepeat" => Value::List(vec![value(&item[0]); number(&item[1])]),
+        "some" => Value::Some(Box::new(value(item))),
+        "record" => {
+            let fields = item.as_object().unwrap().iter();
+            Value::Record(fields.map(|(key, raw)| (key.clone(), value(raw))).collect())
+        }
+        other => panic!("unknown value tag: {other}"),
+    }
+}
+
+fn assert_admission(core: &AdmittedCore, case: &Json, label: &str) {
+    let seen: BTreeSet<TrapKind> = core.report().traps.iter().map(|site| site.kind).collect();
+    let listed = |key: &str| case.get(key).map(|raw| from_value(raw.clone()).unwrap());
+    if let Some(kinds) = listed("fallible") {
+        let over_budget = false;
+        let want = Totality::Fallible { kinds, over_budget };
+        assert_eq!(core.totality(), want, "{label}");
+    }
+    if case["expectTotal"] == true {
+        assert_eq!(core.totality(), Totality::Total, "{label}");
+    }
+    let over = matches!(
+        core.totality(),
+        Totality::Fallible {
+            over_budget: true,
+            ..
+        }
+    );
+    assert!(case["expectOverBudget"] != true || over, "{label}");
+    let relations = [
+        ("exactTraps", BTreeSet::eq as fn(&_, &_) -> bool),
+        ("hasTraps", BTreeSet::is_subset),
+        ("noTraps", BTreeSet::is_disjoint),
+    ];
+    for (key, holds) in relations {
+        let ok = listed(key).is_none_or(|kinds| holds(&kinds, &seen));
+        assert!(ok, "{label}: {key} {seen:?}");
+    }
+}
+
+fn assert_exit(got: &EvalExit, want: &Json, label: &str) {
+    if let Some(len) = want.get("listLen") {
+        let EvalExit::Value(Value::List(items)) = got else {
+            panic!("{label}: {got:?}");
+        };
+        assert_eq!(items.len(), number::<usize>(len), "{label}");
+        return;
+    }
+    let want = match (want.as_str(), want.get("trap")) {
+        (Some("out-of-fuel"), _) => EvalExit::OutOfFuel,
+        (_, Some(trap)) => EvalExit::Trap(TrapSite {
+            at: v(number(&trap[0])),
+            kind: from_value(trap[1].clone()).unwrap(),
+        }),
+        _ => EvalExit::Value(value(&want["value"])),
+    };
+    assert_eq!(*got, want, "{label}");
+}
+
+fn case_inputs(core: &AdmittedCore, case: &Json) -> Result<ValidatedInputs, ContractError> {
+    let all = |key: &str| case.get(key).map_or(&[][..], rows);
+    let params = all("params").iter().map(value).collect();
+    let reads: BTreeMap<ReadPath, Value> = all("reads")
+        .iter()
+        .map(|pair| (from_value(pair[0].clone()).unwrap(), value(&pair[1])))
+        .collect();
+    let base = ValidatedInputs::new(core, params, reads)?;
+    let Some(versions) = case.get("settings") else {
+        return Ok(base);
+    };
+    let version = |entry: &Json| SettingVersion {
+        from: Date::parse(text(&entry[0])).unwrap(),
+        to: entry[1].as_str().map(|day| Date::parse(day).unwrap()),
+        value: Value::Int(number(&entry[2])),
+    };
+    let versions = rows(versions).iter().map(version).collect();
+    let settings = Settings {
+        today: Date::parse("2027-02-01").unwrap(),
+        versions: BTreeMap::from([("limit".to_owned(), versions)]),
+    };
+    base.with_settings(core, settings)
+}
+
+fn assert_sections(names: &[&str]) {
+    for case in names.iter().flat_map(|name| rows(&root()["cases"][*name])) {
+        let label = text(&case["label"]);
+        let budget = case.get("budget").map_or(1000, number::<u64>);
+        let admitted = admit_core(program(&case["program"], &case["bind"]), &env(budget));
+        if let Some(code) = case.get("admitError") {
+            let got = format!("{:?}", admitted.unwrap_err().code);
+            assert_eq!(got, text(code), "{label}");
+            continue;
+        }
+        let core = admitted.unwrap();
+        assert_admission(&core, case, label);
+        let inputs = case_inputs(&core, case);
+        if let Some(err) = case.get("contractError") {
+            assert_eq!(format!("{:?}", inputs.unwrap_err()), text(err), "{label}");
+            continue;
+        }
+        if case["invalidInputs"] == true {
+            assert!(inputs.is_err(), "{label}");
+            continue;
+        }
+        let Some(want) = case.get("exit") else {
+            continue;
+        };
+        let inputs = inputs.unwrap();
+        let report = eval(&core, &inputs).unwrap();
+        assert_exit(&report.exit, want, label);
+        let bound = core.report().cost_bound;
+        if case["exactFuel"] == true {
+            assert_eq!(report.fuel_used, bound, "{label}");
+        }
+        if let Some(cost) = case.get("costBound") {
+            assert_eq!(bound, number::<u64>(cost), "{label}");
+        }
+        assert!(report.fuel_used <= bound, "{label}");
+        if case["checkOutOfFuelMinusOne"] == true {
+            let capped = eval_with_budget(&core, &inputs, bound.saturating_sub(1)).unwrap();
+            assert_eq!(capped.exit, EvalExit::OutOfFuel, "{label}");
+        }
+    }
+}
+
+fn assert_budget_suites(keys: &[&str]) {
+    for &key in keys {
+        let suites = rows(&root()["budgetSuites"]);
+        let suite = suites.iter().find(|suite| suite["key"] == key).unwrap();
+        let budget = env(number(&suite["budget"]));
+        let core = admit_core(program(&suite["program"], &Json::Null), &budget).unwrap();
+        let inputs = case_inputs(&core, suite).unwrap();
+        let base = eval(&core, &inputs).unwrap();
+        assert_eq!(eval_with_budget(&core, &inputs, u64::MAX), Ok(base.clone()));
+        if suite["checkElided"] == true {
+            let cert = core.elision_certificate();
+            assert_eq!(eval_elided(&core, &inputs, &cert), Ok(base));
+            let other = named("budget_other", 100);
+            for limit in [0_u64, 100] {
+                let mismatch = eval_with_budget(&other, &inputs, limit);
+                assert_eq!(mismatch, Err(ContractError::ProgramMismatch));
+            }
+        }
+        for entry in rows(&root()["budgetRows"][key]) {
+            let limit = entry[0].as_u64().unwrap_or(u64::MAX);
+            let label = format!("{key} limit {limit}");
+            let reads = rows(&entry[3]).iter().map(|p| row(text(p))).collect();
+            let report = eval_with_budget(&core, &inputs, limit).unwrap();
+            assert_exit(&report.exit, &entry[1], &label);
+            assert_eq!(report.fuel_used, number::<u64>(&entry[2]), "{label}");
+            let exists = BTreeSet::new();
+            assert_eq!(report.executed_reads, Footprint { reads, exists });
+        }
+    }
+}
+
+fn single(param: Option<CoreType>, ty: CoreType, op: Op) -> CoreProgram {
+    let mut params = IdxVec::new();
+    if let Some(ty) = param {
+        let name = "p0".to_owned();
+        params.push(Param { name, ty }).unwrap();
+    }
+    let lets = vec![Let { id: v(0), ty, op }];
+    let body = Block { lets, result: v(0) };
+    CoreProgram {
+        params,
+        tables: IdxVec::new(),
+        body,
     }
 }
 
 #[test]
 fn nullable_row_reads_wrap_present_values_once() {
-    let key = path("row", &[], "active");
+    let (key, core) = (row("active"), named("nullable_row_read", 100));
     let ty = opt(CoreType::Bool);
-    let read = Op::Read { path: key.clone() };
-    let p = program(&[], vec![bind(0, ty.clone(), read)], 0);
-    let core = admit_core(p, &env(100)).unwrap();
     for raw in ["null", "true", "false"] {
-        let field = norn_ir::RuntimeValue::from_json_text(raw).unwrap();
-        let value = norn_core::persisted::core(&ty, &field).unwrap();
-        let entry = value.clone().into_snapshot_read().map(|v| (key.clone(), v));
-        let reads = entry.into_iter().collect();
+        let stored = norn_ir::RuntimeValue::from_json_text(raw).unwrap();
+        let value = persisted_core(&ty, &stored).unwrap();
+        let read = value.clone().into_snapshot_read();
+        let reads = read.map(|item| (key.clone(), item)).into_iter().collect();
         let inputs = ValidatedInputs::new(&core, vec![], reads).unwrap();
         assert_eq!(eval(&core, &inputs).unwrap().exit, EvalExit::Value(value));
     }
 }
 
-fn param(id: u32, index: u32, ty: CoreType) -> Let {
-    let param = ParamId::from_raw(index);
-    bind(id, ty, Op::Param { param })
-}
-
-fn konst(id: u32, ty: CoreType, value: Literal) -> Let {
-    bind(id, ty, Op::Const { value })
-}
-
-fn run(core: &AdmittedCore, params: Vec<Value>) -> EvalExit {
-    let inputs = ValidatedInputs::new(core, params, BTreeMap::new()).unwrap();
-    eval(core, &inputs).unwrap().exit
-}
-
-fn kinds(core: &AdmittedCore) -> BTreeSet<TrapKind> {
-    core.report().traps.iter().map(|site| site.kind).collect()
-}
-
-fn date(text: &str) -> Date {
-    Date::parse(text).unwrap()
-}
-
 #[test]
-#[rustfmt::skip]
 fn month_arithmetic_clamps_or_rejects_month_ends() {
-    use DateOverflowMode::{Clamp, Reject};
-    let table = [
-        ("2024-01-31", 1, Clamp, Some("2024-02-29")), ("2023-01-31", 1, Clamp, Some("2023-02-28")),
-        ("2024-01-31", 1, Reject, None), ("2024-01-29", 1, Reject, Some("2024-02-29")),
-        ("2024-03-31", -1, Clamp, Some("2024-02-29")), ("2024-01-31", 13, Clamp, Some("2025-02-28")),
-        ("2024-05-31", 1, Reject, None), ("2024-01-15", -13, Reject, Some("2022-12-15")),
-        ("9999-12-01", 1, Clamp, None), ("0001-01-31", -1, Clamp, None),
-        ("2024-01-31", i64::MAX, Clamp, None),
-    ];
-    for (start, months, mode, want) in table {
-        let got = add_months(date(start), months, mode).ok();
-        assert_eq!(got, want.map(date), "{start} + {months} ({mode:?})");
+    for entry in rows(&root()["monthEnds"]) {
+        let mode: DateOverflowMode = from_value(entry[2].clone()).unwrap();
+        let start = Date::parse(text(&entry[0])).unwrap();
+        let want = entry[3].as_str().map(|day| Date::parse(day).unwrap());
+        assert_eq!(
+            add_months(start, number(&entry[1]), mode).ok(),
+            want,
+            "{entry}"
+        );
     }
-    for (mode, trap) in [(Clamp, false), (Reject, true)] {
-        let lets = vec![konst(0, CoreType::Date, Literal::Date("2024-01-31".into())), konst(1, int(1, 1), Literal::Int(1)),
-            bind(2, CoreType::Date, Op::DateAddMonths { date: v(0), months: v(1), mode })];
-        let core = admit_core(program(&[], lets, 2), &env(100)).unwrap();
-        assert_eq!(kinds(&core).contains(&TrapKind::DateOverflow), trap);
-        let want = if trap { EvalExit::Trap(TrapSite { at: v(2), kind: TrapKind::DateOverflow }) } else { EvalExit::Value(Value::Date(date("2024-02-29"))) };
-        assert_eq!(run(&core, vec![]), want);
-    }
+    assert_sections(&["monthProgram"]);
 }
 
 #[test]
-#[rustfmt::skip]
-fn settings_read_the_one_version_active_on_their_date() {
-    let read = |ty, as_of| bind(1, ty, Op::ReadSetting { key: "limit".into(), as_of });
-    let at = konst(0, CoreType::Date, Literal::Date("2026-06-01".into()));
-    let strict = admit_core(program(&[], vec![at.clone(), read(int(0, 99), Some(v(0)))], 1), &env(100)).unwrap();
-    let loose = admit_core(program(&[], vec![at, read(opt(int(0, 99)), None)], 1), &env(100)).unwrap();
-    assert_eq!((kinds(&strict), kinds(&loose)), (BTreeSet::from([TrapKind::SettingMissing]), BTreeSet::new()));
-    let ver = |from: &str, to: Option<&str>, n| SettingVersion { from: date(from), to: to.map(date), value: Value::Int(n) };
-    let exit = |core: &AdmittedCore, versions| {
-        let settings = Settings { today: date("2027-02-01"), versions: BTreeMap::from([("limit".to_owned(), versions)]) };
-        let inputs = ValidatedInputs::new(core, vec![], BTreeMap::new()).unwrap().with_settings(core, settings)?;
-        Ok::<_, ContractError>(eval(core, &inputs).unwrap().exit)
-    };
-    let (missing, dated) = (TrapSite { at: v(1), kind: TrapKind::SettingMissing }, vec![ver("2026-01-01", Some("2027-01-01"), 7), ver("2027-01-01", None, 9)]);
-    let cases = [
-        (&strict, dated.clone(), Ok(EvalExit::Value(Value::Int(7)))),
-        (&loose, dated, Ok(EvalExit::Value(Value::Some(Box::new(Value::Int(9)))))),
-        (&strict, vec![ver("2027-01-01", None, 9)], Ok(EvalExit::Trap(missing))),
-        (&loose, vec![], Ok(EvalExit::Value(Value::None))),
-        (&strict, vec![ver("2026-01-01", None, 1), ver("2026-05-01", Some("2026-07-01"), 2)], Err(ContractError::SettingOverlap("limit".into()))),
-        (&strict, vec![ver("2026-01-01", None, 100)], Err(ContractError::SettingValue("limit".into()))),
-    ];
-    for (core, versions, want) in cases { assert_eq!(exit(core, versions), want); }
-}
-
-fn pair(lhs: CoreType, rhs: CoreType, out: CoreType, op: Op, budget: u64) -> AdmittedCore {
-    let inputs = [lhs.clone(), rhs.clone()];
-    let body = vec![param(0, 0, lhs), param(1, 1, rhs), bind(2, out, op)];
-    admit_core(program(&inputs, body, 2), &env(budget)).unwrap()
-}
-
-fn operands(fun: BinOp) -> Op {
-    Op::Bin {
-        fun,
-        lhs: v(0),
-        rhs: v(1),
+fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() {
+    let core = named("intervals_overlap", 100);
+    let fallible = json!({"fallible": ["invalid-interval"]});
+    assert_admission(&core, &fallible, "intervals");
+    let (at, kind) = (v(4), TrapKind::InvalidInterval);
+    let bad = EvalExit::Trap(TrapSite { at, kind });
+    let mut counts = [0_u32; 3];
+    for n in 0..1296_i128 {
+        let [a_s, a_e, b_s, b_e] = [n / 216, n / 36 % 6, n / 6 % 6, n % 6];
+        let got = run_args(&core, [a_s, a_e, b_s, b_e].map(Value::Instant).to_vec());
+        if a_s >= a_e || b_s >= b_e {
+            assert_eq!(got, bad);
+            counts[0] += 1;
+            continue;
+        }
+        let shared = (0..6).any(|t| a_s <= t && t < a_e && b_s <= t && t < b_e);
+        assert_eq!(got, EvalExit::Value(Value::Bool(shared)));
+        counts[if shared { 1 } else { 2 }] += 1;
     }
+    assert_eq!(counts, [1071, 155, 70]);
 }
 
-fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCore {
-    pair(lhs, rhs, out, operands(fun), 1000)
+#[test]
+fn settings_read_the_one_version_active_on_their_date() {
+    assert_sections(&["settings"]);
 }
 
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
-    let wide = int(i64::MIN, i64::MAX);
-    let max = Value::Int(i64::MAX);
-    let cases = [
-        (
-            int(0, 10),
-            int(0, 10),
-            BinOp::Add,
-            Value::Int(3),
-            Value::Int(4),
-            None,
-        ),
-        (
-            wide.clone(),
-            int(1, 1),
-            BinOp::Add,
-            max.clone(),
-            Value::Int(1),
-            Some(TrapKind::Overflow),
-        ),
-        (
-            wide.clone(),
-            int(2, 2),
-            BinOp::Mul,
-            max,
-            Value::Int(2),
-            Some(TrapKind::Overflow),
-        ),
-        (
-            int(-5, 5),
-            int(-5, 5),
-            BinOp::Mul,
-            Value::Int(5),
-            Value::Int(-5),
-            None,
-        ),
-    ];
-    for (a, b, fun, x, y, trap) in cases {
-        let core = binary(a, b, wide.clone(), fun);
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::Overflow),
-            trap.is_some(),
-            "{fun:?}"
-        );
-        let exit = run(&core, vec![x, y]);
-        assert_eq!(
-            matches!(exit, EvalExit::Trap(site) if Some(site.kind) == trap),
-            trap.is_some()
-        );
-    }
-    let big = dec(
-        0,
-        "-79228162514264337593543950335",
-        "79228162514264337593543950335",
-        None,
-    );
-    let core = binary(big.clone(), int(1, 1), big, BinOp::Add);
-    assert!(kinds(&core).contains(&TrapKind::Overflow));
-    let top = Value::Dec(Dec::new(MAX_MANTISSA, 0).unwrap());
-    assert!(
-        matches!(run(&core, vec![top, Value::Int(1)]), EvalExit::Trap(site) if site.kind == TrapKind::Overflow)
-    );
-}
-
-fn division(
-    num: CoreType,
-    den: CoreType,
-    out: CoreType,
-    rounding: Rounding,
-    scale: u8,
-) -> AdmittedCore {
-    let op = Op::Div {
-        num: v(0),
-        den: v(1),
-        rounding,
-        scale,
-    };
-    pair(num, den, out, op, 1000)
+    assert_sections(&["checkedArith"]);
 }
 
 #[test]
 fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    let wide = int(i64::MIN, i64::MAX);
-    let core = division(
-        int(i64::MIN, i64::MIN),
-        int(-1, -1),
-        wide.clone(),
-        Rounding::TowardZero,
-        0,
-    );
-    assert!(kinds(&core).contains(&TrapKind::Overflow));
-    let exit = run(&core, vec![Value::Int(i64::MIN), Value::Int(-1)]);
-    assert!(matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::Overflow));
-
-    let core = division(int(-9, 9), int(-2, 2), wide.clone(), Rounding::Floor, 0);
-    assert!(kinds(&core).contains(&TrapKind::DivByZero));
-    let exit = run(&core, vec![Value::Int(1), Value::Int(0)]);
-    assert!(matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::DivByZero));
-
-    let rows = [
-        (5, 2, Rounding::HalfEven, Some(2)),
-        (7, 2, Rounding::HalfEven, Some(4)),
-        (5, 2, Rounding::HalfAwayFromZero, Some(3)),
-        (-5, 2, Rounding::Floor, Some(-3)),
-        (-5, 2, Rounding::TowardZero, Some(-2)),
-        (5, 2, Rounding::Refuse, None),
-        (6, 2, Rounding::Refuse, Some(3)),
-    ];
-    for (n, d, rounding, want) in rows {
-        let core = division(int(-9, 9), int(2, 2), wide.clone(), rounding, 0);
-        assert!(!kinds(&core).contains(&TrapKind::DivByZero));
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::RoundingRequired),
-            rounding == Rounding::Refuse
-        );
-        let exit = run(&core, vec![Value::Int(n), Value::Int(d)]);
-        match want {
-            Some(q) => assert_eq!(exit, EvalExit::Value(Value::Int(q)), "{n}/{d} {rounding:?}"),
-            None => assert!(
-                matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::RoundingRequired)
-            ),
-        }
-    }
-    let third = dec(2, "-100.00", "100.00", None);
-    let core = division(int(1, 1), int(3, 3), third, Rounding::HalfEven, 2);
-    assert_eq!(core.totality(), Totality::Total);
-    assert_eq!(
-        run(&core, vec![Value::Int(1), Value::Int(3)]),
-        EvalExit::Value(Value::Dec(Dec::parse("0.33").unwrap()))
-    );
+    assert_sections(&["division"]);
 }
 
 #[test]
 fn branch_conditions_narrow_divisors() {
-    let guarded = |fun: BinOp| {
-        program(
-            &[int(-5, 5)],
-            vec![
-                param(0, 0, int(-5, 5)),
-                konst(1, int(0, 0), Literal::Int(0)),
-                bind(2, CoreType::Bool, operands(fun)),
-                bind(
-                    3,
-                    int(-10, 10),
-                    Op::If {
-                        cond: v(2),
-                        then: Block {
-                            lets: vec![bind(
-                                4,
-                                int(-10, 10),
-                                Op::Div {
-                                    num: v(0),
-                                    den: v(0),
-                                    rounding: Rounding::Refuse,
-                                    scale: 0,
-                                },
-                            )],
-                            result: v(4),
-                        },
-                        otherwise: Block {
-                            lets: vec![konst(5, int(-10, 10), Literal::Int(0))],
-                            result: v(5),
-                        },
-                    },
-                ),
-            ],
-            3,
-        )
-    };
-    for (fun, zero_possible) in [
-        (BinOp::Gt, false),
-        (BinOp::Lt, false),
-        (BinOp::Ne, true),
-        (BinOp::Ge, true),
-    ] {
-        let core = admit_core(guarded(fun), &env(1000)).unwrap();
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::DivByZero),
-            zero_possible,
-            "{fun:?}"
-        );
-    }
+    assert_sections(&["branchNarrowing"]);
+}
+
+#[test]
+fn date_branch_narrowing_guards_add_days_and_rejects_beyond_boundary() {
+    assert_sections(&["dateNarrowing"]);
 }
 
 #[test]
 fn is_some_guards_narrow_options() {
-    let unwrap = |guard: bool| {
-        let get = bind(2, int(0, 9), Op::Unwrap { value: v(0) });
-        let lets = if guard {
-            vec![
-                param(0, 0, opt(int(0, 9))),
-                bind(
-                    1,
-                    CoreType::Bool,
-                    Op::Un {
-                        fun: UnOp::IsSome,
-                        arg: v(0),
-                    },
-                ),
-                bind(
-                    3,
-                    int(0, 9),
-                    Op::If {
-                        cond: v(1),
-                        then: Block {
-                            lets: vec![get],
-                            result: v(2),
-                        },
-                        otherwise: Block {
-                            lets: vec![konst(4, int(0, 9), Literal::Int(0))],
-                            result: v(4),
-                        },
-                    },
-                ),
-            ]
-        } else {
-            vec![param(0, 0, opt(int(0, 9))), get]
-        };
-        admit_core(
-            program(&[opt(int(0, 9))], lets, if guard { 3 } else { 2 }),
-            &env(1000),
-        )
-        .unwrap()
-    };
-    for (guard, expect_total) in [(true, true), (false, false)] {
-        let core = unwrap(guard);
-        if expect_total {
-            assert_eq!(core.totality(), Totality::Total);
-            assert_eq!(
-                run(&core, vec![Value::None]),
-                EvalExit::Value(Value::Int(0))
-            );
-        } else {
-            assert!(kinds(&core).contains(&TrapKind::UnwrapNone));
-            assert!(
-                matches!(run(&core, vec![Value::None]), EvalExit::Trap(site) if site.kind == TrapKind::UnwrapNone)
-            );
-        }
-    }
+    assert_sections(&["optionNarrowing"]);
 }
 
 #[test]
 fn text_add_checks_utf8_bounds_and_charges_for_output() {
-    let text = |max_bytes| CoreType::Text { max_bytes };
-    let literal = |s: &str| Box::new(RowExpr::Text(s.to_owned()));
-    let expr = RowExpr::Arithmetic(RowArithmetic::Add, literal("norn"), literal("core"));
+    let text_lit = |raw: &str| Box::new(RowExpr::Text(raw.into()));
+    let expr = RowExpr::Arithmetic(RowArithmetic::Add, text_lit("norn"), text_lit("core"));
     let lowered = lower_core(&expr, "row", &BTreeMap::new()).unwrap();
-    assert_eq!(lowered.output, text(8));
+    assert_eq!(lowered.output, CoreType::Text { max_bytes: 8 });
     let core = admit_core(lowered.program, &env(100)).unwrap();
-    let joined = |s: &str| EvalExit::Value(Value::Text(s.to_owned()));
     assert_eq!(core.totality(), Totality::Total);
-    assert_eq!(run(&core, vec![]), joined("norncore"));
-
-    let concat = |a, b, c| pair(text(a), text(b), text(c), operands(BinOp::Add), 100_000);
-    let wide = concat(600_000, 600_000, 2_000_000);
-    assert!(wide.report().cost_bound > concat(64, 64, 128).report().cost_bound);
-    let trap = EvalExit::Trap(TrapSite {
-        at: v(2),
-        kind: TrapKind::TextTooLong,
-    });
-    for (core, lhs, rhs, expected) in [
-        (concat(4, 2, 6), "🙂".into(), "é".into(), joined("🙂é")),
-        (concat(4, 1, 4), "🙂".into(), "a".into(), trap.clone()),
-        (wide, "a".repeat(600_000), "b".repeat(600_000), trap),
-    ] {
-        let args = vec![Value::Text(lhs), Value::Text(rhs)];
-        let inputs = ValidatedInputs::new(&core, args, BTreeMap::new()).unwrap();
-        let report = eval(&core, &inputs).unwrap();
-        if matches!(expected, EvalExit::Trap(_)) {
-            assert!(
-                matches!(core.totality(), Totality::Fallible {ref kinds, over_budget: false} if kinds.contains(&TrapKind::TextTooLong))
-            );
-        } else {
-            assert_eq!(core.totality(), Totality::Total);
-        }
-        assert_eq!(report.exit, expected);
-        assert!(report.fuel_used <= core.report().cost_bound);
-    }
+    let joined = EvalExit::Value(Value::Text("norncore".into()));
+    assert_eq!(run_args(&core, vec![]), joined);
+    let bound = |name| named(name, 100_000).report().cost_bound;
+    assert!(bound("text_add_wide") > bound("text_add_small"));
+    assert_sections(&["textAdd"]);
 }
 
-#[rustfmt::skip]
 #[test]
 fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    let list = |max_len| CoreType::List { elem: Box::new(int(0, 1)), max_len };
-    let fold = |max_len| program(&[list(max_len)], vec![
-        param(0, 0, list(max_len)), konst(1, int(0, 0), Literal::Int(0)),
-        bind(4, int(0, 1_000_000), Op::Fold { list: v(0), init: v(1), acc: v(2), elem: v(3), step: Block { lets: vec![bind(5, int(0, 1_000_000), Op::Bin { fun: BinOp::Max, lhs: v(2), rhs: v(3) })], result: v(5) } }),
-    ], 4);
-    for (max_len, len, expect_total, expect_valid) in [(10_u32, 10_usize, true, true), (10, 11, true, false), (100_000, 1000, false, true)] {
-        let core = admit_core(fold(max_len), &env(1000)).unwrap();
-        if expect_total {
-            assert_eq!(core.totality(), Totality::Total);
-        } else {
-            assert!(matches!(
-                core.totality(),
-                Totality::Fallible {
-                    over_budget: true,
-                    ..
-                }
-            ));
-        }
-        let items = vec![Value::Int(1); len];
-        let inputs = ValidatedInputs::new(&core, vec![Value::List(items)], BTreeMap::new());
-        if !expect_valid {
-            assert!(inputs.is_err());
-            continue;
-        }
-        let report = eval(&core, &inputs.unwrap()).unwrap();
-        if expect_total {
-            assert_eq!(report.exit, EvalExit::Value(Value::Int(1)));
-            assert!(report.fuel_used <= core.report().cost_bound);
-        } else {
-            assert_eq!(report.exit, EvalExit::OutOfFuel);
-        }
-    }
+    assert_sections(&["foldFuel"]);
 }
 
-fn table(policy: HitPolicyV3, ranges: &[(i64, i64)]) -> MatchTable {
-    let mut arms = IdxVec::new();
-    for (index, (lo, hi)) in ranges.iter().enumerate() {
-        let id = 100 + index as u32;
-        arms.push(Arm {
-            pats: vec![Pat::IntRange(IntRange { lo: *lo, hi: *hi })],
-            guard: None,
-            body: Block {
-                lets: vec![konst(id, int(0, 9), Literal::Int(index as i64))],
-                result: v(id),
-            },
-        })
-        .unwrap();
-    }
-    MatchTable {
-        hit_policy: policy,
-        columns: vec![int(i64::MIN, i64::MAX)],
-        arms,
-    }
+#[test]
+fn eval_with_budget_enforces_effective_cap_and_stops_early() {
+    assert_budget_suites(&["reads", "cap"]);
 }
 
-fn with_table(table: MatchTable, uses: u32) -> CoreProgram {
-    let mut lets = vec![param(0, 0, int(-5, 5))];
-    for use_ in 1..=uses {
-        lets.push(bind(
-            use_,
-            int(0, 9),
-            Op::Match {
-                table: TableId::from_raw(0),
-                scrutinees: vec![v(0)],
-            },
-        ));
-    }
-    let mut out = program(&[int(-5, 5)], lets, uses);
-    out.tables.push(table).unwrap();
-    out
+#[test]
+fn eval_with_budget_stops_fold_and_match_before_unreached_reads() {
+    assert_budget_suites(&["fold", "match"]);
 }
 
 #[test]
 fn admission_refuses_ill_formed_programs() {
-    let ill = [
-        (
-            program(
-                &[],
-                vec![bind(
-                    0,
-                    int(0, 9),
-                    Op::Un {
-                        fun: UnOp::Neg,
-                        arg: v(7),
-                    },
-                )],
-                0,
-            ),
-            ErrorCode::Unbound,
-        ),
-        (
-            program(
-                &[],
-                vec![
-                    konst(0, int(0, 9), Literal::Int(1)),
-                    konst(0, int(0, 9), Literal::Int(2)),
-                ],
-                0,
-            ),
-            ErrorCode::Redefined,
-        ),
-        (
-            program(&[], vec![param(0, 3, int(0, 9))], 0),
-            ErrorCode::UnknownParam,
-        ),
-        (
-            program(&[], vec![konst(0, CoreType::Bool, Literal::Int(1))], 0),
-            ErrorCode::Type,
-        ),
-        (
-            program(&[], vec![konst(0, int(9, 0), Literal::Int(1))], 0),
-            ErrorCode::Schema,
-        ),
-        (
-            with_table(table(HitPolicyV3::First, &[(i64::MIN, i64::MAX)]), 2),
-            ErrorCode::TableReused,
-        ),
-        (
-            with_table(table(HitPolicyV3::Unique, &[(-5, 0), (0, 5)]), 1),
-            ErrorCode::Overlap,
-        ),
-    ];
-    for (program, code) in ill {
-        assert_eq!(admit_core(program, &env(1000)).unwrap_err().code, code);
+    assert_sections(&["illFormed", "admissionTables"]);
+    for wire in rows(&root()["wires"]) {
+        let parsed = serde_json::from_str::<CoreProgram>(text(&wire[0]));
+        assert_eq!(parsed.is_ok(), wire[1] == true, "{wire}");
     }
-    let covered = admit_core(
-        with_table(table(HitPolicyV3::Unique, &[(-5, 0), (1, 5)]), 1),
-        &env(1000),
-    )
-    .unwrap();
-    assert_eq!(covered.totality(), Totality::Total);
-    let gap = admit_core(
-        with_table(table(HitPolicyV3::First, &[(-5, 0), (2, 5)]), 1),
-        &env(1000),
-    )
-    .unwrap();
-    assert!(kinds(&gap).contains(&TrapKind::OutOfRange));
-    assert!(
-        matches!(run(&gap, vec![Value::Int(1)]), EvalExit::Trap(site) if site.kind == TrapKind::OutOfRange)
-    );
+    let param = || Op::Param {
+        param: ParamId::from_raw(0),
+    };
+    for (keys, ok) in [
+        (["\u{00E9}", "e\u{0301}"], false),
+        (["\u{00E9}", "e"], true),
+    ] {
+        let members = keys.map(|key| (key.to_owned(), CoreType::Bool)).into();
+        let rec = CoreType::Record { members };
+        let res = admit_core(single(Some(rec.clone()), rec, param()), &env(1000));
+        match res {
+            Ok(core) => assert!(ok && core.totality() == Totality::Total),
+            Err(err) => assert!(!ok && err.code == ErrorCode::Schema),
+        }
+    }
+    for (depth, ok) in [(251_usize, true), (252, false)] {
+        let ty = (0..depth).fold(CoreType::Bool, |elem, _| list_of(elem, 1));
+        let res = admit_core(single(None, ty, Op::List { items: vec![] }), &env(1000));
+        match res {
+            Ok(core) => {
+                assert!(ok && core.totality() == Totality::Total);
+                let empty = EvalExit::Value(Value::List(vec![]));
+                assert_eq!(run_args(&core, vec![]), empty);
+            }
+            Err(err) => assert!(!ok && err.code == ErrorCode::Schema),
+        }
+    }
 }
 
 #[test]
 fn footprints_fail_closed_on_undeclared_aliases_and_track_hops() {
     let owner = path("row", &["owner", "account"], "credit");
-    let ghost = path("ghost", &["a"], "x");
-    let flag = path("row", &[], "flag");
-    let read = |path| Op::Read { path };
-    let then = Block {
-        lets: vec![
-            bind(2, opt(int(0, 9)), read(owner.clone())),
-            bind(3, int(0, 9), Op::Unwrap { value: v(2) }),
-        ],
-        result: v(3),
-    };
-    let otherwise = Block {
-        lets: vec![bind(4, int(0, 9), read(ghost.clone()))],
-        result: v(4),
-    };
-    let branch = Op::If {
-        cond: v(0),
-        then,
-        otherwise,
-    };
-    let exists = Op::Exists { path: flag.clone() };
-    let body = vec![bind(0, CoreType::Bool, exists), bind(1, int(0, 9), branch)];
-    let core = admit_core(program(&[], body, 1), &env(1000)).unwrap();
-    let footprints = core.footprints();
-    assert_eq!(footprints.prefetch, footprints.output);
-    let output = &footprints.output;
-    assert_eq!(output.whole_aliases, BTreeSet::from(["ghost".to_owned()]));
-    let snapshot = &output.by_source[&ReadSource::Snapshot];
-    assert_eq!(snapshot.reads, BTreeSet::from([owner.clone()]));
-    assert_eq!(snapshot.exists, BTreeSet::from([flag.clone()]));
-    let hop = |alias: &str, hops: &[&str]| {
-        (
-            alias.to_owned(),
-            hops.iter().map(|h| LinkId((*h).into())).collect::<Vec<_>>(),
-        )
-    };
-    assert_eq!(
-        output.link_hops,
-        BTreeSet::from([
-            hop("row", &["owner"]),
-            hop("row", &["owner", "account"]),
-            hop("ghost", &["a"])
-        ])
-    );
-    for (reads, expect_ok) in [
-        (
-            BTreeMap::from([(flag, Value::Bool(true)), (ghost.clone(), Value::Int(4))]),
-            true,
-        ),
-        (
-            BTreeMap::from([
-                (path("row", &[], "other"), Value::Int(1)),
-                (ghost, Value::Int(1)),
-            ]),
-            false,
-        ),
-    ] {
-        let inputs = ValidatedInputs::new(&core, vec![], reads);
-        assert_eq!(inputs.is_ok(), expect_ok);
-        if let Ok(inputs) = inputs {
-            let report = eval(&core, &inputs).unwrap();
-            assert!(
-                matches!(report.exit, EvalExit::Trap(site) if site.kind == TrapKind::UnwrapNone)
-            );
-            assert_eq!(report.executed_reads.reads, BTreeSet::from([owner.clone()]));
-            assert!(footprints.prefetch.covers(&report.executed_reads));
-        }
+    let (ghost, flag) = (path("ghost", &["a"], "x"), row("flag"));
+    let core = named("footprints_hops", 1000);
+    let fp = core.footprints();
+    assert_eq!(fp.prefetch, fp.output);
+    assert_eq!(fp.output.whole_aliases, BTreeSet::from(["ghost".into()]));
+    let snap = &fp.output.by_source[&ReadSource::Snapshot];
+    assert_eq!(snap.reads, BTreeSet::from([owner.clone()]));
+    assert_eq!(snap.exists, BTreeSet::from([flag.clone()]));
+    let hop = |a: &str, h: &[&str]| (a.into(), h.iter().map(|s| LinkId((*s).into())).collect());
+    let hops = BTreeSet::from([
+        hop("row", &["owner"]),
+        hop("row", &["owner", "account"]),
+        hop("ghost", &["a"]),
+    ]);
+    assert_eq!(fp.output.link_hops, hops);
+    let ok = BTreeMap::from([(flag, Value::Bool(true)), (ghost.clone(), Value::Int(4))]);
+    let bad = BTreeMap::from([(row("other"), Value::Int(1)), (ghost, Value::Int(1))]);
+    assert!(ValidatedInputs::new(&core, vec![], bad).is_err());
+    let report = eval(&core, &ValidatedInputs::new(&core, vec![], ok).unwrap()).unwrap();
+    let (at, kind) = (v(3), TrapKind::UnwrapNone);
+    assert_eq!(report.exit, EvalExit::Trap(TrapSite { at, kind }));
+    assert_eq!(report.executed_reads.reads, BTreeSet::from([owner]));
+    assert!(fp.prefetch.covers(&report.executed_reads));
+}
+
+#[test]
+fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
+    let (value, max_bytes) = (Literal::Text("x".repeat(1_100_000)), 2_000_000);
+    let huge = single(None, CoreType::Text { max_bytes }, Op::Const { value });
+    let core = admit_core(huge, &env(1000)).unwrap();
+    let mut kinds = core.report().traps.iter().map(|site| site.kind);
+    assert!(kinds.any(|kind| kind == TrapKind::TextTooLong));
+    assert_sections(&["valueBounds", "listHardCeiling"]);
+}
+
+#[test]
+fn text_trim_starts_with_and_take_evaluate_unicode_scalars_and_bounds() {
+    assert_sections(&["textTrim", "textStartsWith", "textTake"]);
+}
+
+#[test]
+fn text_tokens_split_ascii_runs_within_caps_and_declared_bounds() {
+    assert_sections(&["textTokens"]);
+}
+
+#[test]
+fn date_and_instant_arithmetic_enforces_signed_days_and_year_bounds() {
+    assert_sections(&["daysBetween", "addDays", "addSeconds", "secondsBetween"]);
+}
+
+#[test]
+fn tally_sums_exactly_under_filters_units_and_budget() {
+    assert_sections(&["tally", "tallyUnits", "tallyRefusals"]);
+}
+
+#[test]
+fn resolve_local_timestamp_matches_pinned_2025b_and_refuses_gaps_and_invalid_inputs() {
+    let tzdb = PinnedTzdb::v2025b();
+    let pin = (tzdb.release(), tzdb.sha256(), tzdb.zone_count());
+    assert_eq!(pin, (TZDB_RELEASE_2025B, TZDB_SHA256_2025B, 597));
+    assert!(!tzdb.contains_zone("Factory") && tzdb.contains_zone("America/Edmonton"));
+    let max = parse_instant_nanos("9999-12-31T23:59:59.999999999Z");
+    assert_eq!(max, Some(INSTANT_MAX_NANOS));
+    let direct = &root()["resolveDirect"];
+    for entry in rows(&direct["ok"]) {
+        let policy = DstPolicy::parse(text(&entry[2])).unwrap();
+        let want = parse_instant_nanos(text(&entry[3])).unwrap();
+        let got = resolve_local_timestamp(text(&entry[0]), text(&entry[1]), policy);
+        assert_eq!(got, Ok(want), "{entry}");
+    }
+    for bad in rows(&direct["badPolicies"]) {
+        assert_eq!(DstPolicy::parse(text(bad)), None);
+    }
+    assert_sections(&["resolveOk", "resolveTraps", "resolveBadPolicies"]);
+}
+
+#[test]
+fn dst_policy_enum_typing_and_persisted_validation() {
+    assert_sections(&["dstPolicyOk", "dstPolicyErr"]);
+    let values = ["earlier", "later", "reject"].map(str::to_owned).into();
+    let dst_enum = CoreType::Enum { values };
+    let opt_dst = opt(dst_enum.clone());
+    for entry in rows(&root()["dstPersisted"]) {
+        let stored = norn_ir::RuntimeValue::from_json_text(text(&entry[0])).unwrap();
+        let valid = entry[1] == true;
+        let got = [&dst_enum, &opt_dst].map(|ty| persisted_core(ty, &stored).is_some());
+        assert_eq!(got, [valid, valid], "{entry}");
     }
 }
 
-#[rustfmt::skip]
 #[test]
-fn value_bound_hard_ceilings_never_admit_trapping_total_programs() {
-    let text = |max_bytes| CoreType::Text { max_bytes };
-    let list_ty = |max_len, bytes| CoreType::List { elem: Box::new(text(bytes)), max_len };
-    let list = Op::List { items: vec![v(0), v(0), v(0), v(1)] };
-    let core = pair(text(400_000), text(400_000), list_ty(4, 350_000), list, 1_000_000);
-    for (len, tail, trap) in [(349_521,0,None), (349_521,1,Some(TrapKind::ListTooLong)), (350_000,350_001,Some(TrapKind::TextTooLong))] {
-        let inputs = ValidatedInputs::new(&core, vec![Value::Text("x".repeat(len)), Value::Text("y".repeat(tail))], BTreeMap::new()).unwrap();
-        let report = eval(&core, &inputs).unwrap();
-        assert_eq!(report.fuel_used, core.report().cost_bound);
-        match trap {
-            Some(kind) => assert_eq!(report.exit, EvalExit::Trap(TrapSite { at: v(2), kind })),
-            None => assert!(matches!(report.exit, EvalExit::Value(Value::List(items)) if items.len() == 4)),
-        }
-    }
-    for (prog, expect_trap) in [
-        (program(&[], vec![konst(0, CoreType::Text { max_bytes: 2_000_000 }, Literal::Text("x".repeat(1_100_000)))], 0), Some(TrapKind::TextTooLong)),
-        (program(&[], vec![konst(0, CoreType::Text { max_bytes: 64 }, Literal::Text("ok".into()))], 0), None),
-        (program(&[list_ty(20, 65_536)], vec![param(0, 0, list_ty(20, 65_536))], 0), Some(TrapKind::ListTooLong)),
-        (program(&[list_ty(12_000, 20)], vec![param(0, 0, list_ty(12_000, 20))], 0), Some(TrapKind::ListTooLong)),
-        (program(&[list_ty(2, 16)], vec![param(0, 0, list_ty(2, 16))], 0), None),
-    ] {
-        let core = admit_core(prog, &env(1000)).unwrap();
-        match expect_trap {
-            None => assert_eq!(core.totality(), Totality::Total),
-            Some(kind) => assert!(matches!(core.totality(), Totality::Fallible { ref kinds, .. } if kinds.contains(&kind)), "got {:?}", core.totality()),
-        }
-    }
+fn dst_policy_invalid_enum_rejected_on_dormant_branch() {
+    assert_sections(&["dstPolicyDormant"]);
+}
+
+#[test]
+fn list_concat_bounds_order_and_fuel() {
+    assert_sections(&["listConcat"]);
+}
+
+#[test]
+fn scaled_binary_ops_rounding_and_traps() {
+    assert_sections(&["scaledBinary"]);
 }

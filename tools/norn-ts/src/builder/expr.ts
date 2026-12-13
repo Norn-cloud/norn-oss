@@ -178,48 +178,39 @@ export class ExprError extends Error {
   }
 }
 
+export { lowerCore, valueSchemaToCoreType } from "./expr-core.ts"
+export {
+  type CoreWireProgram,
+  coreActionStamp,
+  coreConstBool,
+  coreConstEnum,
+  coreConstInt,
+  coreConstText,
+  coreDirectInputColumn,
+  coreEmptyList,
+  coreRead,
+  isCoreProgram,
+} from "./core-program.ts"
+
 const IDENT = /^[a-z_]\w*$/i
-
-/** A ZEN string literal; v1 admits no escape sequences (their ZEN semantics are not qualified yet). */
-export function zenString(value: string): string {
-  // oxlint-disable-next-line no-control-regex -- Rejects ASCII control characters in ZEN v1 string literals.
-  if (/[\\\u0000-\u001f]/.test(value) || (value.includes("'") && value.includes('"'))) {
-    throw new ExprError("NORN-FLOW-EXPRESSION", `string ${JSON.stringify(value)} needs escapes, which ZEN v1 lowering does not emit`)
-  }
-  return value.includes("'") ? `"${value}"` : `'${value}'`
-}
-
-function zenNumber(value: number): string {
-  const text = String(value)
-  if (!Number.isFinite(value) || /e/i.test(text) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-    throw new ExprError("NORN-FLOW-EXPRESSION", `number ${text} has no exact ZEN literal`)
-  }
-  return text
-}
 
 export function zenKey(name: string): string {
   if (!IDENT.test(name)) throw new ExprError("NORN-FLOW-EXPRESSION", `record key ${JSON.stringify(name)} is not an identifier`)
   return name
 }
 
-/** Render a JSON value as a ZEN literal (used for generated fact, command, and timer records). */
-export function zenJson(value: Json): string {
-  if (value === null) return "null"
-  if (typeof value === "string") return zenString(value)
-  if (typeof value === "number") return zenNumber(value)
-  if (typeof value === "boolean") return String(value)
-  if (Array.isArray(value)) return `[${value.map((v) => zenJson(v)).join(", ")}]`
-  return `{${Object.entries(value).map(([k, v]) => `${zenKey(k)}: ${zenJson(v as Json)}`).join(", ")}}`
-}
+export type ResolvedBinding =
+  | { readonly kind: "path"; readonly segments: ReadonlyArray<string>; readonly schema: ValueSchema }
+  | { readonly kind: "inline"; readonly expr: Expr; readonly scope: Scope; readonly schema: ValueSchema }
 
 /** FOLD-STEP-TYPE: record paths and bounded inline list indexes retain their declared schema. */
-function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray<string>): { readonly zen: string; readonly schema: ValueSchema } {
+export function resolveBinding(binding: Binding | undefined, name: string, path: ReadonlyArray<string>): ResolvedBinding {
   if (!binding) {
     throw new ExprError("NORN-FLOW-SLICE", `\`${name}\` is not bound here`)
   }
   let schema = binding.schema
   let optional = false
-  let zenPath = "zen" in binding ? binding.zen : ""
+  const segments: string[] = "zen" in binding && binding.zen.length > 0 ? binding.zen.split(".") : []
   for (const segment of path) {
     const arrayIndex = schema.type === "array" && /^(?:0|[1-9]\d*)$/.test(segment) && Number.isSafeInteger(Number(segment))
     if (arrayIndex && "zen" in binding) {
@@ -230,11 +221,12 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
     if (!member) {
       throw new ExprError("NORN-FLOW-SLICE", `expected a declared field, got ${segment} on ${name}; did you mean ${schema.type === "object" ? Object.keys(schema.properties).join(", ") : "a record field"}?`)
     }
-    zenPath += arrayIndex ? `[${segment}]` : `${zenPath ? "." : ""}${zenKey(segment)}`
+    if (!arrayIndex) zenKey(segment)
+    segments.push(segment)
     schema = member
   }
   if (optional) schema = nullable(schema)
-  if ("zen" in binding) return { zen: zenPath, schema }
+  if ("zen" in binding) return { kind: "path", segments, schema }
   // An inline record: follow the path through its fields at build time.
   let expr = binding.inline
   for (const [index, segment] of path.entries()) {
@@ -253,45 +245,10 @@ function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray
       throw new ExprError("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads into a non-record value`)
     }
   }
-  return { zen: operand(expr, binding.scope, new Map()), schema }
+  return { kind: "inline", expr, scope: binding.scope, schema }
 }
 
 type Binders = ReadonlyMap<BinderId, { zen: string; schema: ValueSchema }>
-
-/** Reserve even bare column names (a decision input renders with an empty root). */
-function freshAlias(scope: Scope, binders: Binders, element: ValueSchema): string {
-  const used = new Set<string>()
-  const schemas = new Set<ValueSchema>()
-  const scopes = new Set<Scope>()
-  function reserveSchema(schema: ValueSchema): void {
-    if (schemas.has(schema)) return
-    schemas.add(schema)
-    if ("items" in schema) reserveSchema(schema.items)
-    if ("properties" in schema) for (const [key, member] of Object.entries(schema.properties)) {
-      used.add(key)
-      reserveSchema(member)
-    }
-  }
-  function reserveScope(bindings: Scope): void {
-    if (scopes.has(bindings)) return
-    scopes.add(bindings)
-    for (const [name, binding] of bindings) {
-      used.add(name)
-      reserveSchema(binding.schema)
-      if ("inline" in binding) reserveScope(binding.scope)
-      else for (const id of binding.zen.match(/[a-z_]\w*/gi) ?? []) used.add(id)
-    }
-  }
-  reserveScope(scope)
-  reserveSchema(element)
-  for (const binding of binders.values()) {
-    used.add(binding.zen)
-    reserveSchema(binding.schema)
-  }
-  let i = 0
-  while (used.has(`b${i}`)) i++
-  return `b${i}`
-}
 
 /** The reads `condition` proves non-null when it evaluates to `holds`: the ZEN checker's guards. */
 function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: string; readonly path: ReadonlyArray<string> }>): void {
@@ -336,13 +293,13 @@ function narrowedScope(condition: Expr, holds: boolean, scope: Scope): Scope {
   for (const { name, path } of guards) {
     const binding = next.get(name)
     if (!binding) continue
-    let zen: string
+    let resolved: ResolvedBinding
     try {
-      zen = resolve(binding, name, path).zen
+      resolved = resolveBinding(binding, name, path)
     } catch {
       continue
     }
-    if (!LITERAL_READ_PATH.test(zen)) continue
+    if (resolved.kind !== "path" || resolved.segments.length === 0 || !resolved.segments.every((s) => IDENT.test(s))) continue
     next.set(name, { ...binding, schema: narrowSchema(binding.schema, path) })
   }
   return next
@@ -468,9 +425,9 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       return schema
     }
     case "Bound":
-      return resolve(binders.get(expr.binder), "closure element", expr.path).schema
+      return resolveBinding(binders.get(expr.binder), "closure element", expr.path).schema
     case "Input":
-      return resolve(scope.get(expr.name), expr.name, expr.path).schema
+      return resolveBinding(scope.get(expr.name), expr.name, expr.path).schema
     case "Compare": {
       const left = infer(expr.left, scope, binders)
       const right = infer(expr.right, scope, binders)
@@ -528,60 +485,10 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
   }
 }
 
-/** ZEN text of `expr` in `scope`. Every compound operand is parenthesised, so precedence never matters. */
-export function render(expr: Expr, scope: Scope): string {
-  return renderIn(expr, scope, new Map())
-}
-
-function renderIn(expr: Expr, scope: Scope, binders: Binders): string {
-  switch (expr._tag) {
-    case "Binary": return `${operand(expr.left, scope, binders)} ${expr.op} ${operand(expr.right, scope, binders)}`
-    case "Call": return expr.fn === "concat"
-      ? `flatten([${expr.args.map((arg) => renderIn(arg, scope, binders)).join(", ")}])`
-      : expr.fn === "dateBefore"
-      ? `date(${renderIn(expr.args[0]!, scope, binders)}) < date(${renderIn(expr.args[1]!, scope, binders)})`
-      : expr.fn === "timestampBefore"
-      ? `${renderIn(expr.args[0]!, scope, binders)} < ${renderIn(expr.args[1]!, scope, binders)}`
-      : expr.fn === "timestampAtOrBefore"
-      ? `${renderIn(expr.args[0]!, scope, binders)} <= ${renderIn(expr.args[1]!, scope, binders)}`
-      : `${expr.fn}(${expr.args.map((arg) => renderIn(arg, scope, binders)).join(", ")})`
-    case "Closure": {
-      const schema = closureElement(expr, scope, binders)
-      const alias = freshAlias(scope, binders, schema)
-      const inner = new Map(binders).set(expr.binder, { zen: alias, schema })
-      return `${expr.fn}(${operand(expr.list, scope, binders)} as ${alias}, ${renderIn(expr.body, scope, inner)})`
-    }
-    case "Conditional": return `${operand(expr.condition, scope, binders)} ? ${operand(expr.yes, scope, binders)} : ${operand(expr.no, scope, binders)}`
-    case "Coalesce": return `${operand(expr.value, scope, binders)} ?? ${operand(expr.fallback, scope, binders)}`
-    case "Literal":
-      return zenJson(expr.value)
-    case "Bound":
-      return resolve(binders.get(expr.binder), "closure element", expr.path).zen
-    case "Input":
-      return resolve(scope.get(expr.name), expr.name, expr.path).zen
-    case "Compare":
-    case "Logical":
-      return `${operand(expr.left, scope, binders)} ${expr.op} ${operand(expr.right, scope, binders)}`
-    case "Not":
-      return `not ${operand(expr.operand, scope, binders)}`
-    case "List":
-      return `[${expr.items.map((item) => renderIn(item, scope, binders)).join(", ")}]`
-    case "Record":
-      return `{${expr.fields.map(([name, value]) => `${zenKey(name)}: ${renderIn(value, scope, binders)}`).join(", ")}}`
-  }
-}
-
 function closureElement(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, binders: Binders): ValueSchema {
   const list = infer(expr.list, scope, binders)
   if (list.type !== "array") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} iterates a list, not ${String(list.type)}`)
   return list.items
-}
-
-function operand(expr: Expr, scope: Scope, binders: Binders): string {
-  const text = renderIn(expr, scope, binders)
-  const atomic = ["Literal", "Input", "Bound", "List", "Record", "Call", "Closure"].includes(expr._tag)
-    && !(expr._tag === "Call" && (expr.fn === "dateBefore" || expr.fn === "timestampBefore" || expr.fn === "timestampAtOrBefore"))
-  return atomic ? text : `(${text})`
 }
 
 /** Check a contextual expression, retaining literal enum members and empty-list item types. */

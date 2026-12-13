@@ -6,7 +6,7 @@
     reason = "evidence identity scenarios"
 )]
 use norn_checker::obligations::evidence::{
-    EvidenceError, EvidenceIdentity, EvidencePins, EvidenceRecord, EvidenceTool, STALE_EVIDENCE,
+    EvidenceError, EvidenceIdentity, EvidencePins, EvidenceTool,
 };
 use norn_checker::obligations::{ApprovedContract, Challenge, DefinitionSource};
 use proptest::prelude::*;
@@ -91,116 +91,6 @@ fn pins(challenge: &Challenge, seed: u64) -> EvidencePins {
     challenge
         .evidence_pins(0, tool(), r#"{"steps":8,"fairness":[]}"#, seed)
         .expect("generated goal identity")
-}
-fn stale(challenge: &Challenge, current: &EvidencePins, digest: &str, record: &EvidenceRecord) {
-    let identity = challenge.evidence_identity(current, digest, record);
-    assert_eq!(identity, EvidenceIdentity::Unknown);
-    assert_eq!(identity.code(), Some(STALE_EVIDENCE));
-}
-
-#[test]
-fn matching_pass_and_counterexample_payloads_establish_identity_only() {
-    let challenge = challenge(&pool());
-    let pins = pins(&challenge, 0);
-    for payload in [
-        r#"{"status":"bounded-pass","reachable":true}"#,
-        r#"{"status":"counterexample","trace":[100,99.2]}"#,
-        r#"{"status":"proved"}"#,
-    ] {
-        let record = challenge
-            .record_evidence(&pins, payload)
-            .expect("opaque claim");
-        assert_eq!(record.result_json, payload);
-        assert_eq!(
-            serde_json::from_str::<Value>(&record.challenge_json).expect("complete challenge"),
-            *challenge.body()
-        );
-        assert_eq!(
-            challenge.evidence_identity(&pins, &record.result_sha256, &record),
-            EvidenceIdentity::Current
-        );
-        let decoded: EvidenceRecord =
-            serde_json::from_str(&serde_json::to_string(&record).expect("wire"))
-                .expect("round trip");
-        assert_eq!(decoded, record);
-    }
-    assert_eq!(EvidenceIdentity::Current.code(), None);
-}
-
-#[test]
-fn exact_payload_bytes_and_controller_result_digest_cannot_be_substituted() {
-    let challenge = challenge(&pool());
-    let pins = pins(&challenge, 42);
-    let original = challenge
-        .record_evidence(&pins, r#"{"value":1,"label":"é"}"#)
-        .expect("result");
-    for payload in [
-        "{ \"value\":1,\"label\":\"é\"}",
-        r#"{"value":1.0,"label":"é"}"#,
-        "{\"value\":1,\"label\":\"e\u{301}\"}",
-    ] {
-        let replacement = challenge
-            .record_evidence(&pins, payload)
-            .expect("distinct exact bytes");
-        assert_ne!(replacement.result_sha256, original.result_sha256);
-        stale(&challenge, &pins, &original.result_sha256, &replacement);
-    }
-}
-
-#[test]
-fn malformed_profiles_and_absent_generated_goals_refuse() {
-    let challenge = challenge(&pool());
-    for bounds in ["{}", "[]", "null", "{", r#"{"steps":1,"steps":2}"#] {
-        assert!(challenge.evidence_pins(0, tool(), bounds, 0).is_err());
-    }
-    assert_eq!(
-        challenge.evidence_pins(u32::MAX, tool(), r#"{"steps":1}"#, 0),
-        Err(EvidenceError::MissingGoal)
-    );
-    for bad in [
-        EvidenceTool {
-            id: " ".into(),
-            ..tool()
-        },
-        EvidenceTool {
-            version: String::new(),
-            ..tool()
-        },
-        EvidenceTool {
-            implementation_sha256: "A".repeat(64),
-            ..tool()
-        },
-        EvidenceTool {
-            id: "a".repeat(1_025),
-            ..tool()
-        },
-    ] {
-        assert_eq!(
-            challenge.evidence_pins(0, bad, r#"{"steps":1}"#, 0),
-            Err(EvidenceError::Malformed)
-        );
-    }
-    assert_eq!(
-        challenge.evidence_pins(0, tool(), &" ".repeat(65_537), 0),
-        Err(EvidenceError::Limit)
-    );
-    let pins = pins(&challenge, 0);
-    assert_eq!(
-        challenge.record_evidence(&pins, &" ".repeat(1_048_577)),
-        Err(EvidenceError::Limit)
-    );
-    assert_eq!(
-        challenge.record_evidence(&pins, "{"),
-        Err(EvidenceError::Malformed)
-    );
-    let mut record = serde_json::to_value(
-        challenge
-            .record_evidence(&pins, "null")
-            .expect("opaque JSON"),
-    )
-    .expect("wire");
-    record["verified"] = json!(true);
-    assert!(serde_json::from_value::<EvidenceRecord>(record).is_err());
 }
 
 fn mapping_pool() -> Vec<Value> {

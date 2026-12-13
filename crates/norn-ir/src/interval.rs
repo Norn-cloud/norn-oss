@@ -258,16 +258,18 @@ mod tests {
 
     #[test]
     fn five_values_realise_every_order_pattern() {
-        let small = patterns(&domain());
-        let large = patterns(&(0_u8..8).collect::<Vec<u8>>());
-        assert_eq!(small, large);
-        assert_eq!(small.len(), 26);
+        crate::check_property(5_u8..=9, |size| {
+            let small = patterns(&domain());
+            let large = patterns(&(0_u8..size).collect::<Vec<u8>>());
+            assert_eq!(small, large);
+            assert_eq!(small.len(), 26);
+        });
     }
 
     #[test]
     fn constructor_refuses_exactly_when_lower_exceeds_upper() {
         let domain = domain();
-        for &lo in &domain {
+        crate::check_property(&domain, |&lo| {
             for &hi in &domain {
                 match Interval::new(lo, hi) {
                     Ok(interval) => {
@@ -281,7 +283,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
         assert_eq!(proper(&domain).len(), 15);
     }
 
@@ -289,14 +291,14 @@ mod tests {
     fn comparison_matches_endpoint_specification_exhaustively() {
         let intervals = proper(&domain());
         let mut seen = BTreeSet::new();
-        for a in &intervals {
+        crate::check_property(&intervals, |a| {
             for b in &intervals {
                 let got = a.compare(b);
                 assert_eq!(got, spec(a, b), "compare({a:?}, {b:?})");
                 assert_eq!(b.compare(a), got.reverse(), "{a:?} vs {b:?}");
                 seen.insert(format!("{got:?}"));
             }
-        }
+        });
         assert_eq!(seen.len(), 4, "outcomes seen: {seen:?}");
     }
 
@@ -311,7 +313,7 @@ mod tests {
                 .collect()
         };
         let intervals = proper(&domain);
-        for a in &intervals {
+        crate::check_property(&intervals, |a| {
             for b in &intervals {
                 let mut outcomes = BTreeSet::new();
                 for x in members(a) {
@@ -326,13 +328,13 @@ mod tests {
                 };
                 assert_eq!(a.compare(b).decided(), expected, "compare({a:?}, {b:?})");
             }
-        }
+        });
     }
 
     #[test]
     fn indeterminate_exactly_on_overlap_with_different_bounds() {
         let intervals = proper(&domain());
-        for a in &intervals {
+        crate::check_property(&intervals, |a| {
             for b in &intervals {
                 assert_eq!(
                     a.compare(b) == IntervalOrdering::Equal,
@@ -345,30 +347,33 @@ mod tests {
                     "{a:?} vs {b:?}"
                 );
             }
-        }
+        });
     }
 
     #[test]
     fn point_is_a_degenerate_interval() {
-        for p in Point::iter() {
+        crate::check_property(Point::iter(), |p| {
             assert_eq!(Interval::new(p, p), Ok(Interval::point(p)));
-        }
+        });
     }
 
     #[test]
     fn decoding_goes_through_the_constructor() {
-        let decoded: Interval<i64> = serde_json::from_str(r#"{"lo":-1,"hi":2}"#).expect("proper");
-        assert_eq!(decoded, Interval::new(-1, 2).expect("proper"));
-        assert_eq!(
-            serde_json::to_string(&decoded).expect("encode"),
-            r#"{"lo":-1,"hi":2}"#
-        );
-        let improper = serde_json::from_str::<Interval<i64>>(r#"{"lo":2,"hi":1}"#);
-        assert!(
-            improper.is_err(),
-            "decoded an improper interval: {improper:?}"
-        );
-        let unknown = serde_json::from_str::<Interval<i64>>(r#"{"lo":1,"hi":2,"mid":1}"#);
-        assert!(unknown.is_err(), "accepted an unknown field: {unknown:?}");
+        crate::check_property(-4_i64..=4, |lo| {
+            for hi in -4_i64..=4 {
+                let wire = format!(r#"{{"lo":{lo},"hi":{hi}}}"#);
+                let actual = serde_json::from_str::<Interval<i64>>(&wire).ok();
+                assert_eq!(actual, Interval::new(lo, hi).ok());
+                if let Some(value) = actual {
+                    assert_eq!(serde_json::to_string(&value).expect("encode"), wire);
+                }
+                assert!(
+                    serde_json::from_value::<Interval<i64>>(
+                        serde_json::json!({"lo":lo,"hi":hi,"mid":lo})
+                    )
+                    .is_err()
+                );
+            }
+        });
     }
 }

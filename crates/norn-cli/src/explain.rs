@@ -320,7 +320,7 @@ mod tests {
 
     #[rustfmt::skip]
     #[test]
-    fn real_command_parses_and_projects_the_shared_abi_in_both_formats() {
+    fn oracle_real_command_parses_and_projects_the_shared_abi_in_both_formats() {
         let dir = tempfile::tempdir().unwrap();
         let (ent, law) = (include_str!("../../../fixtures/law-ir/entities.json"), include_str!("../../../fixtures/law-ir/laws.json"));
         let mut pool: Vec<serde_json::Value> = serde_json::from_str(ent).unwrap();
@@ -353,7 +353,7 @@ mod tests {
 
     #[rustfmt::skip]
     #[test]
-    fn semantic_outline_role_and_who_can_read_match_runtime_decisions() {
+    fn oracle_semantic_outline_role_and_who_can_read_match_runtime_decisions() {
         let dir = tempfile::tempdir().unwrap();
         let sc = serde_json::json!({"orgId":"org_demo","environmentId":"dev"});
         let pool = serde_json::json!([

@@ -1,5 +1,3 @@
-//! Retained definitions (dashboards, views, questions, bindings, agents, flows)
-//! end-to-end through the DO fetch dispatch.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -68,7 +66,7 @@ fn chk_code((st, d): (u16, Value), exp: u16, code: &str) { assert_eq!((st, d["co
 struct C(Cell);
 #[rustfmt::skip]
 impl C {
-    fn new(kinds: DefinitionKinds) -> Self { Self::seeded(NativeEngine::open_in_memory().unwrap(), kinds, |_, _| {}) }
+    fn new(kinds: DefinitionKinds) -> Self { Self::seeded(crate::storage::engine().unwrap(), kinds, |_, _| {}) }
     fn seeded(eng: NativeEngine, kinds: DefinitionKinds, seed: impl FnOnce(&mut norn_cell::HostStore<NativeEngine>, &str)) -> Self {
         Self(Cell::open(eng, DEMO_FIXTURES, kinds, &HK, seed).unwrap())
     }
@@ -153,6 +151,16 @@ fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
+fn definitions_under_sqlite_spill_and_reopen() {
+    crate::storage::assert_laws(&[
+        dashboard_admit_views_origins_and_code_lowering,
+        views_questions_and_signoff_restatements_follow_the_contract,
+        bindings_jcs_nfc_legacy_fallback_and_agents,
+        flows_ownership_commands_reserved_receipts_and_reopen,
+        read_policy_admits_only_compilable_models_and_refuses_unservable_flows,
+    ]);
+}
+
 #[rustfmt::skip]
 fn dashboard_admit_views_origins_and_code_lowering() {
     let c = C::new(DefinitionKinds::default());
@@ -352,7 +360,6 @@ fn writes_ids_kinds_methods_cursors_and_cas_history() {
     });
 }
 
-#[test]
 #[rustfmt::skip]
 fn views_questions_and_signoff_restatements_follow_the_contract() {
     let c = C::new(DefinitionKinds::default());
@@ -430,7 +437,6 @@ fn views_questions_and_signoff_restatements_follow_the_contract() {
     }
 }
 
-#[test]
 #[rustfmt::skip]
 fn bindings_jcs_nfc_legacy_fallback_and_agents() {
     let vecs = j(VECTORS);
@@ -497,7 +503,7 @@ fn bindings_jcs_nfc_legacy_fallback_and_agents() {
     let mk_raw = |s: &str, d: &str| format!(r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{s},"outputSchema":{{"type":"object"}},"manifestDigest":"{d}","label":"Legacy","inputMapping":{{}},"runRole":"member"}}"#, derived_version(d));
     let stored = String::from_utf8(norn_ir::RuntimeValue::from_json_text(mk_raw(atk, &ld)).unwrap().canonical_json().unwrap()).unwrap();
     let s_cl = stored.clone();
-    let lc = C::seeded(NativeEngine::open_in_memory().unwrap(), DefinitionKinds::default().with_roles(ROLES), move |st, sc| seed_ret(st, sc, "binding", "studio.binding.legacy", "Legacy", s_cl));
+    let lc = C::seeded(crate::storage::engine().unwrap(), DefinitionKinds::default().with_roles(ROLES), move |st, sc| seed_ret(st, sc, "binding", "studio.binding.legacy", "Legacy", s_cl));
     assert_eq!(lc.ins_raw("studio.binding.legacy", Some(1), &stored).1["version"], 2);
     assert_eq!(lc.ins_raw("studio.binding.legacy", Some(2), &stored.replace("333333333.33333329", "3.3333333333333329e8")).1["version"], 3);
     has_p(&lc.ins_raw("studio.binding.fresh", None, &stored).1, "definition.binding_digest_mismatch", "/manifestDigest");
@@ -552,7 +558,6 @@ fn bindings_jcs_nfc_legacy_fallback_and_agents() {
     assert_eq!(rc.get("studio.agent.triage", "", VWR).0, 404);
 }
 
-#[test]
 #[rustfmt::skip]
 fn flows_ownership_commands_reserved_receipts_and_reopen() {
     let cell = C::new(fkinds());
@@ -685,7 +690,7 @@ fn flows_ownership_commands_reserved_receipts_and_reopen() {
     }
     assert_eq!((co.get("core.dashboard", "", VWR).0, co.ret("core.dashboard", 1).0), (404, 404));
     let sd = String::from_utf8(norn_ir::RuntimeValue::from_json(dash("Core")).unwrap().canonical_json().unwrap()).unwrap();
-    let cs = C::seeded(NativeEngine::open_in_memory().unwrap(), DefinitionKinds::default(), move |st, sc| seed_ret(st, sc, "dashboard", "core.dashboard", "Core", sd));
+    let cs = C::seeded(crate::storage::engine().unwrap(), DefinitionKinds::default(), move |st, sc| seed_ret(st, sc, "dashboard", "core.dashboard", "Core", sd));
     assert_eq!(cs.get("core.dashboard", "", VWR).1["payload"], dash("Core"));
     assert_eq!(cs.ins("dashboard", "core.dashboard", &dash("Core, revised"), Some(1)).1["version"], 2);
     assert_eq!(cs.ret("core.dashboard", 2).1["version"], 3);
@@ -710,9 +715,9 @@ fn flows_ownership_commands_reserved_receipts_and_reopen() {
         assert_eq!((r.status, j(&r.body)["receipt"]["receiptHash"].clone()), (200, Value::Null));
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let path = dir.path().join("cell.sqlite");
-    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
+    let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();
     {
         let cf = C::seeded(open(), fkinds(), |_, _| {});
         cf.bind_tool();
@@ -740,12 +745,11 @@ impl norn_api::authz::Authorizer for ReadRulesRefuse {
     fn authorize(&self, r: &norn_api::authz::AccessRequest<'_>) -> Result<(), norn_api::refusal::Refusal> { self.0.authorize(r) }
 }
 
-#[test]
 #[rustfmt::skip]
 fn read_policy_admits_only_compilable_models_and_refuses_unservable_flows() {
     use norn_api::authz::Authorizer as _;
     let scope = analytics::analytics_scope();
-    let op = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let op = analytics::provision(crate::storage::engine().unwrap(), &scope).unwrap();
     let types: Vec<_> = op.store.model().object_types().cloned().collect();
     let pol = ReadPolicy::compile(types.iter(), &scope, &DEMO_GRANTS).unwrap();
     assert!(pol.admits_model(&types).is_ok());
@@ -754,9 +758,9 @@ fn read_policy_admits_only_compilable_models_and_refuses_unservable_flows() {
     let err = pol.admits_model(&doubled).unwrap_err();
     assert_eq!((err.status, err.code.as_str()), (409, "defs.migration_refused"));
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let path = dir.path().join("cell.sqlite");
-    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
+    let open = || crate::storage::open(&path, norn_cell::StoreOptions::default()).unwrap();
     let before = {
         let c = C::seeded(open(), fkinds(), |_, _| {});
         c.bind_tool();

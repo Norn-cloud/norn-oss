@@ -506,7 +506,7 @@ mod tests {
     use norn_api::scope::CellScope;
     use serde_json::{Value, json};
 
-    use super::action_cell::{DERIVES_LOSS, MELT_ACTION, melt_body, melt_store};
+    use super::action_cell::{DERIVES_LOSS, MELT_ACTION, melt_body, melt_store_on};
 
     const DEVELOPER: &str = "local:developer";
     const DEVELOPER_TOKEN: &str = "developer-token-0123456789";
@@ -524,7 +524,8 @@ mod tests {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
         };
-        let store = melt_store(
+        let store = melt_store_on(
+            crate::storage::engine().unwrap(),
             DERIVES_LOSS,
             norn_api::action_admission::prepare_action_model,
         );
@@ -580,6 +581,15 @@ mod tests {
     }
 
     #[test]
+    fn http_under_sqlite_spill_and_reopen() {
+        crate::storage::assert_laws(&[
+            no_route_changes_the_definitions_on_the_dev_host,
+            a_renamed_approval_keeps_its_action_gated,
+            a_refused_approval_set_keeps_the_active_gates,
+            a_load_without_a_session_token_is_answered_as_outside,
+        ]);
+    }
+
     fn no_route_changes_the_definitions_on_the_dev_host() {
         let dev = dev();
         let mut body = approval(&["admin"]);
@@ -675,7 +685,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
     fn a_renamed_approval_keeps_its_action_gated() {
         let dev = dev();
         sync(&dev, &[named("ops.old_gate", &["admin"])]).expect("gated");
@@ -687,7 +696,6 @@ mod tests {
         assert_eq!(status, 202, "the action is still gated: {parked}");
     }
 
-    #[test]
     fn a_refused_approval_set_keeps_the_active_gates() {
         let dev = dev();
         sync(&dev, &[named("ops.old_gate", &["admin"])]).expect("gated");
@@ -704,7 +712,6 @@ mod tests {
         assert_eq!(gates(&dev), ["ops.old_gate"], "nothing retired");
     }
 
-    #[test]
     fn a_load_without_a_session_token_is_answered_as_outside() {
         let dev = dev();
         let body = json!({ "profile": "synthetic-erpnext-three/1", "snapshot": [] }).to_string();
@@ -822,58 +829,76 @@ mod keepalive_tests {
 
     #[test]
     fn a_repeated_or_malformed_content_length_is_refused_and_closes() {
-        let (port, _dir) = host();
-        let target =
-            "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x";
-        let (status, connection, rest) = raw(
-            port,
-            &format!("{target}\r\ncontent-length: 2\r\ncontent-length: 40"),
-            "",
-        );
-        assert_eq!((status, connection.as_str()), (400, "close"));
-        assert_eq!(rest.len(), 0, "nothing after the refusal");
-        for bad in ["+2", "2 2", "0x2", ""] {
-            let (status, connection, _) =
-                raw(port, &format!("{target}\r\ncontent-length: {bad}"), "");
-            assert_eq!((status, connection.as_str()), (400, "close"), "{bad:?}");
-        }
+        crate::storage::assert_hegel(5, |case| {
+            let n = case.draw(norn_testkit::hegel::generators::integers::<u16>());
+            let (port, _dir) = host();
+            let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x";
+            let (status, connection, rest) = raw(
+                port,
+                &format!("{target}\r\ncontent-length: 2\r\ncontent-length: {n}"),
+                "",
+            );
+            assert_eq!((status, connection.as_str()), (400, "close"));
+            assert_eq!(rest.len(), 0, "nothing after the refusal");
+            for bad in [
+                format!("+{n}"),
+                format!("2 {n}"),
+                format!("0x{n}"),
+                String::new(),
+            ] {
+                let (status, connection, _) =
+                    raw(port, &format!("{target}\r\ncontent-length: {bad}"), "");
+                assert_eq!((status, connection.as_str()), (400, "close"), "{bad:?}");
+            }
+        });
     }
 
     #[test]
     fn close_wins_over_keep_alive_in_either_order() {
-        let (port, _dir) = host();
-        let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x\r\ncontent-length: 2";
-        for connection in [
-            "connection: close, keep-alive",
-            "connection: keep-alive, close",
-            "connection: close\r\nconnection: keep-alive",
-            "connection: keep-alive\r\nconnection: close",
-        ] {
-            let (status, answered, rest) = raw(port, &format!("{target}\r\n{connection}"), "{}");
-            assert_eq!(
-                (status, answered.as_str()),
-                (409, "close"),
-                "{connection:?}"
+        crate::storage::run_property(|sample| {
+            let (port, _dir) = host();
+            let target = format!(
+                "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: {sample}\r\ncontent-length: 2"
             );
-            assert_eq!(rest.len(), 0, "{connection:?}: the connection ends");
-        }
+            for connection in [
+                "connection: close, keep-alive",
+                "connection: keep-alive, close",
+                "connection: close\r\nconnection: keep-alive",
+                "connection: keep-alive\r\nconnection: close",
+            ] {
+                let (status, answered, rest) =
+                    raw(port, &format!("{target}\r\n{connection}"), "{}");
+                assert_eq!(
+                    (status, answered.as_str()),
+                    (409, "close"),
+                    "{connection:?}"
+                );
+                assert_eq!(rest.len(), 0, "{connection:?}: the connection ends");
+            }
+        });
     }
 
     #[test]
     fn a_client_over_the_bound_does_not_stall_the_accept_loop() {
-        let (port, _dir) = host();
-        let _silent: Vec<_> = (0..=MAX_CONNECTIONS)
-            .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
-            .collect();
-        let started = std::time::Instant::now();
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        request(&mut stream, 0, false);
-        let (status, connection, _) = answer(&mut reader);
-        assert_eq!((status, connection.as_str()), (409, "close"));
-        assert!(started.elapsed() < IDLE, "answered before any idle timeout");
+        crate::storage::assert_hegel(5, |case| {
+            let (port, _dir) = host();
+            let _silent: Vec<_> = (0..=MAX_CONNECTIONS)
+                .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+                .collect();
+            let started = std::time::Instant::now();
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            request(
+                &mut stream,
+                case.draw(norn_testkit::hegel::generators::integers::<u32>()),
+                false,
+            );
+            let (status, connection, _) = answer(&mut reader);
+            assert_eq!((status, connection.as_str()), (409, "close"));
+            assert!(started.elapsed() < IDLE, "answered before any idle timeout");
+        });
     }
 }

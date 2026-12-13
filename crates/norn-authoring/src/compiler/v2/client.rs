@@ -750,18 +750,37 @@ fn key(name: &str) -> String {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
-#[test]
-fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals() {
-    let slot = |body: Value| serde_json::json!({"payload": {"extensions": {"norn.v2/1.0.0": body}}});
-    for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true), ("a.ItemRefusal", "b.item", "m.ts", true)] {
-        assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], from).map_or(refused, |m| !refused && !m.contains("export interface B.") && m.contains("export interface ItemRow")), "{object} {action}");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn render_client_refuses_unsafe_names_renders_an_empty_module_and_types_refusals(generated in "module[a-z]{3,8}[.]ts", consumed in proptest::array::uniform4(proptest::bool::ANY)) {
+        let slot = |body: Value| serde_json::json!({"payload": {"extensions": {"norn.v2/1.0.0": body}}});
+        for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true), ("a.ItemRefusal", "b.item", "m.ts", true)] {
+            assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], &from.replace("m.ts",&generated)).map_or(refused, |m| !refused && !m.contains("export interface B.") && m.contains("export interface ItemRow")), "{object} {action}");
+        }
+        assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")) && render_client(&[slot(serde_json::json!({"action": {"contract": {"actionId": "a.close"}, "refusals": ["a.busy", "a.short"]}, "refusals": [{"code": "a.short", "payload": {"qty": {"kind": "int", "lo": 0, "hi": 9}}}]}))], "m.ts").is_ok_and(|m| m.contains("export type CloseRefusal =\n  | { readonly code: \"a.busy\" }\n  | { readonly code: \"a.short\"; readonly payload: { readonly qty: number } }\n")));
+        let objects = [("a.Plain", "unrestricted"), ("a.Token", "affine"), ("a.Seal", "linear"), ("a.Odd", "shared")].map(|(name, consumption)| slot(serde_json::json!({"object": {"name": name, "consumption": consumption, "properties": {"cost": {"type": {"kind": "int", "lo": 0, "hi": 9}, "markings": ["a.secret"]}}}})));
+        let bindings: Vec<_> = ["a.Plain", "a.Token", "a.Seal", "a.Missing"].into_iter().zip(consumed).enumerate()
+            .map(|(i,(ty,take))| serde_json::json!({"name":format!("b{i}"),"mode":if take {"consume"} else {"pin"},"objectType":ty})).collect();
+        let [_, affine, linear, _] = consumed;
+        let consumption = if linear {"linear"} else if affine {"affine"} else {"unrestricted"};
+        for effect in 0..8 {
+            let mut doc = slot(serde_json::json!({"action":{"contract":{"actionId":"a.act","bindings":bindings}}}));
+            let extension = &mut doc["payload"]["extensions"]["norn.v2/1.0.0"];
+            match effect {
+                1 => extension["action"]["commands"] = serde_json::json!([{}]),
+                2 => extension["quantityEffects"] = serde_json::json!([{}]),
+                3 => extension["action"]["uiEffects"] = serde_json::json!({"money":["EGP"]}),
+                4 => doc["payload"]["uiEffects"] = serde_json::json!({"money":["EGP"]}),
+                5 => extension["action"]["uiEffects"] = serde_json::json!({"destructive":true}),
+                6 => extension["action"]["uiEffects"] = serde_json::json!(["irreversible"]),
+                7 => doc["payload"]["uiEffects"] = serde_json::json!({"destructive":true}),
+                _ => {}
+            }
+            let confirmation = if effect>=5 {"typed"} else if effect>0 || linear || affine {"click"} else {"none"};
+            let docs = objects.iter().take(3).cloned().chain([doc]).collect::<Vec<_>>();
+            assert!(render_client(&docs,&generated).is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings:?} {effect}");
+        }
+        assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
     }
-    assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")) && render_client(&[slot(serde_json::json!({"action": {"contract": {"actionId": "a.close"}, "refusals": ["a.busy", "a.short"]}, "refusals": [{"code": "a.short", "payload": {"qty": {"kind": "int", "lo": 0, "hi": 9}}}]}))], "m.ts").is_ok_and(|m| m.contains("export type CloseRefusal =\n  | { readonly code: \"a.busy\" }\n  | { readonly code: \"a.short\"; readonly payload: { readonly qty: number } }\n")));
-    let objects = [("a.Plain", "unrestricted"), ("a.Token", "affine"), ("a.Seal", "linear"), ("a.Odd", "shared")].map(|(name, consumption)| slot(serde_json::json!({"object": {"name": name, "consumption": consumption, "properties": {"cost": {"type": {"kind": "int", "lo": 0, "hi": 9}, "markings": ["a.secret"]}}}})));
-    for (bindings, mut extension, payload_ui, consumption, confirmation) in [("pin:a.Token", serde_json::json!({"action": {}}), Value::Null, "unrestricted", "none"), ("consume:a.Plain consume:a.Token", serde_json::json!({"action": {}}), Value::Null, "affine", "click"), ("consume:a.Seal consume:a.Missing", serde_json::json!({"action": {}}), Value::Null, "linear", "click"), ("", serde_json::json!({"action": {"commands": [{}]}}), Value::Null, "unrestricted", "click"), ("", serde_json::json!({"action": {}, "quantityEffects": [{}]}), Value::Null, "unrestricted", "click"), ("", serde_json::json!({"action": {"uiEffects": {"money": ["EGP"]}}}), Value::Null, "unrestricted", "click"), ("consume:a.Seal", serde_json::json!({"action": {"uiEffects": {"destructive": true}}}), Value::Null, "linear", "typed"), ("", serde_json::json!({"action": {"uiEffects": ["irreversible"]}}), Value::Null, "unrestricted", "typed"), ("", serde_json::json!({"action": {}}), serde_json::json!({"money": ["EGP"]}), "unrestricted", "click"), ("", serde_json::json!({"action": {}}), serde_json::json!({"destructive": true}), "unrestricted", "typed")] {
-        extension["action"]["contract"] = serde_json::json!({"actionId": "a.act", "bindings": bindings.split_whitespace().filter_map(|binding| binding.split_once(':')).enumerate().map(|(index, (mode, ty))| serde_json::json!({"name": format!("b{index}"), "mode": mode, "objectType": ty})).collect::<Vec<_>>()}); let mut envelope = slot(extension); if !payload_ui.is_null() { envelope["payload"]["uiEffects"] = payload_ui; }
-        assert!(render_client(&objects[..3].iter().cloned().chain([envelope]).collect::<Vec<_>>(), "m.ts").is_ok_and(|m| m.ends_with(&format!(", {{\"consumption\":\"{consumption}\",\"requiredConfirmation\":\"{confirmation}\"}})\n")) && m.contains(", type Masked") && m.contains("  readonly cost: Masked<number>\n") && m.contains(r#", {"cost":["a.secret"]}),"#)), "{bindings} {consumption} {confirmation}");
-    }
-    assert!(render_client(&objects[3..], "m.ts").is_err_and(|error| error.contains("unknown consumption mode")));
 }

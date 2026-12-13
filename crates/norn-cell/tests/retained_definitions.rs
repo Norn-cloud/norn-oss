@@ -96,18 +96,32 @@ fn install_rev(
     store.install_retained_definition(model.clone(), &input(canonical, at), Some(ver), SCOPE, rev)
 }
 
-#[tokio::test]
-async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
+#[test]
+fn revision_sets_replay_atomically_by_definition_id() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(3),
+        &("studio.dashboard.a[a-z]{1,14}"),
+        |dashboard_id| {
+            runtime.block_on(
+                revisions_install_atomically_compare_and_set_and_survive_restore(&dashboard_id),
+            );
+            runtime.block_on(riding_revisions_publish_with_their_set_or_not_at_all(
+                &dashboard_id,
+            ));
+            Ok(())
+        },
+    );
+}
+
+async fn revisions_install_atomically_compare_and_set_and_survive_restore(dashboard_id: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let (mut store, model, canonical) = seeded_store();
 
-    let mut first = change(
-        "studio.dashboard.a",
-        1,
-        RetainedLifecycle::Active,
-        "A",
-        None,
-    );
+    let mut first = change(dashboard_id, 1, RetainedLifecycle::Active, "A", None);
     first.definition.signoff = Some(RetainedSignoff {
         signer: "user:u1".to_owned(),
         signed_at: 20,
@@ -131,13 +145,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
             if message.contains("not a flow installs over the active model")
     ));
 
-    let again = change(
-        "studio.dashboard.a",
-        1,
-        RetainedLifecycle::Active,
-        "A2",
-        None,
-    );
+    let again = change(dashboard_id, 1, RetainedLifecycle::Active, "A2", None);
     assert!(matches!(
         install_rev(&mut store, &model, &canonical, 21, 2, &again),
         Err(CellError::RetainedDefinitionConflict {
@@ -146,13 +154,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
             ..
         })
     ));
-    let stale = change(
-        "studio.dashboard.a",
-        3,
-        RetainedLifecycle::Active,
-        "A3",
-        Some(2),
-    );
+    let stale = change(dashboard_id, 3, RetainedLifecycle::Active, "A3", Some(2));
     assert!(matches!(
         install_rev(&mut store, &model, &canonical, 22, 2, &stale),
         Err(CellError::RetainedDefinitionConflict {
@@ -170,13 +172,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
         2
     );
 
-    let second = change(
-        "studio.dashboard.a",
-        2,
-        RetainedLifecycle::Active,
-        "A2",
-        Some(1),
-    );
+    let second = change(dashboard_id, 2, RetainedLifecycle::Active, "A2", Some(1));
     install_rev(&mut store, &model, &canonical, 30, 2, &second).expect("second revision");
     let other = change(
         "studio.dashboard.b",
@@ -197,7 +193,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
 
     let reader = store.read();
     let latest = reader
-        .retained_definition("studio.dashboard.a", None)
+        .retained_definition(dashboard_id, None)
         .expect("read")
         .expect("latest");
     assert_eq!(latest.definition, second.definition);
@@ -205,7 +201,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
     assert_eq!(latest.recorded_at, 30);
     assert_eq!(
         reader
-            .retained_definition("studio.dashboard.a", Some(1))
+            .retained_definition(dashboard_id, Some(1))
             .expect("read")
             .expect("history")
             .definition,
@@ -215,14 +211,14 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
         .retained_definitions("dashboard", false, None, 10)
         .expect("list");
     assert_eq!(active.len(), 1);
-    assert_eq!(active[0].definition.id, "studio.dashboard.a");
+    assert_eq!(active[0].definition.id, dashboard_id);
     let all = reader
         .retained_definitions("dashboard", true, None, 10)
         .expect("list");
     assert_eq!(all.len(), 2);
     assert_eq!(all[1].definition.lifecycle, RetainedLifecycle::Retired);
     let page = reader
-        .retained_definitions("dashboard", true, Some("studio.dashboard.a"), 1)
+        .retained_definitions("dashboard", true, Some(dashboard_id), 1)
         .expect("page");
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].definition.id, "studio.dashboard.b");
@@ -257,89 +253,84 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
 /// A retained revision never changes the kernel: installing one over another
 /// set or receipt is refused, so every definitions version a retained save
 /// commits has the kernel identity (receipt) of the one before it.
-#[test]
-fn a_retained_revision_cannot_change_the_kernel_set_or_receipt() {
-    let (mut store, model, canonical) = seeded_store();
-    let dashboard = change(
-        "studio.dashboard.k",
-        1,
-        RetainedLifecycle::Active,
-        "K",
-        None,
-    );
-    let mut other_receipt = input(&canonical, 20);
-    other_receipt.receipt_sha256 = "c".repeat(64);
-    let mut other_set = input(&canonical, 20);
-    other_set.canonical_set = "[]".to_owned();
-    for changed in [other_receipt, other_set] {
-        assert!(matches!(
-            store.install_retained_definition(model.clone(), &changed, Some(1), SCOPE, &dashboard),
-            Err(CellError::DefinitionReceiptInvalid(_))
-        ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn a_retained_revision_cannot_change_the_kernel_set_or_receipt(altered in "b[0-9a-f]{63}") {
+        let (mut store, model, canonical) = seeded_store();
+        let dashboard = change("studio.dashboard.k", 1, RetainedLifecycle::Active, "K", None);
+        let mut other_receipt = input(&canonical, 20);
+        other_receipt.receipt_sha256 = altered;
+        let mut other_set = input(&canonical, 20);
+        other_set.canonical_set = "[]".to_owned();
+        for changed in [other_receipt, other_set] {
+            assert!(matches!(
+                store.install_retained_definition(
+                    model.clone(),
+                    &changed,
+                    Some(1),
+                    SCOPE,
+                    &dashboard
+                ),
+                Err(CellError::DefinitionReceiptInvalid(_))
+            ));
+        }
+        let installed = install_rev(&mut store, &model, &canonical, 20, 1, &dashboard)
+            .expect("unchanged kernel");
+        let before = store.read().installed_definitions(Some(1)).expect("read").expect("v1");
+        assert_eq!(installed.version, 2);
+        assert_eq!(installed.receipt_sha256, before.receipt_sha256);
     }
-    let installed =
-        install_rev(&mut store, &model, &canonical, 20, 1, &dashboard).expect("unchanged kernel");
-    let before = store
-        .read()
-        .installed_definitions(Some(1))
-        .expect("read")
-        .expect("v1");
-    assert_eq!(installed.version, 2);
-    assert_eq!(installed.receipt_sha256, before.receipt_sha256);
 }
 
 /// A cell provisioned before the retained table existed gains it when the
 /// provisioning path reopens it, so retained installs and reads work.
-#[test]
-fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
-    use norn_cell::engine::{NativeEngine, SqlEngine};
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn provisioning_reopen_adds_the_retained_table_to_an_older_file(at in 11u64..1000) {
+        use norn_cell::engine::{NativeEngine, SqlEngine};
 
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (model, canonical) = definitions();
-    let kernel = input(&canonical, 10);
-    let open = || NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    drop(
-        HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
-            .expect("fresh provisioning"),
-    );
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let (model, canonical) = definitions();
+        let kernel = input(&canonical, 10);
+        let open = || NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+        drop(
+            HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
+                .expect("fresh provisioning"),
+        );
 
-    let engine = open();
-    engine
-        .definition_writes(|| engine.execute_batch(r#"DROP TABLE "_norn_retained_definition""#))
-        .expect("drop retained table");
-    drop(engine);
+        let engine = open();
+        engine
+            .definition_writes(|| engine.execute_batch(r#"DROP TABLE "_norn_retained_definition""#))
+            .expect("drop retained table");
+        drop(engine);
 
-    let mut store = HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
-        .expect("provisioning reopen of an older file");
-    let dashboard = change(
-        "studio.dashboard.old",
-        1,
-        RetainedLifecycle::Active,
-        "Old",
-        None,
-    );
-    install_rev(&mut store, &model, &canonical, 20, 1, &dashboard)
-        .expect("retained install on the reopened file");
-    let listed = store
-        .read()
-        .retained_definitions("dashboard", false, None, 10)
-        .expect("retained listing on the reopened file");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].definition.id, "studio.dashboard.old");
+        let mut store = HostStore::provision_definitions(open(), model.clone(), &kernel, SCOPE)
+            .expect("provisioning reopen of an older file");
+        let dashboard = change("studio.dashboard.old", 1, RetainedLifecycle::Active, "Old", None);
+        install_rev(&mut store, &model, &canonical, at, 1, &dashboard)
+            .expect("retained install on the reopened file");
+        let listed = store
+            .read()
+            .retained_definitions("dashboard", false, None, 10)
+            .expect("retained listing on the reopened file");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].definition.id, "studio.dashboard.old");
+    }
 }
 
 /// a kernel set and the retained revisions riding it commit in one
 /// transaction. One revision that is not the next of its id refuses the
 /// whole install: the set stays the active one and no revision is written.
 /// A good install commits both, and its journal record replays on restore.
-#[tokio::test]
-async fn riding_revisions_publish_with_their_set_or_not_at_all() {
+async fn riding_revisions_publish_with_their_set_or_not_at_all(dashboard_id: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let (mut store, model, canonical) = seeded_store();
     let next = canonical.replace("\"0.1.0\"", "\"0.2.0\"");
     assert_ne!(next, canonical);
-    let gate = change("lab.gate", 1, RetainedLifecycle::Active, "G", None);
+    let gate = change(dashboard_id, 1, RetainedLifecycle::Active, "G", None);
     let stale = change("lab.other", 2, RetainedLifecycle::Active, "O", Some(1));
     assert!(matches!(
         store.install_definitions_riding(
@@ -360,7 +351,7 @@ async fn riding_revisions_publish_with_their_set_or_not_at_all() {
     assert!(
         store
             .read()
-            .retained_definition("lab.gate", None)
+            .retained_definition(dashboard_id, None)
             .expect("read")
             .is_none(),
         "no revision of a refused install is written"
@@ -377,7 +368,7 @@ async fn riding_revisions_publish_with_their_set_or_not_at_all() {
         )
         .expect("set and revisions");
     assert_eq!((installed.version, &installed.canonical_set), (2, &next));
-    for id in ["lab.gate", "lab.other"] {
+    for id in [dashboard_id, "lab.other"] {
         let record = store
             .read()
             .retained_definition(id, None)
@@ -458,33 +449,32 @@ impl norn_cell::engine::SqlEngine for ReadbackFault {
 /// never a separate readback. A read that fails after the commit cannot turn
 /// a committed install into a refusal, so a host never keeps serving the
 /// old revision's policy over the new set.
-#[test]
-fn an_install_answers_the_revision_its_transaction_committed() {
-    let (model, canonical) = definitions();
-    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
-    let tripped = std::rc::Rc::new(std::cell::Cell::new(false));
-    let engine = ReadbackFault {
-        inner: norn_cell::engine::NativeEngine::open_in_memory().expect("engine"),
-        armed: std::rc::Rc::clone(&armed),
-        tripped: std::rc::Rc::clone(&tripped),
-    };
-    let mut store = HostStore::from_engine(engine, model.clone()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(model.clone(), input(&canonical, 10), Some(0), SCOPE)
-        .expect("kernel definitions");
-    let next = canonical.replace("\"0.1.0\"", "\"0.2.0\"");
-    let gate = change("lab.gate", 1, RetainedLifecycle::Active, "G", None);
-    armed.set(true);
-    let installed = store
-        .install_definitions_riding(model, &input(&next, 20), Some(1), SCOPE, &[gate])
-        .expect("the committed install is answered");
-    assert_eq!((installed.version, &installed.canonical_set), (2, &next));
-    tripped.set(false);
-    let active = store
-        .read()
-        .installed_definitions(None)
-        .expect("read")
-        .expect("active");
-    assert_eq!(active, installed, "the answer is the committed revision");
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn an_install_answers_the_revision_its_transaction_committed(at in 11u64..30) {
+        let (model, canonical) = definitions();
+        let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let tripped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let engine = ReadbackFault {
+            inner: norn_cell::engine::NativeEngine::open_in_memory().expect("engine"),
+            armed: std::rc::Rc::clone(&armed),
+            tripped: std::rc::Rc::clone(&tripped),
+        };
+        let mut store = HostStore::from_engine(engine, model.clone()).expect("store");
+        store.bind("scope", SCOPE).expect("bind");
+        store
+            .install_definitions(model.clone(), input(&canonical, 10), Some(0), SCOPE)
+            .expect("kernel definitions");
+        let next = canonical.replace("\"0.1.0\"", "\"0.2.0\"");
+        let gate = change("lab.gate", 1, RetainedLifecycle::Active, "G", None);
+        armed.set(true);
+        let installed = store
+            .install_definitions_riding(model, &input(&next, at), Some(1), SCOPE, &[gate])
+            .expect("the committed install is answered");
+        assert_eq!((installed.version, &installed.canonical_set), (2, &next));
+        tripped.set(false);
+        let active = store.read().installed_definitions(None).expect("read").expect("active");
+        assert_eq!(active, installed, "the answer is the committed revision");
+    }
 }

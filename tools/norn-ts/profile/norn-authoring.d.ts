@@ -243,17 +243,39 @@ declare module "@norn/authoring" {
       | { readonly kind: "int"; readonly value: number | `${bigint}` }
       | { readonly kind: "decimal" | "text" | "enum" | "date"; readonly value: string }
       | { readonly kind: "none"; readonly value?: never }
+    type CoreWireReadPath = { readonly alias: "self"; readonly hops?: ReadonlyArray<string>; readonly property: string }
+    type CoreWireRounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"
+    type CoreWireUnOp = "not" | "neg" | "abs" | "is-some" | "len" | "trim"
+    type CoreWireScaledOp = "add" | "subtract" | "multiply" | "divide"
+    type CoreWireComparison = "equal" | "not-equal" | "less" | "less-or-equal" | "greater" | "greater-or-equal"
+    type CoreWireTallyMeasure = { readonly kind: "count" } | { readonly kind: "sum-compare"; readonly field?: string; readonly cmp: CoreWireComparison; readonly rhs: number }
     type CoreWireOp =
       | { readonly kind: "const"; readonly value: CoreWireLiteral }
       | { readonly kind: "unwrap"; readonly value: number }
-      | { readonly kind: "read"; readonly path: { readonly alias: "self"; readonly hops?: readonly []; readonly property: string } }
-      | { readonly kind: "un"; readonly fun: "not" | "neg" | "abs" | "is-some" | "len"; readonly arg: number }
+      | { readonly kind: "read"; readonly path: CoreWireReadPath }
+      | { readonly kind: "exists"; readonly path: CoreWireReadPath }
+      | { readonly kind: "un"; readonly fun: CoreWireUnOp; readonly arg: number }
       | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
-      | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"; readonly scale: number }
+      | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: CoreWireRounding; readonly scale: number }
+      | { readonly kind: "scaled-binary"; readonly fun: CoreWireScaledOp; readonly lhs: number; readonly rhs: number; readonly scale: number; readonly rounding: CoreWireRounding }
+      | { readonly kind: "date-add-months"; readonly date: number; readonly months: number; readonly mode: "clamp" | "reject" }
+      | { readonly kind: "intervals-overlap"; readonly aStart: number; readonly aEnd: number; readonly bStart: number; readonly bEnd: number }
+      | { readonly kind: "starts-with"; readonly text: number; readonly prefix: number }
+      | { readonly kind: "take"; readonly text: number; readonly count: number }
+      | { readonly kind: "tokens"; readonly text: number; readonly maxCount: number; readonly maxBytes: number }
+      | { readonly kind: "days-between"; readonly from: number; readonly to: number }
+      | { readonly kind: "seconds-between"; readonly from: number; readonly to: number }
+      | { readonly kind: "add-days"; readonly date: number; readonly days: number }
+      | { readonly kind: "add-seconds"; readonly instant: number; readonly seconds: number }
+      | { readonly kind: "resolve-local-timestamp"; readonly local: number; readonly zone: number; readonly policy: number }
       | { readonly kind: "if"; readonly cond: number; readonly then: CoreWireBlock; readonly otherwise: CoreWireBlock }
+      | { readonly kind: "fold"; readonly list: number; readonly init: number; readonly acc: number; readonly elem: number; readonly step: CoreWireBlock }
       | { readonly kind: "record"; readonly fields: Readonly<Record<string, number>> }
       | { readonly kind: "list"; readonly items: ReadonlyArray<number> }
+      | { readonly kind: "list-concat"; readonly lhs: number; readonly rhs: number }
+      | { readonly kind: "tally"; readonly list: number; readonly filter?: { readonly field: string; readonly cmp: CoreWireComparison; readonly rhs: number }; readonly measure: CoreWireTallyMeasure }
       | { readonly kind: "field"; readonly record: number; readonly field: string }
+      | { readonly kind: "read-setting"; readonly key: string; readonly asOf?: number }
     interface CoreWireLet { readonly id: number; readonly ty: CoreWireType; readonly op: CoreWireOp }
     interface CoreWireBlock { readonly lets: ReadonlyArray<CoreWireLet>; readonly result: number }
     interface CoreProgram {
@@ -1390,10 +1412,11 @@ declare module "@norn/authoring" {
       readonly id: string
       readonly title: string
       readonly version: string
-      /** `condition` and a predicate `response.expression` may be typed lambdas (`Norn.expression(Subject, self => ...)`). */
-      readonly law: Omit<import("../src/builder/law.ts").LawIR, "condition" | "response"> & {
-        readonly condition?: string | Expression<boolean>
-        readonly response: Exclude<import("../src/builder/law.ts").LawResponse, { readonly kind: "predicate" }> | { readonly kind: "predicate"; readonly expression: string | Expression<boolean> }
+      /** `condition`, exception `condition`s, and predicate `response.expression` are typed CorePrograms or `Norn.expression(Subject, self => ...)` callbacks. */
+      readonly law: Omit<import("../src/builder/law.ts").LawIR, "condition" | "response" | "exceptions"> & {
+        readonly condition?: CoreProgram | Expression<boolean>
+        readonly response: Exclude<import("../src/builder/law.ts").LawResponse, { readonly kind: "predicate" }> | { readonly kind: "predicate"; readonly expression: CoreProgram | Expression<boolean> }
+        readonly exceptions?: ReadonlyArray<Omit<import("../src/builder/law.ts").LawException, "condition"> & { readonly condition: CoreProgram | Expression<boolean> }>
       }
       readonly dependencies: import("../src/builder/law.ts").LawDef["dependencies"]
     }): LawDefinition

@@ -107,7 +107,7 @@ fn fixtures() -> Vec<Fixture> {
 
 #[test]
 fn every_envelope_fixture_roundtrips_with_pinned_hashes() {
-    for fixture in fixtures() {
+    crate::check_property(fixtures(), |fixture| {
         let envelope: ArtifactEnvelope = serde_json::from_str(&fixture.source)
             .unwrap_or_else(|error| panic!("{} should deserialize: {error}", fixture.name));
         assert_eq!(envelope.kind(), fixture.kind, "{} kind", fixture.name);
@@ -147,5 +147,5 @@ fn every_envelope_fixture_roundtrips_with_pinned_hashes() {
         let again: ArtifactEnvelope = serde_json::from_slice(&reserialized)
             .unwrap_or_else(|error| panic!("{} should re-deserialize: {error}", fixture.name));
         assert_eq!(again, envelope, "{} typed round-trip", fixture.name);
-    }
+    });
 }

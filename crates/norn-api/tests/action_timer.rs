@@ -47,15 +47,17 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
     Ok(())
 }
 
-#[test]
-fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation() -> Checked {
-    for confirmed in [false, true] {
-        assert_timer_disposition(confirmed)?;
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(generated in 1_u64..3500000) {
+        for confirmed in [false, true] {
+            assert_timer_disposition(confirmed, generated).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
+        }
     }
-    Ok(())
 }
 
-fn assert_timer_disposition(confirm: bool) -> Checked {
+fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {
     let documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/action_timer.json"))?;
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
     let db = TempDb::new("action-timer")?;
@@ -110,7 +112,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     }
     let before = host.verified_head().map_err(refused)?;
     let wake = |ms| run_due(&host, LogicalTime::from_millis(ms)).map_err(refused);
-    assert_eq!(wake(due - 1)?.timers, 0);
+    assert_eq!(wake(due - early)?.timers, 0);
     let at = if confirm {
         due
     } else {

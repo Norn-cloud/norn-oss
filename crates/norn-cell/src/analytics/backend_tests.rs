@@ -57,10 +57,34 @@ fn answer(provenance: SnapshotProvenance) -> EvaluateResponse {
 /// QUERY-FRESH-1: the cell accepts an engine's answer only for exactly
 /// the snapshot it prepared, read exactly, and reports that engine.
 #[test]
-fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn std::error::Error>>
-{
+fn prepared_answers_bind_authorization_and_temporal_capabilities() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &("population-[a-z]{1,14}"),
+        |pin| {
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                assert_an_answer_is_accepted_only_for_the_snapshot_prepared(&pin)?;
+                historical_reads_need_exact_bitemporal(&pin)?;
+                a_denied_population_is_answered_by_the_cell(&pin)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+}
+
+fn assert_an_answer_is_accepted_only_for_the_snapshot_prepared(
+    pin: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (store, plan, tenant) = fixture()?;
-    let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+    let prepared = store.analytics_prepare(
+        &plan,
+        QueryContext {
+            population_pin: pin.to_owned(),
+            ..context()
+        },
+        &tenant,
+    )?;
     let Source::Mirror {
         world,
         table,
@@ -122,7 +146,14 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
         }),
     ];
     for provenance in stale {
-        let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+        let prepared = store.analytics_prepare(
+            &plan,
+            QueryContext {
+                population_pin: pin.to_owned(),
+                ..context()
+            },
+            &tenant,
+        )?;
         let res = store.analytics_answer(prepared, answer(provenance.clone()));
         assert!(
             matches!(
@@ -132,7 +163,14 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
             "{provenance:?}"
         );
     }
-    let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+    let prepared = store.analytics_prepare(
+        &plan,
+        QueryContext {
+            population_pin: pin.to_owned(),
+            ..context()
+        },
+        &tenant,
+    )?;
     let result = store.analytics_answer(prepared, answer(exact))?;
     assert_eq!(result.engine, ComputeEngine::DataFusion);
     Ok(())
@@ -140,10 +178,16 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
 
 /// / Core 03: a historical read (a valid-time `as_of` or a knowledge
 /// cutoff's model) needs `exact_bitemporal`; a current read needs nothing.
-#[test]
-fn historical_reads_need_exact_bitemporal() -> Result<(), Box<dyn std::error::Error>> {
+fn historical_reads_need_exact_bitemporal(pin: &str) -> Result<(), Box<dyn std::error::Error>> {
     let (store, plan, tenant) = fixture()?;
-    let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+    let prepared = store.analytics_prepare(
+        &plan,
+        QueryContext {
+            population_pin: pin.to_owned(),
+            ..context()
+        },
+        &tenant,
+    )?;
     let current = prepared.request().query.clone();
     let as_of = Lowered {
         as_of: Some(crate::analytics::AsOf {
@@ -171,10 +215,18 @@ fn historical_reads_need_exact_bitemporal() -> Result<(), Box<dyn std::error::Er
 
 /// A caller the population gate denies gets the cell's own empty answer:
 /// no engine call, so no engine is named.
-#[test]
-fn a_denied_population_is_answered_by_the_cell() -> Result<(), Box<dyn std::error::Error>> {
+fn a_denied_population_is_answered_by_the_cell(
+    pin: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (store, plan, tenant) = fixture()?;
-    let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+    let prepared = store.analytics_prepare(
+        &plan,
+        QueryContext {
+            population_pin: pin.to_owned(),
+            ..context()
+        },
+        &tenant,
+    )?;
     let result = store.analytics_empty_authorized_answer(prepared)?;
     assert_eq!(result.engine, ComputeEngine::Cell);
     assert!(result.rows.is_empty());

@@ -3,7 +3,7 @@ use crate::ir::{Op, Param};
 use crate::value::{MAX_TEXT_BYTES, Ty, text_weight};
 
 // Mirror value::MAX_LIST_ITEMS / norn-ir's hard collection item limit without linking the engine.
-const MAX_LIST_ITEMS: usize = 10_000;
+pub(super) const MAX_LIST_ITEMS: usize = 10_000;
 
 // Static structural walk weight matching norn-core's Abs::weight formula under
 // clamped hard limits (MAX_TEXT_BYTES, MAX_LIST_ITEMS). norn-ref keeps its
@@ -221,6 +221,30 @@ pub(super) fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers, param_defs: 
                 let limit = usize::try_from(*count).unwrap_or(usize::MAX);
                 let inferred = Ty::Text {
                     max_bytes: src.min(MAX_TEXT_BYTES).min(limit.saturating_mul(4)),
+                };
+                return narrow_ty(&inferred, ty);
+            }
+            clamp_ty(ty)
+        }
+        Op::Tokens {
+            text,
+            max_count,
+            max_bytes,
+        } => {
+            if let Some(slot) = regs.get(text)
+                && let Ty::Text { max_bytes: src } = slot.ty
+            {
+                let src = src.min(MAX_TEXT_BYTES);
+                let bytes = src.min(usize::try_from(*max_bytes).unwrap_or(usize::MAX));
+                let count = if bytes == 0 {
+                    0
+                } else {
+                    src.div_ceil(2)
+                        .min(usize::try_from(*max_count).unwrap_or(usize::MAX))
+                };
+                let inferred = Ty::List {
+                    elem: Box::new(Ty::Text { max_bytes: bytes }),
+                    max_len: count,
                 };
                 return narrow_ty(&inferred, ty);
             }

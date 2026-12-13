@@ -19,17 +19,12 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
-    "effect": "4.2.1",
+    "effect": "4.2.0",
     "openapi-typescript": "7.13.0",
     "tsrs": "7.1.0-rc.4"
   },
   "sideEffects": false,
   "peerDependencies": {
     "effect": "^4.2.0"
-  },
-  "peerDependenciesMeta": {
-    "effect": {
-      "optional": true
-    }
   }
 }

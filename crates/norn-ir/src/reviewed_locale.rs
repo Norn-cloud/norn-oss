@@ -185,19 +185,22 @@ mod tests {
     }
     #[test]
     fn reviewed_locale_rejects_duplicate_wire_keys_and_incomplete_unselected_entries() {
-        for source in [
-            r#"{"en":"English","en":"Again"}"#,
-            r#"{"en":"English","EN":"Again"}"#,
-            r#"{"en":"English","ar":" "}"#,
-        ] {
-            assert!(
-                deserialize(
-                    &mut serde_json::Deserializer::from_str(source),
-                    complete::<String>
-                )
-                .is_err()
-            );
-        }
+        crate::check_property(
+            [
+                r#"{"en":"English","en":"Again"}"#,
+                r#"{"en":"English","EN":"Again"}"#,
+                r#"{"en":"English","ar":" "}"#,
+            ],
+            |source| {
+                assert!(
+                    deserialize(
+                        &mut serde_json::Deserializer::from_str(source),
+                        complete::<String>
+                    )
+                    .is_err()
+                );
+            },
+        );
         assert!(
             deserialize(
                 &mut serde_json::Deserializer::from_str(r#"{"en":"English"}"#),

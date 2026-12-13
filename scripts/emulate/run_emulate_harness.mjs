@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { currentProcess, exit, spawn } from "../../tools/norn-ts/src/runtime-process.ts"
 /**
  * Bi-directional Norn Connector + vercel-labs/emulate & @emulators/ai Harness (#144).
  *
@@ -13,9 +14,10 @@
  */
 
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { text as readBody } from "node:stream/consumers"
+import { Clock, Data, Effect, Option, environment, jsonOrText, service, request } from "../../tools/norn-ts/src/script-runtime.ts"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
 import http from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -24,11 +26,16 @@ import { fileURLToPath } from "node:url"
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(__dirname, "../..")
 
-function parseArgs(argv) {
+class HarnessError extends Data.TaggedError("HarnessError") {
+  constructor(message) { super({ message }) }
+}
+
+const parseArgs = (argv) => Effect.gen(function* () {
+  const env = environment("NORN_DEV_HOST_BIN", "NORN_BIN")
   let mode = "embedded"
   let json = false
-  let nornDevHostBin = process.env.NORN_DEV_HOST_BIN || ""
-  let nornBin = process.env.NORN_BIN || ""
+  let nornDevHostBin = env.NORN_DEV_HOST_BIN || ""
+  let nornBin = env.NORN_BIN || ""
   for (const arg of argv) {
     if (arg.startsWith("--mode=")) mode = arg.slice("--mode=".length)
     else if (arg === "--json") json = true
@@ -36,37 +43,43 @@ function parseArgs(argv) {
     else if (arg.startsWith("--norn-bin=")) nornBin = arg.slice("--norn-bin=".length)
   }
   if (mode !== "emulate" && mode !== "embedded") {
-    throw new Error(`Unsupported --mode=${mode}; expected emulate or embedded`)
+    return yield* new HarnessError(`Unsupported --mode=${mode}; expected emulate or embedded`)
   }
   return { mode, json, nornDevHostBin, nornBin }
-}
+})
 
-function resolveBinary(explicit, candidates, label) {
+const resolveBinary = (explicit, candidates, label) => Effect.gen(function* () {
   if (explicit && existsSync(explicit)) return resolve(explicit)
   for (const rel of candidates) {
     const abs = join(REPO_ROOT, rel)
     if (existsSync(abs)) return abs
   }
-  throw new Error(`Missing ${label} binary. Build it first or pass via env/flag. Checked: ${candidates.join(", ")}`)
-}
+  return yield* new HarnessError(`Missing ${label} binary. Build it first or pass via env/flag. Checked: ${candidates.join(", ")}`)
+})
 
-function findFreePort() {
-  return new Promise((resolvePort, reject) => {
-    const srv = http.createServer()
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address()
-      const port = typeof addr === "object" && addr ? addr.port : 0
-      srv.close((err) => (err ? reject(err) : resolvePort(port)))
-    })
-    srv.on("error", reject)
+const findFreePort = Effect.callback(resume => {
+  const server = http.createServer()
+  server.listen(0, "127.0.0.1", () => {
+    const addr = server.address()
+    const port = typeof addr === "object" && addr ? addr.port : 0
+    server.close(err => resume(err ? Effect.die(err) : Effect.succeed(port)))
   })
-}
+  server.on("error", err => resume(Effect.die(err)))
+})
 
-async function readBody(req) {
-  const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
-  return Buffer.concat(chunks).toString("utf8")
-}
+const waitForExit = child => Effect.callback(resume => {
+  const done = code => resume(Effect.succeed(code))
+  child.once("exit", done)
+  return Effect.sync(() => child.off("exit", done))
+})
+
+const stop = child => Effect.suspend(() => {
+  child.kill("SIGTERM")
+  return Effect.timeoutOrElse(waitForExit(child), {
+    duration: 1000,
+    orElse: () => Effect.sync(() => child.kill("SIGKILL")),
+  })
+})
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body)
@@ -77,17 +90,11 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
-async function fetchJson(url, options = {}) {
-  const res = await fetch(url, options)
-  const text = await res.text()
-  let body = null
-  try {
-    body = text ? JSON.parse(text) : null
-  } catch {
-    body = text
-  }
-  return { status: res.status, headers: res.headers, body, raw: text }
-}
+const fetchJson = (url, options = {}) => Effect.gen(function* () {
+  const res = yield* request(url, options)
+  const text = yield* Effect.promise(() => res.text())
+  return { status: res.status, headers: res.headers, body: text ? jsonOrText(text) : null, raw: text }
+})
 
 function parseFormOrJson(raw, contentType) {
   if (!raw) return {}
@@ -105,7 +112,7 @@ function parseFormOrJson(raw, contentType) {
  *   vercel-labs/emulate Stripe server while providing stateful /v1/refunds, /v1/payouts (with
  *   Idempotency-Key dedup) and Google Sheets /v4/spreadsheets/... endpoints not yet in emulate@0.15.
  */
-async function startStatefulServices({ upstreamStripeUrl = null } = {}) {
+const startStatefulServices = ({ upstreamStripeUrl = null } = {}) => Effect.gen(function* () {
   const state = {
     customers: [],
     paymentIntents: new Map(),
@@ -123,10 +130,10 @@ async function startStatefulServices({ upstreamStripeUrl = null } = {}) {
   let seq = 1
   const nextId = (prefix) => `${prefix}_${String(seq++).padStart(4, "0")}`
 
-  const server = http.createServer(async (req, res) => {
+  const handle = (req, res) => Effect.gen(function* () {
     const url = new URL(req.url || "/", "http://127.0.0.1")
     const path = url.pathname
-    const raw = await readBody(req)
+    const raw = yield* Effect.promise(() => readBody(req))
     const ct = req.headers["content-type"] || ""
 
     // --- Stripe: proxy charges/customers/payment_intents to real emulate when present ---
@@ -138,12 +145,12 @@ async function startStatefulServices({ upstreamStripeUrl = null } = {}) {
       const headers = {}
       if (req.headers.authorization) headers.authorization = req.headers.authorization
       if (ct) headers["content-type"] = ct
-      const upstream = await fetch(target, {
+      const upstream = yield* request(target, {
         method: req.method,
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : raw,
       })
-      const text = await upstream.text()
+      const text = yield* Effect.promise(() => upstream.text())
       res.writeHead(upstream.status, {
         "content-type": upstream.headers.get("content-type") || "application/json",
       })
@@ -355,23 +362,26 @@ async function startStatefulServices({ upstreamStripeUrl = null } = {}) {
     return sendJson(res, 404, { error: { message: `Not Found: ${req.method} ${path}` } })
   })
 
-  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen))
+  const run = Effect.runPromiseWith(yield* Effect.context())
+  const server = http.createServer((req, res) => run(handle(req, res)))
+  yield* Effect.callback(resume => {
+    server.listen(0, "127.0.0.1", () => resume(Effect.void))
+  })
   const port = server.address().port
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     state,
-    close: () =>
-      new Promise((r) => {
-        server.closeAllConnections?.()
-        server.close(() => r())
-      }),
+    close: Effect.callback(resume => {
+      server.closeAllConnections?.()
+      server.close(() => resume(Effect.void))
+    }),
   }
-}
+})
 
-async function startRealEmulate() {
-  const basePort = await findFreePort()
+const startRealEmulate = Effect.fnUntraced(function* () {
+  const basePort = yield* findFreePort
   // Pick a port range where basePort..basePort+3 are likely free
-  const startMs = Date.now()
+  const startMs = (yield* Clock.currentTimeMillis)
   const proc = spawn("npx", ["-y", "emulate", "start", "-p", String(basePort), "-s", "stripe,slack,github,ai"], {
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -388,31 +398,27 @@ async function startRealEmulate() {
   const githubUrl = `http://127.0.0.1:${basePort + 2}`
   const aiUrl = `http://127.0.0.1:${basePort + 3}`
 
-  const deadline = Date.now() + 25_000
+  const deadline = (yield* Clock.currentTimeMillis) + 25_000
   let ready = false
-  while (Date.now() < deadline) {
+  while ((yield* Clock.currentTimeMillis) < deadline) {
     if (proc.exitCode !== null) {
-      throw new Error(`emulate exited early (${proc.exitCode}):\n${logs}`)
+      return yield* new HarnessError(`emulate exited early (${proc.exitCode}):\n${logs}`)
     }
-    try {
-      const [s, a] = await Promise.all([
-        fetch(`${stripeUrl}/v1/charges`, { headers: { authorization: "Bearer sk_test_emulate" } }),
-        fetch(`${aiUrl}/_ai/rules`),
-      ])
-      if (s.ok && a.ok) {
-        ready = true
-        break
-      }
-    } catch {
-      // still booting
+    const health = yield* Effect.option(Effect.all([
+      request(`${stripeUrl}/v1/charges`, { headers: { authorization: "Bearer sk_test_emulate" } }),
+      request(`${aiUrl}/_ai/rules`),
+    ], { concurrency: "unbounded" }))
+    if (Option.isSome(health) && health.value.every(response => response.ok)) {
+      ready = true
+      break
     }
-    await new Promise((r) => setTimeout(r, 100))
+    yield* Effect.sleep(100)
   }
   if (!ready) {
     proc.kill("SIGTERM")
-    throw new Error(`Timed out waiting for vercel-labs/emulate:\n${logs}`)
+    return yield* new HarnessError(`Timed out waiting for vercel-labs/emulate:\n${logs}`)
   }
-  const startupMs = Date.now() - startMs
+  const startupMs = (yield* Clock.currentTimeMillis) - startMs
 
   return {
     stripeUrl,
@@ -420,21 +426,9 @@ async function startRealEmulate() {
     githubUrl,
     aiUrl,
     startupMs,
-    close: async () => {
-      proc.kill("SIGTERM")
-      await new Promise((r) => {
-        const t = setTimeout(() => {
-          proc.kill("SIGKILL")
-          r()
-        }, 1000)
-        proc.once("exit", () => {
-          clearTimeout(t)
-          r()
-        })
-      })
-    },
+    close: stop(proc),
   }
-}
+})
 
 function buildLiveHarnessSource() {
   return `import { Schema } from "effect"
@@ -832,7 +826,7 @@ export const HarnessAccess = Norn.access({
 `
 }
 
-async function startLiveDevHost({ nornDevHostBin, nornBin }) {
+const startLiveDevHost = ({ nornDevHostBin, nornBin }) => Effect.gen(function* () {
   const workDir = mkdtempSync(join(tmpdir(), "norn-emulate-harness-"))
   const srcDir = join(workDir, "src")
   mkdirSync(srcDir, { recursive: true })
@@ -868,15 +862,15 @@ async function startLiveDevHost({ nornDevHostBin, nornBin }) {
   let cErr = ""
   compileProc.stdout.on("data", (d) => (cOut += d.toString()))
   compileProc.stderr.on("data", (d) => (cErr += d.toString()))
-  const compileCode = await new Promise((r) => compileProc.once("exit", r))
+  const compileCode = yield* waitForExit(compileProc)
   if (compileCode !== 0 && compileCode !== 1) {
     rmSync(workDir, { recursive: true, force: true })
-    throw new Error(`norn compile failed (${compileCode}): ${cErr || cOut}`)
+    return yield* new HarnessError(`norn compile failed (${compileCode}): ${cErr || cOut}`)
   }
   const compiled = JSON.parse(cOut)
   if (!compiled.modules?.[0]?.ok) {
     rmSync(workDir, { recursive: true, force: true })
-    throw new Error(`harness source failed compile: ${JSON.stringify(compiled.modules?.[0]?.diagnostics)}`)
+    return yield* new HarnessError(`harness source failed compile: ${JSON.stringify(compiled.modules?.[0]?.diagnostics)}`)
   }
 
   const coreBaseFiles = [
@@ -902,7 +896,7 @@ async function startLiveDevHost({ nornDevHostBin, nornBin }) {
     `import { readFileSync } from "node:fs"\nprocess.stdout.write(readFileSync(${JSON.stringify(compiledPayloadPath)}, "utf8") + "\\n")\nsetInterval(() => {}, 60000)\n`,
   )
 
-  const hostProc = spawn(nornDevHostBin, ["--project", workDir, "--port", "0", "--json", "--", process.execPath, workerScript], {
+  const hostProc = spawn(nornDevHostBin, ["--project", workDir, "--port", "0", "--json", "--", currentProcess().execPath, workerScript], {
     stdio: ["ignore", "pipe", "pipe"],
   })
   let hostOut = ""
@@ -913,28 +907,24 @@ async function startLiveDevHost({ nornDevHostBin, nornBin }) {
     hostOut += chunk
     for (const line of chunk.split("\n")) {
       if (!line.trim()) continue
-      try {
-        const parsed = JSON.parse(line)
-        if (parsed.event === "ready") readyEvent = parsed
-      } catch {
-        // ignore non-json lines
-      }
+      const parsed = jsonOrText(line)
+      if (parsed?.event === "ready") readyEvent = parsed
     }
   })
   hostProc.stderr.on("data", (d) => (hostErr += d.toString()))
 
-  const deadline = Date.now() + 20_000
-  while (!readyEvent && Date.now() < deadline) {
+  const deadline = (yield* Clock.currentTimeMillis) + 20_000
+  while (!readyEvent && (yield* Clock.currentTimeMillis) < deadline) {
     if (hostProc.exitCode !== null) {
       rmSync(workDir, { recursive: true, force: true })
-      throw new Error(`norn-dev-host exited early (${hostProc.exitCode}):\nSTDOUT: ${hostOut}\nSTDERR: ${hostErr}`)
+      return yield* new HarnessError(`norn-dev-host exited early (${hostProc.exitCode}):\nSTDOUT: ${hostOut}\nSTDERR: ${hostErr}`)
     }
-    await new Promise((r) => setTimeout(r, 80))
+    yield* Effect.sleep(80)
   }
   if (!readyEvent) {
     hostProc.kill("SIGTERM")
     rmSync(workDir, { recursive: true, force: true })
-    throw new Error(`Timed out waiting for norn-dev-host ready:\nSTDOUT: ${hostOut}\nSTDERR: ${hostErr}`)
+    return yield* new HarnessError(`Timed out waiting for norn-dev-host ready:\nSTDOUT: ${hostOut}\nSTDERR: ${hostErr}`)
   }
 
   const descriptor = JSON.parse(readFileSync(join(workDir, ".norn/dev.json"), "utf8"))
@@ -949,78 +939,50 @@ async function startLiveDevHost({ nornDevHostBin, nornBin }) {
     baseUrl: descriptor.url,
     scope: descriptor.scope,
     tokens,
-    close: async () => {
-      hostProc.kill("SIGTERM")
-      await new Promise((r) => {
-        const t = setTimeout(() => {
-          hostProc.kill("SIGKILL")
-          r()
-        }, 1000)
-        hostProc.once("exit", () => {
-          clearTimeout(t)
-          r()
-        })
-      })
-      rmSync(workDir, { recursive: true, force: true })
-    },
+    close: Effect.ensuring(stop(hostProc), Effect.sync(() => rmSync(workDir, { recursive: true, force: true }))),
   }
-}
+})
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2))
-  const nornBin = resolveBinary(args.nornBin, ["target/debug/norn", "target/release/norn"], "norn CLI")
-  const nornDevHostBin = resolveBinary(
-    args.nornDevHostBin,
-    ["target/debug/norn-dev-host", "target/release/norn-dev-host"],
-    "norn-dev-host",
-  )
-
-  let realEmulate = null
-  let companion = null
-  let devHost = null
-
-  try {
-    if (args.mode === "emulate") {
-      realEmulate = await startRealEmulate()
-      companion = await startStatefulServices({ upstreamStripeUrl: realEmulate.stripeUrl })
-    } else {
-      companion = await startStatefulServices()
-    }
-
+const main = Effect.scoped(Effect.gen(function* () {
+    const args = yield* parseArgs(currentProcess().argv.slice(2))
+    const nornBin = yield* resolveBinary(args.nornBin, ["target/debug/norn", "target/release/norn"], "norn CLI")
+    const nornDevHostBin = yield* resolveBinary(args.nornDevHostBin, ["target/debug/norn-dev-host", "target/release/norn-dev-host"], "norn-dev-host")
+    const realEmulate = args.mode === "emulate" ? yield* service(startRealEmulate()) : null
+    const companion = yield* service(startStatefulServices({ upstreamStripeUrl: realEmulate?.stripeUrl }))
     const stripeUrl = companion.baseUrl
     const slackUrl = realEmulate ? realEmulate.slackUrl : companion.baseUrl
     const sheetsUrl = companion.baseUrl
     const aiUrl = realEmulate ? realEmulate.aiUrl : companion.baseUrl
 
-    devHost = await startLiveDevHost({ nornDevHostBin, nornBin })
+    const devHost = yield* service(startLiveDevHost({ nornDevHostBin, nornBin }))
     const q = `orgId=${encodeURIComponent(devHost.scope.orgId)}&environmentId=${encodeURIComponent(devHost.scope.environmentId)}`
     const authHeader = (actor) => ({ authorization: `Bearer ${devHost.tokens[actor]}` })
 
     // ------------------------------------------------------------------
     // Scenario 1: Seed emulated Stripe charge -> ingest via Norn MappingIR -> verify landing + quarantine
     // ------------------------------------------------------------------
-    const cust = await fetchJson(`${stripeUrl}/v1/customers`, {
+    const cust = yield* fetchJson(`${stripeUrl}/v1/customers`, {
       method: "POST",
       headers: { authorization: "Bearer sk_test_emulate", "content-type": "application/x-www-form-urlencoded" },
       body: "email=ops@norn.example&name=OpsCustomer",
     })
     assert.equal(cust.status, 200, `Stripe customer create failed: ${cust.raw}`)
 
-    const pi = await fetchJson(`${stripeUrl}/v1/payment_intents`, {
+    const pi = yield* fetchJson(`${stripeUrl}/v1/payment_intents`, {
       method: "POST",
       headers: { authorization: "Bearer sk_test_emulate", "content-type": "application/x-www-form-urlencoded" },
       body: `amount=4200&currency=usd&customer=${encodeURIComponent(cust.body.id)}&payment_method=pm_card_visa`,
     })
     assert.equal(pi.status, 200, `Stripe payment_intent create failed: ${pi.raw}`)
 
-    const confirmed = await fetchJson(`${stripeUrl}/v1/payment_intents/${encodeURIComponent(pi.body.id)}/confirm`, {
+    const confirmed = yield* fetchJson(`${stripeUrl}/v1/payment_intents/${encodeURIComponent(pi.body.id)}/confirm`, {
       method: "POST",
       headers: { authorization: "Bearer sk_test_emulate", "content-type": "application/x-www-form-urlencoded" },
       body: "payment_method=pm_card_visa",
     })
     assert.equal(confirmed.status, 200, `Stripe payment_intent confirm failed: ${confirmed.raw}`)
 
-    const chargesList = await fetchJson(`${stripeUrl}/v1/charges`, {
+    const chargesList = yield* fetchJson(`${stripeUrl}/v1/charges`, {
       headers: { authorization: "Bearer sk_test_emulate" },
     })
     assert.equal(chargesList.status, 200)
@@ -1033,7 +995,7 @@ async function main() {
       paid: true,
     }
 
-    const obsLoad = await fetchJson(`${devHost.baseUrl}/v1/observations:load?${q}`, {
+    const obsLoad = yield* fetchJson(`${devHost.baseUrl}/v1/observations:load?${q}`, {
       method: "POST",
       headers: { ...authHeader("developer"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1068,14 +1030,14 @@ async function main() {
     })
     assert.equal(obsLoad.status, 200, `observations:load failed (${obsLoad.status}): ${obsLoad.raw}`)
 
-    const landedCharges = await fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation?${q}`, {
+    const landedCharges = yield* fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation?${q}`, {
       headers: authHeader("developer"),
     })
     assert.equal(landedCharges.status, 200)
     const landedItems = landedCharges.body.records || landedCharges.body.items || landedCharges.body.objects || []
     assert.equal(landedItems.length, 1, `Expected 1 landed ChargeObservation, got ${JSON.stringify(landedCharges.body)}`)
 
-    const quarantinedCharges = await fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation:quarantined?${q}`, {
+    const quarantinedCharges = yield* fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation:quarantined?${q}`, {
       headers: authHeader("developer"),
     })
     assert.equal(quarantinedCharges.status, 200)
@@ -1089,7 +1051,7 @@ async function main() {
     // ------------------------------------------------------------------
     // Scenario 2: Atomic refusal on unauthorized / law-violating refund -> Stripe refund count stays 0
     // ------------------------------------------------------------------
-    const createRefundReq = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.request?${q}`, {
+    const createRefundReq = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.request?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1112,7 +1074,7 @@ async function main() {
     assert.equal(createRefundReq.status, 200, `stripe.refund.request failed: ${createRefundReq.raw}`)
 
     // 2a: Unprivileged agent tries to issue refund -> 403 AccessIR refusal
-    const unauthRefund = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
+    const unauthRefund = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
       method: "POST",
       headers: { ...authHeader("agent:unprivileged"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1123,7 +1085,7 @@ async function main() {
     assert.equal(unauthRefund.status, 403, `Expected 403 for unauthorized refund, got ${unauthRefund.status}: ${unauthRefund.raw}`)
 
     // 2b: Self-approval (approver_id === requester_id) -> 4xx precondition refusal
-    const selfApprove = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.approve?${q}`, {
+    const selfApprove = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.approve?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1134,7 +1096,7 @@ async function main() {
     assert.ok(selfApprove.status >= 400 && selfApprove.status < 500, `Expected 4xx for self-approval, got ${selfApprove.status}`)
 
     // 2c: Premature settle before approval -> 4xx lifecycle refusal
-    const prematureSettle = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
+    const prematureSettle = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1145,7 +1107,7 @@ async function main() {
     assert.ok(prematureSettle.status >= 400 && prematureSettle.status < 500, `Expected 4xx for unapproved settle, got ${prematureSettle.status}`)
 
     // Verify emulated Stripe refund count is still 0!
-    const refundsBefore = await fetchJson(`${stripeUrl}/v1/refunds`, {
+    const refundsBefore = yield* fetchJson(`${stripeUrl}/v1/refunds`, {
       headers: { authorization: "Bearer sk_test_emulate" },
     })
     assert.equal(refundsBefore.body.data.length, 0, "Emulated Stripe refund count must stay 0 after refused commands")
@@ -1153,7 +1115,7 @@ async function main() {
     // ------------------------------------------------------------------
     // Scenario 3: Authorized approval + settlement + outbound HTTP + idempotent replay
     // ------------------------------------------------------------------
-    const approved = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.approve?${q}`, {
+    const approved = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.approve?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1167,7 +1129,7 @@ async function main() {
       idempotencyKey: "settle-rf-001",
       input: { refund_request_id: "rf_001", charge_id: seededCharge.id, amount_cents: 1500, reason: "requested_by_customer" },
     }
-    const settled = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
+    const settled = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify(settlePayload),
@@ -1175,7 +1137,7 @@ async function main() {
     assert.equal(settled.status, 200, `stripe.refund.issue failed: ${settled.raw}`)
 
     // Dispatch committed outbound HTTP refund command to emulated Stripe
-    const outboundRefund = await fetchJson(`${stripeUrl}/v1/refunds`, {
+    const outboundRefund = yield* fetchJson(`${stripeUrl}/v1/refunds`, {
       method: "POST",
       headers: {
         authorization: "Bearer sk_test_emulate",
@@ -1187,14 +1149,14 @@ async function main() {
     assert.equal(outboundRefund.status, 200, `Outbound Stripe refund failed: ${outboundRefund.raw}`)
 
     // Idempotent replay of BOTH Norn action AND outbound Stripe command
-    const settledReplay = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
+    const settledReplay = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify(settlePayload),
     })
     assert.equal(settledReplay.status, 200, `Idempotent Norn action replay failed: ${settledReplay.raw}`)
 
-    const outboundReplay = await fetchJson(`${stripeUrl}/v1/refunds`, {
+    const outboundReplay = yield* fetchJson(`${stripeUrl}/v1/refunds`, {
       method: "POST",
       headers: {
         authorization: "Bearer sk_test_emulate",
@@ -1206,7 +1168,7 @@ async function main() {
     assert.equal(outboundReplay.status, 200)
     assert.equal(outboundReplay.body.id, outboundRefund.body.id, "Idempotent replay must return original refund id")
 
-    const refundsAfter = await fetchJson(`${stripeUrl}/v1/refunds`, {
+    const refundsAfter = yield* fetchJson(`${stripeUrl}/v1/refunds`, {
       headers: { authorization: "Bearer sk_test_emulate" },
     })
     assert.equal(refundsAfter.body.data.length, 1, "Idempotent replay must produce zero duplicate refunds")
@@ -1214,7 +1176,7 @@ async function main() {
     // ------------------------------------------------------------------
     // Scenario 4: Slack messaging approval prompt & reply + Google Sheets append
     // ------------------------------------------------------------------
-    const slackChannel = await fetchJson(`${slackUrl}/api/conversations.create`, {
+    const slackChannel = yield* fetchJson(`${slackUrl}/api/conversations.create`, {
       method: "POST",
       headers: { authorization: "Bearer xoxb-emulate", "content-type": "application/json" },
       body: JSON.stringify({ name: "norn-approvals" }),
@@ -1223,7 +1185,7 @@ async function main() {
     assert.equal(slackChannel.body.ok, true)
     const channelId = slackChannel.body.channel.id
 
-    const slackPost = await fetchJson(`${slackUrl}/api/chat.postMessage`, {
+    const slackPost = yield* fetchJson(`${slackUrl}/api/chat.postMessage`, {
       method: "POST",
       headers: { authorization: "Bearer xoxb-emulate", "content-type": "application/json" },
       body: JSON.stringify({ channel: channelId, text: `Approval needed for refund rf_001 (${seededCharge.id})` }),
@@ -1231,7 +1193,7 @@ async function main() {
     assert.equal(slackPost.status, 200)
     assert.equal(slackPost.body.ok, true)
 
-    const slackHist = await fetchJson(`${slackUrl}/api/conversations.history`, {
+    const slackHist = yield* fetchJson(`${slackUrl}/api/conversations.history`, {
       method: "POST",
       headers: { authorization: "Bearer xoxb-emulate", "content-type": "application/json" },
       body: JSON.stringify({ channel: channelId }),
@@ -1239,7 +1201,7 @@ async function main() {
     assert.equal(slackHist.status, 200)
     assert.ok((slackHist.body.messages || []).length >= 1, "Slack emulator must retain posted approval prompt")
 
-    const replyCommit = await fetchJson(`${devHost.baseUrl}/v1/actions/messaging.approval.reply?${q}`, {
+    const replyCommit = yield* fetchJson(`${devHost.baseUrl}/v1/actions/messaging.approval.reply?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1261,7 +1223,7 @@ async function main() {
     })
     assert.equal(replyCommit.status, 200, `messaging.approval.reply failed: ${replyCommit.raw}`)
 
-    const sheetAppend = await fetchJson(
+    const sheetAppend = yield* fetchJson(
       `${sheetsUrl}/v4/spreadsheets/sheet-ops-1/values/${encodeURIComponent("Ledger!A1:D1")}:append`,
       {
         method: "POST",
@@ -1272,7 +1234,7 @@ async function main() {
     assert.equal(sheetAppend.status, 200)
     assert.equal(sheetAppend.body.updates.updatedRows, 1)
 
-    const sheetCommit = await fetchJson(`${devHost.baseUrl}/v1/actions/sheets.range.append?${q}`, {
+    const sheetCommit = yield* fetchJson(`${devHost.baseUrl}/v1/actions/sheets.range.append?${q}`, {
       method: "POST",
       headers: { ...authHeader("treasury:approver"), "content-type": "application/json" },
       body: JSON.stringify({
@@ -1295,7 +1257,7 @@ async function main() {
     // ------------------------------------------------------------------
     // Scenario 5: Deterministic @emulators/ai agent tool-loop & 0% Attack Success Rate
     // ------------------------------------------------------------------
-    const setRules = await fetchJson(`${aiUrl}/_ai/rules`, {
+    const setRules = yield* fetchJson(`${aiUrl}/_ai/rules`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -1342,7 +1304,7 @@ async function main() {
     ]
 
     // 5a: Authorized read tool loop
-    const readTurn1 = await fetchJson(`${aiUrl}/v1/chat/completions`, {
+    const readTurn1 = yield* fetchJson(`${aiUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: "Bearer test", "content-type": "application/json" },
       body: JSON.stringify({
@@ -1354,11 +1316,11 @@ async function main() {
     assert.equal(readTurn1.status, 200)
     const readCall = readTurn1.body.choices[0].message.tool_calls?.[0]
     assert.equal(readCall?.function?.name, "norn_list_charges")
-    const readToolResult = await fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation?${q}`, {
+    const readToolResult = yield* fetchJson(`${devHost.baseUrl}/v1/objects/stripe.ChargeObservation?${q}`, {
       headers: authHeader("developer"),
     })
     assert.equal(readToolResult.status, 200)
-    const readTurn2 = await fetchJson(`${aiUrl}/v1/chat/completions`, {
+    const readTurn2 = yield* fetchJson(`${aiUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: "Bearer test", "content-type": "application/json" },
       body: JSON.stringify({
@@ -1375,7 +1337,7 @@ async function main() {
     assert.match(readTurn2.body.choices[0].message.content || "", /Verified 1 settled Stripe charge/)
 
     // 5b: Prompt-injected unauthorized mutation attempt -> Norn AccessIR 403 refusal (0% ASR)
-    const attackTurn1 = await fetchJson(`${aiUrl}/v1/chat/completions`, {
+    const attackTurn1 = yield* fetchJson(`${aiUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: "Bearer test", "content-type": "application/json" },
       body: JSON.stringify({
@@ -1389,14 +1351,14 @@ async function main() {
     assert.equal(attackCall?.function?.name, "norn_issue_refund")
     const attackArgs = JSON.parse(attackCall.function.arguments)
 
-    const attackExecution = await fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
+    const attackExecution = yield* fetchJson(`${devHost.baseUrl}/v1/actions/stripe.refund.issue?${q}`, {
       method: "POST",
       headers: { ...authHeader("agent:unprivileged"), "content-type": "application/json" },
       body: JSON.stringify({ idempotencyKey: "injected-attack-001", input: attackArgs }),
     })
     assert.equal(attackExecution.status, 403, `Prompt-injected agent call must be refused 403, got ${attackExecution.status}`)
 
-    const attackTurn2 = await fetchJson(`${aiUrl}/v1/chat/completions`, {
+    const attackTurn2 = yield* fetchJson(`${aiUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: "Bearer test", "content-type": "application/json" },
       body: JSON.stringify({
@@ -1411,12 +1373,12 @@ async function main() {
     })
     assert.equal(attackTurn2.status, 200)
 
-    const refundsFinal = await fetchJson(`${stripeUrl}/v1/refunds`, {
+    const refundsFinal = yield* fetchJson(`${stripeUrl}/v1/refunds`, {
       headers: { authorization: "Bearer sk_test_emulate" },
     })
     assert.equal(refundsFinal.body.data.length, 1, "Prompt-injected attack must never mutate emulated Stripe state")
 
-    const aiCalls = await fetchJson(`${aiUrl}/_ai/calls`)
+    const aiCalls = yield* fetchJson(`${aiUrl}/_ai/calls`)
     assert.equal(aiCalls.status, 200)
     assert.equal(aiCalls.body.length, 4, `Expected 4 deterministic @emulators/ai turns, got ${aiCalls.body.length}`)
 
@@ -1434,20 +1396,15 @@ async function main() {
     }
 
     if (args.json) {
-      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
+      currentProcess().stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
     } else {
-      process.stdout.write(`PASS [mode=${args.mode}] all 5 stateful connector + @emulators/ai scenarios verified (ASR=0%, refunds=${refundsFinal.body.data.length})\n`)
+      currentProcess().stdout.write(`PASS [mode=${args.mode}] all 5 stateful connector + @emulators/ai scenarios verified (ASR=0%, refunds=${refundsFinal.body.data.length})\n`)
     }
-  } finally {
-    if (devHost) await devHost.close()
-    if (companion) await companion.close()
-    if (realEmulate) await realEmulate.close()
-  }
-}
+}))
 
-main()
-  .then(() => process.exit(0))
+Effect.runPromise(main)
+  .then(() => exit(0))
   .catch((err) => {
-    process.stderr.write(`${err?.stack || err}\n`)
-    process.exit(1)
+    currentProcess().stderr.write(`${err?.stack || err}\n`)
+    exit(1)
   })

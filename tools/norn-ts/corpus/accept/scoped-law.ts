@@ -17,7 +17,21 @@ export const law = Norn.law({
     },
     "rationale": "No order ships unpaid.",
     "response": {
-      "expression": "self.status == 'shipped' and self.paid == false",
+      "expression": {
+        "body": {
+          "lets": [
+            { "id": 0, "op": { "kind": "read", "path": { "alias": "self", "property": "status" } }, "ty": { "kind": "enum", "values": ["draft", "open", "shipped"] } },
+            { "id": 1, "op": { "kind": "const", "value": { "kind": "enum", "value": "shipped" } }, "ty": { "kind": "enum", "values": ["shipped"] } },
+            { "id": 2, "op": { "fun": "eq", "kind": "bin", "lhs": 0, "rhs": 1 }, "ty": { "kind": "bool" } },
+            { "id": 3, "op": { "kind": "read", "path": { "alias": "self", "property": "paid" } }, "ty": { "kind": "bool" } },
+            { "id": 4, "op": { "kind": "const", "value": { "kind": "bool", "value": false } }, "ty": { "kind": "bool" } },
+            { "id": 5, "op": { "fun": "eq", "kind": "bin", "lhs": 3, "rhs": 4 }, "ty": { "kind": "bool" } },
+            { "id": 6, "op": { "fun": "and", "kind": "bin", "lhs": 2, "rhs": 5 }, "ty": { "kind": "bool" } }
+          ],
+          "result": 6
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

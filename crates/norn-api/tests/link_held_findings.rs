@@ -152,7 +152,7 @@ fn is_held(finding: &norn_ir::DataQualityFinding) -> bool {
 }
 
 #[test]
-fn obs_link_dispute_held_link_is_disclosed_only_with_both_endpoints() {
+fn oracle_obs_link_dispute_held_link_is_disclosed_only_with_both_endpoints() {
     let (host, _directory) = host();
     let mut counts = BTreeMap::new();
     for actor in ["full", "limited"] {
@@ -216,7 +216,7 @@ impl ObjectAccess for Racing<'_> {
 }
 
 #[test]
-fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
+fn oracle_obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     let (host, _directory) = host();
     let mut owner = rows()[0].clone();
     let mut racing = |event: &str| {
@@ -254,21 +254,24 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     assert_eq!(findings.findings.iter().filter(|f| is_held(f)).count(), 1);
 }
 
-#[test]
-fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record() {
-    let directory = tempfile::tempdir().expect("directory");
-    let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
-    let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
-    let rows = rows();
-    let (north, south) = (&rows[4], &rows[5]);
-    deliver(&mut cell, south, "1");
-    let host = wrap(cell.into_store());
-    let mut resent = south.clone();
-    resent["record"]["quantity"] = json!(201);
-    let pages = [raw(north, "1"), raw(&resent, "1")];
-    let report = host.ingest_within(&pages, None).expect("ingest");
-    assert_eq!((report.pages, report.outcomes.len()), (2, 2));
-    assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
-    let conflict = &report.outcomes[1].observation_id;
-    assert!(conflict.starts_with("mapping-conflict:"));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record(generated in 201_u32..400) {
+        let directory = tempfile::tempdir().expect("directory");
+        let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
+        let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
+        let rows = rows();
+        let (north, south) = (&rows[4], &rows[5]);
+        deliver(&mut cell, south, "1");
+        let host = wrap(cell.into_store());
+        let mut resent = south.clone();
+        resent["record"]["quantity"] = json!(generated);
+        let pages = [raw(north, "1"), raw(&resent, "1")];
+        let report = host.ingest_within(&pages, None).expect("ingest");
+        assert_eq!((report.pages, report.outcomes.len()), (2, 2));
+        assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
+        let conflict = &report.outcomes[1].observation_id;
+        assert!(conflict.starts_with("mapping-conflict:"));
+    }
 }

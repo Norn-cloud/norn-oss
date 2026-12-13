@@ -249,82 +249,76 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
 
 const SUB_SEED: &str = r"DROP INDEX _norn_marking_current_nonempty; INSERT INTO _norn_marking_subject (subject, world, object_type, id) VALUES (1, 'main', 'marking.Contact', 'row');";
 
-#[test]
-fn malformed_marking_slots_refuse_without_rewriting_storage() {
-    let m = contact_model("value", &[CONTACT]);
-    let defects = [
-        "nullable_world",
-        "wrong_primary_key",
-        "version_text",
-        "invalid_markings",
-    ];
-    for legacy in [true, false] {
-        for table in ["_norn_marking_current", "_norn_marking_version"] {
-            for defect in defects {
-                let dir = tempfile::tempdir().expect("dir");
-                let path = dir.path().join("cell.sqlite");
-                drop(open(&path, &m));
-                let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
-                eng.execute_batch(SUB_SEED).expect("sub");
-                let (id_col, id_ty, id) = if legacy {
-                    ("id", "TEXT", SqlValue::from("row"))
-                } else {
-                    ("subject", "INTEGER", SqlValue::Integer(1))
-                };
-                for slot in ["_norn_marking_current", "_norn_marking_version"] {
-                    let fault = if slot == table { defect } else { "" };
-                    let req = if fault == "nullable_world" {
-                        ""
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn malformed_marking_slots_refuse_without_rewriting_storage(malformed in "bad[a-z]{0,64}") {
+        let m = contact_model("value", &[CONTACT]);
+        let defects = ["nullable_world", "wrong_primary_key", "version_text", "invalid_markings"];
+        for legacy in [true, false] {
+            for table in ["_norn_marking_current", "_norn_marking_version"] {
+                for defect in defects {
+                    let dir = tempfile::tempdir().expect("dir");
+                    let path = dir.path().join("cell.sqlite");
+                    drop(open(&path, &m));
+                    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+                    eng.execute_batch(SUB_SEED).expect("sub");
+                    let (id_col, id_ty, id) = if legacy {
+                        ("id", "TEXT", SqlValue::from("row"))
                     } else {
-                        " NOT NULL"
+                        ("subject", "INTEGER", SqlValue::Integer(1))
                     };
-                    let sfx = match (fault, slot) {
-                        ("wrong_primary_key", _) => "",
-                        (_, "_norn_marking_version") => ", property, version",
-                        _ => ", property",
-                    };
-                    let cols = format!(
-                        "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, \"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, \"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
-                    );
-                    let pk = format!("PRIMARY KEY (world, object_type, {id_col}{sfx})");
-                    eng.execute_batch(&format!(
-                        "DROP TABLE {slot}; CREATE TABLE {slot} ({cols}, {pk});"
-                    ))
-                    .expect("ddl");
-                    let w = if fault == "nullable_world" {
-                        SqlValue::Null
-                    } else {
-                        SqlValue::from(MAIN_WORLD)
-                    };
-                    let v = if fault == "version_text" {
-                        SqlValue::from("not-a-version")
-                    } else {
-                        SqlValue::Integer(1)
-                    };
-                    let lbl = if fault == "invalid_markings" {
-                        "["
-                    } else {
-                        r#"["pii.contact"]"#
-                    };
-                    let ins = format!(
-                        "INSERT INTO {slot} (world, object_type, {id_col}, property, version, markings) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-                    );
-                    let ps = [
-                        w,
-                        SqlValue::from(CONTACT_TYPE),
-                        id.clone(),
-                        SqlValue::from("value"),
-                        v,
-                        SqlValue::from(lbl),
-                    ];
-                    eng.execute(&ins, &ps).expect("ins");
+                    for slot in ["_norn_marking_current", "_norn_marking_version"] {
+                        let fault = if slot == table { defect } else { "" };
+                        let req = if fault == "nullable_world" { "" } else { " NOT NULL" };
+                        let sfx = match (fault, slot) {
+                            ("wrong_primary_key", _) => "",
+                            (_, "_norn_marking_version") => ", property, version",
+                            _ => ", property",
+                        };
+                        let cols = format!(
+                            "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, \"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, \"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
+                        );
+                        let pk = format!("PRIMARY KEY (world, object_type, {id_col}{sfx})");
+                        eng.execute_batch(&format!(
+                            "DROP TABLE {slot}; CREATE TABLE {slot} ({cols}, {pk});"
+                        ))
+                        .expect("ddl");
+                        let w = if fault == "nullable_world" {
+                            SqlValue::Null
+                        } else {
+                            SqlValue::from(MAIN_WORLD)
+                        };
+                        let v = if fault == "version_text" {
+                            SqlValue::from("not-a-version")
+                        } else {
+                            SqlValue::Integer(1)
+                        };
+                        let lbl = if fault == "invalid_markings" {
+                            malformed.as_str()
+                        } else {
+                            r#"["pii.contact"]"#
+                        };
+                        let ins = format!(
+                            "INSERT INTO {slot} (world, object_type, {id_col}, property, version, markings) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                        );
+                        let ps = [
+                            w,
+                            SqlValue::from(CONTACT_TYPE),
+                            id.clone(),
+                            SqlValue::from("value"),
+                            v,
+                            SqlValue::from(lbl),
+                        ];
+                        eng.execute(&ins, &ps).expect("ins");
+                    }
+                    let before = raw_db_state(&eng);
+                    if defect == "nullable_world" {
+                        assert_eq!(before[table][0][1], SqlValue::Null);
+                    }
+                    assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
+                    assert_eq!(raw_db_state(&eng), before);
                 }
-                let before = raw_db_state(&eng);
-                if defect == "nullable_world" {
-                    assert_eq!(before[table][0][1], SqlValue::Null);
-                }
-                assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
-                assert_eq!(raw_db_state(&eng), before);
             }
         }
     }
@@ -380,13 +374,33 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
 
 const OPERAND_MODELS: &str = r#"[{"name":"marking.Source","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"constraints":{"maxLength":400000},"markings":["pii.contact"]},{"id":"amount","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":[]},{"name":"marking.PrivateReference","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":["pii.health"]},{"name":"marking.PrivateIdentity","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["contact"]}],"markings":[]},{"name":"marking.Keyless","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}]},{"name":"marking.Output","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]}]"#;
 
-#[tokio::test]
-async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
+#[test]
+fn restored_marking_lineage_preserves_large_values_and_reused_keys() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(24_000usize..30_000),
+        |width| {
+            runtime.block_on(
+                exact_property_and_reference_operands_keep_their_lineage_on_restore(width),
+            );
+            runtime.block_on(
+                hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width),
+            );
+            Ok(())
+        },
+    );
+}
+
+async fn exact_property_and_reference_operands_keep_their_lineage_on_restore(width: usize) {
     let m = model(&from_v::<Vec<Json>>(j(OPERAND_MODELS)));
     let dir = tempfile::tempdir().expect("dir");
     let mut s = open(&dir.path().join("cell.sqlite"), &m);
     s.bind("scope", SCOPE).expect("bind");
-    let priv_str = "private contact ".repeat(24_000);
+    let priv_str = "private contact ".repeat(width);
     let src_row = |amt| {
         let fs = [
             ("id", "source"),
@@ -493,139 +507,145 @@ fn assert_operand_history(s: &mut HostStore) {
         full-reference: ["pii.contact", "pii.health"]"#);
 }
 
-#[test]
-fn destination_pins_do_not_classify_unrelated_outputs() {
-    for explicit in [false, true] {
-        let m = model(&[
-            object(SOURCE, &[text("secret", &[CONTACT])]),
-            object(OUTPUT, &[text("value", &[]), text("preserved", &[])]),
-            object("norn.RuleRun", &[text("value", &[])]),
-        ]);
-        let mut s = HostStore::open_in_memory(m).expect("s");
-        let out = |id, v| put(OUTPUT, id, &[("value", v), ("preserved", "steady")]);
-        write(
-            &mut s,
-            1,
-            vec![
-                put(SOURCE, "input", &[("secret", "classified")]),
-                out("derived", "before"),
-                put("norn.RuleRun", "protocol", &[("value", "opaque")]),
-            ],
-        );
-        s.commit(&CommitBatch {
-            marking_reads: vec![pin(SOURCE, "input", 1)],
-            facts: vec![
-                create(out("canonical", "first")),
-                set(OUTPUT, "canonical", "value", Value::from("second")),
-            ],
-            ..batch(2, vec![out("derived", "first"), out("derived", "second")])
-        })
-        .expect("2");
-        for (k, vs) in [("derived", 2..=3), ("canonical", 1..=2)] {
-            for v in vs {
-                assert_eq!(labels(&s, OUTPUT, k, Some(v), "value"), [CONTACT]);
-            }
-        }
-        for v in [1, 2, 3] {
-            assert_eq!(
-                labels(&s, OUTPUT, "derived", Some(v), "preserved"),
-                UNMARKED
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn destination_pins_do_not_classify_unrelated_outputs(key in "source-[a-z0-9]{1,28}") {
+        for explicit in [false, true] {
+            let m = model(&[
+                object(SOURCE, &[text("secret", &[CONTACT])]),
+                object(OUTPUT, &[text("value", &[]), text("preserved", &[])]),
+                object("norn.RuleRun", &[text("value", &[])]),
+            ]);
+            let mut s = HostStore::open_in_memory(m).expect("s");
+            let out = |id, v| put(OUTPUT, id, &[("value", v), ("preserved", "steady")]);
+            write(
+                &mut s,
+                1,
+                vec![
+                    put(SOURCE, key.as_str(), &[("secret", "classified")]),
+                    out("derived", "before"),
+                    put("norn.RuleRun", "protocol", &[("value", "opaque")]),
+                ],
             );
+            s.commit(&CommitBatch {
+                marking_reads: vec![pin(SOURCE, key.as_str(), 1)],
+                facts: vec![
+                    create(out("canonical", "first")),
+                    set(OUTPUT, "canonical", "value", Value::from("second")),
+                ],
+                ..batch(2, vec![out("derived", "first"), out("derived", "second")])
+            })
+            .expect("2");
+            for (k, vs) in [("derived", 2..=3), ("canonical", 1..=2)] {
+                for v in vs {
+                    assert_eq!(labels(&s, OUTPUT, k, Some(v), "value"), [CONTACT]);
+                }
+            }
+            for v in [1, 2, 3] {
+                assert_eq!(labels(&s, OUTPUT, "derived", Some(v), "preserved"), UNMARKED);
+            }
+            assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
+            let mreads = if explicit { vec![pin(OUTPUT, "canonical", 2)] } else { vec![] };
+            let w3 = vec![
+                out("canonical", "replacement"),
+                out("sibling", "public"),
+                put("norn.RuleRun", "protocol", &[("value", "advanced")]),
+            ];
+            let vreads = vec![pin("norn.RuleRun", "protocol", 1), pin(OUTPUT, "canonical", 2)];
+            let b3 =
+                CommitBatch { marking_value_reads: vreads, marking_reads: mreads, ..batch(3, w3) };
+            s.commit(&b3).expect("3");
+            let f4 = vec![set(OUTPUT, "canonical", "value", Value::from("partial"))];
+            s.commit(&CommitBatch { facts: f4, ..batch(4, vec![]) }).expect("4");
+            assert_union(&s, OUTPUT, "canonical", &[CONTACT], &[3, 4]);
+            let exp = if explicit { vec![CONTACT] } else { vec![] };
+            assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
+            let mut rule_exp = vec![UNKNOWN];
+            rule_exp.extend(exp);
+            assert_eq!(labels(&s, "norn.RuleRun", "protocol", Some(2), "value"), rule_exp);
         }
-        assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
-        let mreads = if explicit {
-            vec![pin(OUTPUT, "canonical", 2)]
-        } else {
-            vec![]
+    }
+
+    #[test]
+    fn retained_source_lineage_refuses_classification_edits(key in "source-[a-z0-9]{1,28}") {
+        let src_inst = |m: &Model, marked: bool, rename: bool| {
+            let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
+            let mut inp = install_input(tag, at, m);
+            let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
+            let mut src =
+                j(include_str!("../../../fixtures/ir/synthetic-contact.source_schema.json"));
+            let fs = src["payload"]["fields"].as_array_mut().expect("f");
+            let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
+            f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
+            if rename {
+                f["name"] = json!("renamed_customer");
+            }
+            arts.push(src);
+            inp.canonical_set = canonical_set(&json!(arts));
+            inp
         };
-        let w3 = vec![
-            out("canonical", "replacement"),
-            out("sibling", "public"),
-            put("norn.RuleRun", "protocol", &[("value", "advanced")]),
-        ];
-        let vreads = vec![
-            pin("norn.RuleRun", "protocol", 1),
-            pin(OUTPUT, "canonical", 2),
-        ];
-        let b3 = CommitBatch {
-            marking_value_reads: vreads,
-            marking_reads: mreads,
-            ..batch(3, w3)
-        };
-        s.commit(&b3).expect("3");
-        let f4 = vec![set(OUTPUT, "canonical", "value", Value::from("partial"))];
-        s.commit(&CommitBatch {
-            facts: f4,
-            ..batch(4, vec![])
-        })
-        .expect("4");
-        assert_union(&s, OUTPUT, "canonical", &[CONTACT], &[3, 4]);
-        let exp = if explicit { vec![CONTACT] } else { vec![] };
-        assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
-        let mut rule_exp = vec![UNKNOWN];
-        rule_exp.extend(exp);
-        assert_eq!(
-            labels(&s, "norn.RuleRun", "protocol", Some(2), "value"),
-            rule_exp
-        );
+        let cm = contact_model("email", &[]);
+        for (marked, deleted) in [(true, false), (false, false), (false, true)] {
+            let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
+            install(&mut s, &cm, src_inst(&cm, marked, false), 0);
+            let lbls = if marked { vec![CONTACT] } else { vec![] };
+            let prov = json!({"email": {"markings": lbls}});
+            for (t, v) in [(4, "first"), (5, "next")] {
+                s.commit(&mapped(t, CONTACT_TYPE, key.as_str(), &[("email", v)], &prov))
+                    .expect("m");
+            }
+            if deleted {
+                write(&mut s, 6, vec![delete_row(CONTACT_TYPE, key.as_str())]);
+            }
+            let verb = if marked { "removes" } else { "adds" };
+            let msg = format!("{verb} source-derived marking");
+            let mut cands = vec![src_inst(&cm, !marked, false)];
+            if marked {
+                cands.extend([src_inst(&cm, false, true), install_input("rem", 7, &cm)]);
+            }
+            for mut c in cands {
+                c.installed_at = 7;
+                assert_install_refusal(&mut s, &cm, c, 1, &msg);
+            }
+            for v in [1, 2] {
+                assert_eq!(email(&s, key.as_str(), Some(v)), lbls);
+            }
+            let cur = s.read().object(MAIN_WORLD, CONTACT_TYPE, key.as_str()).expect("r");
+            assert_eq!(cur.is_none(), deleted);
+        }
     }
 }
 
-#[test]
-fn retained_source_lineage_refuses_classification_edits() {
-    let src_inst = |m: &Model, marked: bool, rename: bool| {
-        let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
-        let mut inp = install_input(tag, at, m);
-        let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-        let mut src = j(include_str!(
-            "../../../fixtures/ir/synthetic-contact.source_schema.json"
-        ));
-        let fs = src["payload"]["fields"].as_array_mut().expect("f");
-        let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
-        f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
-        if rename {
-            f["name"] = json!("renamed_customer");
-        }
-        arts.push(src);
-        inp.canonical_set = canonical_set(&json!(arts));
-        inp
-    };
-    let cm = contact_model("email", &[]);
-    for (marked, deleted) in [(true, false), (false, false), (false, true)] {
-        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
-        install(&mut s, &cm, src_inst(&cm, marked, false), 0);
-        let lbls = if marked { vec![CONTACT] } else { vec![] };
-        let prov = json!({"email": {"markings": lbls}});
-        for (t, v) in [(4, "first"), (5, "next")] {
-            s.commit(&mapped(t, CONTACT_TYPE, "existing", &[("email", v)], &prov))
-                .expect("m");
-        }
-        if deleted {
-            write(&mut s, 6, vec![delete_row(CONTACT_TYPE, "existing")]);
-        }
-        let verb = if marked { "removes" } else { "adds" };
-        let msg = format!("{verb} source-derived marking");
-        let mut cands = vec![src_inst(&cm, !marked, false)];
-        if marked {
-            cands.extend([src_inst(&cm, false, true), install_input("rem", 7, &cm)]);
-        }
-        for mut c in cands {
-            c.installed_at = 7;
-            assert_install_refusal(&mut s, &cm, c, 1, &msg);
-        }
-        for v in [1, 2] {
-            assert_eq!(email(&s, "existing", Some(v)), lbls);
-        }
-        let cur = s
-            .read()
-            .object(MAIN_WORLD, CONTACT_TYPE, "existing")
-            .expect("r");
-        assert_eq!(cur.is_none(), deleted);
-    }
-}
-
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/migration.rs"]
+mod migration_trace;
 const REVEAL_POLICY: &str = r#"{"irVersion":"0.1","artifactId":"marking.reveal.policy","kind":"policy","namespace":"marking","name":"Reveal","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"marking.reveal","rules":[]}}"#;
 const REVEAL_RULE: &str = r#"{"ruleId":"","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[]}},{"marking":{"anyOf":["pii.contact"]}}]}"#;
+
+fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> DefIn {
+    let mut inp = install_input("reveal", at, cm);
+    let mut arts = j(&inp.canonical_set);
+    let mk = |aid: &str, pid: &str, rs: &[&str]| {
+        let mut pol = j(REVEAL_POLICY);
+        (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
+        let rules = rs.iter().map(|r| {
+            let mut rule = j(REVEAL_RULE);
+            rule["ruleId"] = json!(format!("reveal_{r}"));
+            rule["allOf"][0]["role"]["anyOf"] = json!([r]);
+            rule
+        });
+        pol["payload"]["rules"] = Json::Array(rules.collect());
+        pol
+    };
+    let list = arts.as_array_mut().expect("arr");
+    list.push(mk("marking.reveal.policy", "marking.reveal", roles));
+    if let Some(ex) = extra {
+        list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
+    }
+    inp.canonical_set = canonical_set(&arts);
+    inp
+}
 
 #[test]
 fn marking_masks_and_reveal_policies_can_only_narrow() {
@@ -665,29 +685,8 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         }
         assert_eq!(email(&s, "alice", Some(1)), [CONTACT]);
     }
-    let with_rev = |roles: &[&str], extra: Option<&str>, at: u64| {
-        let mut inp = install_input("reveal", at, &cm);
-        let mut arts = j(&inp.canonical_set);
-        let mk = |aid: &str, pid: &str, rs: &[&str]| {
-            let mut pol = j(REVEAL_POLICY);
-            (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
-            let rules = rs.iter().map(|r| {
-                let mut rule = j(REVEAL_RULE);
-                rule["ruleId"] = json!(format!("reveal_{r}"));
-                rule["allOf"][0]["role"]["anyOf"] = json!([r]);
-                rule
-            });
-            pol["payload"]["rules"] = Json::Array(rules.collect());
-            pol
-        };
-        let list = arts.as_array_mut().expect("arr");
-        list.push(mk("marking.reveal.policy", "marking.reveal", roles));
-        if let Some(ex) = extra {
-            list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
-        }
-        inp.canonical_set = canonical_set(&arts);
-        inp
-    };
+    let with_rev =
+        |roles: &[&str], extra: Option<&str>, at: u64| reveal_input(&cm, roles, extra, at);
     for (seed, roles, extra, ok) in [
         (false, &["auditor", "member"][..], None, false),
         (false, &[][..], None, true),
@@ -715,8 +714,8 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
 
 const HIER_MODELS: &str = r#"[{"name":"marking.Base","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]},{"name":"marking.First","extends":"marking.Base"},{"name":"marking.PrivateFirst","extends":"marking.Base","properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]},{"name":"marking.Second","extends":"marking.Base","properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#;
 
-#[tokio::test]
-async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore() {
+async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width: usize) {
+    let dynamic = format!("dynamic-{width}");
     let (base, first) = ("marking.Base", "marking.First");
     let (priv_first, sec) = ("marking.PrivateFirst", "marking.Second");
     let mdl = model(&from_v::<Vec<Json>>(j(HIER_MODELS)));
@@ -726,7 +725,7 @@ async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(
     for (time, (key, f_ty, late, exp)) in (1_u64..).zip([
         ("public", first, false, vec![]),
         ("private", priv_first, false, vec![CONTACT]),
-        ("dynamic", first, true, vec![CONTACT]),
+        (dynamic.as_str(), first, true, vec![CONTACT]),
     ]) {
         let mut req = batch(
             time,
@@ -943,48 +942,50 @@ fn read_marking_batch(
     with_batch_budgets_charged(bud, || rd.effective_markings_batch(MAIN_WORLD, rows))
 }
 
-#[test]
-fn marking_batches_match_point_reads_under_exact_byte_budgets() {
-    let (mdl, rows_init) = seed_marking_slots();
-    let mut store = HostStore::open_in_memory(mdl).expect("s");
-    write(&mut store, 1, rows_init);
-    let (rd, listed) = (store.read(), list_marking_rows(&store));
-    let rows: Vec<_> = listed.iter().cycle().take(258).collect();
-    let run_b = |rs: &[&ObjectRecord], bud| {
-        let (act, fb, st) = read_marking_batch(&rd, rs, bud);
-        let pt: Vec<_> = rs
-            .iter()
-            .map(|r| {
-                rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
-                    .expect("pt")
-            })
-            .collect();
-        assert_eq!(act.expect("b"), pt);
-        assert!(st.max_bytes <= bud.unwrap_or(RECORD_READ_EVIDENCE_BYTES));
-        (st.max_bytes, fb)
-    };
-    assert_eq!(run_b(&rows, None).1, BatchFallbacks::default());
-    let pfx = &rows[..2];
-    let (first, second) = (run_b(&pfx[..1], None).0, run_b(&pfx[1..], None).0);
-    let sum = first.saturating_add(second);
-    for (rs, bud, pts, def) in [
-        (&pfx[..1], first, 0, 0),
-        (&pfx[..1], first.saturating_sub(1), 1, 0),
-        (pfx, sum, 0, 0),
-        (pfx, sum.saturating_sub(1), 0, 1),
-        (&rows[..], 0, rows.len(), 0),
-    ] {
-        let (ch, fb) = run_b(rs, Some(bud));
-        assert_eq!(
-            fb,
-            BatchFallbacks {
-                budget_point_reads: pts,
-                deferred_records: def,
-                ..BatchFallbacks::default()
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn marking_batches_match_point_reads_under_exact_byte_budgets(rows_per_batch in 257usize..516) {
+        let (mdl, rows_init) = seed_marking_slots();
+        let mut store = HostStore::open_in_memory(mdl).expect("s");
+        write(&mut store, 1, rows_init);
+        let (rd, listed) = (store.read(), list_marking_rows(&store));
+        let rows: Vec<_> = listed.iter().cycle().take(rows_per_batch).collect();
+        let run_b = |rs: &[&ObjectRecord], bud| {
+            let (act, fb, st) = read_marking_batch(&rd, rs, bud);
+            let pt: Vec<_> = rs
+                .iter()
+                .map(|r| {
+                    rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None).expect("pt")
+                })
+                .collect();
+            assert_eq!(act.expect("b"), pt);
+            assert!(st.max_bytes <= bud.unwrap_or(RECORD_READ_EVIDENCE_BYTES));
+            (st.max_bytes, fb)
+        };
+        assert_eq!(run_b(&rows, None).1, BatchFallbacks::default());
+        let pfx = &rows[..2];
+        let (first, second) = (run_b(&pfx[..1], None).0, run_b(&pfx[1..], None).0);
+        let sum = first.saturating_add(second);
+        for (rs, bud, pts, def) in [
+            (&pfx[..1], first, 0, 0),
+            (&pfx[..1], first.saturating_sub(1), 1, 0),
+            (pfx, sum, 0, 0),
+            (pfx, sum.saturating_sub(1), 0, 1),
+            (&rows[..], 0, rows.len(), 0),
+        ] {
+            let (ch, fb) = run_b(rs, Some(bud));
+            assert_eq!(
+                fb,
+                BatchFallbacks {
+                    budget_point_reads: pts,
+                    deferred_records: def,
+                    ..BatchFallbacks::default()
+                }
+            );
+            if pts == 0 && def == 0 {
+                assert_eq!(ch, bud);
             }
-        );
-        if pts == 0 && def == 0 {
-            assert_eq!(ch, bud);
         }
     }
 }
@@ -997,62 +998,48 @@ const DMG_CUR: &str = "UPDATE _norn_marking_current SET version = ?1 WHERE subje
 const RST_CUR: &str = "UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
 const DMG_INC: &str = "DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');";
 
-#[test]
-fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("bad.sqlite");
-    let (mdl, rows_init) = seed_marking_slots();
-    let mut s = open(&path, &mdl);
-    write(&mut s, 1, rows_init);
-    let rd = s.read();
-    let one = rd.list(MAIN_WORLD, CONTACT_TYPE, 1).expect("r");
-    let refs: Vec<_> = one.iter().collect();
-    let meas = |bytes| read_marking_batch(&rd, &refs, bytes);
-    let (_, _, intact) = meas(None);
-    let raw = rusqlite::Connection::open(&path).expect("raw");
-    let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(4096));
-    for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
-        assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
-        let pt = rd
-            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None)
-            .expect_err("err");
-        assert!(matches!(&pt, CellError::Engine(r) if r.contains("integer")));
-        for bud in [None, Some(intact.max_bytes), Some(0)] {
-            let (batch_result, fb, st) = meas(bud);
-            assert_eq!(
-                format!("{:?}", batch_result.expect_err("b")),
-                format!("{pt:?}")
-            );
-            assert_eq!(fb.budget_point_reads, usize::from(bud.is_some()));
-            if let Some(b) = bud {
-                assert!(st.max_bytes <= b && st.rows == 0);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn point_and_batch_reads_fail_closed_for_damaged_marking_slots(padding in 4096usize..32_768) {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("bad.sqlite");
+        let (mdl, rows_init) = seed_marking_slots();
+        let mut s = open(&path, &mdl);
+        write(&mut s, 1, rows_init);
+        let rd = s.read();
+        let one = rd.list(MAIN_WORLD, CONTACT_TYPE, 1).expect("r");
+        let refs: Vec<_> = one.iter().collect();
+        let meas = |bytes| read_marking_batch(&rd, &refs, bytes);
+        let (_, _, intact) = meas(None);
+        let raw = rusqlite::Connection::open(&path).expect("raw");
+        let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(padding));
+        for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
+            assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
+            let pt = rd.effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None).expect_err("err");
+            assert!(matches!(&pt, CellError::Engine(r) if r.contains("integer")));
+            for bud in [None, Some(intact.max_bytes), Some(0)] {
+                let (batch_result, fb, st) = meas(bud);
+                assert_eq!(format!("{:?}", batch_result.expect_err("b")), format!("{pt:?}"));
+                assert_eq!(fb.budget_point_reads, usize::from(bud.is_some()));
+                if let Some(b) = bud {
+                    assert!(st.max_bytes <= b && st.rows == 0);
+                }
             }
+            raw.execute(rst, []).expect("rst");
         }
-        raw.execute(rst, []).expect("rst");
-    }
-    raw.execute_batch(DMG_INC).expect("inc");
-    let all = list_marking_rows(&s);
-    let all_refs: Vec<_> = all.iter().collect();
-    assert_eq!(
-        rd.effective_markings_batch(MAIN_WORLD, &all_refs)
-            .expect("b"),
-        vec![None; 3]
-    );
-    for r in all {
-        let (ty, id) = (&r.object_type, &r.id);
+        raw.execute_batch(DMG_INC).expect("inc");
+        let all = list_marking_rows(&s);
+        let all_refs: Vec<_> = all.iter().collect();
+        assert_eq!(rd.effective_markings_batch(MAIN_WORLD, &all_refs).expect("b"), vec![None; 3]);
+        for r in all {
+            let (ty, id) = (&r.object_type, &r.id);
+            assert_eq!(rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"), None);
+            assert_eq!(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None).expect("o"), None);
+        }
         assert_eq!(
-            rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"),
-            None
-        );
-        assert_eq!(
-            rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None)
-                .expect("o"),
+            rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email").expect("sum"),
             None
         );
     }
-    assert_eq!(
-        rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email")
-            .expect("sum"),
-        None
-    );
 }

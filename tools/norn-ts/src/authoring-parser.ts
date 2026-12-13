@@ -1,4 +1,5 @@
-import { accessSync } from "node:fs"
+import { Data, Effect } from "effect"
+import { accessSync } from "./file-system.ts"
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads"
 import type { Diagnostic } from "./native-compiler.ts"
 import type { Lowered } from "./authoring-sugar.ts"
@@ -29,6 +30,8 @@ function startParser() {
   return { worker, ready, port: port1 }
 }
 
+class ParserFailure extends Data.TaggedError("ParserFailure")<{ message: string }> {}
+
 let parser: ReturnType<typeof startParser> | undefined
 const cache = new Map<string, { text: string; result: ParseResult }>()
 
@@ -41,23 +44,21 @@ export function parseAuthoring(file: string, text: string): ParseResult {
   const cached = cache.get(file)
   if (cached?.text === text) return structuredClone(cached.result)
   const { worker, ready, port } = parser ??= startParser()
-  let reply: ParseResult
-  try {
+  const reply = Effect.runSync(Effect.gen(function* () {
     Atomics.store(ready, 0, 0)
     worker.postMessage({ file, text, lower })
     if (Atomics.wait(ready, 0, 0, 10_000) === "timed-out") {
-      throw new Error(`Authoring parser timed out after 10s for ${file}`)
+      return yield* new ParserFailure({ message: `Authoring parser timed out after 10s for ${file}` })
     }
     const message: ParseReply | undefined = receiveMessageOnPort(port)?.message
-    if (!message) throw new Error(`Authoring parser returned no result for ${file}`)
-    if ("error" in message) throw new Error(`Authoring parser failed for ${file}: ${message.error}`)
-    reply = message
-  } catch (error) {
+    if (!message) return yield* new ParserFailure({ message: `Authoring parser returned no result for ${file}` })
+    if ("error" in message) return yield* new ParserFailure({ message: `Authoring parser failed for ${file}: ${message.error}` })
+    return message
+  }).pipe(Effect.onError(() => Effect.sync(() => {
     parser = undefined
     port.close()
     void worker.terminate()
-    throw error
-  }
+  }))))
   // Retain small successful results only. Resolve dependencies afresh on every call.
   if ("imports" in reply && text.length <= 32_768 && (reply.lowered?.text.length ?? 0) <= 65_536) {
     if (cache.size >= 64) cache.delete(cache.keys().next().value!)

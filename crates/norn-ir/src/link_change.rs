@@ -256,16 +256,28 @@ mod tests {
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {
-        for (op, values) in [
-            ("remove", serde_json::json!({})),
-            ("add", serde_json::Value::Null),
-        ] {
-            let change = serde_json::json!({ "op": op, "sourceType": "a.Source", "sourceKey": "s-1",
-                "link": "rel", "targetType": "a.Target", "targetKey": "t-1", "values": values });
-            assert!(
-                serde_json::from_value::<LinkChange>(change).is_err(),
-                "{op}"
-            );
-        }
+        crate::check_property(["add", "remove", "other"], |op| {
+            for values in [
+                None,
+                Some(serde_json::json!(null)),
+                Some(serde_json::json!({})),
+                Some(serde_json::json!([])),
+                Some(serde_json::json!({"n":1})),
+            ] {
+                let mut change = serde_json::json!({"op":op,"sourceType":"a.Source","sourceKey":"s-1","link":"rel","targetType":"a.Target","targetKey":"t-1"});
+                let expected = match op {
+                    "add" => values.as_ref().is_none_or(serde_json::Value::is_object),
+                    "remove" => values.is_none(),
+                    _ => false,
+                };
+                if let Some(value) = values {
+                    change["values"] = value;
+                }
+                assert_eq!(
+                    serde_json::from_value::<LinkChange>(change).is_ok(),
+                    expected
+                );
+            }
+        });
     }
 }

@@ -24,6 +24,6 @@ export const Approve = Norn.action({
   input: Schema.Struct({so_number: Schema.String}), output: Schema.Struct({so_number: Schema.String}),
   synchronousRule: Writer, writes: [{type: Source, change: "modified"}, {type: Target, change: "created"}],
   createLinks: [{link: "quote", targetType: Target, targetIdField: "so_number"}, {source: {objectType: Target, idField: "so_number"}, link: "order", targetType: Source, targetIdField: "so_number"}],
-  commands: [{connector: "payment", operation: "create", doctype: "PaymentIntent", fields: {amount: Norn.unsafeZen("300"), currency: Norn.unsafeZen("'USD'")}}],
+  commands: [{connector: "payment", operation: "create", doctype: "PaymentIntent", fields: {amount: Norn.expression(Schema.Struct({}), () => 300), currency: Norn.expression(Schema.Struct({}), () => "USD")}}],
   effect: {kind: "fire_transition", type: Source, objectIdField: "so_number", lifecycle: "status", transition: "approve"},
 })

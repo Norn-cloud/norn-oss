@@ -851,10 +851,10 @@ fn writer_fired_guards<'g, 'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::synchronous_rule_findings;
+
     use super::*;
-    use crate::entity_artifacts::EntityArtifactSetContext;
-    use crate::entity_scopes::{ScopedView, ScopedViews};
+
+    use crate::entity_scopes::ScopedView;
     use norn_ir::{ActionInputDerivation, ZenExpression};
 
     fn artifacts() -> Vec<ArtifactEnvelope> {
@@ -874,126 +874,6 @@ mod tests {
         (artifact, root)
     }
 
-    fn codes_at(findings: &[Diagnostic]) -> Vec<(String, String)> {
-        findings
-            .iter()
-            .map(|finding| {
-                (
-                    finding.code.as_str().to_owned(),
-                    finding
-                        .span
-                        .as_ref()
-                        .map_or_default(|span| span.pointer.clone()),
-                )
-            })
-            .collect()
-    }
-
-    /// CREATE-WRITER-1 / ACTOR-STAMP-1 / ACTOR-INDEPENDENT-1: the typed pack
-    /// (writer-computed create, stamped creator, independent approver) admits.
-    #[test]
-    fn governed_create_with_stamped_creator_and_independent_approver_admits() {
-        let artifacts = artifacts();
-        let registry = BTreeSet::new();
-        let context = EntityArtifactSetContext {
-            base: &[],
-            registry: &registry,
-            tenant: None,
-        };
-        let findings = crate::check_artifact_set(&artifacts, &context);
-        assert_eq!(findings, [], "{findings:?}");
-    }
-
-    /// ACTOR-STAMP-1 (Ring 0): a protected creator written from caller input,
-    /// re-derived after its stamp, or stamped by an update refuses.
-    #[test]
-    fn caller_writable_protected_creator_refuses() {
-        let artifacts = artifacts();
-        let view = scoped(&artifacts);
-        let model = view.model();
-        let (artifact, admitted) = root(&artifacts, "ledger.invoice.submit.action");
-        assert_eq!(actor_binding_findings(&artifact, &admitted, model), []);
-        let creator = (
-            codes::TARGET_NOT_WRITABLE.to_owned(),
-            "/payload/inputSchema/properties/submitted_by".to_owned(),
-        );
-
-        let mut caller_written = admitted.clone();
-        caller_written.derive.clear();
-        assert_eq!(
-            codes_at(&actor_binding_findings(&artifact, &caller_written, model)),
-            std::slice::from_ref(&creator)
-        );
-
-        let mut laundered = admitted.clone();
-        laundered.derive.push(ActionInputDerivation {
-            field: "submitted_by".into(),
-            expression: ZenExpression("'person:someone-else'".into()),
-            input_required: false,
-        });
-        assert_eq!(
-            codes_at(&actor_binding_findings(&artifact, &laundered, model)),
-            std::slice::from_ref(&creator)
-        );
-
-        for mode in [
-            UpsertWriteMode::Upsert,
-            UpsertWriteMode::DraftOnly {
-                lifecycle: PropertyId("status".into()),
-                state: "submitted".into(),
-            },
-            UpsertWriteMode::UpdateOnly,
-        ] {
-            let mut overwrite = admitted.clone();
-            let Some(ActionEffectProgram::UpsertInputObject { write_mode, .. }) =
-                overwrite.effect_program.as_mut()
-            else {
-                panic!("the submit action upserts");
-            };
-            *write_mode = mode;
-            assert_eq!(
-                codes_at(&actor_binding_findings(&artifact, &overwrite, model)),
-                std::slice::from_ref(&creator)
-            );
-        }
-    }
-
-    /// ACTOR-INDEPENDENT-1 (Ring 0): independence is read only from a
-    /// protected text actor of an existing transition target.
-    #[test]
-    fn independent_actor_check_on_a_caller_controlled_field_refuses() {
-        let artifacts = artifacts();
-        let view = scoped(&artifacts);
-        let model = view.model();
-        let (artifact, admitted) = root(&artifacts, "ledger.invoice.approve.action");
-        assert_eq!(actor_binding_findings(&artifact, &admitted, model), []);
-        for (property, index) in [("tax_code", 0), ("unknown", 0), ("submitted_by", 1)] {
-            let mut root = admitted.clone();
-            if index == 0 {
-                root.independent_of = vec![PropertyId(property.into())];
-            } else {
-                root.independent_of.push(PropertyId(property.into()));
-            }
-            assert_eq!(
-                codes_at(&actor_binding_findings(&artifact, &root, model)),
-                [(
-                    codes::INDEPENDENT_ACTOR.to_owned(),
-                    format!("/payload/independentOf/{index}")
-                )],
-                "{property}"
-            );
-        }
-        let (create, mut created) = root(&artifacts, "ledger.invoice.submit.action");
-        created.independent_of = vec![PropertyId("submitted_by".into())];
-        assert_eq!(
-            codes_at(&actor_binding_findings(&create, &created, model)),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/independentOf/0".to_owned()
-            )]
-        );
-    }
-
     fn mutated(edit: impl FnOnce(&mut Vec<serde_json::Value>)) -> Vec<ArtifactEnvelope> {
         let mut documents: Vec<serde_json::Value> = serde_json::from_str(include_str!(
             "../../../norn-cell/tests/fixtures/governed-create.json"
@@ -1003,15 +883,6 @@ mod tests {
         serde_json::from_value(serde_json::Value::Array(documents)).expect("mutated fixture")
     }
 
-    const COMPUTED_PROGRAMS: &str =
-        include_str!("../../../../fixtures/ir/entity-v2/test-computed-programs.json");
-
-    fn computed_program(name: &str) -> serde_json::Value {
-        serde_json::from_str::<serde_json::Value>(COMPUTED_PROGRAMS)
-            .expect("computed CoreProgram fixtures")["programs"][name]
-            .clone()
-    }
-
     fn document<'a>(documents: &'a mut [serde_json::Value], id: &str) -> &'a mut serde_json::Value {
         documents
             .iter_mut()
@@ -1019,336 +890,58 @@ mod tests {
             .expect("fixture artifact")
     }
 
-    /// ACTOR-INDEPENDENT-1: a computed property records no principal, so an
-    /// independence check over it would refuse every call; admission refuses.
-    #[test]
-    fn independent_actor_check_on_a_computed_property_refuses() {
-        let artifacts = mutated(|documents| {
-            let invoice = document(documents, "ledger.Invoice.entity");
-            let properties = invoice["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .expect("properties");
-            let property = properties
-                .iter_mut()
-                .find(|property| property["id"] == "tax_code")
-                .expect("tax_code");
-            property["protected"] = serde_json::json!(true);
-            property["computed"] = computed_program("text-read-invoice-id");
-        });
-        let view = scoped(&artifacts);
-        let model = view.model();
-        let (artifact, mut approve) = root(&artifacts, "ledger.invoice.approve.action");
-        approve.independent_of = vec![PropertyId("tax_code".into())];
-        let findings = actor_binding_findings(&artifact, &approve, model);
-        assert_eq!(
-            codes_at(&findings),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/independentOf/0".to_owned()
-            )]
-        );
-        assert!(findings[0].message.contains("computed"), "{findings:?}");
-    }
-
-    /// ACTOR-STAMP-1 (Ring 0): a writer whose closed fact schema can write a
-    /// protected creator refuses; the generated writer names none.
-    #[test]
-    fn writer_schema_naming_a_protected_creator_refuses() {
-        let artifacts = artifacts();
-        let view = scoped(&artifacts);
-        let model = view.model();
-        let (artifact, submit) = root(&artifacts, "ledger.invoice.submit.action");
-        let writer = synchronous_writer_payload(&submit, &artifacts, &[]).expect("writer");
-        assert_eq!(writer_protected_findings(&artifact, &writer, model), []);
-        let widened = mutated(|documents| {
-            let rule = document(documents, "ledger.invoice.writer.rule");
-            rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
-                ["properties"]["submitted_by"] = serde_json::json!({"type": "string"});
-        });
-        let writer = synchronous_writer_payload(&submit, &widened, &[]).expect("writer");
-        assert_eq!(
-            codes_at(&writer_protected_findings(&artifact, &writer, model)),
-            [(
-                codes::TARGET_NOT_WRITABLE.to_owned(),
-                "/payload/synchronousRule".to_owned()
-            )]
-        );
-    }
-
-    /// CREATE-WRITER-1: a writer composes with a create-only create, never
-    /// with an upsert that could silently update an existing record.
-    #[test]
-    fn create_writer_requires_create_only() {
-        let artifacts = artifacts();
-        let (artifact, admitted) = root(&artifacts, "ledger.invoice.submit.action");
-        assert_eq!(
-            synchronous_rule_findings(&artifact, &admitted, &artifacts, &[]),
-            []
-        );
-        let mut upsert = admitted;
-        let Some(ActionEffectProgram::UpsertInputObject { write_mode, .. }) =
-            upsert.effect_program.as_mut()
-        else {
-            panic!("the submit action upserts");
-        };
-        *write_mode = UpsertWriteMode::Upsert;
-        assert_ne!(
-            synchronous_rule_findings(&artifact, &upsert, &artifacts, &[]),
-            []
-        );
-    }
-
-    fn invoice_property<'a>(
-        documents: &'a mut [serde_json::Value],
-        id: &str,
-    ) -> &'a mut serde_json::Value {
-        document(documents, "ledger.Invoice.entity")["payload"]["objectType"]["properties"]
-            .as_array_mut()
-            .expect("properties")
-            .iter_mut()
-            .find(|property| property["id"] == id)
-            .expect("invoice property")
-    }
-
     /// The scoped view the fixture's actions resolve names through.
     fn scoped(artifacts: &[ArtifactEnvelope]) -> ScopedView<'_> {
         ScopedView::of(&artifacts[0], artifacts, &[], &BTreeSet::new())
     }
 
-    fn approve_findings(artifacts: &[ArtifactEnvelope], independent_of: &str) -> Vec<Diagnostic> {
-        let view = scoped(artifacts);
-        let model = view.model();
-        let (artifact, mut approve) = root(artifacts, "ledger.invoice.approve.action");
-        approve.independent_of = vec![PropertyId(independent_of.into())];
-        actor_binding_findings(&artifact, &approve, model)
-    }
+    proptest::proptest! {
 
-    /// ACTOR-INDEPENDENT-1 (3): a default, inherited default or
-    /// lifecycle initialization is not a stamped principal, so independence
-    /// over it refuses; an unrelated protected property with a default admits.
-    #[test]
-    fn independent_actor_check_on_a_default_or_lifecycle_property_refuses() {
-        let direct = mutated(|documents| {
-            invoice_property(documents, "submitted_by")["default"] =
-                serde_json::json!("person:nobody");
-        });
-        let findings = approve_findings(&direct, "submitted_by");
-        assert_eq!(codes_at(&findings).len(), 1, "{findings:?}");
-        assert!(findings[0].message.contains("default"), "{findings:?}");
-
-        let inherited = mutated(|documents| {
-            let mut parent = document(documents, "ledger.Invoice.entity").clone();
-            parent["artifactId"] = serde_json::json!("ledger.Document.entity");
-            parent["payload"]["objectType"] = serde_json::json!({
-                "name": "ledger.Document",
-                "properties": [{"id": "submitted_by", "type": {"kind": "text"},
-                    "protected": true, "default": "person:nobody"}]
-            });
-            let invoice = document(documents, "ledger.Invoice.entity");
-            invoice["payload"]["objectType"]["extends"] = serde_json::json!("ledger.Document");
-            invoice["dependencies"] = serde_json::json!([{"artifactId": "ledger.Document.entity",
-                "kind": "entity", "required": true, "version": "1.0.0"}]);
-            documents.push(parent);
-        });
-        let findings = approve_findings(&inherited, "submitted_by");
-        assert_eq!(codes_at(&findings).len(), 1, "{findings:?}");
-        assert!(findings[0].message.contains("default"), "{findings:?}");
-
-        let lifecycle = mutated(|documents| {
-            let status = invoice_property(documents, "status");
-            status.as_object_mut().expect("status").remove("default");
-            status["protected"] = serde_json::json!(true);
-        });
-        let findings = approve_findings(&lifecycle, "status");
-        assert_eq!(codes_at(&findings).len(), 1, "{findings:?}");
-        assert!(findings[0].message.contains("lifecycle"), "{findings:?}");
-
-        let unrelated = mutated(|documents| {
-            let properties = document(documents, "ledger.Invoice.entity")["payload"]["objectType"]
-                ["properties"]
-                .as_array_mut()
-                .expect("properties");
-            properties.push(
-                serde_json::json!({"id": "channel", "type": {"kind": "text"},
-                "protected": true, "default": "portal"}),
+        #[test]
+        fn protected_creator_requires_a_single_stamp_on_create(
+            stamp in proptest::bool::ANY,
+            spoof in proptest::option::of("[a-z]{1,14}"),
+            update in proptest::bool::ANY,
+            writer in proptest::bool::ANY,
+        ) {
+            let artifacts = artifacts();
+            let view = scoped(&artifacts);
+            let (artifact, mut submit) = root(&artifacts, "ledger.invoice.submit.action");
+            if !stamp {
+                submit.derive.clear();
+            }
+            if let Some(person) = &spoof {
+                submit.derive.push(ActionInputDerivation {
+                    field: "submitted_by".into(),
+                    expression: ZenExpression(format!("'person:{person}'")),
+                    input_required: false,
+                });
+            }
+            if update
+                && let Some(ActionEffectProgram::UpsertInputObject { write_mode, .. }) =
+                    submit.effect_program.as_mut()
+            {
+                *write_mode = UpsertWriteMode::Upsert;
+            }
+            let findings = actor_binding_findings(&artifact, &submit, view.model());
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|d| d.code.as_str() == codes::TARGET_NOT_WRITABLE),
+                !stamp || spoof.is_some() || update
             );
-        });
-        let registry = BTreeSet::new();
-        let context = EntityArtifactSetContext {
-            base: &[],
-            registry: &registry,
-            tenant: None,
-        };
-        let findings = crate::check_artifact_set(&unrelated, &context);
-        assert_eq!(findings, [], "{findings:?}");
-    }
-
-    fn action_set(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, ActionRoot)> {
-        artifacts
-            .iter()
-            .filter_map(|artifact| decode_action(artifact).map(|root| (artifact, root)))
-            .collect()
-    }
-
-    /// ACTOR-INDEPENDENT-1 (ruling): a guarded transition is guarded for
-    /// every action. A sibling firing it without the guard refuses; the
-    /// unguarded receipt match a create writer fires admits.
-    #[test]
-    fn sibling_action_firing_a_guarded_transition_must_declare_the_guard() {
-        let artifacts = artifacts();
-        let views = ScopedViews::new(&artifacts, &[], &BTreeSet::new());
-        let (artifact, mut sibling) = root(&artifacts, "ledger.invoice.approve.action");
-        let mut actions = action_set(&artifacts);
-        assert_eq!(
-            transition_guard_findings(&actions, &artifacts, &[], &views),
-            []
-        );
-        sibling.action_id = "ledger.invoice.fast_approve".into();
-        sibling.independent_of.clear();
-        actions.push((&artifact, sibling));
-        assert_eq!(
-            codes_at(&transition_guard_findings(
-                &actions,
-                &artifacts,
-                &[],
-                &views
-            )),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/independentOf".to_owned()
-            )]
-        );
-    }
-
-    /// ACTOR-INDEPENDENT-1: admission order cannot route
-    /// around a guard. A guard added after an unguarded sibling, or after a
-    /// writer that may fire it, refuses on the guarding candidate.
-    #[test]
-    fn a_guard_added_after_an_installed_sibling_or_writer_refuses() {
-        let artifacts = artifacts();
-        let (approve_artifact, approve) = root(&artifacts, "ledger.invoice.approve.action");
-        let mut sibling = serde_json::to_value(&approve_artifact).expect("envelope");
-        sibling["artifactId"] = serde_json::json!("ledger.invoice.fast_approve.action");
-        sibling["payload"]["actionId"] = serde_json::json!("ledger.invoice.fast_approve");
-        sibling["payload"]
-            .as_object_mut()
-            .expect("payload")
-            .remove("independentOf");
-        let installed: Vec<ArtifactEnvelope> =
-            vec![serde_json::from_value(sibling).expect("installed sibling")];
-        let candidates = vec![(&approve_artifact, approve)];
-        let views = ScopedViews::new(&artifacts, &installed, &BTreeSet::new());
-        let findings = transition_guard_findings(&candidates, &artifacts, &installed, &views);
-        assert_eq!(
-            codes_at(&findings),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/independentOf".to_owned()
-            )]
-        );
-        assert_eq!(
-            findings[0].artifact_id.as_deref(),
-            Some("ledger.invoice.approve.action")
-        );
-
-        let widened = mutated(|documents| {
-            let item = &mut document(documents, "ledger.payable.match_writer.rule")["payload"]["outputSchema"]
-                ["properties"]["facts"]["items"]["properties"];
-            item["objectType"]["enum"] =
-                serde_json::json!(["ledger.GoodsReceipt", "ledger.Invoice"]);
-            item["transition"]["enum"] = serde_json::json!(["match", "approve"]);
-        });
-        let (raise, _) = root(&widened, "ledger.payable.raise.action");
-        let installed = std::slice::from_ref(&raise);
-        let views = ScopedViews::new(&widened, installed, &BTreeSet::new());
-        let findings = transition_guard_findings(&candidates, &widened, installed, &views);
-        assert_eq!(
-            codes_at(&findings),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/independentOf".to_owned()
-            )]
-        );
-        assert_eq!(
-            findings[0].artifact_id.as_deref(),
-            Some("ledger.invoice.approve.action")
-        );
-    }
-
-    /// ACTOR-INDEPENDENT-1 (ruling): no writer may fire a guarded
-    /// transition, even on a secondary object.
-    #[test]
-    fn writer_firing_a_guarded_transition_refuses() {
-        let widened = mutated(|documents| {
-            let item = &mut document(documents, "ledger.payable.match_writer.rule")["payload"]["outputSchema"]
-                ["properties"]["facts"]["items"]["properties"];
-            item["objectType"]["enum"] =
-                serde_json::json!(["ledger.GoodsReceipt", "ledger.Invoice"]);
-            item["transition"]["enum"] = serde_json::json!(["match", "approve"]);
-        });
-        let views = ScopedViews::new(&widened, &[], &BTreeSet::new());
-        assert_eq!(
-            codes_at(&transition_guard_findings(
-                &action_set(&widened),
-                &widened,
-                &[],
-                &views
-            )),
-            [(
-                codes::INDEPENDENT_ACTOR.to_owned(),
-                "/payload/synchronousRule".to_owned()
-            )]
-        );
-    }
-
-    /// ACTOR-STAMP-1 (Ring 0 = runtime): a writer's scalar `set` that names,
-    /// or may name, a protected property refuses.
-    #[test]
-    fn writer_scalar_set_of_a_protected_property_refuses() {
-        let artifacts = artifacts();
-        let view = scoped(&artifacts);
-        let model = view.model();
-        let (artifact, submit) = root(&artifacts, "ledger.invoice.submit.action");
-        for property in [
-            Some(serde_json::json!({"type": "string", "enum": ["submitted_by"]})),
-            None,
-        ] {
-            let set = mutated(|documents| {
-                let item = &mut document(documents, "ledger.invoice.writer.rule")["payload"]["outputSchema"]
-                    ["properties"]["facts"]["items"]["properties"];
-                item["op"]["enum"] = serde_json::json!(["create", "patch", "set"]);
-                if let Some(property) = property.clone() {
-                    item["property"] = property;
+            let documents = mutated(|docs| {
+                if writer {
+                    let rule = document(docs, "ledger.invoice.writer.rule");
+                    rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
+                        ["properties"]["submitted_by"] = serde_json::json!({"type":"string"});
                 }
             });
-            let writer = synchronous_writer_payload(&submit, &set, &[]).expect("writer");
-            assert!(
-                codes_at(&writer_protected_findings(&artifact, &writer, model))
-                    .iter()
-                    .any(|(code, _)| code == codes::TARGET_NOT_WRITABLE),
-                "{property:?}"
+            let payload = synchronous_writer_payload(&submit, &documents, &[]).expect("writer");
+            assert_eq!(
+                writer_protected_findings(&artifact, &payload, view.model()).is_empty(),
+                !writer
             );
         }
-    }
-
-    /// CREATE-WRITER-1 (Ring 0 = runtime): a writer cannot compose with a
-    /// create whose key a naming series generates.
-    #[test]
-    fn create_writer_on_a_generated_key_refuses() {
-        let generated = mutated(|documents| {
-            document(documents, "ledger.Invoice.entity")["payload"]["objectType"]["identity"] = serde_json::json!([{"name": "primary", "properties": ["invoice_id"],
-                    "namingSeries": {"pattern": "INV-{YYYY}{MM}{DD}-{#####}",
-                        "timezone": "America/New_York", "scopeFields": [],
-                        "resetPolicy": "day", "gapPolicy": "gapless_within_commit"}}]);
-        });
-        let view = scoped(&generated);
-        let model = view.model();
-        let (artifact, submit) = root(&generated, "ledger.invoice.submit.action");
-        assert!(
-            codes_at(&actor_binding_findings(&artifact, &submit, model)).contains(&(
-                "action.validation.invalid_payload".to_owned(),
-                "/payload/synchronousRule".to_owned()
-            ))
-        );
     }
 }

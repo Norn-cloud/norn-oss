@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
+    fn oracle_sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
         let mut artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
         artifacts.retain(|artifact| {
             matches!(
@@ -469,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_negative_mutants_are_refuted_by_engine_and_invariant_oracle() {
+    fn oracle_sqlite_negative_mutants_are_refuted_by_engine_and_invariant_oracle() {
         let (model, input) = rest_fixture();
         let profile = erpnext_profile();
         let db = TempDb::new("mutants").expect("temporary database");

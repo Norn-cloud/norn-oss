@@ -433,7 +433,7 @@ mod tests {
     const LAYERS: &str = include_str!("../tests/fixtures/labels_layers.json");
 
     #[test]
-    fn layers_resolve_per_canonical_locale_and_malformed_payloads_are_refused() {
+    fn oracle_layers_resolve_per_canonical_locale_and_malformed_payloads_are_refused() {
         let fixture: Value = serde_json::from_str(LAYERS).unwrap();
         let set = fixture["canonicalSet"].to_string();
         let cases: [(&str, &str, &str, bool); 6] =

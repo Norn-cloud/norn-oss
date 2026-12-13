@@ -908,49 +908,51 @@ mod tests {
     use crate::store::{CommitBatch, HostStore, MAIN_WORLD};
     use crate::test_door::TestCommit;
 
-    /// S8: one commit never both refuses and consumes the same approval.
-    /// Each would pass its check against the state before the commit, so the
-    /// store refuses the pair together, and nothing is written.
-    #[test]
-    fn a_commit_never_both_refuses_and_consumes_an_approval() {
-        let mut store =
-            HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
-        store.bind("scope", "org_demo/dev").unwrap();
-        let refused = ApprovalRefused {
-            decision_id: "decision-1".to_owned(),
-            status: 409,
-            code: "action.conflict".to_owned(),
-            category: "conflict".to_owned(),
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+        #[test]
+        fn a_commit_never_both_refuses_and_consumes_an_approval(id in "decision-[a-z0-9]{1,16}", reverse in proptest::bool::ANY) {
+            let mut store =
+                HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
+            store.bind("scope", "org_demo/dev").unwrap();
+            let refused = ApprovalRefused {
+                decision_id: id.clone(),
+                status: 409,
+                code: "action.conflict".to_owned(),
+                category: "conflict".to_owned(),
+            }
+            .event()
+            .unwrap();
+            let consumed = ApprovalConsumed {
+                decision_id:id,
+            }
+            .event()
+            .unwrap();
+            let before=store.read().dump().unwrap();
+            let refusal = store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    logical_time: 1_000,
+                    events: if reverse {vec![consumed,refused]} else {vec![refused,consumed]},
+                    ..CommitBatch::default()
+                })
+                .unwrap_err();
+            assert!(
+                matches!(
+                    refusal,
+                    CellError::DecisionRefused("approval.consumption_invalid")
+                ),
+                "{refusal:?}"
+            );
+            assert_eq!(store.read().dump().unwrap(),before);
+            assert!(
+                store
+                    .read()
+                    .approval_consumed_at(MAIN_WORLD, 1)
+                    .unwrap()
+                    .is_none()
+            );
         }
-        .event()
-        .unwrap();
-        let consumed = ApprovalConsumed {
-            decision_id: "decision-1".to_owned(),
-        }
-        .event()
-        .unwrap();
-        let refusal = store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                logical_time: 1_000,
-                events: vec![refused, consumed],
-                ..CommitBatch::default()
-            })
-            .unwrap_err();
-        assert!(
-            matches!(
-                refusal,
-                CellError::DecisionRefused("approval.consumption_invalid")
-            ),
-            "{refusal:?}"
-        );
-        assert!(
-            store
-                .read()
-                .approval_consumed_at(MAIN_WORLD, 1)
-                .unwrap()
-                .is_none()
-        );
     }
 }

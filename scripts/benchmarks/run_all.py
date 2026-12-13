@@ -230,12 +230,13 @@ def build_adapter(
 
     overrides = sorted(
         key for key, value in os.environ.items()
-        if value and (key in BUILD_ENV_BLOCKLIST or key.startswith("CARGO_PROFILE_"))
+        if value and (key in BUILD_ENV_BLOCKLIST or re.fullmatch(r"CARGO_TARGET_.+_RUSTFLAGS", key))
     )
     if overrides:
         raise ValueError(f"ambient build override env vars set: {', '.join(overrides)}")
     expected_sources = sources or {name: CRATES_IO for name in versions}
-    env = {**os.environ, "RUSTUP_TOOLCHAIN": "1.100.0"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CARGO_PROFILE_")}
+    env["RUSTUP_TOOLCHAIN"] = "1.100.0"
     proc = subprocess.run(BUILD, cwd=root, env=env, text=True, stdout=subprocess.PIPE, check=False)
     if proc.returncode:
         raise RuntimeError(f"locked adapter build failed in {root} ({proc.returncode})")
@@ -278,7 +279,7 @@ def build_adapter(
     if packages.keys() != versions.keys():
         raise ValueError(f"{root}: missing compiled dependencies {sorted(versions.keys() - packages.keys())}")
     return Path(test["executable"]).resolve(strict=True), {
-        "command": BUILD, "toolchain": env["RUSTUP_TOOLCHAIN"], "packages": packages,
+        "command": BUILD, "toolchain": env["RUSTUP_TOOLCHAIN"], "profile_overrides_removed": True, "packages": packages,
         "dependency_profiles": dependency_profiles, "dependency_features": dependency_features,
         "profile": test["profile"], "features": sorted(test["features"]), "fresh": test["fresh"],
     }
@@ -401,8 +402,8 @@ def adapter_inputs(root: Path) -> tuple[str, dict[str, Any], dict[str, str]]:
     for name in ("datafusion", "parquet"):
         dependency = manifest["dependencies"][name]
         version = dependency.pop("version", None) if isinstance(dependency, dict) else None
-        if not isinstance(version, str) or not version.strip():
-            raise ValueError(f"{root}: expected a direct {name} version")
+        if not isinstance(version, str) or not re.fullmatch(r"=[0-9]+[.][0-9]+[.][0-9]+", version.strip()):
+            raise ValueError(f"{root}: expected an exact direct {name} pin (=X.Y.Z)")
         reqs[name] = version.strip()
     files = sorted(p for p in (adapter / "src").rglob("*") if p.is_file())
     if (adapter / "build.rs").exists():
@@ -437,6 +438,8 @@ def workspace_inputs(root: Path, workspace_crates: list[str]) -> str:
             raise ValueError(f"{root}: local dependency {crate} is not a workspace member")
         crate_dir = member_map[crate]
         files = [crate_dir / "Cargo.toml"]
+        if crate == "norn-expr":
+            files.extend(crate_dir / "data" / "tzdb" / f"{release}.tzdb" for release in ("2025b", "2026c"))
         if (crate_dir / "build.rs").exists():
             files.append(crate_dir / "build.rs")
         if (crate_dir / "src").is_dir():
@@ -468,10 +471,13 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         graph = lock_graph(root)
         adapter_digest, settings, reqs = adapter_inputs(root)
         for name, req in reqs.items():
-            if req.startswith("=") and req.removeprefix("=").strip() != graph["versions"][name][0]:
+            if req.removeprefix("=") != graph["versions"][name][0]:
                 raise ValueError(
                     f"{root}: manifest pin {name} {req!r} disagrees with Cargo.lock {graph['versions'][name][0]!r}"
                 )
+        major = {"baseline": "55", "candidate": "56"}[key]
+        if graph["versions"]["datafusion"][0].split(".")[0] != major:
+            raise ValueError(f"{key} must use DataFusion {major}.x")
         ws_digest = workspace_inputs(root, graph["workspace_crates"])
         graphs[key] = graph
         manifests.append(settings)
@@ -491,8 +497,6 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
     base, candidate = variants.values()
     if base["root"] == candidate["root"]:
         raise ValueError("baseline and candidate roots must be distinct")
-    if base["versions"]["datafusion"] == candidate["versions"]["datafusion"]:
-        raise ValueError("the two lockfiles resolve the same DataFusion version")
     if base["test_source_sha256"] != candidate["test_source_sha256"]:
         raise ValueError("paired runs require identical tests_bounds.rs source")
     if base["adapter_source_sha256"] != candidate["adapter_source_sha256"]:
@@ -523,7 +527,13 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         )
     if listed_suites["baseline"] != listed_suites["candidate"]:
         raise ValueError("paired binaries list different library test inventories")
+    feature_changes = None
     if args.build:
+        left, right = (v["build"]["dependency_features"] for v in (base, candidate))
+        feature_changes = {
+            name: {"baseline": left.get(name), "candidate": right.get(name)}
+            for name in sorted(left.keys() | right.keys()) if left.get(name) != right.get(name)
+        }
         for field in ("profile", "features", "dependency_profiles"):
             if base["build"][field] != candidate["build"][field]:
                 raise ValueError(f"adapter build {field} differs between pins")
@@ -596,6 +606,8 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         "measured_runs_per_pin": args.runs,
         "variants": variants,
         "non_family_dependency_changes": non_family_changes,
+        "dependency_feature_changes": feature_changes,
+        "datafusion_majors": {"baseline": 55, "candidate": 56},
         "candidate_over_baseline_median": ratios,
         "paired_round_ratios": paired_ratios,
         "limits": [
@@ -603,6 +615,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
              if args.build else "Prebuilt binaries have no checked build provenance."),
             "Wall time and Linux wait4 peak RSS cover process startup and the full bounds module together.",
             "Adapter sources, workspace build config, reachable workspace crates and sibling engines are paired; other third-party transitive dependencies may still differ.",
+            "Dependency feature differences can affect timings. Prebuilt feature parity is unknown.",
             "Host contention, clock speed and thermal state are uncontrolled.",
         ],
     }

@@ -75,11 +75,25 @@ fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::Property, Box<dyn std:
     )?)
 }
 
-#[test]
-fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
+    #[test]
+    fn definitions_bind_to_the_exact_scope(org in "org_other[a-z]{1,8}",tenant in "tenant_[a-z]{1,8}") {
+        scope_law(&org,&tenant).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
+    }
+
+    #[test]
+    fn registered_models_are_exact_projections(field in "extra[a-z]{1,10}",mask in proptest::num::u32::ANY) {
+        projection_law(&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
+        kernel_forms(&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
+        reserved_names(mask,&field).map_err(|error|proptest::test_runner::TestCaseError::fail(error.to_string()))?;
+    }
+}
+
+fn scope_law(org: &str, tenant: &str) -> TestResult {
     let model = item_model()?;
     let mut store = HostStore::open_in_memory(model.clone())?;
-    let wrong_scope = json!({"orgId": "org_other", "environmentId": "dev"});
+    let wrong_scope = json!({"orgId": org, "environmentId": "dev"});
     let wrong_org = entity_envelope("defs.Item.entity", "defs.Item", &wrong_scope, None)?;
     let wrong_in = input_for(std::slice::from_ref(&wrong_org))?;
     let err = store.install_definitions(model.clone(), wrong_in.clone(), Some(0), "org_demo/dev");
@@ -93,7 +107,8 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
         "{checked:?}"
     );
     let valid_item = org_item()?;
-    let narrow_ext: ArtifactEnvelope = serde_json::from_str(NARROW_EXT)?;
+    let narrow_ext: ArtifactEnvelope =
+        serde_json::from_str(&NARROW_EXT.replace("tenant_alpha", tenant))?;
     let ext_in = input_for(&[valid_item.clone(), narrow_ext])?;
     let ext_err = store.install_definitions(model.clone(), ext_in, Some(0), "org_demo/dev");
     assert!(
@@ -101,13 +116,8 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
         "{ext_err:?}"
     );
     store.install_definitions(model, input_for(&[valid_item])?, Some(0), "org_demo/dev")?;
-    Ok(())
-}
-
-#[test]
-fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestResult {
     let mut super_val: Value = serde_json::from_str(ITEM_DEF)?;
-    super_val["name"] = json!("defs.Base");
+    *super_val.get_mut("name").ok_or("missing type name")? = json!("defs.Base");
     let super_def: ObjectTypeDef = serde_json::from_value(super_val)?;
     let sub_def: ObjectTypeDef =
         serde_json::from_str(r#"{"name":"defs.Child","extends":"defs.Base","properties":[]}"#)?;
@@ -125,11 +135,10 @@ fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestRe
         matches!(&err, Err(CellError::DefinitionMigrationRefused(_))),
         "{err:?}"
     );
-    Ok(())
+    bound_reopen(org)
 }
 
-#[test]
-fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_projects() -> TestResult {
+fn projection_law(field: &str) -> TestResult {
     let model = item_model()?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     let item = org_item()?;
@@ -140,7 +149,7 @@ fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_project
         "{unbound:?}"
     );
     let mut widened = item_def()?;
-    widened.properties.push(nullable_prop("secret", "text")?);
+    widened.properties.push(nullable_prop(field, "text")?);
     let mut stray = item_def()?;
     stray.name = norn_ir::ObjectTypeName("defs.Stray".into());
     for forged in [
@@ -154,24 +163,10 @@ fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_project
         );
     }
     store.install_definitions(model, item_in, Some(0), "org_demo/dev")?;
-    Ok(())
+    extension_projection(field)
 }
 
-#[test]
-fn an_activated_cell_is_bound_to_its_install_scope() -> TestResult {
-    let model = item_model()?;
-    let mut store = HostStore::open_in_memory(model.clone())?;
-    store.install_definitions(model, input_for(&[org_item()?])?, Some(0), "org_demo/dev")?;
-    let rebound = store.bind("scope", "org_other/dev");
-    assert!(
-        matches!(&rebound, Err(CellError::BindingMismatch { .. })),
-        "{rebound:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestResult {
+fn bound_reopen(org: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("cell.sqlite");
     let model = item_model()?;
@@ -182,6 +177,10 @@ fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestRe
         Some(0),
         "org_demo/dev",
     )?;
+    assert!(matches!(
+        store.bind("scope", &format!("{org}/dev")),
+        Err(CellError::BindingMismatch { .. })
+    ));
     drop(store);
     drop(HostStore::open(
         &path,
@@ -198,60 +197,65 @@ fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestRe
     Ok(())
 }
 
-#[test]
-fn only_the_exact_kernel_record_types_ride_beside_a_definition_set() -> TestResult {
-    let item = item_def()?;
+fn kernel_forms(field: &str) -> TestResult {
     let exact = norn_cell::kernel_record_types();
-    let mut tampered = exact.clone();
-    tampered
-        .first_mut()
-        .ok_or("action call")?
-        .properties
-        .push(nullable_prop("exfiltrated", "text")?);
     let recording = norn_cell::kernel_record_types_recording_principal_inputs();
-    let mut with_fn = exact.clone();
-    with_fn.push(norn_cell::function_command_record_type());
-    let mut bad_fn = exact.clone();
-    let mut fn_rec = norn_cell::function_command_record_type();
-    fn_rec.properties.push(nullable_prop("extra", "text")?);
-    bad_fn.push(fn_rec);
-    let mut with_tomb = exact.clone();
-    with_tomb.push(norn_cell::observed_tombstone_record_type());
-    let mut bad_tomb = exact.clone();
-    let mut tomb_rec = norn_cell::observed_tombstone_record_type();
-    tomb_rec.properties.push(nullable_prop("extra", "text")?);
-    bad_tomb.push(tomb_rec);
-    let item_in = input_for(&[org_item()?])?;
-    for (records, admitted) in [
-        (tampered, false),
-        (bad_fn, false),
-        (bad_tomb, false),
-        (exact, true),
-        (recording, true),
-        (with_fn, true),
-        (with_tomb, true),
-    ] {
-        let mut types = vec![item.clone()];
+    let input = input_for(&[org_item()?])?;
+    let install = |records: Vec<ObjectTypeDef>, admit: bool| -> TestResult {
+        let mut types = vec![item_def()?];
         types.extend(records);
         let model = Model::from_definitions(&types, &[])?;
         let mut store = HostStore::open_in_memory(model.clone())?;
-        let res = store.install_definitions(model, item_in.clone(), Some(0), "org_demo/dev");
-        assert_eq!(res.is_ok(), admitted, "{:?}", res.err());
+        let result = store.install_definitions(model, input.clone(), Some(0), "org_demo/dev");
+        if admit {
+            result?;
+        } else {
+            assert!(
+                matches!(result, Err(CellError::DefinitionReceiptInvalid(_))),
+                "{result:?}"
+            );
+        }
+        Ok(())
+    };
+    for extra in [
+        None,
+        Some(norn_cell::function_command_record_type()),
+        Some(norn_cell::observed_tombstone_record_type()),
+    ] {
+        let mut types = exact.clone();
+        let index = if extra.is_some() { types.len() } else { 0 };
+        types.extend(extra);
+        install(types.clone(), true)?;
+        types
+            .get_mut(index)
+            .ok_or("kernel record")?
+            .properties
+            .push(nullable_prop(field, "text")?);
+        install(types, false)?;
+    }
+    install(recording.clone(), true)?;
+    for prop in [
+        None,
+        Some(
+            json!({"id":"principalInputs","type":{"kind":"text"},"constraints":{"nullable":true}}),
+        ),
+        Some(json!({"id":"principalInputs","type":{"kind":"json-ext"}})),
+    ] {
+        let mut types = recording.clone();
+        let call = types
+            .iter_mut()
+            .find(|ty| ty.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
+            .ok_or("call")?;
+        if let Some(value) = prop {
+            replace_principal_inputs(call, value)?;
+        } else {
+            call.properties.push(nullable_prop(field, "json-ext")?);
+        }
+        install(types, false)?;
     }
     Ok(())
 }
 
-fn recording_with(
-    edit: impl Fn(&mut ObjectTypeDef) -> TestResult,
-) -> Result<Vec<ObjectTypeDef>, Box<dyn std::error::Error>> {
-    let mut tampered = norn_cell::kernel_record_types_recording_principal_inputs();
-    let call = tampered
-        .iter_mut()
-        .find(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
-        .ok_or("action call record")?;
-    edit(call)?;
-    Ok(tampered)
-}
 fn replace_principal_inputs(call: &mut ObjectTypeDef, property: Value) -> TestResult {
     let recorded = call
         .properties
@@ -262,52 +266,9 @@ fn replace_principal_inputs(call: &mut ObjectTypeDef, property: Value) -> TestRe
     Ok(())
 }
 
-#[test]
-fn only_the_exact_principal_inputs_recording_form_rides_beside_a_definition_set() -> TestResult {
-    let item = item_def()?;
-    let recording = norn_cell::kernel_record_types_recording_principal_inputs();
-    let extra_member = recording_with(|call| {
-        call.properties
-            .push(nullable_prop("exfiltrated", "json-ext")?);
-        Ok(())
-    })?;
-    let wrong_type = recording_with(|call| {
-        let prop = serde_json::from_str(
-            r#"{"id":"principalInputs","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
-        )?;
-        replace_principal_inputs(call, prop)
-    })?;
-    let not_nullable = recording_with(|call| {
-        let prop = json!({"id": "principalInputs", "type": {"kind": "json-ext"}});
-        replace_principal_inputs(call, prop)
-    })?;
-    let item_in = input_for(&[org_item()?])?;
-    for (form, records, admitted) in [
-        ("an extra member", extra_member, false),
-        ("principalInputs of another type", wrong_type, false),
-        ("a non-nullable principalInputs", not_nullable, false),
-        ("the exact recording form", recording, true),
-    ] {
-        let mut types = vec![item.clone()];
-        types.extend(records);
-        let model = Model::from_definitions(&types, &[])?;
-        let mut store = HostStore::open_in_memory(model.clone())?;
-        let res = store.install_definitions(model, item_in.clone(), Some(0), "org_demo/dev");
-        if admitted {
-            assert!(res.is_ok(), "{form}: {:?}", res.err());
-        } else {
-            assert!(
-                matches!(&res, Err(CellError::DefinitionReceiptInvalid(_))),
-                "{form}: {res:?}"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_definition_set_with_an_extension_projects_into_the_cell() -> TestResult {
-    let extension: ArtifactEnvelope = serde_json::from_str(VALID_EXT)?;
+fn extension_projection(field: &str) -> TestResult {
+    let extension: ArtifactEnvelope =
+        serde_json::from_str(&VALID_EXT.replace("acme__note", &format!("acme__{field}")))?;
     let envelopes = [org_item()?, extension];
     let model = item_model()?;
     let mut store = HostStore::open_in_memory(model.clone())?;
@@ -324,8 +285,7 @@ fn a_definition_set_with_an_extension_projects_into_the_cell() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn a_v1_definition_may_not_declare_a_kernel_record_kind() -> TestResult {
+fn reserved_names(mask: u32, field: &str) -> TestResult {
     let payload = json!({"objectKind": norn_kernel::ACTION_CALL_TYPE, "fields": {}});
     let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
     let model = item_model()?;
@@ -336,40 +296,44 @@ fn a_v1_definition_may_not_declare_a_kernel_record_kind() -> TestResult {
         matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
         "{checked:?}"
     );
-    Ok(())
-}
-
-#[test]
-fn a_definition_set_may_not_declare_a_kernel_record_type() -> TestResult {
-    for name in [
+    for original in [
         norn_kernel::ACTION_CALL_TYPE,
-        "norn.actioncall",
         norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
-        "norn.observedtombstone",
     ] {
-        let mut record = norn_cell::kernel_record_types()
-            .into_iter()
-            .next()
-            .ok_or("action call")?;
-        record.name = norn_ir::ObjectTypeName(name.to_owned());
-        record
-            .properties
-            .push(nullable_prop("exfiltrated", "text")?);
-        let payload = json!({"entityVersion": "2.0", "objectType": record});
-        let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
-        let model = Model::from_definitions(&[record], &[])?;
-        let mut store = HostStore::open_in_memory(model.clone())?;
-        let input = input_for(std::slice::from_ref(&declared))?;
-        let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
-        assert!(
-            matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
-            "{name}"
-        );
-        let installed = store.install_definitions(model, input, Some(0), "org_demo/dev");
-        assert!(
-            matches!(&installed, Err(CellError::DefinitionMigrationRefused(_))),
-            "{name}"
-        );
+        let mixed = original
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if mask & (1u32 << i) == 0 {
+                    c
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect::<String>();
+        for name in [original, &original.to_ascii_lowercase(), &mixed] {
+            let mut record = norn_cell::kernel_record_types()
+                .into_iter()
+                .next()
+                .ok_or("action call")?;
+            record.name = norn_ir::ObjectTypeName(name.to_owned());
+            record.properties.push(nullable_prop(field, "text")?);
+            let payload = json!({"entityVersion": "2.0", "objectType": record});
+            let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
+            let model = Model::from_definitions(&[record], &[])?;
+            let mut store = HostStore::open_in_memory(model.clone())?;
+            let input = input_for(std::slice::from_ref(&declared))?;
+            let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
+            assert!(
+                matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
+                "{name}"
+            );
+            let installed = store.install_definitions(model, input, Some(0), "org_demo/dev");
+            assert!(
+                matches!(&installed, Err(CellError::DefinitionMigrationRefused(_))),
+                "{name}"
+            );
+        }
     }
     Ok(())
 }

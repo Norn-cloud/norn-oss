@@ -15,7 +15,7 @@ use super::canonical::{is_snake_ident, to_canonical_json};
 use super::def_helpers::{
     DASHBOARD, DefinitionCompiler, METRIC_ID, Members, OBJECT_TYPES, QUESTION,
 };
-use super::schema::NullableMode;
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{CompileError, is_string_literal_like};
 use super::value_schema::{ExpansionBudget, ValueSchema};
 
@@ -664,9 +664,12 @@ impl DefinitionCompiler<'_> {
                     continue;
                 }
                 let read = self.schemas.read(checker, init)?;
-                let closed = self
-                    .schemas
-                    .closed(&read, NullableMode::None, false, expansion)?;
+                let closed = self.schemas.closed(
+                    &read,
+                    NullableMode::None,
+                    TemporalWire::Refuse,
+                    expansion,
+                )?;
                 out.insert(vd.name().text().to_owned(), closed);
             }
         }

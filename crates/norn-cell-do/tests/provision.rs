@@ -1,5 +1,3 @@
-//! HOST-PROVISION-1: provisioning, authz, refusals, replay, isolation, fault
-//! atomicity, decisions, uploads, unopenable cells, and incident logging.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -193,7 +191,7 @@ fn outsider_requests(
     })
 }
 
-fn assert_outsider_responses_match(
+fn assert_differential(
     first: &mut Cell<NativeEngine>,
     second: &mut Cell<NativeEngine>,
     scope: &CellScope,
@@ -232,7 +230,7 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
     let mut compiled: Vec<_> = base::SOURCES.iter().map(|text| j(text)).collect();
     seeded.sort_by_key(id);
     compiled.sort_by_key(id);
-    assert_eq!(compiled, seeded);
+    crate::storage::assert_oracle!("reserved seed", compiled, seeded);
     let root = crate::hosted::root();
     for src in base::SOURCES {
         let path = format!("artifacts/{}.json", id(&j(src)));
@@ -260,10 +258,21 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
 }
 
 #[test]
+fn provision_under_sqlite_spill_and_reopen() {
+    crate::storage::assert_laws(&[
+        only_the_scoped_owner_can_provision_a_valid_submission,
+        replay_keeps_the_receipt_and_pins_the_original_base,
+        provisioned_connections_and_connector_access_follow_membership,
+        only_verified_members_learn_that_a_scope_is_vacant,
+        organizations_are_isolated_while_environments_share_principals,
+        runtime_types_and_completed_uploads_survive_restart,
+    ]);
+}
+
 fn only_the_scoped_owner_can_provision_a_valid_submission() {
     use codes::{BASE_MISMATCH, PROVISION_REFUSED, RESERVED_ARTIFACT, SCOPE_CONFLICT};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let path = dir.path().join("cell.sqlite");
     let sc = scope("org_a", "prod");
     let (owner, query, mut artifacts) = (ua("owner"), sq(&sc), tset(true));
@@ -416,9 +425,8 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
     }
 }
 
-#[test]
 fn replay_keeps_the_receipt_and_pins_the_original_base() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let (path, sc) = (dir.path().join("a.sqlite"), scope("org_a", "prod"));
     let (owner, query, full, plain) = (ua("owner"), sq(&sc), sub(&tset(true)), sub(&tset(false)));
     let mut cell = open(&path, &sc);
@@ -433,10 +441,13 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
         assert_eq!(receipt, first);
         assert_eq!(cell.defs(Some(&owner), now), installed);
     };
-    replay(&mut cell, NOW + 60);
-    drop(cell);
-    let mut cell = open(&path, &sc);
-    replay(&mut cell, NOW + 120);
+    for (step, reopen) in [false, true, true, false].into_iter().enumerate() {
+        if reopen {
+            drop(cell);
+            cell = open(&path, &sc);
+        }
+        replay(&mut cell, NOW + 30 * u64::try_from(step + 1).unwrap());
+    }
     for different in [&plain, &sub(&[])] {
         let response = cell.at(
             "POST",
@@ -452,7 +463,7 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
     let trusted = base::trusted_base().unwrap();
     for body in [&full, &plain] {
         let admission = provision::admit_submission(&trusted, &sc, body).unwrap();
-        let engine = NativeEngine::open(&path, StoreOptions::default()).unwrap();
+        let engine = crate::storage::open(&path, StoreOptions::default()).unwrap();
         let result = provision::provision_cell(engine, &sc, &trusted, &admission, (NOW + 5) * 1000);
         assert_eq!(
             result.map(|(_, receipt)| receipt).unwrap_err().code,
@@ -471,9 +482,8 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
     problem(&cell.prov(Some(&owner), &wrong), 409, codes::BASE_MISMATCH);
 }
 
-#[test]
 fn provisioned_connections_and_connector_access_follow_membership() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let sc = scope("org_a", "prod");
     let mut cell = prov_cell(&dir.path().join("cell.sqlite"), &sc, &tset(false));
     assert!(
@@ -516,9 +526,8 @@ fn provisioned_connections_and_connector_access_follow_membership() {
     }
 }
 
-#[test]
 fn only_verified_members_learn_that_a_scope_is_vacant() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let sc = scope("org_a", "prod");
     let mut vacant = open(&dir.path().join("vacant.sqlite"), &sc);
     let mut served = prov_cell(&dir.path().join("served.sqlite"), &sc, &tset(true));
@@ -531,7 +540,7 @@ fn only_verified_members_learn_that_a_scope_is_vacant() {
         Some("Basic b3duZXI6b3duZXI=".into()),
     ];
     let callers = callers.each_ref().map(Option::as_deref);
-    assert_outsider_responses_match(&mut vacant, &mut served, &sc, &callers);
+    assert_differential(&mut vacant, &mut served, &sc, &callers);
     assert!(!vacant.t.is_provisioned());
     let keys = |doc: Value| doc.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let denied_keys = keys(json_of(&vacant.defs(None, NOW)));
@@ -567,9 +576,8 @@ fn only_verified_members_learn_that_a_scope_is_vacant() {
     assert_eq!(vacant.defs(Some(&service), NOW).status, 404);
 }
 
-#[test]
 fn organizations_are_isolated_while_environments_share_principals() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let (a, b, dev) = (
         scope("org_a", "prod"),
         scope("org_b", "prod"),
@@ -631,7 +639,7 @@ fn organizations_are_isolated_while_environments_share_principals() {
     assert_eq!(declined, wrong(&mut cell_a, None));
 }
 
-fn fault_plan(
+fn assert_laws(
     env: (&Path, &CellScope, &str, &str),
     id: usize,
     (kind, tx, stmts): (K, u32, &[u32]),
@@ -682,7 +690,7 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
         .chain((1..60).map(|k| k * 211))
         .chain([u32::MAX])
         .collect();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let (sc, ow, bd) = (scope("org_a", "prod"), ua("owner"), sub(&[]));
     let (later, commit) = ([0, 1, u32::MAX], [u32::MAX]);
     let plans = [
@@ -697,7 +705,7 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
     let (vac, whole) = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(plans.len());
         for (id, plan) in plans.into_iter().enumerate() {
-            handles.push(s.spawn(move || fault_plan(env, id, plan)));
+            handles.push(s.spawn(move || assert_laws(env, id, plan)));
         }
         handles.into_iter().fold((0u32, 0u32), |(vac, whole), h| {
             let (v, w) = h.join().unwrap();
@@ -707,11 +715,10 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
     assert!(vac >= 16, "vac={vac} whole={whole}");
 }
 
-#[test]
 fn runtime_types_and_completed_uploads_survive_restart() {
     const CSV: &str = "region,units\nnorth,3\nsouth,4\n";
     const TIME: u64 = 4_000_000_000_000;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let path = dir.path().join("cell.sqlite");
     let scope = scope("org_a", "dev");
     let owner = ua("owner");
@@ -747,9 +754,9 @@ fn runtime_types_and_completed_uploads_survive_restart() {
 
         let mut conn = Connect::new(&scope, "[]", S3).unwrap();
         let rec = json!({"id": kept_upload_key("u-forged"), "upload_id":"u-forged",
-            "store":"uploads","uri":"s3://uploads-bucket/uploads/org_b/prod/secret.csv",
-            "sha256":"0".repeat(64),"size":6,"content_type":"text/csv","file_name":"secret.csv",
-            "format":"csv","columns":"[]","owner":"user:owner","completed_at":"2026-11-12T12:00:05Z"});
+        "store":"uploads","uri":"s3://uploads-bucket/uploads/org_b/prod/secret.csv",
+        "sha256":"0".repeat(64),"size":6,"content_type":"text/csv","file_name":"secret.csv",
+        "format":"csv","columns":"[]","owner":"user:owner","completed_at":"2026-11-12T12:00:05Z"});
         let variants = [
             ("norn-connect", "norn.connect.mapping", "cell"),
             ("norn-connect", "norn.connect.mapping", "demo"),
@@ -758,7 +765,7 @@ fn runtime_types_and_completed_uploads_survive_restart() {
         ];
         for (source, mapping, instance) in variants {
             let body = json!({"source":source,"mapping":mapping,"connectorInstance":instance,
-                "snapshot":[{"dataset":"upload","record":rec}]})
+            "snapshot":[{"dataset":"upload","record":rec}]})
             .to_string();
             let response = route(&mut conn, &cell, "/v1/observations:load", &body).response;
             problem(&response, 403, "authz.denied");
@@ -810,14 +817,14 @@ fn runtime_types_and_completed_uploads_survive_restart() {
 
 #[test]
 fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::storage::directory().unwrap();
     let path = dir.path().join("cell.sqlite");
     let scope = scope("org_a", "prod");
     let owner = ua("owner");
     let artifacts = tset(true);
     drop(prov_cell(&path, &scope, &artifacts));
     assert!(file_tenant(&path, &scope, Some(&[1; 16])).is_err());
-    let engine = NativeEngine::open(&path, StoreOptions::default()).unwrap();
+    let engine = crate::storage::open(&path, StoreOptions::default()).unwrap();
     let update = "UPDATE _norn_meta SET value=? WHERE key='ddl_hash'";
     engine
         .execute(update, &[SqlValue::Text("0".repeat(64))])
@@ -833,7 +840,7 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
         Some(analyst.as_str()),
         Some("Bearer nonsense"),
     ];
-    assert_outsider_responses_match(&mut broken, &mut vacant, &scope, &callers);
+    assert_differential(&mut broken, &mut vacant, &scope, &callers);
     for role in ROLES {
         let doc = problem(&broken.defs(Some(&ua(role)), NOW), 503, codes::UNOPENABLE);
         let exp = doc["explanation"].as_str().unwrap_or_default();

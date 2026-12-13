@@ -17,8 +17,7 @@ use norn_intake_gateway::{
     PromotionMode, ProviderRoute, ReplayGatewayTransport, ReviewReason, ScaleWeightExtraction,
     ScheduleShiftRow, ScopeDecision, ScopeDenyReason, ScopeError, ScopedIntakeVault,
     SignatureStatus, SystemEvent, ThreadPairingKind, VerificationVerdict, WeightUnit,
-    WhatsAppParseError, ingest_whatsapp_zip, normalize_arabic_indic_digits, parse_zip_export,
-    sha256_hex, verify_disclosure_scope,
+    WhatsAppParseError, ingest_whatsapp_zip, parse_zip_export, sha256_hex, verify_disclosure_scope,
 };
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -367,26 +366,16 @@ fn assert_linked_pricing_and_search(
 
     let evidence = vault.evidence_handles_for(member);
     assert_eq!(evidence.len(), 6);
-    assert!(
-        evidence
-            .iter()
-            .any(|ev| ev.sha256 == sha256_hex(SCALE_BYTES))
-    );
-    assert!(
-        evidence
-            .iter()
-            .any(|ev| ev.sha256 == sha256_hex(TRANSFER_BYTES))
-    );
-    assert!(
-        evidence
-            .iter()
-            .any(|ev| ev.sha256 == sha256_hex(SCHEDULE_BYTES))
-    );
-    assert!(
-        evidence
-            .iter()
-            .any(|ev| ev.sha256 == sha256_hex(ATTENDANCE_BYTES))
-    );
+    for bytes in [
+        SCALE_BYTES,
+        TRANSFER_BYTES,
+        SCHEDULE_BYTES,
+        ATTENDANCE_BYTES,
+        INVOICE_BYTES,
+        PRODUCT_BYTES,
+    ] {
+        assert!(evidence.iter().any(|ev| ev.sha256 == sha256_hex(bytes)));
+    }
 
     let member_hits = vault.search_embeddings(member, product_query, 3);
     assert_eq!(member_hits.len(), 3);
@@ -400,32 +389,57 @@ fn assert_linked_pricing_and_search(
     Ok(())
 }
 
-fn assert_non_member_and_widening_controls(
+fn assert_oracle(
     vault: &ScopedIntakeVault,
     scope: &GroupScope,
     alex: MemberId,
-    sam: MemberId,
+    sam: &MemberId,
     outsider: MemberId,
     product_query: &MultimodalEmbedding,
 ) -> TestResult {
-    let outsider_caller = CallerPrincipal::non_member(outsider.clone(), tenant_scope("prod"));
-    assert_eq!(
-        vault.authorize(&outsider_caller),
-        ScopeDecision::Deny(ScopeDenyReason::NotGroupMember)
-    );
-    assert_eq!(vault.messages_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.system_messages_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.observations_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.inbox_reviews_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.linked_pricing_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.evidence_handles_for(&outsider_caller).len(), 0);
-    assert_eq!(vault.thread_pairs_for(&outsider_caller).len(), 0);
-    assert_eq!(
-        vault
-            .search_embeddings(&outsider_caller, product_query, 10)
-            .len(),
-        0
-    );
+    for id in [&alex, sam, &outsider] {
+        for env in ["prod", "staging"] {
+            for granted in [false, true] {
+                let caller = CallerPrincipal {
+                    member_id: id.clone(),
+                    tenant_scope: tenant_scope(env),
+                    roles: if granted {
+                        vec![scope.member_role.clone()]
+                    } else {
+                        vec!["unrelated_role".into()]
+                    },
+                };
+                let decision = vault.authorize(&caller);
+                if id == &outsider {
+                    assert_eq!(
+                        decision,
+                        ScopeDecision::Deny(ScopeDenyReason::NotGroupMember)
+                    );
+                } else if env != "prod" {
+                    assert_eq!(
+                        decision,
+                        ScopeDecision::Deny(ScopeDenyReason::TenantScopeMismatch)
+                    );
+                } else if !granted {
+                    assert!(matches!(
+                        decision,
+                        ScopeDecision::Deny(ScopeDenyReason::CedarPolicyDenied(_))
+                    ));
+                } else {
+                    assert_eq!(decision, ScopeDecision::Allow);
+                    continue;
+                }
+                assert_eq!(vault.messages_for(&caller).len(), 0);
+                assert_eq!(vault.system_messages_for(&caller).len(), 0);
+                assert_eq!(vault.observations_for(&caller).len(), 0);
+                assert_eq!(vault.inbox_reviews_for(&caller).len(), 0);
+                assert_eq!(vault.linked_pricing_for(&caller).len(), 0);
+                assert_eq!(vault.evidence_handles_for(&caller).len(), 0);
+                assert_eq!(vault.thread_pairs_for(&caller).len(), 0);
+                assert_eq!(vault.search_embeddings(&caller, product_query, 10).len(), 0);
+            }
+        }
+    }
     assert_eq!(vault.embedding_index().visible_len_for(&outsider), 0);
     assert_eq!(
         vault
@@ -434,28 +448,6 @@ fn assert_non_member_and_widening_controls(
             .len(),
         0
     );
-
-    let wrong_env_member = CallerPrincipal {
-        member_id: alex.clone(),
-        tenant_scope: tenant_scope("staging"),
-        roles: vec![scope.member_role.clone()],
-    };
-    assert_eq!(
-        vault.authorize(&wrong_env_member),
-        ScopeDecision::Deny(ScopeDenyReason::TenantScopeMismatch)
-    );
-    assert_eq!(vault.observations_for(&wrong_env_member).len(), 0);
-
-    let missing_role_member = CallerPrincipal {
-        member_id: sam,
-        tenant_scope: tenant_scope("prod"),
-        roles: vec!["unrelated_role".to_owned()],
-    };
-    assert!(matches!(
-        vault.authorize(&missing_role_member),
-        ScopeDecision::Deny(ScopeDenyReason::CedarPolicyDenied(_))
-    ));
-    assert_eq!(vault.observations_for(&missing_role_member).len(), 0);
 
     let widened_audience = BTreeSet::from([alex.clone(), outsider.clone()]);
     assert!(matches!(
@@ -527,7 +519,6 @@ fn end_to_end_whatsapp_zip_intake_and_strict_membership_scope() -> TestResult {
     let scope = GroupScope::new("Ops Floor Group", tenant_scope("prod"), members)?;
     assert_eq!(scope.scope_urn, "whatsapp_group:ops-floor-group");
     assert_eq!(scope.marking_id.as_str(), "whatsapp_group.ops_floor_group");
-    assert_eq!(normalize_arabic_indic_digits("٤٢.٨"), "42.8");
 
     let gateway_cfg = GatewayConfig::new("acct-demo", "gw-intake")?;
     let client = AiGatewayClient::new(gateway_cfg, build_deterministic_replay_transport())?;
@@ -544,89 +535,91 @@ fn end_to_end_whatsapp_zip_intake_and_strict_membership_scope() -> TestResult {
 
     assert_member_artifacts(&vault, &alex_caller)?;
     assert_linked_pricing_and_search(&vault, &alex_caller, &product_query)?;
-    assert_non_member_and_widening_controls(&vault, &scope, alex, sam, outsider, &product_query)?;
+    assert_oracle(&vault, &scope, alex, &sam, outsider, &product_query)?;
     Ok(())
 }
 
 #[test]
 fn cloudflare_ai_gateway_headers_and_fallback_routing() -> TestResult {
-    let mut cfg = GatewayConfig::new("acct-123", "intake-gw")?;
-    cfg.auth = GatewayAuth::AuthenticatedGateway {
-        api_token: "cf-api-token".to_owned(),
-        gateway_token: "cf-gw-token".to_owned(),
+    let check_oracle = |status| -> TestResult {
+        let mut cfg = GatewayConfig::new("acct-123", "intake-gw")?;
+        cfg.auth = GatewayAuth::AuthenticatedGateway {
+            api_token: "cf-api-token".to_owned(),
+            gateway_token: "cf-gw-token".to_owned(),
+        };
+        cfg.cache_policy = CachePolicy::TtlSeconds(300);
+        cfg.logging = LoggingPolicy::Enabled;
+        cfg.fallback_routes = vec![ProviderRoute {
+            provider: GatewayProvider::WorkersAi,
+            model_id: ClefModel::ClefFlash.model_id().to_owned(),
+        }];
+
+        let transport = ReplayGatewayTransport::new();
+        transport.push_response(
+            "workers-ai/@cf/cloudflare/clef",
+            GatewayHttpResponse {
+                status,
+                body: "transient capacity error".to_owned(),
+            },
+        )?;
+        transport.push_response(
+            "workers-ai/@cf/cloudflare/clef-flash",
+            GatewayHttpResponse {
+                status: 200,
+                body: serde_json::json!({ "result": classify_fixture("msg-0001") }).to_string(),
+            },
+        )?;
+
+        let client = AiGatewayClient::new(cfg, transport)?;
+        let input = MultimodalInput {
+            message_id: "msg-fallback".to_owned(),
+            sender: "Alex".to_owned(),
+            text: "42.8 kg".to_owned(),
+            media: None,
+        };
+        let result = client.classify_with_clef(ClefModel::Clef, &input);
+        let fallback = matches!(status, 429 | 500 | 502..=504);
+        let calls = client.transport().recorded_calls()?;
+        assert_eq!(calls.len(), 1usize.saturating_add(usize::from(fallback)));
+        if fallback {
+            assert_eq!(result?.primary_kind, IntakeItemKind::ScaleWeight);
+        } else {
+            assert!(result.is_err());
+        }
+        for (i, call) in calls.iter().enumerate() {
+            let model = if i == 0 { "clef" } else { "clef-flash" };
+            assert_eq!(
+                call.url,
+                format!(
+                    "https://gateway.ai.cloudflare.com/v1/acct-123/intake-gw/workers-ai/@cf/cloudflare/{model}"
+                )
+            );
+            let header = |k: &str| call.headers.get(k).map(String::as_str);
+            assert_eq!(header("authorization"), Some("Bearer cf-api-token"));
+            assert_eq!(header("cf-aig-authorization"), Some("Bearer cf-gw-token"));
+            assert_eq!(header("cf-aig-cache-ttl"), Some("300"));
+            assert_eq!(header("cf-aig-collect-log"), Some("true"));
+        }
+        Ok(())
     };
-    cfg.cache_policy = CachePolicy::TtlSeconds(300);
-    cfg.logging = LoggingPolicy::Enabled;
-    cfg.fallback_routes = vec![ProviderRoute {
-        provider: GatewayProvider::WorkersAi,
-        model_id: ClefModel::ClefFlash.model_id().to_owned(),
-    }];
-
-    let transport = ReplayGatewayTransport::new();
-    transport.push_response(
-        "workers-ai/@cf/cloudflare/clef",
-        GatewayHttpResponse {
-            status: 503,
-            body: "transient capacity error".to_owned(),
-        },
-    )?;
-    transport.push_response(
-        "workers-ai/@cf/cloudflare/clef-flash",
-        GatewayHttpResponse {
-            status: 200,
-            body: serde_json::json!({ "result": classify_fixture("msg-0001") }).to_string(),
-        },
-    )?;
-
-    let client = AiGatewayClient::new(cfg, transport)?;
-    let input = MultimodalInput {
-        message_id: "msg-fallback".to_owned(),
-        sender: "Alex".to_owned(),
-        text: "42.8 kg".to_owned(),
-        media: None,
-    };
-    let result = client.classify_with_clef(ClefModel::Clef, &input)?;
-    assert_eq!(result.primary_kind, IntakeItemKind::ScaleWeight);
-
-    let calls = client.transport().recorded_calls()?;
-    assert_eq!(calls.len(), 2);
-    assert_eq!(
-        calls[0].url,
-        "https://gateway.ai.cloudflare.com/v1/acct-123/intake-gw/workers-ai/@cf/cloudflare/clef"
-    );
-    assert_eq!(
-        calls[1].url,
-        "https://gateway.ai.cloudflare.com/v1/acct-123/intake-gw/workers-ai/@cf/cloudflare/clef-flash"
-    );
-    assert_eq!(
-        calls[0].headers.get("authorization").map(String::as_str),
-        Some("Bearer cf-api-token")
-    );
-    assert_eq!(
-        calls[0]
-            .headers
-            .get("cf-aig-authorization")
-            .map(String::as_str),
-        Some("Bearer cf-gw-token")
-    );
-    assert_eq!(
-        calls[0].headers.get("cf-aig-cache-ttl").map(String::as_str),
-        Some("300")
-    );
-    assert_eq!(
-        calls[0]
-            .headers
-            .get("cf-aig-collect-log")
-            .map(String::as_str),
-        Some("true")
-    );
+    for status in 400..=599 {
+        check_oracle(status)?;
+    }
     Ok(())
 }
 
 #[test]
 fn gateway_schema_and_zip_traversal_guards_fail_closed() -> TestResult {
-    let bad_vec = MultimodalEmbedding::new(EMBEDDING_GEMMA_2_MODEL, vec![1.0_f32; 128]);
-    assert!(matches!(bad_vec, Err(GatewayError::SchemaViolation(_))));
+    let check_oracle = |dim| {
+        let result = MultimodalEmbedding::new(EMBEDDING_GEMMA_2_MODEL, vec![1.0_f32; dim]);
+        assert_eq!(result.is_ok(), dim == EMBEDDING_DIM);
+        if dim != EMBEDDING_DIM {
+            assert!(matches!(result, Err(GatewayError::SchemaViolation(_))));
+        }
+    };
+    for dim in 0..=EMBEDDING_DIM.saturating_add(1) {
+        check_oracle(dim);
+    }
 
     let bad_transport = ReplayGatewayTransport::new();
     bad_transport.push_response(
@@ -656,13 +649,13 @@ fn gateway_schema_and_zip_traversal_guards_fail_closed() -> TestResult {
     );
     assert!(matches!(mismatch, Err(GatewayError::SchemaViolation(_))));
 
-    let bad_zip = build_zip_bundle(
-        "[06/12/2026, 09:00:00] Alex: hi",
-        &[("../escape.jpg", b"x")],
-    )?;
-    assert!(matches!(
-        parse_zip_export(&bad_zip, "ops-floor-group", DateOrder::DayFirst),
-        Err(WhatsAppParseError::UnsafeEntryPath(_))
-    ));
+    for depth in 1..=8 {
+        let path = format!("{}escape.jpg", "../".repeat(depth));
+        let bad_zip = build_zip_bundle("[06/12/2026, 09:00:00] Alex: hi", &[(&path, b"x")])?;
+        assert!(matches!(
+            parse_zip_export(&bad_zip, "ops-floor-group", DateOrder::DayFirst),
+            Err(WhatsAppParseError::UnsafeEntryPath(_))
+        ));
+    }
     Ok(())
 }

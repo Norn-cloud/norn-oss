@@ -14,7 +14,7 @@ use tsrs_core::P;
 use super::def_helpers::{
     ACTIONS, DefinitionCompiler, EXTEND_TYPE, INTERFACE, INTERFACES, Members, OBJECT_TYPES,
 };
-use super::schema::{NullableMode, ProjectedProperty};
+use super::schema::{NullableMode, ProjectedProperty, TemporalWire};
 use super::types::{CompileError, DependencyPin, is_string_literal_like, push_pin_if_absent};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 use super::value_types::{DecimalType, PropertyType};
@@ -385,7 +385,7 @@ impl DefinitionCompiler<'_> {
             } else {
                 let node = self.schemas.read_entity_record(checker, type_expr, 0)?;
                 self.schemas
-                    .closed(&node, NullableMode::Any, true, expansion)?
+                    .closed(&node, NullableMode::Any, TemporalWire::Text, expansion)?
             };
             let key_node = self.deref(checker, Self::member(&m, "key", entry)?)?;
             let is_array = !is_string_literal_like(key_node)

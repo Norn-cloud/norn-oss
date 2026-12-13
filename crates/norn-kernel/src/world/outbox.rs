@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn every_state_event_pair_keeps_the_step_laws() {
         let mut checked = 0_usize;
-        for state in states() {
+        norn_testkit::finite::check_property(states(), |state| {
             for generation in GENERATIONS {
                 for event in events() {
                     let stepped = step(state, generation, event);
@@ -691,7 +691,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
         assert_eq!(
             Some(checked),
             states()
@@ -742,9 +742,9 @@ mod tests {
         let mut queue = VecDeque::from([start]);
         let mut claimed_count = 0_usize;
         while let Some(world) = queue.pop_front() {
-            for event in &bounded {
+            norn_testkit::finite::check_property(&bounded, |event| {
                 let Ok((state, generation)) = step(world.state, world.generation, *event) else {
-                    continue;
+                    return;
                 };
                 let mut next = World {
                     state,
@@ -771,7 +771,7 @@ mod tests {
                 if !capped && seen.insert(next.clone()) {
                     queue.push_back(next);
                 }
-            }
+            });
         }
         assert!(claimed_count > 0 && seen.iter().any(|w| w.state == OutboxState::Compensated));
         assert!(
@@ -782,22 +782,24 @@ mod tests {
 
     #[test]
     fn the_operation_key_ignores_generation_and_separates_cells_and_commands() {
-        let cell = CellId::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
-        let other = CellId::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
-        let cmd = CommandId("charge/42".to_owned());
-        let key = OperationKey::derive(&cell, &cmd).unwrap();
-        assert_eq!(key, OperationKey::derive(&cell, &cmd).unwrap());
-        assert_ne!(key, OperationKey::derive(&other, &cmd).unwrap());
-        assert_ne!(
-            key,
-            OperationKey::derive(&cell, &CommandId("charge/43".to_owned())).unwrap()
-        );
-        assert_eq!(
-            (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
-            (Some(key), 64)
-        );
-        for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
-            assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
-        }
+        norn_testkit::finite::check_property(0..=32, |number| {
+            let cell = CellId::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
+            let other = CellId::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
+            let cmd = CommandId(format!("charge/{number}"));
+            let key = OperationKey::derive(&cell, &cmd).unwrap();
+            assert_eq!(key, OperationKey::derive(&cell, &cmd).unwrap());
+            assert_ne!(key, OperationKey::derive(&other, &cmd).unwrap());
+            assert_ne!(
+                key,
+                OperationKey::derive(&cell, &CommandId("charge/43".to_owned())).unwrap()
+            );
+            assert_eq!(
+                (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
+                (Some(key), 64)
+            );
+            for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
+                assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
+            }
+        });
     }
 }

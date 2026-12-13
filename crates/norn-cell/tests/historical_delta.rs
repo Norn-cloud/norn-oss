@@ -79,50 +79,59 @@ proptest::proptest! {
 }
 #[test]
 fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pins() {
-    let (mut host, plan, context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "bad-source");
-    let prior = coordinate(host.owner(), &context);
-    let old = host
-        .owner()
-        .evaluate_question_known_at(&plan, context.clone(), prior, |_| Ok(true))
-        .expect("quarantined historical answer");
-    let wire = serde_json::to_value(&old.result).expect("answer wire");
-    assert_eq!(
-        serde_json::from_value::<norn_cell::compute::QueryResult>(wire).expect("answer roundtrip"),
-        old.result
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &(75_001i64..100_000, 60_000i64..75_000),
+        |(bad, corrected)| {
+            let (mut host, plan, context) = quality_fixture();
+            capture_quality(&mut host, bad, "bad-source");
+            let prior = coordinate(host.owner(), &context);
+            let old = host
+                .owner()
+                .evaluate_question_known_at(&plan, context.clone(), prior, |_| Ok(true))
+                .expect("quarantined historical answer");
+            let wire = serde_json::to_value(&old.result).expect("answer wire");
+            assert_eq!(
+                serde_json::from_value::<norn_cell::compute::QueryResult>(wire)
+                    .expect("answer roundtrip"),
+                old.result
+            );
+            let pins = old.result.exclusions.clone();
+            assert_eq!(pins.len(), 1);
+            let mut restated = IncrementalQuestion::rebuild_known_at(
+                host.owner(),
+                &plan,
+                old.result.context.clone(),
+                prior,
+                |_| Ok(true),
+            )
+            .expect("rebuild prior quarantined generation");
+            assert_eq!(restated.result().exclusions, pins);
+            capture_quality(&mut host, corrected, "corrected-source");
+            let next = coordinate(host.owner(), &context);
+            let delta = restated
+                .advance_known_at(host.owner(), context.clone(), next, |_| Ok(true))
+                .expect("restate correction");
+            let mut exact = host
+                .owner()
+                .evaluate_question_known_at(&plan, context, next, |_| Ok(true))
+                .expect("recompute restatement")
+                .result;
+            exact.engine = Engine::Ivm;
+            assert_eq!(delta, &exact);
+            assert_eq!(delta.exclusions.len(), 0);
+            let historical = IncrementalQuestion::rebuild_known_at(
+                host.owner(),
+                &plan,
+                old.result.context,
+                prior,
+                |_| Ok(true),
+            )
+            .expect("rebuild historical frontier after restatement");
+            assert_eq!(historical.result().exclusions, pins);
+            assert_eq!(historical.result().rows, old.result.rows);
+
+            Ok(())
+        },
     );
-    let pins = old.result.exclusions.clone();
-    assert_eq!(pins.len(), 1);
-    let mut restated = IncrementalQuestion::rebuild_known_at(
-        host.owner(),
-        &plan,
-        old.result.context.clone(),
-        prior,
-        |_| Ok(true),
-    )
-    .expect("rebuild prior quarantined generation");
-    assert_eq!(restated.result().exclusions, pins);
-    capture_quality(&mut host, 73_500, "corrected-source");
-    let next = coordinate(host.owner(), &context);
-    let delta = restated
-        .advance_known_at(host.owner(), context.clone(), next, |_| Ok(true))
-        .expect("restate correction");
-    let mut exact = host
-        .owner()
-        .evaluate_question_known_at(&plan, context, next, |_| Ok(true))
-        .expect("recompute restatement")
-        .result;
-    exact.engine = Engine::Ivm;
-    assert_eq!(delta, &exact);
-    assert_eq!(delta.exclusions.len(), 0);
-    let historical = IncrementalQuestion::rebuild_known_at(
-        host.owner(),
-        &plan,
-        old.result.context,
-        prior,
-        |_| Ok(true),
-    )
-    .expect("rebuild historical frontier after restatement");
-    assert_eq!(historical.result().exclusions, pins);
-    assert_eq!(historical.result().rows, old.result.rows);
 }

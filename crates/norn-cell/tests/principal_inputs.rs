@@ -423,7 +423,25 @@ fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestR
 }
 
 #[test]
-fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
+fn principal_inputs_are_scoped_and_replayed_by_turn() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &("turn-[a-z]{1,18}"),
+        |turn| {
+            let run = || -> TestResult {
+                assert_approval_requires_the_role_in_the_subject_scope(&turn)?;
+                replay_reads_the_receipt_and_never_resolves_again_after_grants_change(&turn)?;
+                an_input_that_cannot_be_resolved_fails_closed_and_names_no_value(&turn)?;
+                a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed(&turn)?;
+                a_duplicate_create_only_refuses_before_resolving_principal_inputs(&turn)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+}
+
+fn assert_approval_requires_the_role_in_the_subject_scope(turn: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let defs = types()?;
     let rules = [rule()?];
@@ -436,10 +454,11 @@ fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
     let mut foreign_cell = open(&dir.path().join("scope.sqlite"), &defs)?;
     for (target, authz, actor, key) in [
         (&mut cell, &host, "user:bob", "bob-1"),
-        (&mut foreign_cell, &foreign, "user:alice", "alice-1"),
+        (&mut foreign_cell, &foreign, "user:alice", turn),
     ] {
         let refused = commit_action(target, &catalog, &call(&action, actor, key)?, authz)
-            .expect_err("approval requires a role at the subject's scope");
+            .err()
+            .ok_or("approval requires a role at the subject's scope")?;
         assert!(
             refused.code().ends_with("invariant_violation"),
             "{key}: {refused}"
@@ -447,17 +466,16 @@ fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
         assert_eq!(status(target)?, text("draft"), "{key}");
         assert!(stored_record(target, key)?.is_none(), "{key}");
     }
-    let req = call(&action, "user:alice", "alice-1")?;
+    let req = call(&action, "user:alice", turn)?;
     let ActionOutcome::Committed { record, .. } = commit_action(&mut cell, &catalog, &req, &host)?
     else {
-        panic!("the first call commits");
+        return Err("the first call commits".into());
     };
     assert_eq!(status(&cell)?, text("approved"));
     assert_approver_record(&record, &FactKey::new(EXPENSE, "EXP-1"))
 }
 
-#[test]
-fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> TestResult {
+fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change(turn: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("replay.sqlite");
     let defs = types()?;
@@ -465,12 +483,12 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = action()?;
     let host = Directory::new(&[("user:alice", &["approver"])])?;
-    let request = call(&action, "user:alice", "alice-1")?;
+    let request = call(&action, "user:alice", turn)?;
     let mut cell = open(&path, &defs)?;
     let ActionOutcome::Committed { record, .. } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
-        panic!("the first call commits");
+        return Err("the first call commits".into());
     };
     assert_eq!(host.resolutions.get(), 1);
     host.roles.borrow_mut().clear();
@@ -480,11 +498,11 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
-        panic!("an exact retry replays");
+        return Err("an exact retry replays".into());
     };
     assert_eq!(host.resolutions.get(), 1, "replay never resolves");
     assert_eq!(replayed, record);
-    assert_eq!(stored_record(&cell, "alice-1")?, Some(record));
+    assert_eq!(stored_record(&cell, turn)?, Some(record));
     let rec = replayed.principal_inputs.ok_or("no principal inputs")?;
     assert_eq!(rec.policy_version, "grants/1");
     assert_eq!(
@@ -498,13 +516,13 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
         &call(&action, "user:alice", "alice-2")?,
         &host,
     )
-    .expect_err("revoked principal");
+    .err()
+    .ok_or("revoked principal")?;
     assert_eq!((fresh.code(), host.resolutions.get()), (UNAVAILABLE, 2));
     Ok(())
 }
 
-#[test]
-fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestResult {
+fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value(turn: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let defs = types()?;
     let rules = [rule()?];
@@ -538,7 +556,9 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
     for (index, host) in hosts.iter().enumerate() {
         let key = format!("closed-{index}");
         let req = call(&action, "user:alice", &key)?;
-        let refused = commit_action(&mut cell, &catalog, &req, host.as_ref()).expect_err("refuses");
+        let refused = commit_action(&mut cell, &catalog, &req, host.as_ref())
+            .err()
+            .ok_or("refuses")?;
         assert_eq!(refused.code(), UNAVAILABLE, "{refused}");
         let msg = refused.to_string();
         assert!(
@@ -548,15 +568,18 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
         assert_eq!(status(&cell)?, text("draft"));
         assert!(stored_record(&cell, &key)?.is_none());
     }
-    let carol = call(&action, "user:carol", "carol-1")?;
-    let unknown = commit_action(&mut cell, &catalog, &carol, &honest).expect_err("unverified");
+    let carol = call(&action, "user:carol", turn)?;
+    let unknown = commit_action(&mut cell, &catalog, &carol, &honest)
+        .err()
+        .ok_or("unverified")?;
     assert_eq!(unknown.code(), UNAVAILABLE);
     assert!(unknown.to_string().contains("isApprover"), "{unknown}");
     Ok(())
 }
 
-#[test]
-fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -> TestResult {
+fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed(
+    turn: &str,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let defs = types()?;
     let rules = [rule()?, advance_rule()?];
@@ -575,7 +598,8 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         Ok(())
     };
     let unknown = commit_action(&mut cell, &catalog, &file("user:carol", "carol-1")?, &host)
-        .expect_err("unverified principal");
+        .err()
+        .ok_or("unverified principal")?;
     assert_eq!(unknown.code(), UNAVAILABLE, "{unknown}");
     untouched(&cell, "carol-1")?;
     let incomplete = Tampered {
@@ -590,20 +614,22 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         &file("user:alice", "alice-0")?,
         &incomplete,
     )
-    .expect_err("incomplete answer");
+    .err()
+    .ok_or("incomplete answer")?;
     assert_eq!(missing.code(), UNAVAILABLE, "{missing}");
     assert!(missing.to_string().contains("isApprover"), "{missing}");
     untouched(&cell, "alice-0")?;
     let refused = commit_action(&mut cell, &catalog, &file("user:bob", "bob-1")?, &host)
-        .expect_err("non-approver");
+        .err()
+        .ok_or("non-approver")?;
     assert!(refused.code().ends_with("invariant_violation"), "{refused}");
     untouched(&cell, "bob-1")?;
     let resolutions = host.resolutions.get();
-    let request = file("user:alice", "alice-1")?;
+    let request = file("user:alice", turn)?;
     let ActionOutcome::Committed { record, .. } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
-        panic!("the create commits");
+        return Err("the create commits".into());
     };
     assert_eq!(host.resolutions.get(), resolutions.saturating_add(1));
     let created = cell.load(&advance)?.values.ok_or("advance exists")?;
@@ -613,22 +639,21 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     );
     assert_approver_record(&record, &advance)?;
     assert_eq!(
-        stored_call(&cell, "expense.advance.file", "alice-1")?,
+        stored_call(&cell, "expense.advance.file", turn)?,
         Some(record.clone())
     );
     host.roles.borrow_mut().clear();
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
-        panic!("an exact retry replays");
+        return Err("an exact retry replays".into());
     };
     assert_eq!(host.resolutions.get(), resolutions.saturating_add(1));
     assert_eq!(replayed, record);
     Ok(())
 }
 
-#[test]
-fn a_duplicate_create_only_refuses_before_resolving_principal_inputs() -> TestResult {
+fn a_duplicate_create_only_refuses_before_resolving_principal_inputs(turn: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let defs = types()?;
     let rules = [rule()?, advance_rule()?];
@@ -637,10 +662,11 @@ fn a_duplicate_create_only_refuses_before_resolving_principal_inputs() -> TestRe
     let host = Directory::new(&[("user:alice", &["approver"])])?;
     let mut cell = open(&dir.path().join("dup.sqlite"), &defs)?;
     let file = |key| advance_call(&action, "user:alice", key);
-    commit_action(&mut cell, &catalog, &file("alice-1")?, &host)?;
+    commit_action(&mut cell, &catalog, &file(turn)?, &host)?;
     let resolutions = host.resolutions.get();
     let dup = commit_action(&mut cell, &catalog, &file("alice-2")?, &host)
-        .expect_err("duplicate create_only refuses");
+        .err()
+        .ok_or("duplicate create_only refuses")?;
     assert_eq!(dup.code(), "action.write_mode_failed", "{dup}");
     assert_eq!(host.resolutions.get(), resolutions);
     Ok(())

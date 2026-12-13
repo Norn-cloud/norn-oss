@@ -5,238 +5,236 @@
     missing_docs,
     reason = "golden contract tests"
 )]
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
 use norn_ir::LawIR;
+use norn_ir::canonical::{HashProfile, canonical_json_of, canonicalize_json, parse_json_verbatim};
 use serde_json::Value;
 
-fn effective_instance() -> norn_ir::verification::EffectiveLawInstance {
-    use norn_ir::definition_catalog::{Member, MemberRef};
-    let at = |id: &str, member| MemberRef {
-        artifact_id: id.to_owned(),
-        version: "1.0.0".to_owned(),
-        member,
-    };
-    let origin = at(
-        "toy.capacity",
-        Member::Type {
-            type_name: "toy.Capacity".to_owned(),
-        },
-    );
-    let subject = at(
-        "toy.credit",
-        Member::Type {
-            type_name: "toy.Credit".to_owned(),
-        },
-    );
-    norn_ir::verification::EffectiveLawInstance {
-        law: at(
-            "toy.capacity.law",
-            Member::Law {
-                law: "toy.preserve".to_owned(),
-            },
-        ),
-        law_digest: "a".repeat(64),
-        subject: subject.clone(),
-        subject_digest: "b".repeat(64),
-        attachment: norn_ir::LawRoot::Pack("toy.layer".to_owned()),
-        origin: origin.clone(),
-        paths: vec![vec![origin, subject.clone()]],
-        instance_paths: Vec::new(),
-        bindings: std::collections::BTreeMap::from([("self".to_owned(), subject)]),
+type Pins = BTreeMap<String, String>;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinTransition {
+    path: String,
+    pointer: String,
+    old: String,
+    new: String,
+}
+
+fn split_key(key: &str) -> Option<(&str, bool)> {
+    let (p, ptr) = key.split_once('#')?;
+    let p_ok = !p.is_empty()
+        && !p.contains(['#', '\\'])
+        && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..");
+    let tilde_ok = ptr.split('~').skip(1).all(|s| s.starts_with(['0', '1']));
+    let ptr_ok = ptr.is_empty() || (ptr.starts_with('/') && !ptr.contains('#') && tilde_ok);
+    let refusal = p == "fixtures/refusal" || p.starts_with("fixtures/refusal/");
+    (p_ok && ptr_ok).then_some((p, refusal))
+}
+
+fn is_sha256(d: &str) -> bool {
+    let hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
+    d.strip_prefix("sha256:")
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(hex))
+}
+
+fn parse_pins(text: &str) -> Result<Pins, String> {
+    parse_json_verbatim(text).map_err(|e| e.to_string())?;
+    let m: Pins = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let ok = m
+        .iter()
+        .all(|(k, d)| split_key(k).is_some() && is_sha256(d));
+    ok.then_some(m).ok_or_else(|| "invalid pin map".into())
+}
+
+fn verify_transitions(golden: &Pins, actual: &Pins, manifest: &str) -> Result<(), String> {
+    parse_json_verbatim(manifest).map_err(|e| e.to_string())?;
+    let items: Vec<PinTransition> = serde_json::from_str(manifest).map_err(|e| e.to_string())?;
+    if items.is_empty() || !golden.keys().eq(actual.keys()) {
+        return Err("empty transition manifest or pin key inventory changed".into());
+    }
+    let mut reviewed = BTreeMap::new();
+    for t in items {
+        let key = format!("{}#{}", t.path, t.pointer);
+        let ok = split_key(&key).is_some_and(|(_, r)| !r)
+            && is_sha256(&t.old)
+            && is_sha256(&t.new)
+            && t.old != t.new;
+        if !ok || reviewed.insert(key.clone(), (t.old, t.new)).is_some() {
+            return Err(format!("invalid/protected/duplicate transition: {key}"));
+        }
+    }
+    let mut changed = BTreeMap::new();
+    for (k, old) in golden.iter().filter(|(k, old)| &actual[*k] != *old) {
+        if split_key(k).is_none_or(|(_, r)| r) {
+            return Err(format!("refusal drift: {k}"));
+        }
+        changed.insert(k.clone(), (old.clone(), actual[k].clone()));
+    }
+    (reviewed == changed)
+        .then_some(())
+        .ok_or_else(|| format!("mismatch: {reviewed:?} != {changed:?}"))
+}
+
+fn walk_laws(v: &Value, ptr: &str, rel: &str, out: &mut BTreeMap<String, Value>) {
+    if let Value::Object(map) = v {
+        let req = "lawVersion id subject scope modality response";
+        if req.split(' ').all(|k| map.contains_key(k)) {
+            assert!(out.insert(format!("{rel}#{ptr}"), v.clone()).is_none());
+        }
+        for (k, c) in map {
+            let esc = k.replace('~', "~0").replace('/', "~1");
+            walk_laws(c, &format!("{ptr}/{esc}"), rel, out);
+        }
+    } else if let Value::Array(xs) = v {
+        for (i, c) in xs.iter().enumerate() {
+            walk_laws(c, &format!("{ptr}/{i}"), rel, out);
+        }
     }
 }
 
-#[test]
-fn law_instance_contract_keeps_identity_and_diamond_paths_separate_from_law_ir() {
-    let mut instance = effective_instance();
-    let mut other_path = instance.paths.first().expect("path").clone();
-    other_path.insert(1, instance.law.clone());
-    instance.paths.push(other_path);
-    let wire = serde_json::to_value(&instance).expect("wire");
-    assert_eq!(
-        serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(wire.clone())
-            .expect("instance"),
-        instance
-    );
-    assert!(serde_json::from_value::<LawIR>(wire.clone()).is_err());
-    assert_eq!(wire["paths"].as_array().expect("paths").len(), 2);
-    for field in [
-        "lawDigest",
-        "subjectDigest",
-        "origin",
-        "paths",
-        "instancePaths",
-        "bindings",
-    ] {
-        let mut invalid = wire.clone();
-        invalid.as_object_mut().expect("instance").remove(field);
-        assert!(
-            serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
-        );
-    }
-    let mut invalid = wire;
-    invalid["proved"] = serde_json::json!(true);
-    assert!(
-        serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
-    );
-}
-
-fn pack_reference(id: String) -> norn_ir::PackInstanceRef {
-    norn_ir::PackInstanceRef {
-        instance_id: id,
-        pack: norn_ir::mapping::InterpretationEndpoint {
-            artifact_id: "toy.pack".to_owned(),
-            version: "1.0.0".to_owned(),
-            sha256: "a".repeat(64),
-        },
-    }
-}
-
-#[test]
-fn law_contained_contract_retains_exact_instance_paths_and_refuses_missing_pins() {
-    let mut instance = effective_instance();
-    instance.instance_paths = vec![vec![
-        pack_reference("root".to_owned()),
-        pack_reference("leaf".to_owned()),
-    ]];
-    let wire = serde_json::to_value(&instance).expect("wire");
-    assert_eq!(
-        serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(wire.clone())
-            .expect("instance"),
-        instance
-    );
-    for field in ["instanceId", "pack"] {
-        let mut invalid = wire.clone();
-        invalid["instancePaths"][0][1]
-            .as_object_mut()
-            .expect("instance ref")
-            .remove(field);
-        assert!(
-            serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
-        );
-    }
-    let mut invalid = wire;
-    invalid["instancePaths"][0][1]["pack"]
-        .as_object_mut()
-        .expect("pin")
-        .remove("sha256");
-    assert!(
-        serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
-    );
-}
-
-/// Every `LawIR` object (a JSON object with the law's required members) in
-/// the repository's `registry/` and `fixtures/` trees, keyed by
-/// `path#pointer`, in path order.
-fn repository_laws() -> Vec<(String, Value)> {
-    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .expect("readable directory")
-            .map(|entry| entry.expect("entry").path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                files(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "json") {
-                out.push(path);
+fn repo_laws(root: &Path) -> BTreeMap<String, Value> {
+    let mut stack = vec![root.join("registry"), root.join("fixtures")];
+    let (mut seen, mut out) = (BTreeSet::new(), BTreeMap::new());
+    while let Some(dir) = stack.pop() {
+        let rd = std::fs::read_dir(dir).expect("dir");
+        let mut es: Vec<_> = rd.map(|e| e.expect("e").path()).collect();
+        es.sort();
+        for p in es {
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|e| e == "json") {
+                let rel = p.strip_prefix(root).expect("r");
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                assert!(seen.insert(rel.clone()), "duplicate path: {rel}");
+                let text = std::fs::read_to_string(&p).expect("read");
+                if let Ok(v) = serde_json::from_str(&text) {
+                    walk_laws(&v, "", &rel, &mut out);
+                }
             }
         }
     }
-    fn walk(value: &Value, pointer: &str, key: &str, out: &mut Vec<(String, Value)>) {
-        match value {
-            Value::Object(map) => {
-                if [
-                    "lawVersion",
-                    "id",
-                    "subject",
-                    "scope",
-                    "modality",
-                    "response",
-                ]
-                .iter()
-                .all(|member| map.contains_key(*member))
-                {
-                    out.push((format!("{key}#{pointer}"), value.clone()));
-                }
-                for (name, child) in map {
-                    let escaped = name.replace('~', "~0").replace('/', "~1");
-                    walk(child, &format!("{pointer}/{escaped}"), key, out);
-                }
-            }
-            Value::Array(items) => {
-                for (index, child) in items.iter().enumerate() {
-                    walk(child, &format!("{pointer}/{index}"), key, out);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-        }
-    }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut paths = Vec::new();
-    for tree in ["registry", "fixtures"] {
-        files(&root.join(tree), &mut paths);
-    }
-    let mut laws = Vec::new();
-    for path in paths {
-        let text = std::fs::read_to_string(&path).expect("readable fixture");
-        let Ok(value) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let key = path
-            .strip_prefix(&root)
-            .expect("inside the repository")
-            .to_string_lossy()
-            .replace('\\', "/");
-        walk(&value, "", &key, &mut laws);
-    }
-    laws
+    out
 }
 
-/// The optional exception tree changes no existing law: every law artifact
-/// under `registry/` and `fixtures/` decodes, re-encodes to exactly the
-/// canonical bytes of its source JSON, and keeps the Norn1 pin recorded in
-/// `tests/golden/law-pins.json` (generated from the code before the field
-/// existed). Regenerate only for a deliberate fixture change:
-/// `NORN_UPDATE_LAW_PINS=1 cargo test -p norn-ir --test suites law_ir::`.
+fn has_retired_text(v: &Value) -> bool {
+    let s = |x: &Value, k: &str| x.get(k).is_some_and(Value::is_string);
+    let ex = v.get("exceptions").and_then(Value::as_array);
+    let pred = v.pointer("/response/kind").and_then(Value::as_str) == Some("predicate");
+    let expr = pred
+        && v.pointer("/response/expression")
+            .is_some_and(Value::is_string);
+    s(v, "condition") || expr || ex.is_some_and(|xs| xs.iter().any(|i| s(i, "condition")))
+}
+
+/// Validates repository law pins without writing by default. Reviewed updates require
+/// `NORN_LAW_PIN_TRANSITIONS=<path>` to a JSON array of `{path, pointer, old, new}` matching
+/// the exact changed active set; `NORN_UPDATE_LAW_PINS` is refused.
 #[test]
 fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
-    use norn_ir::canonical::{HashProfile, canonical_json_of, canonicalize_json};
-    let golden_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/law-pins.json");
-    let mut pins = serde_json::Map::new();
-    for (key, raw) in repository_laws() {
-        let law: LawIR = serde_json::from_value(raw.clone())
-            .unwrap_or_else(|error| panic!("{key} decodes as LawIR: {error}"));
-        let source = canonicalize_json(serde_json::to_vec(&raw).expect("raw bytes"))
-            .expect("canonical source");
-        let encoded = canonical_json_of(&law).expect("canonical law");
-        assert_eq!(encoded, source, "{key}: canonical bytes changed");
-        pins.insert(
-            key,
-            Value::String(format!(
-                "sha256:{}",
-                HashProfile::Norn1.hash_canonical_bytes(&encoded)
-            )),
-        );
+    assert!(std::env::var_os("NORN_UPDATE_LAW_PINS").is_none());
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let golden_path = base.join("tests/golden/law-pins.json");
+    let golden = parse_pins(&std::fs::read_to_string(&golden_path).expect("pins")).expect("valid");
+    let hash_of = |b: &[u8]| format!("sha256:{}", HashProfile::Norn1.hash_canonical_bytes(b));
+    let mut pins = Pins::new();
+    for (key, raw) in repo_laws(&base.join("../..")) {
+        let (_, refusal) = split_key(&key).expect("key");
+        let src = canonicalize_json(serde_json::to_vec(&raw).expect("raw")).expect("canonical");
+        let hash = hash_of(&src);
+        if has_retired_text(&raw) {
+            assert!(serde_json::from_value::<LawIR>(raw).is_err(), "{key}");
+            assert!(refusal, "{key}: active law carries retired text");
+        } else {
+            let law: LawIR = serde_json::from_value(raw).unwrap_or_else(|e| panic!("{key}: {e}"));
+            let enc = canonical_json_of(&law).expect("canonical law");
+            let rt: LawIR = serde_json::from_slice(&enc).expect("rt");
+            assert_eq!((&enc, rt, &hash_of(&enc)), (&src, law, &hash));
+        }
+        if refusal {
+            assert_eq!(golden.get(&key), Some(&hash), "{key}: refusal drifted");
+        }
+        assert!(pins.insert(key, hash).is_none(), "duplicate law key");
     }
-    assert!(
-        pins.len() >= 10,
-        "found only {} laws; the scan is broken",
-        pins.len()
-    );
-    let actual = Value::Object(pins);
-    if std::env::var_os("NORN_UPDATE_LAW_PINS").is_some() {
-        let mut text = serde_json::to_string_pretty(&actual).expect("pins");
-        text.push('\n');
-        std::fs::write(&golden_path, text).expect("write pins");
+    assert!(pins.len() >= 10 && pins.keys().eq(golden.keys()));
+    if let Some(manifest) = std::env::var_os("NORN_LAW_PIN_TRANSITIONS") {
+        assert!(!manifest.is_empty(), "empty transition manifest path");
+        let text = std::fs::read_to_string(&manifest).expect("read transition manifest");
+        verify_transitions(&golden, &pins, &text).unwrap_or_else(|e| panic!("{e}"));
+        let out = format!("{}\n", serde_json::to_string_pretty(&pins).expect("pins"));
+        std::fs::write(&golden_path, out).expect("write pins");
         return;
     }
-    let golden: Value = serde_json::from_str(
-        &std::fs::read_to_string(&golden_path).expect("golden pins are checked in"),
-    )
-    .expect("golden pins");
-    assert_eq!(
-        actual, golden,
-        "a law's pin changed or a law was added or removed"
-    );
+    assert_eq!(pins, golden, "law pins changed without review");
+}
+
+#[test]
+fn law_instance_typed_core_and_pin_transition_contracts() {
+    type Inst = norn_ir::verification::EffectiveLawInstance;
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let o = r#"{"artifactId":"toy.capacity","version":"1.0.0","member":{"kind":"type","typeName":"toy.Capacity"}}"#;
+    let s = r#"{"artifactId":"toy.credit","version":"1.0.0","member":{"kind":"type","typeName":"toy.Credit"}}"#;
+    let l = r#"{"artifactId":"toy.capacity.law","version":"1.0.0","member":{"kind":"law","law":"toy.preserve"}}"#;
+    let iwire: Value = serde_json::from_str(&format!(r#"{{"law":{l},"lawDigest":"{a}","subject":{s},"subjectDigest":"{b}","attachment":{{"kind":"pack","id":"toy.layer"}},"origin":{o},"paths":[[{o},{s}],[{o},{l},{s}]],"instancePaths":[[{{"instanceId":"root","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{a}"}}}},{{"instanceId":"leaf","pack":{{"artifactId":"toy.pack","version":"1.0.0","sha256":"{a}"}}}}]],"bindings":{{"self":{s}}}}}"#)).expect("iw");
+    let inst: Inst = serde_json::from_value(iwire.clone()).expect("inst");
+    assert_eq!(serde_json::to_value(&inst).expect("rt"), iwire);
+    assert!(serde_json::from_value::<LawIR>(iwire.clone()).is_err());
+    assert_eq!(iwire["paths"].as_array().expect("paths").len(), 2);
+    for spec in "lawDigest subjectDigest origin paths instancePaths bindings /instancePaths/0/1:instanceId /instancePaths/0/1:pack /instancePaths/0/1/pack:sha256".split(' ') {
+        let (ptr, k) = spec.split_once(':').unwrap_or(("", spec));
+        let mut bad = iwire.clone();
+        bad.pointer_mut(ptr).expect("p").as_object_mut().expect("o").remove(k);
+        assert!(serde_json::from_value::<Inst>(bad).is_err());
+    }
+    let mut extra_f = iwire;
+    extra_f["proved"] = Value::Bool(true);
+    assert!(serde_json::from_value::<Inst>(extra_f).is_err());
+    let pr = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"self","property":"ok"}}}],"result":0}}"#;
+    let lwire: Value = serde_json::from_str(&format!(r#"{{"lawVersion":"0.1","id":"demo.order.approved","owner":"demo","severity":"error","rationale":"typed","provenance":{{"source":"system"}},"scope":{{"root":{{"kind":"entity","id":"demo.Order"}},"objectTypes":["demo.Order"]}},"subject":"demo.Order","condition":{pr},"modality":{{"kind":"always"}},"response":{{"kind":"predicate","expression":{pr}}},"exceptions":[{{"id":"demo.order.exempt","overrides":"demo.order.approved","condition":{pr},"rationale":"exempt","source":{{"artifactId":"demo.rules","pointer":"/rules/0"}}}}]}}"#)).expect("lw");
+    let law: LawIR = serde_json::from_value(lwire.clone()).expect("LawIR");
+    let enc = canonical_json_of(&law).expect("c");
+    let src = canonicalize_json(serde_json::to_vec(&lwire).expect("r")).expect("c");
+    let rt: LawIR = serde_json::from_slice(&enc).expect("rt");
+    assert_eq!((&enc, rt), (&src, law));
+    for ptr in "/condition /response/expression /exceptions/0/condition".split(' ') {
+        for bad in [Value::String("self.x".into()), Value::Null] {
+            let mut m = lwire.clone();
+            *m.pointer_mut(ptr).expect("slot") = bad;
+            assert!(serde_json::from_value::<LawIR>(m).is_err());
+        }
+    }
+    let h = |c: &str| format!("sha256:{}", c.repeat(64));
+    let (h1, h2, h3, h4) = (h("1"), h("2"), h("3"), h("4"));
+    let row = |p: &str, ptr: &str, o: &str, n: &str| {
+        format!(r#"{{"path":"{p}","pointer":"{ptr}","old":"{o}","new":"{n}"}}"#)
+    };
+    let (pa, rf) = ("fixtures/a.json", "fixtures/refusal/definitions.json");
+    let mk = |x: &str, y: &str, z: &str| {
+        let s = format!(r#"{{"{pa}#/0":"{x}","{pa}#/1":"{y}","{rf}#/0":"{z}"}}"#);
+        parse_pins(&s).expect("p")
+    };
+    let (golden, actual) = (mk(&h1, &h2, &h3), mk(&h4, &h3, &h3));
+    let (r0, r1) = (row(pa, "/0", &h1, &h4), row(pa, "/1", &h2, &h3));
+    assert!(verify_transitions(&golden, &actual, &format!("[{r0},{r1}]")).is_ok());
+    assert!(parse_pins(&format!(r#"{{"{pa}#/0":"{h1}","{pa}#/0":"{h2}"}}"#)).is_err());
+    let rfm = format!("[{r0},{r1},{}]", row(rf, "/0", &h3, &h4));
+    assert!(verify_transitions(&golden, &mk(&h4, &h3, &h4), &rfm).is_err());
+    for bad in [
+        "[]".to_owned(),
+        format!("[{r0}]"),
+        format!("[{r0},{r0}]"),
+        format!("[{r0},{r1},{}]", row("fixtures/b.json", "/0", &h1, &h2)),
+        format!("[{},{r1}]", row(pa, "/0", &h2, &h4)),
+        format!("[{},{r1}]", row(pa, "/0", &h1, &h3)),
+        format!("[{},{r1}]", row(pa, "/0", &h1, &h1)),
+        format!("[{},{r1}]", row("../a.json", "/0", &h1, &h4)),
+        format!("[{},{r1}]", row(pa, "/~2", &h1, &h4)),
+        format!("[{},{r1}]", row(pa, "/0", "sha256:BAD", &h4)),
+        format!("[{},{r1}]", r0.replace(r#""path""#, r#""path":"x","path""#)),
+        format!("[{},{r1}]", r0.replace('}', r#","x":"1"}"#)),
+    ] {
+        assert!(verify_transitions(&golden, &actual, &bad).is_err(), "{bad}");
+    }
 }

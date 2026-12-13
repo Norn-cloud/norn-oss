@@ -55,111 +55,110 @@ fn check(goal: &CertGoal, multipliers: &[&str]) -> Result<(), CertError> {
 #[test]
 fn valid_certificates_pass_and_seal_their_goal() {
     let goal = linear_goal(2);
-    let finite_a = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -2)]);
-    let finite_b = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -3)]);
-    assert_ne!(
-        finite_a.canonical_goal_hash(),
-        finite_b.canonical_goal_hash()
-    );
-    let mut refs = Vec::new();
-    for (target, bound) in [
-        (&goal, farkas(&goal, &["1/2", "1", "1/2"])),
-        (&goal, farkas(&goal, &["1", "2", "1"])),
-        (
-            &finite_a,
-            BoundCertificate {
-                binding: finite_a.binding(),
-                certificate: Certificate::FiniteEnumeration { cases: 2 },
+    let mut refs = std::collections::BTreeSet::new();
+    crate::check_property(1_i64..=16, |n| {
+        let x = n.to_string();
+        let twice = n.saturating_mul(2).to_string();
+        let bound = farkas(&goal, &[&x, &twice, &x]);
+        let verified = verify(&goal, &bound, &CertBudget::default()).unwrap();
+        assert_eq!(verified.binding(), goal.binding());
+        assert_eq!(verified.goal_hash(), goal.canonical_goal_hash());
+        assert!(refs.insert(verified.certificate_ref()));
+        let domain = (0..n).map(|i| vec![i]).collect();
+        let finite = finite_goal(domain, vec![row(&[1], n.saturating_neg())]);
+        let bound = BoundCertificate {
+            binding: finite.binding(),
+            certificate: Certificate::FiniteEnumeration {
+                cases: crate::count(usize::try_from(n).unwrap()),
             },
-        ),
-    ] {
-        let verified = verify(target, &bound, &CertBudget::default()).unwrap();
-        assert_eq!(verified.binding(), target.binding());
-        assert_eq!(verified.goal_hash(), target.canonical_goal_hash());
-        refs.push(verified.certificate_ref());
-    }
-    assert_ne!(refs[0], refs[1]);
+        };
+        assert_eq!(
+            verify(&finite, &bound, &CertBudget::default())
+                .unwrap()
+                .binding(),
+            finite.binding()
+        );
+    });
 }
 
 #[test]
 fn substituted_certificates_are_rejected() {
     let issued = linear_goal(2);
     let bound = farkas(&issued, &["1/2", "1", "1/2"]);
-    let other_goal = CertGoal::new(
-        DEFINITIONS,
-        FRAME,
-        1,
-        2,
-        Obligation::LinearInfeasible {
-            variables: 2,
-            inequalities: vec![row(&[2, 1], -3), row(&[-1, 0], 0), row(&[0, -1], 2)],
-        },
-    );
-    let other_definitions = CertGoal::new([8; 32], FRAME, 1, 2, issued.obligation.clone());
-    let other_frame = CertGoal::new(DEFINITIONS, [9; 32], 1, 2, issued.obligation.clone());
-    let other_semantics = CertGoal::new(DEFINITIONS, FRAME, 2, 2, issued.obligation.clone());
-    for target in [
-        other_goal,
-        linear_goal(3),
-        other_definitions,
-        other_frame,
-        other_semantics,
-    ] {
-        assert_ne!(target.binding(), issued.binding());
+    crate::check_property(0..32_u8, |mask| {
+        let target = CertGoal::new(
+            if mask & 1 == 0 { DEFINITIONS } else { [8; 32] },
+            if mask & 2 == 0 { FRAME } else { [9; 32] },
+            if mask & 4 == 0 { 1 } else { 2 },
+            if mask & 8 == 0 { 2 } else { 3 },
+            Obligation::LinearInfeasible {
+                variables: 2,
+                inequalities: vec![
+                    row(&[2, 1], -3),
+                    row(&[-1, 0], 0),
+                    row(&[0, -1], if mask & 16 == 0 { 1 } else { 2 }),
+                ],
+            },
+        );
+        assert_eq!(target.binding() == issued.binding(), mask == 0);
         let result = verify(&target, &bound, &CertBudget::default());
-        assert_eq!(result, Err(CertError::BindingMismatch));
-    }
+        assert_eq!(
+            result.err(),
+            (mask != 0).then_some(CertError::BindingMismatch)
+        );
+    });
 }
 
 #[test]
 fn adversarial_farkas_certificates_fail_closed() {
     let goal = linear_goal(2);
-    let cases: [(&[&str], CertError); 6] = [
-        (
-            &["-1/2", "1", "1/2"],
-            CertError::NegativeMultiplier { index: 0 },
-        ),
-        (
-            &["1", "1", "1/2"],
-            CertError::VariableNotCancelled { variable: 0 },
-        ),
-        (&["0", "0", "0"], CertError::NonNegativeConstant),
-        (&["1/2", "1"], CertError::MalformedShape),
-        (&["1/2", "1", "1/2", "1"], CertError::MalformedShape),
-        (
-            &[
-                "1/9223372036854775807",
-                "1/9223372036854775806",
-                "1/9223372036854775805",
-            ],
-            CertError::ArithmeticOverflow,
-        ),
-    ];
-    for (multipliers, expected) in cases {
-        assert_eq!(check(&goal, multipliers), Err(expected), "{multipliers:?}");
+    crate::check_property(-1_i64..=3, |a| {
+        for b in 0..=6 {
+            for c in 0..=3 {
+                let result = check(&goal, &[&a.to_string(), &b.to_string(), &c.to_string()]);
+                let expected = if a < 0 {
+                    Err(CertError::NegativeMultiplier { index: 0 })
+                } else if a.saturating_mul(2) != b {
+                    Err(CertError::VariableNotCancelled { variable: 0 })
+                } else if a != c {
+                    Err(CertError::VariableNotCancelled { variable: 1 })
+                } else if a == 0 {
+                    Err(CertError::NonNegativeConstant)
+                } else {
+                    Ok(())
+                };
+                assert_eq!(result, expected);
+            }
+        }
+    });
+    for n in 0..=6 {
+        if n != 3 {
+            assert_eq!(
+                check(&goal, &vec!["1/2"; n]),
+                Err(CertError::MalformedShape)
+            );
+        }
     }
-    for malformed in [
-        "2/4",
-        "1/0",
-        "01",
-        "-0",
-        "0/3",
-        "1/1",
-        "+1",
-        "1.5",
-        "",
-        "-",
-        "1/-2",
-        "1/2/3",
-        "x",
-        "9223372036854775808",
-    ] {
-        let result = check(&goal, &[malformed, "1", "1/2"]);
+    for offset in 0..=4 {
+        let values =
+            [0, 1, 2].map(|i| format!("1/{}", i64::MAX.saturating_sub(offset).saturating_sub(i)));
         assert_eq!(
-            result,
-            Err(CertError::MalformedRational { index: 0 }),
-            "{malformed}"
+            check(&goal, &values.each_ref().map(String::as_str)),
+            Err(CertError::ArithmeticOverflow)
         );
+    }
+    for malformed in "2/4 1/0 01 -0 0/3 1/1 +1 1.5 - 1/-2 1/2/3 x 9223372036854775808"
+        .split(' ')
+        .chain([""])
+    {
+        for index in 0..3 {
+            let mut values = ["1/2", "1", "1/2"];
+            values[index] = malformed;
+            assert_eq!(
+                check(&goal, &values),
+                Err(CertError::MalformedRational { index })
+            );
+        }
     }
 }
 
@@ -168,98 +167,86 @@ fn budgets_and_kinds_fail_closed() {
     let goal = linear_goal(2);
     let bound = farkas(&goal, &["1/2", "1", "1/2"]);
     let base = CertBudget::default();
-    let finite = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -2)]);
-    let falsified = finite_goal(vec![vec![0], vec![2]], vec![row(&[1], -2)]);
-    let duped = finite_goal(vec![vec![0], vec![0]], vec![row(&[1], -2)]);
-    let empty = finite_goal(Vec::new(), vec![row(&[1], -2)]);
-    let fin = |g: &CertGoal, cases: u64| BoundCertificate {
-        binding: g.binding(),
-        certificate: Certificate::FiniteEnumeration { cases },
-    };
-    let ext = BoundCertificate {
-        binding: goal.binding(),
-        certificate: Certificate::ExternalKernel {
-            kernel: "lean".to_owned(),
-            digest: "00".to_owned(),
-        },
-    };
-    let wrong_kind = BoundCertificate {
-        binding: finite.binding(),
-        ..bound.clone()
-    };
-    let cases = [
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                hypotheses: 2,
-                ..base
+    crate::check_property(0..=10, |steps| {
+        for hypotheses in 2..=3 {
+            for variables in 1..=2 {
+                for multiplier_bytes in 2..=3 {
+                    let budget = CertBudget {
+                        hypotheses,
+                        variables,
+                        multiplier_bytes,
+                        steps,
+                        ..base
+                    };
+                    let expected = if hypotheses < 3 || variables < 2 || multiplier_bytes < 3 {
+                        Some(CertError::Oversized)
+                    } else {
+                        (steps < 9).then_some(CertError::StepBudgetExceeded)
+                    };
+                    assert_eq!(verify(&goal, &bound, &budget).err(), expected);
+                }
+            }
+        }
+    });
+    for last in -1..=3 {
+        let finite = finite_goal(vec![vec![0], vec![last]], vec![row(&[1], -2)]);
+        for cases in 1..=3 {
+            let fin = BoundCertificate {
+                binding: finite.binding(),
+                certificate: Certificate::FiniteEnumeration { cases },
+            };
+            for limit in 1..=3 {
+                for steps in 3..=4 {
+                    let budget = CertBudget {
+                        cases: limit,
+                        steps,
+                        ..base
+                    };
+                    let expected = if limit < 2 || cases > limit {
+                        Some(CertError::Oversized)
+                    } else if cases != 2 {
+                        Some(CertError::IncompleteEnumeration { cases, domain: 2 })
+                    } else if steps < 4 {
+                        Some(CertError::StepBudgetExceeded)
+                    } else if last == 0 {
+                        Some(CertError::DuplicateDomainPoint { case_index: 1 })
+                    } else if last >= 2 {
+                        Some(CertError::CounterexampleFound { case_index: 1 })
+                    } else {
+                        None
+                    };
+                    assert_eq!(verify(&finite, &fin, &budget).err(), expected);
+                }
+            }
+        }
+        let wrong = BoundCertificate {
+            binding: finite.binding(),
+            ..bound.clone()
+        };
+        assert_eq!(
+            verify(&finite, &wrong, &base),
+            Err(CertError::ObligationMismatch)
+        );
+        let ext = BoundCertificate {
+            binding: finite.binding(),
+            certificate: Certificate::ExternalKernel {
+                kernel: "lean".into(),
+                digest: "00".into(),
             },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                variables: 1,
-                ..base
-            },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                multiplier_bytes: 2,
-                ..base
-            },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound,
-            CertBudget { steps: 8, ..base },
-            CertError::StepBudgetExceeded,
-        ),
-        (
-            &finite,
-            fin(&finite, 1),
-            base,
-            CertError::IncompleteEnumeration {
-                cases: 1,
-                domain: 2,
-            },
-        ),
-        (
-            &finite,
-            fin(&finite, 2),
-            CertBudget { cases: 1, ..base },
-            CertError::Oversized,
-        ),
-        (
-            &finite,
-            fin(&finite, 2),
-            CertBudget { steps: 3, ..base },
-            CertError::StepBudgetExceeded,
-        ),
-        (
-            &falsified,
-            fin(&falsified, 2),
-            base,
-            CertError::CounterexampleFound { case_index: 1 },
-        ),
-        (
-            &duped,
-            fin(&duped, 2),
-            base,
-            CertError::DuplicateDomainPoint { case_index: 1 },
-        ),
-        (&empty, fin(&empty, 0), base, CertError::MalformedShape),
-        (&finite, wrong_kind, base, CertError::ObligationMismatch),
-        (&goal, ext, base, CertError::UnsupportedExternalKernel),
-    ];
-    for (target, cert, budget, expected) in cases {
-        assert_eq!(verify(target, &cert, &budget), Err(expected));
+        };
+        assert_eq!(
+            verify(&finite, &ext, &base),
+            Err(CertError::UnsupportedExternalKernel)
+        );
+        let empty = finite_goal(Vec::new(), vec![row(&[1], last)]);
+        let proof = BoundCertificate {
+            binding: empty.binding(),
+            certificate: Certificate::FiniteEnumeration { cases: 0 },
+        };
+        assert_eq!(
+            verify(&empty, &proof, &base),
+            Err(CertError::MalformedShape)
+        );
     }
 }
 
@@ -289,52 +276,39 @@ fn trusted_base_log_audits_source_drift_and_taint() {
         .into_iter()
         .map(|(module, source)| (module.to_owned(), source_sha256(source)))
         .collect();
-    let mut malformed = entry("c.rs", b"c", &[]);
-    malformed.source_sha256 = "ABC".to_owned();
-    let module = |name: &str| name.to_owned();
-    let cases = [
-        (
-            vec![
-                entry("a.rs", b"a", &[]),
-                entry("b.rs", b"b", &[]),
-                entry("c.rs", b"c", &[]),
-            ],
-            Vec::new(),
-        ),
-        (
-            vec![
-                entry("b.rs", b"old", &["--no-lifetime"]),
-                entry("a.rs", b"a", &[]),
-                malformed,
-            ],
-            vec![
-                ManifestFinding::StaleSource {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Tainted {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Unsorted {
-                    module: module("a.rs"),
-                },
-                ManifestFinding::MalformedHash {
-                    module: module("c.rs"),
-                },
-            ],
-        ),
-        (
-            vec![entry("a.rs", b"a", &[])],
-            vec![
-                ManifestFinding::Unrecorded {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Unrecorded {
-                    module: module("c.rs"),
-                },
-            ],
-        ),
-    ];
-    for (entries, expected) in cases {
+    crate::check_property(0..32_u8, |mask| {
+        let mut entries = vec![
+            entry("a.rs", b"a", &[]),
+            entry("b.rs", b"b", &[]),
+            entry("c.rs", b"c", &[]),
+        ];
+        let mut expected = Vec::new();
+        let b = || "b.rs".to_owned();
+        if mask & 1 != 0 {
+            entries[1].source_sha256 = source_sha256(b"old");
+            expected.push(ManifestFinding::StaleSource { module: b() });
+        }
+        if mask & 2 != 0 {
+            entries[1].unstable_flags.push("--no-lifetime".into());
+            expected.push(ManifestFinding::Tainted { module: b() });
+        }
+        if mask & 4 != 0 {
+            entries.swap(0, 1);
+            expected.push(ManifestFinding::Unsorted {
+                module: "a.rs".into(),
+            });
+        }
+        if mask & 8 != 0 {
+            entries.pop();
+            expected.push(ManifestFinding::Unrecorded {
+                module: "c.rs".into(),
+            });
+        } else if mask & 16 != 0 {
+            entries[2].source_sha256 = "ABC".into();
+            expected.push(ManifestFinding::MalformedHash {
+                module: "c.rs".into(),
+            });
+        }
         assert_eq!(TrustedBaseLog { entries }.audit(&current), expected);
-    }
+    });
 }

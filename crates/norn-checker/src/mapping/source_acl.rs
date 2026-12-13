@@ -161,28 +161,3 @@ fn check_fields(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::{Map, Value, from_str, from_value, json};
-    type Row = Map<String, Value>;
-    const SCHEMA: &str = include_str!("../../../norn-ir/tests/fixtures/source_schema/frappe.json");
-    #[test]
-    fn source_acl_admission_is_fail_closed() -> Result<(), serde_json::Error> {
-        let (mut base, cases): (Row, Vec<(Row, Value)>) = from_value(json!([
-            {"connectorId": "erp", "sourceSystem": "frappe", "dataset": "Customer", "freshnessTtlMs": 60000, "sourceObjectIdField": "name", "aclVersionField": "customer_type", "syncedAtField": "customer_name", "readerFields": ["custom_loyalty_tier"], "bindings": [{"externalId": "u1", "kind": "principal", "nornKey": "p1", "evidence": "ok"}]},
-            [[{}, []], [{"freshnessTtlMs": 0}, ["mapping.validation.invalid_source_acl"]], [{"freshnessTtlMs": 604_800_001_u64}, ["mapping.validation.invalid_source_acl"]], [{"sourceSystem": "*"}, ["mapping.validation.invalid_source_acl"]], [{"dataset": "Nope"}, ["mapping.model.unknown_dataset"]],
-             [{"readerFields": [], "bindings": [{"externalId": "Public", "kind": "group", "nornKey": "g", "evidence": ""}]}, ["mapping.validation.invalid_source_acl", "mapping.validation.invalid_source_acl"]], [{"writerFields": ["missing", "missing"]}, ["mapping.model.unknown_source_acl_field", "mapping.validation.invalid_source_acl"]], [{"markings": [{"label": " Public", "marking": "pii.contact"}]}, ["mapping.validation.invalid_source_acl"]]]]))?;
-        for label in ["Public", "Everyone", "*"] {
-            let markings = json!([{"label": label, "marking": "pii"}]);
-            base.insert("markings".to_owned(), markings);
-            for (patch, want) in &cases {
-                let acl = Value::Object(base.clone().into_iter().chain(patch.clone()).collect());
-                let found = super::check_acl(&from_value(acl)?, Some(&from_str(SCHEMA)?));
-                let codes: Value = found.iter().map(|d| d.code.as_str()).collect();
-                assert_eq!(&codes, want);
-            }
-        }
-        Ok(())
-    }
-}

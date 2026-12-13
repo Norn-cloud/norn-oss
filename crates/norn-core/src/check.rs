@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, ElisionCertificate, Let, Op, ReadPath, ReadSource, TotalityReport,
-    TrapKind, TrapSite, UnOp,
+    Block, CoreProgram, ElisionCertificate, Let, Op, ReadPath, ReadSource, TotalityReport,
+    TrapKind, TrapSite,
 };
 use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
@@ -14,8 +14,11 @@ use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{Abs, fit};
 use crate::footprint::{self, Footprints};
-use crate::ops::{self, Narrow, Traps};
-use crate::pat;
+use crate::ops::{self, Traps};
+use crate::{pat, tally, tokens};
+
+mod narrow;
+mod ops_ext;
 
 /// The step budget of one match table's coverage and disjointness analysis.
 const MATCH_BUDGET: u64 = norn_match::DEFAULT_BUDGET;
@@ -246,6 +249,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     let mut analyzer = Analyzer {
         program: &program,
         defs: BTreeMap::new(),
+        abs: BTreeMap::new(),
         seen: BTreeSet::new(),
         tables: BTreeSet::new(),
         traps: BTreeSet::new(),
@@ -256,7 +260,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         matches: BTreeMap::new(),
         elidable: BTreeSet::new(),
     };
-    let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
+    let (range, cost_bound) = analyzer.block(&program.body, &Env::default())?;
     let Analyzer {
         traps,
         costs,
@@ -291,11 +295,16 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     })
 }
 
-type Env = BTreeMap<ValueId, Abs>;
+#[derive(Clone, Default)]
+struct Env {
+    values: BTreeMap<ValueId, Abs>,
+    reads: BTreeMap<ReadPath, Abs>,
+}
 
 struct Analyzer<'p> {
     program: &'p CoreProgram,
     defs: BTreeMap<ValueId, &'p Op>,
+    abs: BTreeMap<ValueId, Abs>,
     seen: BTreeSet<ValueId>,
     tables: BTreeSet<TableId>,
     traps: BTreeSet<(ValueId, TrapKind)>,
@@ -312,7 +321,8 @@ struct Analyzer<'p> {
 type Inferred = (Abs, u64, u64);
 
 fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckError> {
-    env.get(&id)
+    env.values
+        .get(&id)
         .ok_or_else(|| err(at, ErrorCode::Unbound, format!("{id:?} is not in scope")))
 }
 
@@ -331,7 +341,8 @@ impl<'p> Analyzer<'p> {
         for binding in &block.lets {
             let (abs, spent) = self.binding(binding, &env)?;
             self.define(binding.id)?;
-            env.insert(binding.id, abs);
+            env.values.insert(binding.id, abs.clone());
+            self.abs.insert(binding.id, abs);
             self.defs.insert(binding.id, &binding.op);
             cost = cost.saturating_add(spent);
         }
@@ -448,32 +459,29 @@ impl<'p> Analyzer<'p> {
                     return Err(err(at, ErrorCode::ReadConflict, format!("{path:?}")));
                 }
                 self.reads.insert(path.clone(), binding.ty.clone());
-                plain(Abs::of(&binding.ty).map_err(typed)?)
+                let abs = if binding.ty == CoreType::Date
+                    && let Some(narrowed @ Abs::Date { .. }) = env.reads.get(path)
+                {
+                    narrowed.clone()
+                } else {
+                    Abs::of(&binding.ty).map_err(typed)?
+                };
+                plain(abs)
             }
             Op::Exists { .. } => plain(Abs::Bool),
-            Op::Un { fun, arg } => plain(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
-            Op::Bin { fun, lhs, rhs } => {
-                let (abs, extra) =
-                    ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?;
-                Ok((abs, extra, 0))
-            }
-            Op::Div {
-                num,
-                den,
-                rounding,
-                scale,
-            } => plain(
-                ops::divide(
-                    (get(*num)?, get(*den)?),
-                    (*scale, *rounding),
-                    &binding.ty,
-                    kinds,
-                )
-                .map_err(typed)?,
-            ),
-            Op::DateAddMonths { date, months, mode } => {
-                plain(ops::add_months((get(*date)?, get(*months)?), *mode, kinds).map_err(typed)?)
-            }
+            Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ScaledBinary { .. } => self.scalar_op(binding, env, kinds),
             Op::If {
                 cond,
                 then,
@@ -500,6 +508,37 @@ impl<'p> Analyzer<'p> {
             }
             Op::Record { fields } => Self::record(binding, fields, env, kinds),
             Op::List { items } => Self::list(binding, items, env, kinds),
+            Op::ListConcat { lhs, rhs } => {
+                let (abs, extra) = ops_ext::list_concat(get(*lhs)?, get(*rhs)?, &binding.ty, kinds)
+                    .map_err(typed)?;
+                Ok((abs, extra, 0))
+            }
+            Op::Tokens {
+                text,
+                max_count,
+                max_bytes,
+            } => {
+                let (abs, extra) =
+                    tokens::analyze(get(*text)?, (*max_count, *max_bytes), &binding.ty)
+                        .map_err(typed)?;
+                Ok((abs, extra, 0))
+            }
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => {
+                let items = get(*list)?;
+                let filter = match filter {
+                    Some(filter) => Some((filter, get(filter.rhs)?)),
+                    None => None,
+                };
+                let rhs = tally::measure_rhs(measure).map(get).transpose()?;
+                let (abs, extra) =
+                    tally::analyze(&binding.ty, items, filter, (measure, rhs), kinds)
+                        .map_err(typed)?;
+                Ok((abs, extra, 0))
+            }
             Op::Field { record, field } => {
                 let member = match get(*record)? {
                     Abs::Record(members) => members.get(field),
@@ -525,6 +564,118 @@ impl<'p> Analyzer<'p> {
                 let date = (*as_of).map(get).transpose()?;
                 plain(self.setting(binding, key, date, kinds)?)
             }
+        }
+    }
+
+    fn scalar_op(
+        &self,
+        binding: &Let,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let get = |id: ValueId| lookup(env, at, id);
+        let plain = |abs: Abs| Ok((abs, 0, 0));
+        let weighted = |(abs, extra)| Ok((abs, extra, 0));
+        match &binding.op {
+            Op::Un { fun, arg } => weighted(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
+            Op::Bin { fun, lhs, rhs } => {
+                weighted(ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?)
+            }
+            Op::Div {
+                num,
+                den,
+                rounding,
+                scale,
+            } => plain(
+                ops::divide(
+                    (get(*num)?, get(*den)?),
+                    (*scale, *rounding),
+                    &binding.ty,
+                    kinds,
+                )
+                .map_err(typed)?,
+            ),
+            Op::DateAddMonths { date, months, mode } => {
+                plain(ops::add_months((get(*date)?, get(*months)?), *mode, kinds).map_err(typed)?)
+            }
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => plain(
+                ops::intervals_overlap(
+                    (get(*a_start)?, get(*a_end)?, get(*b_start)?, get(*b_end)?),
+                    kinds,
+                )
+                .map_err(typed)?,
+            ),
+            Op::StartsWith { text, prefix } => {
+                weighted(ops::starts_with((get(*text)?, get(*prefix)?)).map_err(typed)?)
+            }
+            Op::Take { text, count } => weighted(ops::take(get(*text)?, *count).map_err(typed)?),
+            Op::DaysBetween { from, to } => {
+                plain(ops::days_between((get(*from)?, get(*to)?)).map_err(typed)?)
+            }
+            Op::SecondsBetween { from, to } => {
+                plain(ops::seconds_between((get(*from)?, get(*to)?), kinds).map_err(typed)?)
+            }
+            Op::AddDays { date, days } => {
+                plain(ops::add_days((get(*date)?, get(*days)?), kinds).map_err(typed)?)
+            }
+            Op::AddSeconds { instant, seconds } => {
+                plain(ops::add_seconds((get(*instant)?, get(*seconds)?), kinds).map_err(typed)?)
+            }
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => {
+                let policy_const = self.defs.get(policy).copied().and_then(|op| {
+                    if let Op::Const { value } = op {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                });
+                weighted(
+                    ops::resolve_local_timestamp(
+                        (get(*local)?, get(*zone)?, get(*policy)?),
+                        policy_const,
+                        kinds,
+                    )
+                    .map_err(typed)?,
+                )
+            }
+            Op::ScaledBinary {
+                fun,
+                lhs,
+                rhs,
+                scale,
+                rounding,
+            } => plain(
+                ops_ext::scaled_binary(*fun, (get(*lhs)?, get(*rhs)?), (*scale, *rounding), kinds)
+                    .map_err(typed)?,
+            ),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tokens { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => Err(typed("unexpected non-scalar op".into())),
         }
     }
 
@@ -555,68 +706,6 @@ impl<'p> Analyzer<'p> {
             kinds.insert(TrapKind::SettingMissing);
         }
         Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Type, detail))
-    }
-
-    fn narrow(&self, cond: ValueId, truth: bool, env: &mut Env, depth: u8) -> bool {
-        let Some(op) = self.defs.get(&cond).copied() else {
-            return true;
-        };
-        if depth > 8 {
-            return true;
-        }
-        let next = depth.saturating_add(1);
-        match op {
-            Op::Un {
-                fun: UnOp::Not,
-                arg,
-            } => self.narrow(*arg, !truth, env, next),
-            Op::Un {
-                fun: UnOp::IsSome,
-                arg,
-            } => {
-                if let Some(Abs::Opt { may_none, .. }) = env.get_mut(arg) {
-                    if truth {
-                        *may_none = false;
-                    } else if !*may_none {
-                        return false;
-                    }
-                }
-                true
-            }
-            Op::Bin {
-                fun: BinOp::And,
-                lhs,
-                rhs,
-            } if truth => self.narrow(*lhs, true, env, next) && self.narrow(*rhs, true, env, next),
-            Op::Bin {
-                fun: BinOp::Or,
-                lhs,
-                rhs,
-            } if !truth => {
-                self.narrow(*lhs, false, env, next) && self.narrow(*rhs, false, env, next)
-            }
-            Op::Bin { fun, lhs, rhs } => {
-                let fun = if truth { *fun } else { ops::negate(*fun) };
-                narrow_side(fun, *lhs, *rhs, env) && narrow_side(ops::flip(fun), *rhs, *lhs, env)
-            }
-            Op::Const { .. }
-            | Op::Param { .. }
-            | Op::Read { .. }
-            | Op::Exists { .. }
-            | Op::Un { .. }
-            | Op::Div { .. }
-            | Op::DateAddMonths { .. }
-            | Op::If { .. }
-            | Op::Match { .. }
-            | Op::Fold { .. }
-            | Op::Unwrap { .. }
-            | Op::Record { .. }
-            | Op::List { .. }
-            | Op::Field { .. }
-            | Op::Declassify { .. }
-            | Op::Endorse { .. }
-            | Op::ReadSetting { .. } => true,
-        }
     }
 
     fn branch(
@@ -762,27 +851,13 @@ impl<'p> Analyzer<'p> {
         self.define(elem)?;
         let declared = Abs::of(&binding.ty).map_err(typed)?;
         let mut scoped = env.clone();
-        scoped.insert(acc, declared.clone());
-        scoped.insert(elem, *item);
+        scoped.values.insert(acc, declared.clone());
+        scoped.values.insert(elem, *item);
         let (result, cost) = self.block(step, &scoped)?;
         let stepped = fit(&result, &binding.ty, kinds).map_err(typed)?;
         let per_item = declared.weight().saturating_add(1).saturating_add(cost);
         let nested = u64::from(max_len).saturating_mul(per_item);
         Ok((join(Some(start), &stepped, at)?, 0, nested))
-    }
-}
-
-fn narrow_side(fun: BinOp, x: ValueId, c: ValueId, env: &mut Env) -> bool {
-    let (Some(xa), Some(ca)) = (env.get(&x), env.get(&c)) else {
-        return true;
-    };
-    match ops::narrow(xa, fun, ca) {
-        Narrow::Keep => true,
-        Narrow::Dead => false,
-        Narrow::To(abs) => {
-            env.insert(x, abs);
-            true
-        }
     }
 }
 

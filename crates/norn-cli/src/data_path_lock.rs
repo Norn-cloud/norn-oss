@@ -134,23 +134,26 @@ mod tests {
     use super::DataPathGate;
     use crate::authoring::CommandOutput as Out;
 
-    #[test]
-    fn gate_writes_once_then_refuses_widening_and_self_approval() {
-        let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
-        let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
-        let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
-        let lock = Some(work.path().join("lock.json"));
-        let alias = Some(work.path().join(".").join("lock.json"));
-        let (base, widened) = (&fixture["baseline"], &fixture["cases"][5]["set"]);
-        for (baseline, write, set, exit) in [
-            (lock.clone(), alias, base.to_string(), 2),
-            (None, lock.clone(), base.to_string(), 0),
-            (lock.clone(), None, base.to_string(), 0),
-            (lock, None, widened.to_string(), 1),
-        ] {
-            let gate = DataPathGate { baseline, write };
-            let run = |()| gate.apply(Out::ok("{}".into()), &set, "{}").exit_code;
-            assert_eq!(gate.validate().map_or(2, run), exit);
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+        #[test]
+        fn gate_writes_once_then_refuses_widening_and_self_approval(generated in "lock[a-z]{4}[.]json") {
+            let text = include_str!("../../norn-checker/tests/fixtures/data_path_lock.json");
+            let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
+            let work = crate::test_support::TempWorkspace::new("data-path-lock").unwrap();
+            let lock = Some(work.path().join(generated.as_str()));
+            let alias = Some(work.path().join(".").join(generated.as_str()));
+            let (base, widened) = (&fixture["baseline"], &fixture["cases"][5]["set"]);
+            for (baseline, write, set, exit) in [
+                (lock.clone(), alias, base.to_string(), 2),
+                (None, lock.clone(), base.to_string(), 0),
+                (lock.clone(), None, base.to_string(), 0),
+                (lock, None, widened.to_string(), 1),
+            ] {
+                let gate = DataPathGate { baseline, write };
+                let run = |()| gate.apply(Out::ok("{}".into()), &set, "{}").exit_code;
+                assert_eq!(gate.validate().map_or(2, run), exit);
+            }
         }
     }
 }

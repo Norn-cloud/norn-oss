@@ -1218,12 +1218,30 @@ mod tests {
     }
 
     #[test]
-    fn rolls_back_before_commit_and_survives_crash_after_commit() -> TestResult {
+    fn automation_history_preserves_atomicity_at_each_trigger_time() {
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(3),
+            &(90u64..140),
+            |at| {
+                let run = || -> TestResult {
+                    assert_rolls_back_before_commit_and_survives_crash_after_commit(at)?;
+                    invalid_automation_revision_rolls_back_retained_state_and_trigger_index(at)?;
+                    replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(
+                        at,
+                    )?;
+                    Ok(())
+                };
+                run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
+        );
+    }
+
+    fn assert_rolls_back_before_commit_and_survives_crash_after_commit(at: u64) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cell.sqlite");
         let (mut store, model, _canonical) = open_with_ticket_automations(&path)?;
 
-        let create_batch = ticket_batch("create-t1", 100, "open");
+        let create_batch = ticket_batch("create-t1", at, "open");
         let aborted = store.commit_probed(&create_batch, &mut |point| {
             if point == CommitPoint::FactsApplied {
                 return Err(CellError::Engine(
@@ -1253,15 +1271,16 @@ mod tests {
             .read()
             .pending_automation_triggers(MAIN_WORLD, 10)?;
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].key.automation_id, "ops.on_create");
-        assert_eq!(pending[0].key.revision, 1);
-        assert_eq!(pending[0].key.object_type, "demo.Ticket");
-        assert_eq!(pending[0].key.object_id, "t-1");
-        assert_eq!(pending[0].key.object_version, 1);
-        assert_eq!(pending[0].before_values, None);
-        assert_eq!(pending[0].voided_commit_seq(), None);
+        let trigger = pending.first().ok_or("missing committed trigger")?;
+        assert_eq!(trigger.key.automation_id, "ops.on_create");
+        assert_eq!(trigger.key.revision, 1);
+        assert_eq!(trigger.key.object_type, "demo.Ticket");
+        assert_eq!(trigger.key.object_id, "t-1");
+        assert_eq!(trigger.key.object_version, 1);
+        assert_eq!(trigger.before_values, None);
+        assert_eq!(trigger.voided_commit_seq(), None);
         assert_eq!(
-            pending[0]
+            trigger
                 .after_values
                 .as_ref()
                 .and_then(|values| values.get("status")),
@@ -1270,8 +1289,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn invalid_automation_revision_rolls_back_retained_state_and_trigger_index() -> TestResult {
+    fn invalid_automation_revision_rolls_back_retained_state_and_trigger_index(
+        at: u64,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let (mut store, model, canonical) =
             open_with_ticket_automations(&dir.path().join("invalid-automation.sqlite"))?;
@@ -1307,7 +1327,7 @@ mod tests {
             definition.payload_sha256 = payload_sha256(payload);
             let result = store.install_retained_definition(
                 model.clone(),
-                &install_input(&canonical, 30),
+                &install_input(&canonical, at),
                 Some(3),
                 SCOPE,
                 &RetainedDefinitionChange {
@@ -1341,13 +1361,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after() -> TestResult {
+    fn replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(
+        at: u64,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cell.sqlite");
         let (mut store, model, canonical) = open_with_ticket_automations(&path)?;
 
-        let create_batch = ticket_batch("create-t1", 100, "open");
+        let create_batch = ticket_batch("create-t1", at, "open");
         let CommitOutcome::Committed(create_receipt) = store.commit(&create_batch)? else {
             return Err("expected committed receipt".into());
         };
@@ -1367,7 +1388,7 @@ mod tests {
             &CandidateEmit {
                 world: MAIN_WORLD,
                 commit_seq: dup_key.trigger_commit_seq,
-                recorded_at_ms: 100,
+                recorded_at_ms: at,
                 object_type: &dup_key.object_type,
                 object_id: &dup_key.object_id,
                 object_version: dup_key.object_version,
@@ -1532,9 +1553,31 @@ mod tests {
     /// cleanly with exactly `MAX` inline candidates and one idempotent
     /// continuation row in the same transaction; a rolled-back transaction
     /// leaves neither candidates nor a continuation row.
-    #[tokio::test]
-    async fn unrelated_write_skips_work_and_large_batch_records_transactional_continuation()
-    -> TestResult {
+    #[test]
+    fn automation_budget_preserves_first_deferred_cursor() -> TestResult {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(3),
+            &(1usize..64),
+            |overflow| {
+                let run = || -> TestResult {
+                    runtime.block_on(unrelated_write_skips_work_and_large_batch_records_transactional_continuation(overflow))?;
+                    keyset_rule_paging_and_mid_rule_list_continuation_cursor(overflow)?;
+                    runtime.block_on(preimage_capture_is_budgeted_and_defers_the_rest(overflow))?;
+                    action_preimage_budget_defers_the_remaining_calls(overflow)?;
+                    Ok(())
+                };
+                run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
+        );
+        Ok(())
+    }
+
+    async fn unrelated_write_skips_work_and_large_batch_records_transactional_continuation(
+        overflow: usize,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("hotpath.sqlite");
         let (model, canonical) = sample_model()?;
@@ -1553,7 +1596,7 @@ mod tests {
 
         assert_unrelated_write_skips_outbox(&mut store)?;
 
-        let overflow_count = MAX_CANDIDATES_PER_COMMIT.saturating_add(5);
+        let overflow_count = MAX_CANDIDATES_PER_COMMIT.saturating_add(overflow);
         let overflow_batch = overflow_batch(overflow_count);
         assert_overflow_rolls_back(&mut store, &overflow_batch)?;
 
@@ -1768,8 +1811,7 @@ mod tests {
     /// S4: indexed rule lookups use `LIMIT` with keyset cursors, and a pause in
     /// the middle of a type's rule list records the exact `after_automation_id`
     /// keyset cursor for deterministic U2 resumption.
-    #[test]
-    fn keyset_rule_paging_and_mid_rule_list_continuation_cursor() -> TestResult {
+    fn keyset_rule_paging_and_mid_rule_list_continuation_cursor(overflow: usize) -> TestResult {
         const { assert!(MAX_CANDIDATES_PER_COMMIT == 256) };
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("keyset.sqlite");
@@ -1809,7 +1851,7 @@ mod tests {
 
         assert_rule_pages(store.read().conn)?;
 
-        let writes: Vec<FactWriteRow> = (0..86_usize)
+        let writes: Vec<FactWriteRow> = (0..86_usize.saturating_add(overflow))
             .map(|idx| FactWriteRow::Put {
                 object_type: "demo.Ticket".to_owned(),
                 key: format!("t-{idx:04}"),
@@ -1898,8 +1940,7 @@ mod tests {
     /// same pause, and the same commit exported by a pre-build (matcher
     /// version 1 captured every preimage, so it recorded no continuation)
     /// still restores.
-    #[tokio::test]
-    async fn preimage_capture_is_budgeted_and_defers_the_rest() -> TestResult {
+    async fn preimage_capture_is_budgeted_and_defers_the_rest(overflow: usize) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preimages.sqlite");
         let (model, canonical) = sample_model()?;
@@ -1915,7 +1956,7 @@ mod tests {
             "demo.Ticket",
             &json!({ "kind": "lifecycle_entered", "property": "status", "state": "stalled" }),
         )?;
-        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(44);
+        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(overflow);
         let ids: Vec<String> = (0..count).rev().map(|idx| format!("p-{idx:04}")).collect();
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -2000,8 +2041,7 @@ mod tests {
 
     /// action-call targets share the preimage budget; the first call
     /// past it pauses Pass 2 even when no rule's type matched before it.
-    #[test]
-    fn action_preimage_budget_defers_the_remaining_calls() -> TestResult {
+    fn action_preimage_budget_defers_the_remaining_calls(overflow: usize) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("action-preimages.sqlite");
         let (model, canonical) = sample_model()?;
@@ -2017,7 +2057,7 @@ mod tests {
             "demo.Note",
             &json!({ "kind": "event", "event": "action", "actionId": "demo.ticket.ping" }),
         )?;
-        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(10);
+        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(overflow);
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),

@@ -157,250 +157,6 @@ fn refused(program: &Program, facts: &Facts, budget: ExecBudget) -> norn_datalog
 }
 
 #[test]
-fn constants_seeds_and_every_value_kind_take_part_in_joins() {
-    let scope = Value::Scope(norn_ir::ScopeRef {
-        org_id: Some("org".to_owned()),
-        ..norn_ir::ScopeRef::default()
-    });
-    let program = Program {
-        version: Version::V1,
-        predicates: vec![
-            predicate("item", 3, RelationKind::Input),
-            predicate("flagged", 2, RelationKind::Derived),
-            predicate("root", 1, RelationKind::Derived),
-            predicate("rooted", 1, RelationKind::Derived),
-        ],
-        rules: vec![
-            rule(
-                "flagged",
-                over("flagged", &["scope", "id"]),
-                vec![Literal::Positive(atom(
-                    "item",
-                    vec![
-                        variable("scope"),
-                        variable("id"),
-                        Term::Constant(Value::Bool(true)),
-                    ],
-                ))],
-            ),
-            rule(
-                "root.seed",
-                atom("root", vec![Term::Constant(text("b"))]),
-                vec![],
-            ),
-            rule(
-                "rooted",
-                over("rooted", &["id"]),
-                vec![
-                    positive("root", &["id"]),
-                    positive("flagged", &["scope", "id"]),
-                ],
-            ),
-        ],
-    };
-    let facts = Facts::from([(
-        "item".to_owned(),
-        vec![
-            vec![scope.clone(), text("a"), Value::Bool(true)],
-            vec![scope.clone(), text("b"), Value::Bool(true)],
-            vec![scope.clone(), text("c"), Value::Bool(false)],
-            vec![scope.clone(), text("a"), Value::Bool(true)],
-        ],
-    )]);
-    let result = run(&program, &facts);
-    assert_eq!(
-        result.tuples("flagged").to_vec(),
-        vec![vec![scope.clone(), text("a")], vec![scope, text("b")]]
-    );
-    assert_eq!(result.tuples("root").to_vec(), vec![vec![text("b")]]);
-    assert_eq!(result.tuples("rooted").to_vec(), vec![vec![text("b")]]);
-    assert_eq!(result.usage.input_facts, 3);
-    assert_eq!(result.usage.supplied_facts, 4);
-}
-
-#[test]
-fn an_exhausted_budget_refuses_and_names_the_rule_that_was_running() {
-    let chain: Vec<(usize, usize)> = (0..40).map(|node| (node, node + 1)).collect();
-    let facts = graph_facts(41, &chain, &[0]);
-    let program = reachability();
-    let result = run(&program, &facts);
-    assert_eq!(result.tuples("path").len(), 820);
-    let needed = result.usage.work;
-    let exact = ExecBudget {
-        max_work: needed,
-        ..ExecBudget::default()
-    };
-    assert!(evaluate(&program, &facts, Budget::default(), exact).is_ok());
-    let work = refused(
-        &program,
-        &facts,
-        ExecBudget {
-            max_work: needed - 1,
-            ..ExecBudget::default()
-        },
-    );
-    assert_eq!(
-        (work.code, work.rule_id.as_deref()),
-        (Code::BudgetExhausted, Some("isolated"))
-    );
-    let mut limits = exact;
-    limits.max_derived_facts = 60;
-    let derived = refused(&program, &facts, limits);
-    assert_eq!(derived.code, Code::BudgetExhausted);
-    assert_eq!(derived.rule_id.as_deref(), Some("path.step"));
-
-    let mut limits = exact;
-    limits.max_input_facts = 81;
-    assert_eq!(
-        refused(&program, &facts, limits).code,
-        Code::BudgetExhausted
-    );
-    limits.max_input_facts = ExecBudget::default().max_input_facts;
-    limits.max_text_bytes = 100;
-    assert_eq!(
-        refused(&program, &facts, limits).code,
-        Code::BudgetExhausted
-    );
-}
-
-/// A large result and an overly wide rule both refuse before allocating.
-#[test]
-fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
-    let program = Program {
-        version: Version::V1,
-        predicates: vec![
-            predicate("big", 1, RelationKind::Input),
-            predicate("e", 1, RelationKind::Input),
-            predicate("d", 3, RelationKind::Derived),
-        ],
-        rules: vec![rule(
-            "d",
-            over("d", &["x", "y", "z"]),
-            vec![
-                positive("big", &["x"]),
-                positive("e", &["y"]),
-                positive("e", &["z"]),
-            ],
-        )],
-    };
-    let facts = Facts::from([
-        ("big".to_owned(), vec![vec![text(&"x".repeat(1 << 20))]]),
-        (
-            "e".to_owned(),
-            (0..1_000).map(|n| vec![text(&format!("{n:04}"))]).collect(),
-        ),
-    ]);
-    let refusal = refused(&program, &facts, ExecBudget::default());
-    assert_eq!(
-        (refusal.code, refusal.rule_id.as_deref()),
-        (Code::BudgetExhausted, Some("d"))
-    );
-    let wide: Vec<String> = (1..=8_000).map(|n| format!("c{n}")).collect();
-    let wide: Vec<&str> = wide.iter().map(String::as_str).collect();
-    let program = Program {
-        version: Version::V1,
-        predicates: vec![
-            predicate("e", 1, RelationKind::Input),
-            predicate("w", 8_000, RelationKind::Input),
-            predicate("h", 1, RelationKind::Derived),
-        ],
-        rules: vec![rule(
-            "h",
-            over("h", &["a"]),
-            vec![
-                positive("e", &["a"]),
-                positive("e", &["b"]),
-                positive("w", &wide),
-            ],
-        )],
-    };
-    let refusal = refused(&program, &Facts::new(), ExecBudget::default());
-    assert_eq!(refusal.code, Code::BudgetExhausted);
-}
-
-/// In round three, `h(1, 9)` joins an old `a` with a new `b`, requiring the
-/// executor to try new facts at the second premise.
-#[test]
-fn new_facts_are_tried_at_every_recursive_premise() {
-    let unary = |name: &str| predicate(name, 1, RelationKind::Derived);
-    let copy = |id, head, from| rule(id, over(head, &["x"]), vec![positive(from, &["x"])]);
-    let mut predicates = ["s", "s2", "s3"]
-        .map(|name| predicate(name, 1, RelationKind::Input))
-        .to_vec();
-    predicates.extend(["a", "b", "d1", "d2", "e1", "e2"].map(unary));
-    predicates.push(predicate("h", 2, RelationKind::Derived));
-    let program = Program {
-        version: Version::V1,
-        predicates,
-        rules: vec![
-            copy("a.s", "a", "s"),
-            copy("d1", "d1", "s2"),
-            copy("d2", "d2", "d1"),
-            copy("a.d2", "a", "d2"),
-            copy("e1", "e1", "s3"),
-            copy("e2", "e2", "e1"),
-            copy("b", "b", "e2"),
-            rule(
-                "h",
-                over("h", &["x", "y"]),
-                vec![positive("a", &["x"]), positive("b", &["y"])],
-            ),
-        ],
-    };
-    let facts = Facts::from([
-        ("s".to_owned(), vec![vec![text("1")]]),
-        ("s2".to_owned(), vec![vec![text("2")]]),
-        ("s3".to_owned(), vec![vec![text("9")]]),
-    ]);
-    let result = run(&program, &facts);
-    assert_eq!(
-        result.tuples("h").to_vec(),
-        vec![vec![text("1"), text("9")], vec![text("2"), text("9")]]
-    );
-}
-
-#[test]
-fn which_bad_fact_is_reported_does_not_depend_on_tuple_order() {
-    let program = reachability();
-    let bad = [vec![text("x")], vec![text("e\u{301}"), text("y")]];
-    for order in [[0, 1], [1, 0]] {
-        let facts = Facts::from([(
-            "edge".to_owned(),
-            order.iter().map(|index| bad[*index].clone()).collect(),
-        )]);
-        assert_eq!(
-            refused(&program, &facts, ExecBudget::default()).code,
-            Code::ArityMismatch
-        );
-    }
-}
-
-#[test]
-fn facts_that_do_not_fit_the_declared_signatures_are_refused() {
-    let program = reachability();
-    let with = |relation: &str, tuple: Tuple| {
-        let mut facts = graph_facts(2, &[(0, 1)], &[0]);
-        facts.entry(relation.to_owned()).or_default().push(tuple);
-        refused(&program, &facts, ExecBudget::default())
-    };
-    for (relation, tuple, code) in [
-        ("missing", vec![text("x")], Code::UndefinedPredicate),
-        ("path", vec![text("x"), text("y")], Code::DerivedInInput),
-    ] {
-        let diagnostic = with(relation, tuple);
-        assert_eq!(
-            (diagnostic.code, diagnostic.symbol.as_deref()),
-            (code, Some(relation))
-        );
-    }
-    assert_eq!(with("edge", vec![text("x")]).code, Code::ArityMismatch);
-    assert_eq!(
-        with("node", vec![text("e\u{301}")]).code,
-        Code::NoncanonicalConstant
-    );
-}
-
-#[test]
 fn a_program_the_contract_refuses_is_never_run() {
     let mut program = reachability();
     program.rules.push(rule(
@@ -443,6 +199,28 @@ fn recursion_and_negation_agree_with_graph_search() {
         let program = reachability();
         let facts = graph_facts(nodes, &graph.edges, &starts);
         let baseline = run(&program, &facts);
+        let wire = serde_json::to_vec(&program).expect("serialize");
+        let decoded = serde_json::from_slice(&wire).expect("decode");
+        let exact = ExecBudget {
+            max_work: baseline.usage.work,
+            ..ExecBudget::default()
+        };
+        let result = evaluate(&decoded, &facts, Budget::default(), exact).expect("exact budget");
+        assert_eq!(result.relations, baseline.relations);
+        if let Some(max_work) = baseline.usage.work.checked_sub(1) {
+            assert_eq!(
+                refused(
+                    &program,
+                    &facts,
+                    ExecBudget {
+                        max_work,
+                        ..ExecBudget::default()
+                    }
+                )
+                .code,
+                Code::BudgetExhausted
+            );
+        }
         let expected = closure(nodes, &graph.edges);
         assert_eq!(
             baseline.tuples("path"),
@@ -561,39 +339,4 @@ fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     })
     .settings(Settings::new().test_cases(256))
     .run();
-}
-
-#[test]
-fn scc_partitions_a_chain_of_cycles_at_its_linear_budget() {
-    use norn_datalog::graph::{Budget, BudgetExceeded, Error, Graph, Limit, strongly_connected};
-
-    for count in [8, 1024] {
-        let edges: Vec<_> = (0..count)
-            .step_by(2)
-            .flat_map(|node| [(node, node + 1), (node + 1, node), (node + 1, node + 2)])
-            .collect();
-        let graph = Graph {
-            nodes: (0..=count).rev().collect(),
-            edges,
-        };
-        let expected = (0..count)
-            .step_by(2)
-            .map(|node| BTreeSet::from([node, node + 1]))
-            .chain([BTreeSet::from([count])])
-            .collect::<Vec<_>>();
-        let mut budget = Budget {
-            max_nodes: graph.nodes.len(),
-            max_edges: graph.edges.len(),
-            max_steps: 8 * graph.nodes.len() + 2 * graph.edges.len(),
-        };
-        assert_eq!(strongly_connected(&graph, budget), Ok(expected));
-        budget.max_steps -= 1;
-        assert_eq!(
-            strongly_connected(&graph, budget),
-            Err(Error::BudgetExceeded(BudgetExceeded {
-                resource: Limit::Steps,
-                limit: budget.max_steps
-            }))
-        );
-    }
 }

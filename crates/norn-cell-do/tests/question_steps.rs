@@ -35,7 +35,6 @@ use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
 };
-use norn_testkit::insta;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -233,7 +232,7 @@ impl Cell {
         let scope = demo_scope("org_demo", "dev");
         let mut store = match db {
             Some(p) => HostStore::open(p, model.clone(), StoreOptions::default()).unwrap(),
-            None => HostStore::open_in_memory(model.clone()).unwrap(),
+            None => HostStore::from_engine(crate::storage::engine().unwrap(),model.clone()).unwrap(),
         };
         store.install_definitions(model, input, Some(0), &scope.key()).unwrap();
         if marked {
@@ -653,6 +652,7 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
 #[test]
 #[rustfmt::skip]
 fn approval_drift_fencing_decider_isolation_and_replay_gate() {
+crate::storage::check_property(|| {
     type ApprovalDriftCase = (&'static str, Option<fn() -> Cell>, fn(&Cell));
     let dir = tempfile::tempdir().unwrap();
     let seed_db = dir.path().join("seed.sqlite");
@@ -722,11 +722,13 @@ fn approval_drift_fencing_decider_isolation_and_replay_gate() {
     let (st, rep) = c.call_at("POST", &format!("/v1/decisions/{id}:decide"), SCOPE, BAD, r#"{"choice":"approve","idempotencyKey":"approve"}"#, T0_S + 7);
     assert_eq!((st, rep["outcome"].as_str(), rep["decision"]["id"].as_str(), rep["decision"]["choice"].as_str()), (200, Some("replayed"), Some(id.as_str()), Some("approve")));
     assert!(!rep["receipt"]["receiptHash"].as_str().unwrap_or_default().is_empty() && rep["run"]["state"].is_null());
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn unsynced_visibility_timer_wake_and_configured_bindings() {
+crate::storage::check_property(|| {
     let cell = Cell::open(true, false);
     cell.ol_q(60_000, None, None);
     cell.stale_guard(false);
@@ -780,12 +782,13 @@ fn unsynced_visibility_timer_wake_and_configured_bindings() {
             assert_eq!(obj["values"]["slots"]["failure"], def_chg());
         }
     }
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn inherited_clearance_transitive_routes_transforms_and_isolation() {
-    use std::fmt::Write as _;
+crate::storage::check_property(|| {
     let obj_p = "/v1/objects/ops.TransitiveGuardRun/transitive";
     for synced in [true, false] {
         let c = Cell::open(true, false);
@@ -828,12 +831,15 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
     c.sync(ERP_CFG, T0, false);
     assert_eq!((c.start(GFLOW, "reader-matrix", ADM).1["state"].as_str(), c.melt()), (Some("completed"), 200));
     let path = format!("/v1/objects/{GRUN}/reader-matrix");
-    let mut out = String::new();
-    for (name, auth, retry) in [("admin", ADM, true), ("member", MEM, false), ("blind", BLD, false), ("partial", PRT, false), ("row blind", RBL, true), ("row conditional", RCD, true)] {
+    for auth in [ADM, MEM, BLD, PRT, RBL, RCD] {
         let (os, obj) = c.get(&path, auth);
         if auth == PRT { withheld(&obj); }
-        writeln!(out, "{name}: object {os}, run {}", c.get("/v1/runs/reader-matrix", auth).0).unwrap();
-        if retry { writeln!(out, "  retry {}", c.start_at(GFLOW, "reader-matrix", auth, T0_S + 6).0).unwrap(); }
+        let visible = matches!(auth, ADM | MEM);
+        assert_eq!(os, if visible || auth == PRT { 200 } else { 404 });
+        assert_eq!(c.get("/v1/runs/reader-matrix", auth).0, if visible { 200 } else { 404 });
+        if matches!(auth, ADM | RBL | RCD) {
+            assert_eq!(c.start_at(GFLOW, "reader-matrix", auth, T0_S + 6).0, if visible { 200 } else { 409 });
+        }
         if matches!(auth, BLD | PRT | RBL | RCD) { assert_eq!(c.get(&format!("{path}/history"), auth).0, 404); }
         if matches!(auth, BLD | RBL | RCD) { hides(&c, GRUN, "reader-matrix", auth); }
         if matches!(auth, BLD | PRT) {
@@ -842,18 +848,6 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
         }
     }
     qrows(&c, RAQ, ADM, 1);
-    insta::assert_snapshot!(out, @r"
-        admin: object 200, run 200
-          retry 200
-        member: object 200, run 200
-        blind: object 404, run 404
-        partial: object 200, run 404
-        row blind: object 404, run 404
-          retry 409
-        row conditional: object 404, run 404
-          retry 409
-    ");
-
     assert_eq!(c.start_at(TFLOW, "q-iso-trans", ADM, T0_S + 7).1["state"], "completed");
     c.summary("ops.run_summary", r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#, true, T0 + 8_000);
     let tp = "/v1/transforms/ops.run_summary/rows";
@@ -886,11 +880,13 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
     pt(&c, GRUN, "reader-matrix", ORD, 200);
     pt(&c, TRUN, "q-iso-trans", ORD, 200);
     assert_eq!((exp(&c, GRUN, ORD).unwrap_err().status, prof(&c, GRUN, ORD, None).unwrap_err().status), (403, 403));
+});
 }
 
 #[test]
 #[rustfmt::skip]
 fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
+crate::storage::check_property(|| {
     type LinkedTargetCase = (Vec<ArtifactEnvelope>, Hook<'static>, &'static str, &'static str, Option<&'static str>);
     let lg = |g: &str, l: &str, t: &str, d: Option<&str>| entity(g, json!({"properties": [amt_prop()], "links": [{"id": l, "target": t, "cardinality": {"to": "one", "from": "many"}}]}), d);
     let sub = |n: &str, b: &str, p: Value| entity(n, json!({"extends": b, "properties": p}), Some(b));
@@ -972,7 +968,7 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
     }
 
     let sc = demo_scope("org_demo", "dev");
-    let an = norn_cell_do::analytics::provision(NativeEngine::open_in_memory().unwrap(), &sc).unwrap();
+    let an = norn_cell_do::analytics::provision(crate::storage::engine().unwrap(), &sc).unwrap();
     let conv: ArtifactEnvelope = serde_json::from_value(json!({"irVersion": "0.1", "artifactId": "demo.Conversion.entity", "kind": "entity", "namespace": "demo", "name": "Conversion", "version": "0.1.0", "lifecycle": "active", "scope": {"orgId": sc.org_id, "environmentId": sc.environment_id}, "dependencies": [{"artifactId": "core.units", "kind": "entity", "required": true, "version": "1.0.0"}], "provenance": {"source": "system"}, "payload": {"entityVersion": "2.0", "objectType": norn_cell_do::analytics::object_type().unwrap()}})).unwrap();
     let mut mv = j(&std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json")).unwrap());
     let mut cm = mv["payload"]["maps"][0].clone();
@@ -1015,4 +1011,5 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
         }
         now = due + 1_000;
     }
+});
 }

@@ -710,61 +710,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference() {
-        let fixture = load_pack_fixture();
-        let (_dir, path, model) = open_cell_and_model(&fixture);
-        let policy = CompartmentedPolicy {
-            pdp: Arc::clone(&fixture.pdp),
-        };
-        {
-            let mut cell = open_pack_actions(&path, &model);
-            let env = ActionEnv {
-                model: &model,
-                fixture: &fixture,
-                policy: &policy,
-            };
-            for actor in ["no_grant", "principal_a", "principal_b"] {
-                let input = dossier_input(
-                    "D-DENIED",
-                    "X-0",
-                    "alpha-secret",
-                    "beta-secret",
-                    "joint-secret",
-                );
-                let idem = format!("deny-{actor}");
-                let err = run_action(
-                    &mut cell,
-                    &env,
-                    "intel.dossier.register",
-                    actor,
-                    &idem,
-                    input,
-                )
-                .expect_err("Cedar PDP must deny unauthorized principal");
-                assert!(
-                    matches!(*err, ActionRefusal::PermissionDenied { .. }),
-                    "{err:?}"
-                );
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference(generated in "deny-[a-z]{4,8}") {
+            let fixture = load_pack_fixture();
+            let (_dir, path, model) = open_cell_and_model(&fixture);
+            let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
+            {
+                let mut cell = open_pack_actions(&path, &model);
+                let env = ActionEnv { model: &model, fixture: &fixture, policy: &policy };
+                for actor in ["no_grant", "principal_a", "principal_b"] {
+                    let input = dossier_input("D-DENIED", "X-0", "alpha-secret", "beta-secret", "joint-secret");
+                    let idem = format!("{generated}-{actor}");
+                    let err = run_action(&mut cell, &env, "intel.dossier.register", actor, &idem, input)
+                        .expect_err("Cedar PDP must deny unauthorized principal");
+                    assert!(matches!(*err, ActionRefusal::PermissionDenied { .. }), "{err:?}");
+                }
+                seed_active_dossier(&mut cell, &env, "D1", "C-1");
+                seed_active_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
             }
-            seed_active_dossier(&mut cell, &env, "D1", "C-1");
-            seed_active_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
+            {
+                let host = open_pack_host(&path, &model, policy);
+                assert_matrix_point_reads_and_reveals(&host);
+                assert_host_scope_and_indistinguishability(&host);
+            }
+            assert_eq!(
+                read_reveal_ledger_events(&path, &model),
+                vec![
+                    ("principal_a".into(), "D1".into(), "alpha_brief".into()),
+                    ("principal_b".into(), "D1".into(), "beta_brief".into()),
+                    ("principal_ab".into(), "D1".into(), "alpha_brief".into()),
+                    ("principal_ab".into(), "D1".into(), "beta_brief".into()),
+                    ("principal_ab".into(), "D1".into(), "joint_brief".into()),
+                ]
+            );
         }
-        {
-            let host = open_pack_host(&path, &model, policy);
-            assert_matrix_point_reads_and_reveals(&host);
-            assert_host_scope_and_indistinguishability(&host);
-        }
-        assert_eq!(
-            read_reveal_ledger_events(&path, &model),
-            vec![
-                ("principal_a".into(), "D1".into(), "alpha_brief".into()),
-                ("principal_b".into(), "D1".into(), "beta_brief".into()),
-                ("principal_ab".into(), "D1".into(), "alpha_brief".into()),
-                ("principal_ab".into(), "D1".into(), "beta_brief".into()),
-                ("principal_ab".into(), "D1".into(), "joint_brief".into()),
-            ]
-        );
     }
 
     fn assert_dispatch_reveal_conjunction(
@@ -874,54 +855,50 @@ mod tests {
         assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
 
-    #[test]
-    fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal()
-     {
-        let fixture = load_pack_fixture();
-        let (_dir, path, model) = open_cell_and_model(&fixture);
-        let policy = CompartmentedPolicy {
-            pdp: Arc::clone(&fixture.pdp),
-        };
-        {
-            let mut cell = open_pack_actions(&path, &model);
-            let env = ActionEnv {
-                model: &model,
-                fixture: &fixture,
-                policy: &policy,
-            };
-            register_dossier(&mut cell, &env, "D1", "C-1");
-            register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
-            for (actor, _, _) in ROLE_GRANTS {
-                let disp_id = format!("DISP-OK-{actor}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal(generated in "DISP-[A-Z]{4,8}") {
+            let fixture = load_pack_fixture();
+            let (_dir, path, model) = open_cell_and_model(&fixture);
+            let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
+            {
+                let mut cell = open_pack_actions(&path, &model);
+                let env = ActionEnv { model: &model, fixture: &fixture, policy: &policy };
+                register_dossier(&mut cell, &env, "D1", "C-1");
+                register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
+                for (actor, _, _) in ROLE_GRANTS {
+                    let disp_id = format!("{generated}-{actor}");
+                    run_action(
+                        &mut cell,
+                        &env,
+                        "intel.dispatch.create_unmarked",
+                        actor,
+                        &format!("disp-ok-{actor}"),
+                        dispatch_input(&disp_id, "D1", "public status confirmed"),
+                    )
+                        .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
+                    let links = cell
+                        .owner()
+                        .read()
+                        .links(MAIN_WORLD, DISPATCH, "dossier", &disp_id)
+                        .expect("read committed dossier link");
+                    assert_eq!(links.len(), 1, "expected 1 persisted dossier link");
+                    assert_eq!(links[0].target, "D1");
+                }
+                assert_action_ref_refusals(&mut cell, &env);
                 run_action(
                     &mut cell,
                     &env,
-                    "intel.dispatch.create_unmarked",
-                    actor,
-                    &format!("disp-ok-{actor}"),
-                    dispatch_input(&disp_id, "D1", "public status confirmed"),
+                    "intel.dispatch.create_joint_influenced",
+                    "principal_ab",
+                    "disp-joint-1",
+                    dispatch_input("DISP-JOINT", "D1", "derived from both alpha and beta"),
                 )
-                .expect("unmarked ACTION-REF-IFC-1 createLinks must commit cleanly");
-                let links = cell
-                    .owner()
-                    .read()
-                    .links(MAIN_WORLD, DISPATCH, "dossier", &disp_id)
-                    .expect("read committed dossier link");
-                assert_eq!(links.len(), 1, "expected 1 persisted dossier link");
-                assert_eq!(links[0].target, "D1");
+                    .expect("joint-tainted non-link create commits");
             }
-            assert_action_ref_refusals(&mut cell, &env);
-            run_action(
-                &mut cell,
-                &env,
-                "intel.dispatch.create_joint_influenced",
-                "principal_ab",
-                "disp-joint-1",
-                dispatch_input("DISP-JOINT", "D1", "derived from both alpha and beta"),
-            )
-            .expect("joint-tainted non-link create commits");
+            let host = open_pack_host(&path, &model, policy);
+            assert_dispatch_reveal_conjunction(&host, &path, &model);
         }
-        let host = open_pack_host(&path, &model, policy);
-        assert_dispatch_reveal_conjunction(&host, &path, &model);
     }
 }

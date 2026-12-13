@@ -398,17 +398,6 @@ replay("prove", "verus", version + ok, 0, "Implementation contract")
 for bad in ["exit 0", ok.replace("1 verified", "0 verified"), ok + "\n" + ok]:
     replay("prove", "verus", version + bad, 2, "missing or ambiguous proof results")
 replay("prove", "verus", version + ok + "\nexit 1", 2, "verus failed")
-models = [
-    "action_commit::stateright_approval::stateright_approval",
-    "outbox_ledger::stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass",
-    "stateright_admission::stateright_admission",
-    "stateright_ifc_migration::stateright_ifc_pair_and_reveal_migration",
-    "stateright_timer_overlay::stateright_commit_overlay_bfs_and_host_parity",
-    "stateright_timer_overlay::stateright_timer_schedule_bfs_and_host_parity",
-]
-passed = "\n".join(f'echo "test {case} ... ok"' for case in models)
-replay("explore", "cargo", passed, 0, "Bounded kernel exploration passed")
-replay("explore", "cargo", passed.replace("ok", "ignored", 1), 2, "missing bounded exploration")
 print("norn-gate replay passed, including visibility, imports, CLI and documentation controls")
 PYTHON
 }

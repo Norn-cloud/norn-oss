@@ -26,21 +26,32 @@ fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
         (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
         (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
     let expr = compile(source)?;
-    let cases = "10|10000000\n0|0\n0.00|0\n-0.0|0\n1.20|1200000\n-1.200000|-1200000\n\
-        -1.240001|-1240001\n-0.000001|-1\n0.01|10000\n1.0000001|\n-0.0000001|\n\
-        79228162514264337593543950335|79228162514264337593543950335000000";
-    for case in cases.lines() {
-        let (amount, expected) = case.split_once('|').ok_or("amount and expected result")?;
-        let value = Value::Number(amount.parse()?);
-        let context = Value::object([("input", Value::object([("amount", value)]))]);
-        let attempt = expr.evaluate_admitted_metered(
-            &context,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Text { format: None },
-        );
-        assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
-    }
+    let values = (-25_i64..=25).flat_map(|whole| {
+        [-1_i64, 0, 1, 100_000, 240_001]
+            .map(move |frac| whole.saturating_mul(1_000_000).saturating_add(frac))
+    });
+    crate::check_oracle(values, |units| -> TestResult {
+        let abs = units.unsigned_abs();
+        let sign = if units < 0 { "-" } else { "" };
+        let base = format!("{sign}{}.{:06}", abs / 1_000_000, abs % 1_000_000);
+        for amount in [base.clone(), format!("{base}1")] {
+            let expected = if amount == base {
+                units.to_string()
+            } else {
+                String::new()
+            };
+            let value = Value::Number(amount.parse()?);
+            let context = Value::object([("input", Value::object([("amount", value)]))]);
+            let attempt = expr.evaluate_admitted_metered(
+                &context,
+                EvaluationBudget::default(),
+                &env,
+                &Type::Text { format: None },
+            );
+            assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -134,21 +145,25 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
 -> TestResult {
     let all = test_interfaces()?;
     let conv_env = interface_env(&all, "core.Conversion")?;
-    for src in [
-        "self.input == self.output + self.loss",
-        "self.input - self.output == self.loss",
-        "self.input - self.output >= 0",
-        "self.input >= self.output",
-        "(self.flag ? self.input : self.output) == self.loss",
-        "self.other.input == self.other.output + self.other.loss",
-        "self.input > 0",
-        "-self.input < 0",
-    ] {
-        assert!(
-            compile(src)?.check_typed(&conv_env, &Type::Bool).is_ok(),
-            "{src}"
-        );
-    }
+    crate::check_oracle(
+        [
+            "self.input == self.output + self.loss",
+            "self.input - self.output == self.loss",
+            "self.input - self.output >= 0",
+            "self.input >= self.output",
+            "(self.flag ? self.input : self.output) == self.loss",
+            "self.other.input == self.other.output + self.other.loss",
+            "self.input > 0",
+            "-self.input < 0",
+        ],
+        |src| -> TestResult {
+            assert!(
+                compile(src)?.check_typed(&conv_env, &Type::Bool).is_ok(),
+                "{src}"
+            );
+            Ok(())
+        },
+    )?;
     let child_env = interface_env(&all, "toy.ChildConversion")?;
     assert!(
         compile("self.input == self.output + self.loss")?
@@ -195,29 +210,33 @@ fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
         interface_env(&ifaces, "core.Conversion")?,
         interface_env(&ifaces, "toy.OuterConversion")?,
     );
-    for (env, src) in [
-        (
-            &conv_env,
-            "all(self.others as x, all(self.others as x, x.input == x.output + x.loss))",
-        ),
-        (
-            &conv_env,
-            "all(self.others as x, all(self.others as x, x.input == #.output))",
-        ),
-        (
-            &outer_env,
-            "all(self.outer_items as x, (x.outer_only == x.outer_peer) and all(self.others as x, x.input == #.output) and (x.outer_only == #.outer_peer))",
-        ),
-    ] {
-        let Err(err) = compile(src)?.check_typed(env, &Type::Bool) else {
-            return Err(format!("{src} outside exact VM").into());
-        };
-        assert!(
-            !err.iter().any(|d| d.code == "core.values.unit_mismatch")
-                && err.iter().all(|d| d.code == "core.values.inexact"),
-            "{src}: {err:?}"
-        );
-    }
+    crate::check_oracle(
+        [
+            (
+                &conv_env,
+                "all(self.others as x, all(self.others as x, x.input == x.output + x.loss))",
+            ),
+            (
+                &conv_env,
+                "all(self.others as x, all(self.others as x, x.input == #.output))",
+            ),
+            (
+                &outer_env,
+                "all(self.outer_items as x, (x.outer_only == x.outer_peer) and all(self.others as x, x.input == #.output) and (x.outer_only == #.outer_peer))",
+            ),
+        ],
+        |(env, src)| -> TestResult {
+            let Err(err) = compile(src)?.check_typed(env, &Type::Bool) else {
+                return Err(format!("{src} outside exact VM").into());
+            };
+            assert!(
+                !err.iter().any(|d| d.code == "core.values.unit_mismatch")
+                    && err.iter().all(|d| d.code == "core.values.inexact"),
+                "{src}: {err:?}"
+            );
+            Ok(())
+        },
+    )?;
     for src in [
         "all(self.others as x, all(self.others as x, x.input == self.input))",
         "all(self.others as x, all(self.others as y, x.input == #.output))",
@@ -233,22 +252,26 @@ fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResu
     let b = Type::DecimalBinding {
         group: "mass".into(),
     };
-    for ty in [
-        b.clone(),
-        b.clone().optional(),
-        b.clone().list(),
-        b.clone().list().optional(),
-        b.optional().list(),
-    ] {
-        let env = ZenTypeEnv::input_only(
-            BTreeMap::from([("qty".to_owned(), ty)]),
-            EnvOptions::default(),
-        )
-        .map_err(|e| format!("env: {e:?}"))?;
-        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
-        assert_eq!(env.reference_at_version(TypeEnvVersion::V2)?.version, 2);
-        assert_eq!(env.reference_at_version(TypeEnvVersion::V3)?.version, 3);
-    }
+    crate::check_oracle(
+        [
+            b.clone(),
+            b.clone().optional(),
+            b.clone().list(),
+            b.clone().list().optional(),
+            b.optional().list(),
+        ],
+        |ty| -> TestResult {
+            let env = ZenTypeEnv::input_only(
+                BTreeMap::from([("qty".to_owned(), ty)]),
+                EnvOptions::default(),
+            )
+            .map_err(|e| format!("env: {e:?}"))?;
+            assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
+            assert_eq!(env.reference_at_version(TypeEnvVersion::V2)?.version, 2);
+            assert_eq!(env.reference_at_version(TypeEnvVersion::V3)?.version, 3);
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
@@ -272,10 +295,11 @@ fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() ->
         &Type::Bool,
         "core.values.unit_mismatch",
     )?;
-    for env in [&inh, &red] {
+    crate::check_oracle([&inh, &red], |env| -> TestResult {
         assert_eq!(env.reference()?.version, 3);
         assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
-    }
+        Ok(())
+    })?;
     assert_ne!(inh.to_canonical_value(), red.to_canonical_value());
     assert_ne!(inh.content_sha256()?, red.content_sha256()?);
     assert_ne!(inh.reference()?, red.reference()?);
@@ -306,12 +330,16 @@ fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_
             .map_err(|e| format!("env: {e:?}"))?
             .bind_self(&ObjectTypeName("toy.DualUnit".into()))
             .map_err(|e| format!("self: {e:?}"))?;
-    for src in ["self.a > 0", "self.b > 0", "self.a + self.a > 0"] {
-        assert!(
-            compile(src)?.check_typed(&env, &Type::Bool).is_ok(),
-            "{src}"
-        );
-    }
+    crate::check_oracle(
+        ["self.a > 0", "self.b > 0", "self.a + self.a > 0"],
+        |src| -> TestResult {
+            assert!(
+                compile(src)?.check_typed(&env, &Type::Bool).is_ok(),
+                "{src}"
+            );
+            Ok(())
+        },
+    )?;
     let i3 = interface_env(&all, "toy.I3")?;
     for (target, src) in [
         (&env, "self.a == self.b"),

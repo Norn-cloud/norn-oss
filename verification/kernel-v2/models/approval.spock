@@ -1,0 +1,60 @@
+const SELF_APPROVAL: Bool;
+const DROP_DIGEST: Bool;
+type Person = 0..7;
+type Phase = | Parked | Granted | Changed | Refused | Renewed | Executed
+struct State { phase: Phase, author: Int, reviewer: Int, version: Int, digest: Int, ledger: Int }
+fn valid(p: Int) -> Bool { p == 2 || p == 3 }
+impl State {
+    action init() -> State {
+        any a: Person { any b: Person {
+            State { phase: Parked, author: a, reviewer: b, version: 1, digest: 0, ledger: 1 }
+        } }
+    }
+    action independent_pair() -> State {
+        State { phase: Parked, author: 2, reviewer: 3, version: 1, digest: 0, ledger: 1 }
+    }
+    action grant(self) -> State {
+        require self.phase == Parked && valid(self.author) && valid(self.reviewer);
+        require SELF_APPROVAL || self.author != self.reviewer;
+        Self { ..self, phase: Granted, digest: self.version }
+    }
+    action rewrite(self) -> State {
+        require self.phase == Granted;
+        Self { ..self, phase: Changed, version: self.version + 1, ledger: self.ledger + 1 }
+    }
+    action retry(self) -> State {
+        require self.phase == Granted || self.phase == Changed || self.phase == Renewed;
+        if !DROP_DIGEST && self.digest != self.version { Self { ..self, phase: Refused } }
+        else { Self { ..self, phase: Executed, ledger: self.ledger + 1 } }
+    }
+    action renew(self) -> State {
+        require self.phase == Refused;
+        Self { ..self, phase: Renewed, digest: self.version }
+    }
+    action next(self) -> State { any { self.grant(), self.rewrite(), self.retry(), self.renew() } }
+    fn unchanged() -> Temporal { possibly(fn(s: State) { s.phase == Executed && s.version == 1 }) }
+    fn refreshed() -> Temporal { possibly(fn(s: State) { s.phase == Executed && s.version == 2 }) }
+    fn independent(self) -> Bool {
+        self.phase != Parked ==> (valid(self.author) && valid(self.reviewer) && self.author != self.reviewer)
+    }
+    fn current(self) -> Bool { self.phase == Executed ==> self.digest == self.version }
+    fn stale(self) -> Bool { self.phase == Refused ==> self.version != self.digest }
+    fn retry_frame(self, n: State) -> Bool {
+        (n.phase == Refused ==> n.ledger == self.ledger) &&
+        (n.phase == Renewed ==> n.digest != self.digest) &&
+        (n.phase == Executed ==> n.ledger == self.ledger + 1)
+    }
+}
+model approval {
+    const SELF_APPROVAL = false;
+    const DROP_DIGEST = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::independent, State::current, State::stale];
+    inductive = [State::independent, State::current, State::stale];
+    step_properties = [State::retry_frame];
+    deadlock = false;
+}
+model approval_paths { ..approval; init = State::independent_pair; properties = [State::unchanged, State::refreshed]; }
+model self_approval { ..approval; const SELF_APPROVAL = true; expect = invariant(State::independent); }
+model stale_approval { ..approval; const DROP_DIGEST = true; expect = invariant(State::current); }

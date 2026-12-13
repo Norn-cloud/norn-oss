@@ -1,10 +1,10 @@
 //! Model (`Norn.model`) and relational transform (`Norn.transform`) lowering
 //! split out of [`super::def_catalog`].
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, HashSet, btree_map::Entry};
 
 use serde_json::{Map, Value};
-use tsrs_ast::Node;
+use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
@@ -12,7 +12,7 @@ use super::canonical::is_dotted_lower_id;
 use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::is_unsigned_decimal_text;
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
-use super::value_schema::ExpansionBudget;
+use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_model(
@@ -310,16 +310,19 @@ impl DefinitionCompiler<'_> {
                 id_node,
             ));
         }
-        let (inputs, deps) =
-            self.compile_transform_inputs(checker, Self::member(&m, "inputs", call)?)?;
+        let (inputs, deps, input_schemas) =
+            self.compile_transform_inputs(checker, expansion, Self::member(&m, "inputs", call)?)?;
         let title = self.string(checker, Self::member(&m, "title", call)?)?;
         let version = self.string(checker, Self::member(&m, "version", call)?)?;
+        let nodes_val = self.compile_transform_nodes(
+            checker,
+            expansion,
+            Self::member(&m, "nodes", call)?,
+            &input_schemas,
+        )?;
         let mut calc_spec = Map::new();
         calc_spec.insert("kind".to_owned(), Value::String("relational".to_owned()));
-        calc_spec.insert(
-            "nodes".to_owned(),
-            self.json(checker, expansion, Self::member(&m, "nodes", call)?, 0)?,
-        );
+        calc_spec.insert("nodes".to_owned(), nodes_val);
         calc_spec.insert(
             "output".to_owned(),
             Value::String(self.string(checker, Self::member(&m, "output", call)?)?),
@@ -374,13 +377,15 @@ impl DefinitionCompiler<'_> {
     }
 
     fn compile_transform_inputs(
-        &self,
+        &mut self,
         checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
         inputs_node: P<Node>,
-    ) -> Result<(Vec<Value>, Vec<Value>), CompileError> {
+    ) -> Result<(Vec<Value>, Vec<Value>, BTreeMap<String, ObjectSchema>), CompileError> {
         let mut inputs = Vec::new();
         let mut pins: BTreeMap<String, Value> = BTreeMap::new();
         let mut pin_order: Vec<String> = Vec::new();
+        let mut schemas: BTreeMap<String, ObjectSchema> = BTreeMap::new();
         for (alias, node) in self.record(checker, inputs_node)?.iter() {
             if !is_lower_ident(alias) {
                 return Err(CompileError::new(
@@ -389,8 +394,22 @@ impl DefinitionCompiler<'_> {
                     node.parent().unwrap_or(node),
                 ));
             }
+            let (t_call, t_members) =
+                self.referenced(checker, node, OBJECT_TYPES, "a Norn.type definition")?;
             let (t_name, t_ver) =
                 self.type_ref(checker, node, OBJECT_TYPES, "a Norn.type definition")?;
+            let mut seen = HashSet::new();
+            let subj =
+                self.subject_schema(checker, expansion, t_call, &t_members, false, &mut seen)?;
+            let mut row_props = match subj.schema {
+                ValueSchema::Object(obj) => obj.properties,
+                _ => BTreeMap::new(),
+            };
+            row_props
+                .entry("id".to_owned())
+                .or_insert_with(ValueSchema::text);
+            schemas.insert(alias.to_owned(), ObjectSchema::record(row_props, &[]));
+
             let artifact_id = format!("{t_name}.entity");
             let mut inp = Map::new();
             inp.insert("artifactId".to_owned(), Value::String(artifact_id.clone()));
@@ -421,7 +440,161 @@ impl DefinitionCompiler<'_> {
             .into_iter()
             .filter_map(|k| pins.remove(&k))
             .collect();
-        Ok((inputs, deps))
+        Ok((inputs, deps, schemas))
+    }
+
+    fn compile_transform_nodes(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        nodes_node: P<Node>,
+        input_schemas: &BTreeMap<String, ObjectSchema>,
+    ) -> Result<Value, CompileError> {
+        let rec = self.record(checker, nodes_node)?;
+        let mut node_schemas: BTreeMap<String, ObjectSchema> = BTreeMap::new();
+        let mut out_nodes = Map::new();
+        for (node_id, node_expr) in rec.iter() {
+            if node_id == "__proto__" {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "__proto__ is not a portable JSON member name",
+                    node_expr.parent().unwrap_or(node_expr),
+                ));
+            }
+            let deref = self.deref(checker, node_expr)?;
+            if deref.kind() != Kind::ObjectLiteralExpression {
+                out_nodes.insert(
+                    node_id.to_owned(),
+                    self.json(checker, expansion, node_expr, 0)?,
+                );
+                continue;
+            }
+            let nm = self.record(checker, node_expr)?;
+            let op = nm
+                .get("op")
+                .and_then(|n| self.string(checker, n).ok())
+                .unwrap_or_default();
+            match op.as_str() {
+                "scan" => {
+                    let compiled = self.json(checker, expansion, node_expr, 0)?;
+                    if let Some(alias) = compiled.get("input").and_then(Value::as_str)
+                        && let Some(schema) = input_schemas.get(alias)
+                    {
+                        node_schemas.insert(node_id.to_owned(), schema.clone());
+                    }
+                    out_nodes.insert(node_id.to_owned(), compiled);
+                }
+                "filter" => {
+                    let input_ref = self.string(checker, Self::member(&nm, "input", node_expr)?)?;
+                    let row_schema = node_schemas
+                        .get(&input_ref)
+                        .cloned()
+                        .unwrap_or_else(ObjectSchema::empty);
+                    let pred_node = Self::member(&nm, "predicate", node_expr)?;
+                    let pred_core = self.inline_lambda_core(
+                        checker,
+                        expansion,
+                        pred_node,
+                        "input",
+                        &ValueSchema::object(row_schema.clone()),
+                        true,
+                    )?;
+                    let mut obj = Map::new();
+                    obj.insert("op".to_owned(), Value::String("filter".to_owned()));
+                    obj.insert("input".to_owned(), Value::String(input_ref));
+                    obj.insert("predicate".to_owned(), pred_core);
+                    node_schemas.insert(node_id.to_owned(), row_schema);
+                    out_nodes.insert(node_id.to_owned(), Value::Object(obj));
+                }
+                "project" => {
+                    let input_ref = self.string(checker, Self::member(&nm, "input", node_expr)?)?;
+                    let row_schema = node_schemas
+                        .get(&input_ref)
+                        .cloned()
+                        .unwrap_or_else(ObjectSchema::empty);
+                    let row_val_schema = ValueSchema::object(row_schema.clone());
+                    let cols_node = Self::member(&nm, "columns", node_expr)?;
+                    let mut compiled_cols = Vec::new();
+                    let mut projected_props = BTreeMap::new();
+                    for col_node in self.list(checker, cols_node)? {
+                        let cm = self.closed_record(
+                            checker,
+                            col_node,
+                            &["name", "expression", "label"],
+                            &["name", "expression"],
+                        )?;
+                        let col_name =
+                            self.string(checker, Self::member(&cm, "name", col_node)?)?;
+                        let expr_node = Self::member(&cm, "expression", col_node)?;
+                        let expr_core = self.inline_lambda_core(
+                            checker,
+                            expansion,
+                            expr_node,
+                            "input",
+                            &row_val_schema,
+                            false,
+                        )?;
+                        let mut col_obj = Map::new();
+                        col_obj.insert("name".to_owned(), Value::String(col_name.clone()));
+                        col_obj.insert("expression".to_owned(), expr_core);
+                        if let Some(label_node) = cm.get("label") {
+                            col_obj.insert(
+                                "label".to_owned(),
+                                Value::String(self.string(checker, label_node)?),
+                            );
+                        }
+                        if let Some(existing) = row_schema.properties.get(&col_name) {
+                            projected_props.insert(col_name, existing.clone());
+                        } else {
+                            projected_props.insert(col_name, ValueSchema::text());
+                        }
+                        compiled_cols.push(Value::Object(col_obj));
+                    }
+                    let mut obj = Map::new();
+                    obj.insert("op".to_owned(), Value::String("project".to_owned()));
+                    obj.insert("input".to_owned(), Value::String(input_ref));
+                    obj.insert("columns".to_owned(), Value::Array(compiled_cols));
+                    node_schemas.insert(
+                        node_id.to_owned(),
+                        ObjectSchema::record(projected_props, &[]),
+                    );
+                    out_nodes.insert(node_id.to_owned(), Value::Object(obj));
+                }
+                "join" => {
+                    let compiled = self.json(checker, expansion, node_expr, 0)?;
+                    let left_ref = compiled.get("left").and_then(Value::as_str).unwrap_or("");
+                    let right_ref = compiled.get("right").and_then(Value::as_str).unwrap_or("");
+                    let prefix = compiled.get("prefix").and_then(Value::as_str).unwrap_or("");
+                    let is_left = compiled.get("kind").and_then(Value::as_str) == Some("left");
+                    let mut merged = node_schemas
+                        .get(left_ref)
+                        .map(|s| s.properties.clone())
+                        .unwrap_or_default();
+                    if let Some(right_schema) = node_schemas.get(right_ref) {
+                        for (k, v) in &right_schema.properties {
+                            let col_schema = if is_left {
+                                v.clone().into_nullable()
+                            } else {
+                                v.clone()
+                            };
+                            merged.insert(format!("{prefix}{k}"), col_schema);
+                        }
+                    }
+                    node_schemas.insert(node_id.to_owned(), ObjectSchema::record(merged, &[]));
+                    out_nodes.insert(node_id.to_owned(), compiled);
+                }
+                _ => {
+                    let compiled = self.json(checker, expansion, node_expr, 0)?;
+                    if let Some(input_ref) = compiled.get("input").and_then(Value::as_str)
+                        && let Some(schema) = node_schemas.get(input_ref)
+                    {
+                        node_schemas.insert(node_id.to_owned(), schema.clone());
+                    }
+                    out_nodes.insert(node_id.to_owned(), compiled);
+                }
+            }
+        }
+        Ok(Value::Object(out_nodes))
     }
 }
 

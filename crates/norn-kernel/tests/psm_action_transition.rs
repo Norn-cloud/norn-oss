@@ -185,33 +185,35 @@ proptest! {
 }
 #[test]
 fn foreign_transition_ids_are_refused_before_replay() {
-    let decider = VersionedAction::<Owner>::new();
-    let mut state = decider.initial_state();
-    state.foreign_transitions.insert("t0".to_string());
-    state.transitions.insert(
-        "t0".to_string(),
-        TransitionBinding {
-            input_sha256: "in".to_string(),
-            effect_sha256: "fx".to_string(),
-        },
-    );
-    let request = VersionedActionRequest {
-        transition_id: "t0".to_string(),
-        binding: TransitionBinding {
-            input_sha256: "in".to_string(),
-            effect_sha256: "fx".to_string(),
-        },
-        preconditions: Vec::new(),
-        mutation_owners: BTreeSet::new(),
-        idempotency_key: "k".to_string(),
-    };
-    let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
-    assert_eq!(
-        decider.decide(&state, &request, &observations),
-        Err(ActionRejection::TransitionUsedByOtherProtocol {
-            transition_id: "t0".to_string()
-        })
-    );
+    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
+        let decider = VersionedAction::<Owner>::new();
+        let mut state = decider.initial_state();
+        state.foreign_transitions.insert(transition.to_string());
+        state.transitions.insert(
+            transition.to_string(),
+            TransitionBinding {
+                input_sha256: "in".to_string(),
+                effect_sha256: "fx".to_string(),
+            },
+        );
+        let request = VersionedActionRequest {
+            transition_id: transition.to_string(),
+            binding: TransitionBinding {
+                input_sha256: "in".to_string(),
+                effect_sha256: "fx".to_string(),
+            },
+            preconditions: Vec::new(),
+            mutation_owners: BTreeSet::new(),
+            idempotency_key: "k".to_string(),
+        };
+        let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
+        assert_eq!(
+            decider.decide(&state, &request, &observations),
+            Err(ActionRejection::TransitionUsedByOtherProtocol {
+                transition_id: transition.to_string()
+            })
+        );
+    });
 }
 #[test]
 fn action_command_scope_fails_closed_before_identity_fields() {
@@ -222,16 +224,25 @@ fn action_command_scope_fails_closed_before_identity_fields() {
         action_version,
         idempotency_key,
     };
-    for (command, expected) in [
-        (shape(None, "", None, ""), Err(MissingOrgScope)),
-        (shape(Some("  "), "a", None, "k"), Err(MissingOrgScope)),
-        (shape(Some("org"), " ", None, "k"), Err(BlankField)),
-        (shape(Some("org"), "a", Some(""), "k"), Err(BlankField)),
-        (shape(Some("org"), "a", None, "\t"), Err(BlankField)),
-        (shape(Some("org"), "a", Some("1"), "k"), Ok(())),
-    ] {
-        assert_eq!(check_action_command(&command), expected, "{command:?}");
-    }
+    norn_testkit::finite::check_property([None, Some(" "), Some("org")], |org| {
+        for action in ["", "a"] {
+            for version in [None, Some(""), Some("1")] {
+                for key in ["\t", "k"] {
+                    let expected = if org != Some("org") {
+                        Err(MissingOrgScope)
+                    } else if action.is_empty() || version == Some("") || key.trim().is_empty() {
+                        Err(BlankField)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(
+                        check_action_command(&shape(org, action, version, key)),
+                        expected
+                    );
+                }
+            }
+        }
+    });
 }
 /// A shell that records which checks the kernel asked for, in order.
 struct RecordingShell {
@@ -272,101 +283,105 @@ fn shell(
 }
 #[test]
 fn authorized_stage_orders_binding_protocol_time_then_authorization() {
-    use AuthorizedRejection as Reject;
-    use TransitionIdOwnership::{Authorized, Available};
-    let request = |tag: &str, time| AuthorizedActionRequest {
-        transition_id: "t".to_string(),
-        binding: binding(tag),
-        commit_logical_time: time,
-    };
-    let authority = TransitionIdOwnership::AuthorityProtocol;
-    let legacy = TransitionIdOwnership::LegacyVersionedProtocol;
-    let rollback = || Err(Reject::LogicalTimeRollback);
-    let revocation = Err(Reject::Shell("revoked"));
-    let incompatible = Err(Reject::LegacyVersionedReceipt);
-    let replay = Ok(AuthorizedOutcome::Replay);
-    let proceed = Ok(AuthorizedOutcome::Proceed(1));
-    let integrity = Err(Reject::Shell("integrity"));
-    let recorded = || Authorized(binding("a"));
-    let ok = || shell(Ok(()), Ok(1));
-    let verify = &["verify"][..];
-    let both = &["verify", "authorize"][..];
-    let mismatch = Reject::BindingMismatch {
-        transition_id: "t".into(),
-    };
-    let used = Reject::UsedByAuthorityProtocol {
-        transition_id: "t".into(),
-    };
-    let denied = shell(Err("integrity"), Err("denied"));
-    let corrupt = shell(Err("integrity"), Ok(1));
-    let revoked = shell(Ok(()), Err("revoked"));
-    for (transition, tag, time, mut host, result, log) in [
-        (recorded(), "b", 50, denied, Err(mismatch), &[][..]),
-        (recorded(), "a", 150, corrupt, integrity, verify),
-        (recorded(), "a", 50, ok(), rollback(), verify),
-        (recorded(), "a", 150, revoked, revocation, both),
-        (recorded(), "a", 150, ok(), replay, both),
-        (authority, "a", 50, ok(), Err(used), &[]),
-        (legacy, "a", 50, ok(), incompatible, &[]),
-        (Available, "a", 50, ok(), rollback(), &[]),
-        (Available, "a", 100, ok(), proceed, &["authorize"]),
-    ] {
-        let state = AuthorizedActionState {
-            transition,
-            last_commit_logical_time: Some(100),
+    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
+        use AuthorizedRejection as Reject;
+        use TransitionIdOwnership::{Authorized, Available};
+        let request = |tag: &str, time| AuthorizedActionRequest {
+            transition_id: transition.to_string(),
+            binding: binding(tag),
+            commit_logical_time: time,
         };
-        assert_eq!(
-            decide_authorized(&state, &request(tag, time), &mut host),
-            result
-        );
-        assert_eq!(host.log, log);
-    }
+        let authority = TransitionIdOwnership::AuthorityProtocol;
+        let legacy = TransitionIdOwnership::LegacyVersionedProtocol;
+        let rollback = || Err(Reject::LogicalTimeRollback);
+        let revocation = Err(Reject::Shell("revoked"));
+        let incompatible = Err(Reject::LegacyVersionedReceipt);
+        let replay = Ok(AuthorizedOutcome::Replay);
+        let proceed = Ok(AuthorizedOutcome::Proceed(1));
+        let integrity = Err(Reject::Shell("integrity"));
+        let recorded = || Authorized(binding("a"));
+        let ok = || shell(Ok(()), Ok(1));
+        let verify = &["verify"][..];
+        let both = &["verify", "authorize"][..];
+        let mismatch = Reject::BindingMismatch {
+            transition_id: transition.into(),
+        };
+        let used = Reject::UsedByAuthorityProtocol {
+            transition_id: transition.into(),
+        };
+        let denied = shell(Err("integrity"), Err("denied"));
+        let corrupt = shell(Err("integrity"), Ok(1));
+        let revoked = shell(Ok(()), Err("revoked"));
+        for (transition, tag, time, mut host, result, log) in [
+            (recorded(), "b", 50, denied, Err(mismatch), &[][..]),
+            (recorded(), "a", 150, corrupt, integrity, verify),
+            (recorded(), "a", 50, ok(), rollback(), verify),
+            (recorded(), "a", 150, revoked, revocation, both),
+            (recorded(), "a", 150, ok(), replay, both),
+            (authority, "a", 50, ok(), Err(used), &[]),
+            (legacy, "a", 50, ok(), incompatible, &[]),
+            (Available, "a", 50, ok(), rollback(), &[]),
+            (Available, "a", 100, ok(), proceed, &["authorize"]),
+        ] {
+            let state = AuthorizedActionState {
+                transition,
+                last_commit_logical_time: Some(100),
+            };
+            assert_eq!(
+                decide_authorized(&state, &request(tag, time), &mut host),
+                result
+            );
+            assert_eq!(host.log, log);
+        }
+    });
 }
 #[test]
 fn version_overflow_refuses_mutations_but_accepts_guard_only_reads() {
-    let decider = VersionedAction::<Owner>::new();
-    let mut state = decider.initial_state();
-    state.owner_versions = BTreeMap::from([(0, u64::MAX), (1, u64::MAX.saturating_sub(1))]);
-    let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
-    let request = |owner| VersionedActionRequest {
-        transition_id: "edge".into(),
-        binding: TransitionBinding {
-            input_sha256: "in".into(),
-            effect_sha256: "fx".into(),
-        },
-        preconditions: state
-            .owner_versions
+    norn_testkit::finite::check_property(["a", "actor-42", "tenant:other", "é"], |transition| {
+        let decider = VersionedAction::<Owner>::new();
+        let mut state = decider.initial_state();
+        state.owner_versions = BTreeMap::from([(0, u64::MAX), (1, u64::MAX.saturating_sub(1))]);
+        let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
+        let request = |owner| VersionedActionRequest {
+            transition_id: transition.into(),
+            binding: TransitionBinding {
+                input_sha256: "in".into(),
+                effect_sha256: "fx".into(),
+            },
+            preconditions: state
+                .owner_versions
+                .iter()
+                .map(|(&owner, &expected_version)| OwnerExpectation {
+                    owner,
+                    expected_version,
+                })
+                .collect(),
+            mutation_owners: BTreeSet::from([owner]),
+            idempotency_key: transition.into(),
+        };
+        assert_eq!(
+            decider.decide(&state, &request(0), &observations),
+            Err(ActionRejection::OwnerVersionOverflow)
+        );
+        let admitted = decider.decide(&state, &request(1), &observations).unwrap();
+        let after = admitted
+            .events
             .iter()
-            .map(|(&owner, &expected_version)| OwnerExpectation {
-                owner,
-                expected_version,
-            })
-            .collect(),
-        mutation_owners: BTreeSet::from([owner]),
-        idempotency_key: "edge".into(),
-    };
-    assert_eq!(
-        decider.decide(&state, &request(0), &observations),
-        Err(ActionRejection::OwnerVersionOverflow)
-    );
-    let admitted = decider.decide(&state, &request(1), &observations).unwrap();
-    let after = admitted
-        .events
-        .iter()
-        .fold(state.clone(), |state, event| decider.evolve(&state, event));
-    assert_eq!(
-        after.owner_versions,
-        BTreeMap::from([(0, u64::MAX), (1, u64::MAX)])
-    );
-    let mut overflow = request(1);
-    overflow.transition_id = "next".into();
-    overflow.idempotency_key = "next".into();
-    overflow
-        .preconditions
-        .iter_mut()
-        .for_each(|pin| pin.expected_version = u64::MAX);
-    assert_eq!(
-        decider.decide(&after, &overflow, &observations),
-        Err(ActionRejection::OwnerVersionOverflow)
-    );
+            .fold(state.clone(), |state, event| decider.evolve(&state, event));
+        assert_eq!(
+            after.owner_versions,
+            BTreeMap::from([(0, u64::MAX), (1, u64::MAX)])
+        );
+        let mut overflow = request(1);
+        overflow.transition_id = "next".into();
+        overflow.idempotency_key = "next".into();
+        overflow
+            .preconditions
+            .iter_mut()
+            .for_each(|pin| pin.expected_version = u64::MAX);
+        assert_eq!(
+            decider.decide(&after, &overflow, &observations),
+            Err(ActionRejection::OwnerVersionOverflow)
+        );
+    });
 }

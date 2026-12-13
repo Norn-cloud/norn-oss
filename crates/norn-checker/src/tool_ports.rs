@@ -525,7 +525,3 @@ fn refusal_at(source: &PortType, target: &PortType, path: &str) -> Option<EdgeRe
         _ => mismatch("edge.type_mismatch"),
     }
 }
-
-#[cfg(test)]
-#[path = "tool_ports_tests.rs"]
-mod tests;

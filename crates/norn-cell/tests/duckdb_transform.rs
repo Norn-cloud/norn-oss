@@ -215,94 +215,88 @@ proptest! {
     }
 }
 
-#[test]
-fn a_normalized_key_join_refuses_the_lowering_not_the_answer() {
-    let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
-    let mut store = open_store(types_keyed(true));
-    load(&mut store, &[(0, true)], &[(100, 1, 1, 1, None, Some(0))]);
-    assert!(
-        store
-            .evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-            .is_ok()
-    );
-    assert!(matches!(
-        evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
-        Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
-    ));
-}
-
-#[test]
-fn an_unsupported_plan_refuses_before_any_read() {
-    let compared = plan("late", LATE_NODES);
-    let mut store = store();
-    load(&mut store, &[(0, true)], &[(100, 1, 1, 1, None, Some(0))]);
-    let offered = Cell::new(0_usize);
-    let refused = evaluate(&store, &compared, (WORLD, SCOPE), |_| {
-        offered.set(offered.get() + 1);
-        Ok(RowAccess::Read)
-    });
-    assert!(matches!(
-        refused,
-        Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
-    ));
-    assert_eq!(offered.get(), 0, "nothing was read");
-    assert!(
-        store
-            .evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-            .is_ok()
-    );
-}
-
-#[test]
-fn quantities_grouped_by_unit_and_currency_lower_identically() {
-    let order = parse(QTY_ORDER_JSON);
-    let [_, customer] = types();
-    let grouped = plan_over([order.clone(), customer.clone()], "a", parse(QTY_AGG_NODES));
-    let running = plan_over([order.clone(), customer.clone()], "w", parse(QTY_WIN_NODES));
-    let mut store = open_store([order, customer]);
-    let amt = |text: &str| V::Number(Decimal::parse(text).expect("decimal"));
-    let ship = |key: &str, wt: &str, unit: &str, pr: &str, cur: &str| {
-        put(
-            "shop.Order",
-            key,
-            vec![
-                ("weight", amt(wt)),
-                ("weight_unit", V::from(unit)),
-                ("price", amt(pr)),
-                ("currency", V::from(cur)),
-            ],
-        )
-    };
-    let batch = CommitBatch {
-        world: WORLD.into(),
-        scope: SCOPE.into(),
-        logical_time: 1_792_972_800_000,
-        writes: vec![
-            ship("o1", "1.500", "kg", "10.00", "USD"),
-            ship("o2", "2.250", "lb", "5.50", "EGP"),
-            ship("o3", "0.750", "kg", "3.25", "USD"),
-            ship("o4", "4.000", "lb", "7.00", "USD"),
-        ],
-        ..CommitBatch::default()
-    };
-    store.commit(&batch).expect("commit");
-    for p in [&grouped, &running] {
-        same(
-            store.evaluate_transform(p, WORLD, SCOPE, |_| Ok(RowAccess::Read)),
-            evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
-        );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn a_normalized_key_join_refuses_the_lowering_not_the_answer(cents in 1i64..100_000) {
+        let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
+        let mut store = open_store(types_keyed(true));
+        load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
+        assert!(store.evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
+        assert!(matches!(
+            evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
+            Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
+        ));
     }
-    let exact = store
-        .evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read))
-        .expect("ok");
-    let kg_usd = exact
-        .rows
-        .iter()
-        .find(|r| {
-            r.values["weight_unit"] == V::from("kg") && r.values["currency"] == V::from("USD")
-        })
-        .expect("kg in USD");
-    assert_eq!(kg_usd.values["w"], amt("2.250"));
-    assert_eq!(kg_usd.values["p"], amt("13.25"));
-    assert_eq!(exact.rows.len(), 3);
+
+    #[test]
+    fn an_unsupported_plan_refuses_before_any_read(cents in 1i64..100_000) {
+        let compared = plan("late", LATE_NODES);
+        let mut store = store();
+        load(&mut store, &[(0, true)], &[(cents, 1, 1, 1, None, Some(0))]);
+        let offered = Cell::new(0_usize);
+        let refused = evaluate(&store, &compared, (WORLD, SCOPE), |_| {
+            offered.set(offered.get() + 1);
+            Ok(RowAccess::Read)
+        });
+        assert!(matches!(
+            refused,
+            Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
+        ));
+        assert_eq!(offered.get(), 0, "nothing was read");
+        assert!(store.evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
+    }
+
+    #[test]
+    fn quantities_grouped_by_unit_and_currency_lower_identically(milli in 101u16..999) {
+        let order = parse(QTY_ORDER_JSON);
+        let [_, customer] = types();
+        let grouped = plan_over([order.clone(), customer.clone()], "a", parse(QTY_AGG_NODES));
+        let running = plan_over([order.clone(), customer.clone()], "w", parse(QTY_WIN_NODES));
+        let mut store = open_store([order, customer]);
+        let amt = |text: &str| V::Number(Decimal::parse(text).expect("decimal"));
+        let ship = |key: &str, wt: &str, unit: &str, pr: &str, cur: &str| {
+            put(
+                "shop.Order",
+                key,
+                vec![
+                    ("weight", amt(wt)),
+                    ("weight_unit", V::from(unit)),
+                    ("price", amt(pr)),
+                    ("currency", V::from(cur)),
+                ],
+            )
+        };
+        let batch = CommitBatch {
+            world: WORLD.into(),
+            scope: SCOPE.into(),
+            logical_time: 1_792_972_800_000,
+            writes: vec![
+                ship("o1", &format!("1.{milli}"), "kg", "10.00", "USD"),
+                ship("o2", "2.250", "lb", "5.50", "EGP"),
+                ship("o3", "0.750", "kg", "3.25", "USD"),
+                ship("o4", "4.000", "lb", "7.00", "USD"),
+            ],
+            ..CommitBatch::default()
+        };
+        store.commit(&batch).expect("commit");
+        for p in [&grouped, &running] {
+            same(
+                store.evaluate_transform(p, WORLD, SCOPE, |_| Ok(RowAccess::Read)),
+                evaluate(&store, p, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
+            );
+        }
+        let exact =
+            store.evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read)).expect("ok");
+        let kg_usd = exact
+            .rows
+            .iter()
+            .find(|r| {
+                r.values["weight_unit"] == V::from("kg") && r.values["currency"] == V::from("USD")
+            })
+            .expect("kg in USD");
+        assert_eq!(kg_usd.values["w"], amt("2.250"));
+        assert_eq!(kg_usd.values["p"], amt("13.25"));
+        assert_eq!(exact.rows.len(), 3);
+    }
 }

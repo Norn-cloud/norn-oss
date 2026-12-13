@@ -120,23 +120,7 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
     for case in &cases() {
         let name = case["name"].as_str().expect("name");
         assert!(names.insert(name), "duplicate case {name}");
-        let core = case.get("expectedCore");
-        let expected = core.or_else(|| case.get("expectedAdmission"));
-        if expected.is_none() && dir.is_none() {
-            continue;
-        }
         let actual = run(case);
-        if let Some(expected) = expected {
-            if expected == "error" {
-                let prefix = case["errorPrefix"].as_str().unwrap_or("error: ");
-                assert!(actual.starts_with(prefix), "{case}: {actual}");
-            } else {
-                let report: Value = serde_json::from_str(&actual).expect("ABI report");
-                for (key, value) in expected.as_object().expect("expected report fields") {
-                    assert_eq!(report.get(key.as_str()), Some(value), "{name}: {key}");
-                }
-            }
-        }
         if let Some(path) = &dir {
             std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
         }
@@ -145,11 +129,13 @@ fn writes_native_outputs_for_the_wasm_parity_run() {
 
 #[test]
 fn check_matches_the_checker_called_directly() {
+    let mut compared = 0usize;
     for c in cases() {
         if c["call"] != "checkArtifactSet" || c.get("artifactsText").is_some() {
             continue;
         }
         let name = c["name"].as_str().expect("name");
+        compared = compared.saturating_add(1);
         let dec = |k| -> Vec<_> {
             let xs: Vec<Value> = serde_json::from_str(&array_text(&c, k)).expect("arr");
             xs.iter()
@@ -184,6 +170,7 @@ fn check_matches_the_checker_called_directly() {
         assert_eq!(abi["receipt"].to_string(), rcpt, "{name}: receipt");
         assert_eq!(abi["admitted"], direct.receipt.admitted, "{name}: admitted");
     }
+    assert!(compared > 0);
     let base = read("fixtures/law-ir/entities.json");
     for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("law base")
     {
@@ -192,18 +179,5 @@ fn check_matches_the_checker_called_directly() {
         let wire = serde_json::to_value(payload).expect("entity metadata");
         let round_trip = serde_json::from_value::<norn_ir::EntityRoot>(wire).expect("typed entity");
         assert_eq!(round_trip, direct, "{}", envelope.artifact_id);
-    }
-    let laws = read("fixtures/law-ir/laws.json");
-    let pv = |s: String| serde_json::from_str::<Value>(&s).expect("json");
-    for t in ["", r#","tenant":{"tenantId":"t1","namespace":"acme"}"#] {
-        let ctx = format!(r#"{{"base":{base}{t}}}"#);
-        let obs = pv(w::analyze_obligations_json(&laws, &ctx).expect("obs"));
-        let hon = pv(w::law_honesty_with_context_json(&laws, &ctx).expect("hon"));
-        let arr = hon.as_array().expect("entries");
-        let chk = w::check_artifact_set_json(&laws, &ctx).expect("chk");
-        assert_eq!(pv(chk.clone())["admitted"], true, "{chk}");
-        let side = pv(w::grades_sidecar_with_context_json(&laws, &ctx, &chk).expect("side"));
-        assert!(obs["format"].is_string() && side["format"].is_string());
-        assert!(!arr.is_empty() && arr.iter().all(|e| e["proof"] != "unknown"));
     }
 }

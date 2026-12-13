@@ -32,7 +32,7 @@ use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
-use norn_testkit::{hegel::generators::integers, insta};
+use norn_testkit::hegel::generators::integers;
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
@@ -432,15 +432,34 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     }
     let (method, template) = route.signature();
     let [object, decision, run, row, guard, upload, connection] = ids.names();
-    let id = match route {
-        Definition | DefinitionRetire => ids.definition,
-        Decide => decision,
-        Run => run,
-        GuardRestore => guard,
-        SourceSync => connection,
-        UploadComplete | UploadDefine | UploadLoad => upload,
-        _ => object,
-    };
+    let apply = json!({"artifacts":[],"expectedVersion":1});
+    let start = json!({"flow":ids.definition,"runId":format!("{run}-x")});
+    let approve = json!({"choice":"approve","idempotencyKey":"k-1"});
+    let act = json!({"input":{"id":object},"idempotencyKey":"k-1"});
+    let (id, payload) = [
+        (Definition, (ids.definition, json!({}))),
+        (DefinitionRetire, (ids.definition, json!({}))),
+        (Run, (run, json!({}))),
+        (GuardRestore, (guard, json!({}))),
+        (SourceSync, (connection, json!({}))),
+        (DefinitionsPlan, (object, json!({"artifacts":[]}))),
+        (DefinitionsApply, (object, apply)),
+        (Action, (object, json!({"input":{"id":object}}))),
+        (GuardPrompt, (object, json!({"prompt":object}))),
+        (UploadBegin, (object, json!({"name":"rows.csv"}))),
+        (RunStart, (object, start)),
+        (Decide, (decision, approve)),
+        (ScenarioFork, (object, json!({"name":"what-if"}))),
+        (ScenarioAction, (object, act)),
+        (UploadComplete, (upload, json!({}))),
+        (UploadDefine, (upload, json!({}))),
+        (UploadLoad, (upload, json!({}))),
+        (UploadRead, (object, json!({"upload":upload}))),
+        (DatasetLoad, (object, json!({"upload":upload}))),
+    ]
+    .into_iter()
+    .find_map(|(endpoint, probe)| (endpoint == route).then_some(probe))
+    .unwrap_or_else(|| (object, json!({})));
     let mut path = template.to_owned();
     for (field, value) in [
         ("type", ids.kind),
@@ -458,23 +477,10 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     ] {
         path = path.replace(&format!("{{{field}}}"), value);
     }
-    let body = match route {
-        DefinitionsPlan => json!({"artifacts":[]}),
-        DefinitionsApply => json!({"artifacts":[],"expectedVersion":1}),
-        Action => json!({"input":{"id":object}}),
-        GuardPrompt => json!({"prompt":object}),
-        UploadBegin => json!({"name":"rows.csv"}),
-        UploadRead | DatasetLoad => json!({"upload":upload}),
-        RunStart => json!({"flow":ids.definition,"runId":format!("{run}-x")}),
-        Decide => json!({"choice":"approve","idempotencyKey":"k-1"}),
-        ScenarioFork => json!({"name":"what-if"}),
-        ScenarioAction => json!({"input":{"id":object},"idempotencyKey":"k-1"}),
-        _ => json!({}),
-    };
     let body = if ["GET", "DELETE"].contains(&method) {
         String::new()
     } else {
-        body.to_string()
+        payload.to_string()
     };
     vec![(method, path, body)]
 }
@@ -579,7 +585,7 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
         for (method, path, _) in cases {
             assert!(!path.contains('{'), "unfilled route template: {path}");
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
-            assert_eq!(method, route.signature().0);
+            crate::storage::assert_oracle!(&path, method, route.signature().0);
         }
     }
     let list = host.at(
@@ -616,7 +622,7 @@ fn outsiders() -> &'static [Option<String>] {
     })
 }
 
-fn assert_outsider_matrix(
+fn assert_differential(
     host: &mut Host,
     vacant: &mut Host,
     ids: &Ids,
@@ -630,15 +636,8 @@ fn assert_outsider_matrix(
                 let served = send(host, method, &path, query, outsider.as_deref(), &body);
                 let absent = send(vacant, method, &path, query, outsider.as_deref(), &body);
                 assert_eq!(served, absent, "{method} {path}?{query}");
-                assert_eq!(
-                    (
-                        served.calls,
-                        served.engine,
-                        served.continued,
-                        served.scheduled
-                    ),
-                    (0, false, false, false)
-                );
+                assert_eq!(served.calls, 0);
+                assert!(!served.engine && !served.continued && !served.scheduled);
                 for id in private {
                     assert!(!served.response.body.contains(id), "{method} {path}: {id}");
                 }
@@ -665,15 +664,9 @@ fn another_tenants_principal_at_b_learns_nothing() {
     let own = send(&mut b, "GET", ITEMS, &at, Some(&owner), "");
     assert_eq!(own.response.status, 200);
     let [object, decision, run, _, guard, upload, _] = ids.names();
-    assert!(
-        assert_outsider_matrix(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &queries,
-            &[object, decision, run, guard, upload]
-        ) > 4000
-    );
+    let private = [object, decision, run, guard, upload];
+    let compared = assert_differential(&mut b, &mut nowhere, &ids, &queries, &private);
+    assert!(compared > 4000);
     assert_eq!(
         send(&mut b, "GET", ITEMS, &at, Some(&owner), "").response,
         own.response
@@ -741,7 +734,7 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
                     "{role}: {method} {path}?{named_at}",
                 );
                 if other_scope {
-                    assert_eq!(named.engine, empty.engine);
+                    crate::storage::assert_oracle!(path, named.engine, empty.engine);
                     assert!(!(200..300).contains(&named.response.status));
                 } else {
                     for id in [&ids.decision, &ids.run] {
@@ -843,15 +836,14 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
         definition: "demo.metrics",
         question: analytics::QUESTION,
     };
-    assert!(
-        assert_outsider_matrix(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &[at, String::new()],
-            &["b-dataset", &"ab".repeat(32)]
-        ) > 1000
+    let compared = assert_differential(
+        &mut b,
+        &mut nowhere,
+        &ids,
+        &[at, String::new()],
+        &["b-dataset", &"ab".repeat(32)],
     );
+    assert!(compared > 1000);
 }
 
 #[test]
@@ -872,7 +864,11 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
             let gated = gate.outsider::<Counting>(&tokens, &req).unwrap();
             let served = send(&mut b, method, &path, &at, outsider.as_deref(), &body);
             assert_eq!(gated.status, served.response.status, "{method} {path}");
-            assert_eq!(without_incident_ids(&gated.body), served.response.body);
+            crate::storage::assert_oracle!(
+                &path,
+                without_incident_ids(&gated.body),
+                served.response.body,
+            );
             assert_eq!(tokens.resolves.get(), served.resolves);
             compared += 1;
         }
@@ -909,7 +905,7 @@ fn provisioned(scope: &CellScope) -> Host {
     cell
 }
 
-fn park_direct_call(b: &mut Host) -> String {
+fn park_direct_call(b: &mut Host, key: &str) -> String {
     const RECORD: &str = "lab.batch.record";
     let artifacts: Vec<Value> = [
         include_str!("../../../fixtures/packs/batches/artifacts/lab.Batch.entity.json"),
@@ -940,7 +936,7 @@ fn park_direct_call(b: &mut Host) -> String {
         200,
     );
     let call = json!({"input":{"id":"b-parked-1","material":"copper","input_g":"100.000",
-        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":"b-parked-1"});
+        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":key});
     b.at(
         "member",
         "POST",
@@ -955,64 +951,67 @@ fn park_direct_call(b: &mut Host) -> String {
 
 #[test]
 fn a_parked_call_by_id_is_its_requesters_alone() {
-    let scope_b = seed::demo_scope();
-    let mut b = provisioned(&scope_b);
-    let parked = park_direct_call(&mut b);
-    let blank = "z".repeat(parked.len());
-    let at = query(&scope_b);
-    let named = format!("{at}&id={parked}");
-    let requester = user(&scope_b.org_id, "member");
-    let read =
-        |host: &mut Host, at: &str, auth: Option<&str>| send(host, "GET", REQUESTED, at, auth, "");
-    let own = read(&mut b, &named, Some(&requester));
-    assert_eq!(own.response.status, 200);
-    assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
-    let mut nowhere = vacant(&scope_b);
-    for outsider in outsiders() {
-        let served = read(&mut b, &named, outsider.as_deref());
-        assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
-        assert_eq!(served.calls, 0);
-        assert!(!served.response.body.contains(&parked));
-    }
-    let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
-        let auth = user(org, role);
-        let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
-        read(host, &absent, Some(&auth));
-        let named = read(host, &named, Some(&auth));
-        let absent = read(host, &absent, Some(&auth));
-        assert_eq!(
-            (named.response.status, named.calls),
-            (absent.response.status, absent.calls),
-            "{org}/{role}"
-        );
-        assert!(!named.response.body.contains(&parked));
-        if local {
-            assert_eq!(json_of(&named.response)["items"], json!([]));
+    crate::storage::run_property(|key| {
+        let scope_b = seed::demo_scope();
+        let mut b = provisioned(&scope_b);
+        let parked = park_direct_call(&mut b, key);
+        let blank = "z".repeat(parked.len());
+        let at = query(&scope_b);
+        let named = format!("{at}&id={parked}");
+        let requester = user(&scope_b.org_id, "member");
+        let read = |host: &mut Host, at: &str, auth: Option<&str>| {
+            send(host, "GET", REQUESTED, at, auth, "")
+        };
+        let own = read(&mut b, &named, Some(&requester));
+        assert_eq!(own.response.status, 200);
+        assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
+        let mut nowhere = vacant(&scope_b);
+        for outsider in outsiders() {
+            let served = read(&mut b, &named, outsider.as_deref());
+            assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
+            assert_eq!(served.calls, 0);
+            assert!(!served.response.body.contains(&parked));
         }
-    };
-    for approved in [false, true] {
-        if approved {
-            let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
-            b.at(
-                "owner",
-                "POST",
-                &format!("/v1/decisions/{parked}:decide"),
-                &choice,
-                200,
+        let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
+            let auth = user(org, role);
+            let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
+            read(host, &absent, Some(&auth));
+            let named = read(host, &named, Some(&auth));
+            let absent = read(host, &absent, Some(&auth));
+            assert_eq!(
+                (named.response.status, named.calls),
+                (absent.response.status, absent.calls),
+                "{org}/{role}"
             );
-            let own = read(&mut b, &named, Some(&requester));
-            assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
+            assert!(!named.response.body.contains(&parked));
+            if local {
+                assert_eq!(json_of(&named.response)["items"], json!([]));
+            }
+        };
+        for approved in [false, true] {
+            if approved {
+                let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
+                b.at(
+                    "owner",
+                    "POST",
+                    &format!("/v1/decisions/{parked}:decide"),
+                    &choice,
+                    200,
+                );
+                let own = read(&mut b, &named, Some(&requester));
+                assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
+            }
+            for role in ["owner", "admin", "viewer"] {
+                compare(&mut b, &scope_b.org_id, &at, role, true);
+            }
         }
-        for role in ["owner", "admin", "viewer"] {
-            compare(&mut b, &scope_b.org_id, &at, role, true);
+        let scope_a = scope(A, "prod");
+        let mut a = seeded(&scope_a, None);
+        let at_a = query(&scope_a);
+        for role in ROLES {
+            compare(&mut a, A, &at_a, role, false);
         }
-    }
-    let scope_a = scope(A, "prod");
-    let mut a = seeded(&scope_a, None);
-    let at_a = query(&scope_a);
-    for role in ROLES {
-        compare(&mut a, A, &at_a, role, false);
-    }
+    });
 }
 
 #[test]
@@ -1021,7 +1020,7 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
     capture();
     let fresh = |cause: &str| {
         let response = respond(norn_api::refusal::Refusal::host(cause));
-        insta::allow_duplicates! { insta::assert_snapshot!(response.status.to_string(), @"500"); }
+        assert_eq!(response.status, 500);
         let doc = json_of(&response);
         let id = doc["incidentId"].as_str().unwrap();
         let hex = id.strip_prefix("inc-").unwrap();

@@ -68,62 +68,70 @@ fn effect() -> Effect<JsonObject, JsonObject> {
 }
 #[test]
 fn journal_balance_is_exact_and_partitioned_by_book_and_unit() {
-    let leg = |id, amount| (id, "book", "USD", amount, "journal", 2);
-    let mut debit = write(leg("debit", "9007199254740993"));
-    debit.key.object_type = norn_kernel::cell_host::ObjectTypeName("ledger.SpecialLeg".into());
-    let mut host = cell();
-    host.commit(commit_writes(vec![
-        debit,
-        write(leg("credit", "-9007199254740993")),
-        write(("eur-debit", "book", "EUR", "250", "journal", 2)),
-        write(("eur-credit", "book", "EUR", "-250", "journal", 2)),
-    ]))
-    .unwrap();
-    assert!(
-        host.load(&FactKey::new(LEG_TYPE, "debit"))
-            .unwrap()
-            .exists()
-    );
-    assert_eq!(host.ledger().len(), 1);
-    let debit = leg("debit", "100");
-    for (legs, code) in [
-        (vec![debit, leg("credit", "-99")], "journal.unbalanced"),
-        (
-            vec![debit, ("credit", "book", "EUR", "-100", "journal", 2)],
-            "journal.unbalanced_by_unit",
-        ),
-        (
-            vec![debit, ("credit", "other", "USD", "-100", "journal", 2)],
-            "journal.too_few_legs",
-        ),
-        (
-            vec![
+    norn_testkit::finite::check_property(
+        9_007_199_254_740_993_i64..=9_007_199_254_740_999,
+        |amount| {
+            let positive = amount.to_string();
+            let negative = format!("-{amount}");
+            let leg = |id, amount| (id, "book", "USD", amount, "journal", 2);
+            let mut debit = write(leg("debit", positive.as_str()));
+            debit.key.object_type =
+                norn_kernel::cell_host::ObjectTypeName("ledger.SpecialLeg".into());
+            let mut host = cell();
+            host.commit(commit_writes(vec![
                 debit,
-                leg("credit", "-100"),
-                ("other-debit", "book", "USD", "100", "other", 3),
-                ("other-credit", "book", "USD", "-100", "other", 3),
-            ],
-            "journal.unit_precision_mismatch",
-        ),
-    ] {
-        let mut host = cell();
-        let refusal = host
-            .commit(CellCommit {
-                writes: legs.into_iter().map(write).collect(),
-                events: vec!["posting".into()],
-                effects: vec![effect()],
-                ..CellCommit::empty()
-            })
-            .unwrap_err();
-        assert_eq!(refusal.code(), code);
-        assert!(
-            !host
-                .load(&FactKey::new(LEG_TYPE, "debit"))
-                .unwrap()
-                .exists()
-        );
-        assert!(host.ledger().is_empty() && host.outbox().is_empty());
-    }
+                write(leg("credit", negative.as_str())),
+                write(("eur-debit", "book", "EUR", "250", "journal", 2)),
+                write(("eur-credit", "book", "EUR", "-250", "journal", 2)),
+            ]))
+            .unwrap();
+            assert!(
+                host.load(&FactKey::new(LEG_TYPE, "debit"))
+                    .unwrap()
+                    .exists()
+            );
+            assert_eq!(host.ledger().len(), 1);
+            let debit = leg("debit", "100");
+            for (legs, code) in [
+                (vec![debit, leg("credit", "-99")], "journal.unbalanced"),
+                (
+                    vec![debit, ("credit", "book", "EUR", "-100", "journal", 2)],
+                    "journal.unbalanced_by_unit",
+                ),
+                (
+                    vec![debit, ("credit", "other", "USD", "-100", "journal", 2)],
+                    "journal.too_few_legs",
+                ),
+                (
+                    vec![
+                        debit,
+                        leg("credit", "-100"),
+                        ("other-debit", "book", "USD", "100", "other", 3),
+                        ("other-credit", "book", "USD", "-100", "other", 3),
+                    ],
+                    "journal.unit_precision_mismatch",
+                ),
+            ] {
+                let mut host = cell();
+                let refusal = host
+                    .commit(CellCommit {
+                        writes: legs.into_iter().map(write).collect(),
+                        events: vec!["posting".into()],
+                        effects: vec![effect()],
+                        ..CellCommit::empty()
+                    })
+                    .unwrap_err();
+                assert_eq!(refusal.code(), code);
+                assert!(
+                    !host
+                        .load(&FactKey::new(LEG_TYPE, "debit"))
+                        .unwrap()
+                        .exists()
+                );
+                assert!(host.ledger().is_empty() && host.outbox().is_empty());
+            }
+        },
+    );
 }
 #[test]
 fn posted_legs_are_immutable_through_both_concrete_and_ancestor_keys() {
@@ -135,7 +143,7 @@ fn posted_legs_are_immutable_through_both_concrete_and_ancestor_keys() {
     .unwrap();
     let concrete = FactKey::new(LEG_TYPE, "debit");
     let before = host.load(&concrete).unwrap();
-    for ty in [LEG_TYPE, BASE_TYPE] {
+    norn_testkit::finite::check_property([LEG_TYPE, BASE_TYPE], |ty| {
         let key = FactKey::new(ty, "debit");
         for (write, code) in [
             (
@@ -156,5 +164,5 @@ fn posted_legs_are_immutable_through_both_concrete_and_ancestor_keys() {
             assert_eq!(host.ledger().len(), 1);
             assert!(host.outbox().is_empty());
         }
-    }
+    });
 }

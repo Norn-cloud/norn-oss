@@ -793,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_is_deterministic_typed_and_keyed_by_its_model_roles_and_skills() {
+    fn oracle_a_tree_is_deterministic_typed_and_keyed_by_its_model_roles_and_skills() {
         let tree = project(&catalog("m1", "b,a", "x")).unwrap();
         assert_eq!(tree, project(&catalog("m1", "a,b,a", "x")).unwrap());
         let paths: Vec<&str> = tree.files.keys().map(String::as_str).collect();
@@ -815,22 +815,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unsafe_names_never_become_paths() {
-        let long = "a".repeat(97);
-        let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
-        for name in names.chain([long.as_str()]) {
-            let mut unsafe_names = catalog("m", "a", "x");
-            unsafe_names.callables[0].namespace = name.into();
-            assert!(segment(name).is_err() && project(&unsafe_names).is_err());
-        }
-        assert!(relative_path("actions/demo/x.ts").is_ok());
-        for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
-            assert!(relative_path(path).is_err(), "{path}");
-        }
-        let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
-        for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
-            assert!(manifest_files(listing).is_err(), "{listing}");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+        #[test]
+        fn unsafe_names_never_become_paths(generated in 97_usize..256) {
+            let long = "a".repeat(generated);
+            let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
+            for name in names.chain([long.as_str()]) {
+                let mut unsafe_names = catalog("m", "a", "x");
+                unsafe_names.callables[0].namespace = name.into();
+                assert!(segment(name).is_err() && project(&unsafe_names).is_err());
+            }
+            assert!(relative_path("actions/demo/x.ts").is_ok());
+            for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
+                assert!(relative_path(path).is_err(), "{path}");
+            }
+            let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
+            for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
+                assert!(manifest_files(listing).is_err(), "{listing}");
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
+import { Data, Effect, Schema } from "effect"
+import { existsSync, readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT } from "./profile.ts"
 
@@ -22,21 +23,27 @@ export interface BuildInfo {
   readonly hosts: Readonly<Record<string, HostAsset>>
 }
 
-function text(value: unknown): value is string { return typeof value === "string" && value.length > 0 }
-function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value) }
+const manifest = Schema.Struct({
+  version: Schema.NonEmptyString,
+  commit: Schema.NonEmptyString,
+  toolchain: Schema.NonEmptyString,
+  packages: Schema.Record(Schema.String, Schema.NonEmptyString),
+  hosts: Schema.Record(Schema.String, Schema.Struct({
+    url: Schema.optional(Schema.NonEmptyString),
+    sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    size: Schema.Number.check(Schema.makeFilter(Number.isInteger)),
+  })),
+})
 
-/** Parse a build manifest strictly: a malformed one is an error, never a silent checkout. */
+class InvalidBuildInfo extends Data.TaggedError("InvalidBuildInfo") {
+  override get message() { return "generated/build.json is not a build manifest" }
+}
+
 export function parseBuildInfo(value: unknown): BuildInfo {
-  if (!record(value) || !text(value.version) || !text(value.commit) || !text(value.toolchain) || !record(value.packages) || !record(value.hosts)) {
-    throw new Error("generated/build.json is not a build manifest")
-  }
-  const packages = Object.entries(value.packages)
-  const hosts = Object.entries(value.hosts)
-  if (!packages.every(([, spec]) => text(spec))
-    || !hosts.every(([, host]) => record(host) && (host.url === undefined || text(host.url)) && typeof host.sha256 === "string" && /^[0-9a-f]{64}$/.test(host.sha256) && Number.isInteger(host.size))) {
-    throw new Error("generated/build.json is not a build manifest")
-  }
-  return value as unknown as BuildInfo
+  return Effect.runSync(Effect.as(
+    Effect.mapError(Schema.decodeUnknownEffect(manifest)(value), () => new InvalidBuildInfo()),
+    value as BuildInfo,
+  ))
 }
 
 /** The build manifest of this package, or undefined in a repository checkout. */

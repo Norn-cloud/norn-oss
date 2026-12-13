@@ -73,14 +73,22 @@ pub(crate) fn merge_schemas(
     if let (
         ValueSchema::String {
             enum_values: a_enum,
+            temporal: a_temporal,
             ..
         },
         ValueSchema::String {
             enum_values: b_enum,
+            temporal: b_temporal,
             ..
         },
     ) = (left, right)
     {
+        if a_temporal != b_temporal {
+            return Err(format!("{path}: different temporal string types"));
+        }
+        if let Some(kind) = a_temporal {
+            return Ok(ValueSchema::temporal(*kind));
+        }
         let (Some(a_vals), Some(b_vals)) = (a_enum, b_enum) else {
             return Ok(ValueSchema::text());
         };
@@ -204,14 +212,19 @@ fn assignable_concrete(
     if let (
         ValueSchema::String {
             enum_values: from_enum,
+            temporal: from_temporal,
             ..
         },
         ValueSchema::String {
             enum_values: to_enum,
+            temporal: to_temporal,
             ..
         },
     ) = (from, to)
     {
+        if from_temporal != to_temporal {
+            return Some(mismatch());
+        }
         if let Some(allowed) = to_enum {
             let ok = from_enum
                 .as_ref()

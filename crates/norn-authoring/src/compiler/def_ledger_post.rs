@@ -135,22 +135,10 @@ fn is_decimal_binding(
     Ok(true)
 }
 
-/// Emits the canonical integer text, or the empty string that the posting
-/// boundary refuses when fractional digits exceed the scale. Format the
-/// digits as text to preserve the ledger's wider i128 range.
-pub(super) fn decimal_to_unscaled(field: &str, scale: usize) -> String {
-    let amount = format!("input[{}]", Value::String(field.to_owned()));
-    let decimal = format!("string(trunc({amount}, 28))");
-    if scale == 0 {
-        let whole = format!("string(trunc({amount}))");
-        return format!("{decimal} != {whole} ? '' : {whole}");
-    }
-    let zeros = "0".repeat(scale);
-    let digits = format!(
-        "string(trunc({amount})) + take((tokens({decimal}, 'alnum', 2, 29)[1] ?? '') + '{zeros}', {scale})"
-    );
-    format!(
-        "{decimal} != string(trunc(trunc({amount}, {scale}), 28)) ? '' : \
-         (startsWith({decimal}, '-') ? '-' : '') + (extract({digits}, '^-?0*([0-9]+)$')[1] ?? '')"
-    )
+/// Lowers an exact decimal field `input.<field>` at `scale` to a typed
+/// [`norn_ir::v2::core::CoreProgram`] JSON value that rescales to exact
+/// scale-0 with `Rounding::Refuse` (trapping if fractional digits exceed `scale`).
+pub(super) fn decimal_to_unscaled(field: &str, scale: usize) -> Value {
+    let program = super::zen_parser::decimal_to_unscaled_core(field, scale);
+    serde_json::to_value(&program).unwrap_or(Value::Null)
 }

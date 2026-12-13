@@ -183,8 +183,6 @@ fn query(filter: Option<&Value>, sort: Option<&str>) -> String {
     query
 }
 
-/// The page's rows as their values (identities differ between the two
-/// sources), its total, and the withheld flags.
 fn rows(response: &server::Response) -> (Vec<Value>, Value, Vec<bool>) {
     assert_eq!(response.status, 200, "{}", response.body);
     let page: Value = serde_json::from_str(&response.body).unwrap();
@@ -217,8 +215,6 @@ fn canonical(values: &Value) -> Value {
     }
 }
 
-/// The CSV of `records` over `table`'s columns, or `None` when a value
-/// does not survive a CSV as itself (blank text reads as absent).
 fn csv(table: &TableSchema, records: &[Value]) -> Option<String> {
     let mut out = table
         .columns
@@ -246,8 +242,6 @@ fn csv(table: &TableSchema, records: &[Value]) -> Option<String> {
     Some(out)
 }
 
-/// The clauses one present value of `column` exercises, by kind (an enum
-/// takes `eq`, `ne` and `in` only).
 fn clauses(column: &Column, value: &Value) -> Vec<Value> {
     let id = column.id.as_str();
     let text;
@@ -420,7 +414,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
                     rows.sort_by_key(Value::to_string);
                     rows
                 };
-                assert_eq!(sorted(got), sorted(want), "{name} {filter:?}");
+                crate::storage::assert_oracle!((&name, &filter), sorted(got), sorted(want));
             }
         }
         let listed: Value =
@@ -449,118 +443,116 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
     assert!(compared >= 2, "at least the two upload types correspond");
 }
 
-/// B4 / MANIFEST-LINEAGE-1: `GET /v1/datasets/{type}/rows/{row}:lineage`
-/// requires Population, Values and Sources (matching `/objects/{type}/{id}/lineage`).
-/// Both a Population-only caller (`viewer`) and a Population+Values caller
-/// without Sources (`member`) receive the exact same opaque 403 before row
-/// parsing or manifest reads, leaking nothing about row existence, held status,
-/// refusal codes, findings or object-store URIs.
 #[test]
 fn dataset_lineage_requires_values_and_sources_capabilities() {
-    const LINEAGE_FIXTURES: &[(&str, &[&str])] = &[
-        ("admin@demo", &["admin"]),
-        ("member@demo", &["member"]),
-        ("guest@demo", &["viewer"]),
-    ];
-    const MEMBER: Option<&str> = Some("Bearer fixture:member@demo");
+    crate::storage::check_property(|| {
+        const LINEAGE_FIXTURES: &[(&str, &[&str])] = &[
+            ("admin@demo", &["admin"]),
+            ("member@demo", &["member"]),
+            ("guest@demo", &["viewer"]),
+        ];
+        const MEMBER: Option<&str> = Some("Bearer fixture:member@demo");
 
-    let (host, principals) = crate::hosted::demo_host(LINEAGE_FIXTURES).unwrap();
+        let (host, principals) = crate::hosted::demo_host(LINEAGE_FIXTURES).unwrap();
 
-    let schema_csv = "code,units\nA1,10\nA2,20\n";
-    let table = norn_api::uploads::parse_csv(schema_csv).unwrap();
-    let request: norn_api::uploads::LoadRequest =
-        serde_json::from_value(json!({"typeName": "LineageItems"})).unwrap();
-    let uri = "s3://uploads/demo/LineageItems.csv";
-    let sha256 = hex_digest(schema_csv.as_bytes());
-    let generated =
-        norn_api::uploads::generate(&table, &request, uri, &sha256, "2026-11-12T12:00:00Z")
+        let schema_csv = "code,units\nA1,10\nA2,20\n";
+        let table = norn_api::uploads::parse_csv(schema_csv).unwrap();
+        let request: norn_api::uploads::LoadRequest =
+            serde_json::from_value(json!({"typeName": "LineageItems"})).unwrap();
+        let uri = "s3://uploads/demo/LineageItems.csv";
+        let sha256 = hex_digest(schema_csv.as_bytes());
+        let generated =
+            norn_api::uploads::generate(&table, &request, uri, &sha256, "2026-11-12T12:00:00Z")
+                .unwrap();
+        norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1)
             .unwrap();
-    norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
 
-    let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
-    let (_dir, transport) = open_loading_transport();
-    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
-    transport
-        .1
-        .lock()
-        .unwrap()
-        .insert("file://lineage_items".into(), data_csv.as_bytes().to_vec());
-    let load = load_dataset(
-        &host,
-        &principals,
-        &transport,
-        "lineage_items",
-        "upload.LineageItems",
-    );
-    assert_eq!(load.status, 200, "{}", load.body);
-    let loaded: Value = serde_json::from_str(&load.body).unwrap();
-    assert_eq!(loaded["rows"], 1);
-    assert_eq!(loaded["rejected"], 1);
-
-    let probes = ["1", "2", "999", "not-a-row"];
-    for caller in [VIEWER, MEMBER] {
-        let mut bodies = Vec::new();
-        for row in probes {
-            let path = format!("/v1/datasets/upload.LineageItems/rows/{row}:lineage");
-            let (resp, routed) = read(caller, &path, SCOPE);
-            assert!(routed, "lineage route for {caller:?} row={row}");
-            assert_eq!(resp.status, 403, "{caller:?} row={row}: {}", resp.body);
-            let doc: Value = serde_json::from_str(&resp.body).unwrap();
-            assert_eq!(doc["code"], "authz.denied", "{caller:?} row={row}: {doc}");
-            assert!(
-                !resp.body.contains("s3://"),
-                "must not leak URIs: {}",
-                resp.body
-            );
-            assert!(
-                !resp.body.contains("bulk."),
-                "must not leak refusal codes: {}",
-                resp.body
-            );
-            bodies.push(resp.body);
-        }
-        assert!(
-            bodies.windows(2).all(|w| w[0] == w[1]),
-            "{caller:?} got distinguishable 403 bodies: {bodies:?}"
+        let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
+        let (_dir, transport) = open_loading_transport();
+        let read =
+            |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
+        transport
+            .1
+            .lock()
+            .unwrap()
+            .insert("file://lineage_items".into(), data_csv.as_bytes().to_vec());
+        let load = load_dataset(
+            &host,
+            &principals,
+            &transport,
+            "lineage_items",
+            "upload.LineageItems",
         );
-    }
+        assert_eq!(load.status, 200, "{}", load.body);
+        let loaded: Value = serde_json::from_str(&load.body).unwrap();
+        assert_eq!(loaded["rows"], 1);
+        assert_eq!(loaded["rejected"], 1);
 
-    let (admitted, routed) = read(
-        ADMIN,
-        "/v1/datasets/upload.LineageItems/rows/1:lineage",
-        SCOPE,
-    );
-    assert!(routed);
-    assert_eq!(admitted.status, 200, "{}", admitted.body);
-    let admitted: Value = serde_json::from_str(&admitted.body).unwrap();
-    assert_eq!(admitted["held"], false);
-    assert_eq!(admitted["manifest"], loaded["manifest"]);
-    assert_eq!(admitted["data"]["row"], 1);
-    assert_eq!(
-        admitted["source"]["uri"],
-        "s3://uploads/demo/lineage_items.csv"
-    );
+        let probes = ["1", "2", "999", "not-a-row"];
+        for caller in [VIEWER, MEMBER] {
+            let mut bodies = Vec::new();
+            for row in probes {
+                let path = format!("/v1/datasets/upload.LineageItems/rows/{row}:lineage");
+                let (resp, routed) = read(caller, &path, SCOPE);
+                assert!(routed, "lineage route for {caller:?} row={row}");
+                assert_eq!(resp.status, 403, "{caller:?} row={row}: {}", resp.body);
+                let doc: Value = serde_json::from_str(&resp.body).unwrap();
+                assert_eq!(doc["code"], "authz.denied", "{caller:?} row={row}: {doc}");
+                assert!(
+                    !resp.body.contains("s3://"),
+                    "must not leak URIs: {}",
+                    resp.body
+                );
+                assert!(
+                    !resp.body.contains("bulk."),
+                    "must not leak refusal codes: {}",
+                    resp.body
+                );
+                bodies.push(resp.body);
+            }
+            assert!(
+                bodies.windows(2).all(|w| w[0] == w[1]),
+                "{caller:?} got distinguishable 403 bodies: {bodies:?}"
+            );
+        }
 
-    let (held, routed) = read(
-        ADMIN,
-        "/v1/datasets/upload.LineageItems/rows/2:lineage",
-        SCOPE,
-    );
-    assert!(routed);
-    assert_eq!(held.status, 200, "{}", held.body);
-    let held: Value = serde_json::from_str(&held.body).unwrap();
-    assert_eq!(held["held"], true);
-    assert!(held["data"].is_null());
-    assert!(held["refused"].as_str().is_some(), "{held}");
-
-    for missing in ["999", "not-a-row"] {
-        let (resp, _) = read(
+        let (admitted, routed) = read(
             ADMIN,
-            &format!("/v1/datasets/upload.LineageItems/rows/{missing}:lineage"),
+            "/v1/datasets/upload.LineageItems/rows/1:lineage",
             SCOPE,
         );
-        assert_eq!(resp.status, 404, "{missing}: {}", resp.body);
-    }
+        assert!(routed);
+        assert_eq!(admitted.status, 200, "{}", admitted.body);
+        let admitted: Value = serde_json::from_str(&admitted.body).unwrap();
+        assert_eq!(admitted["held"], false);
+        assert_eq!(admitted["manifest"], loaded["manifest"]);
+        assert_eq!(admitted["data"]["row"], 1);
+        assert_eq!(
+            admitted["source"]["uri"],
+            "s3://uploads/demo/lineage_items.csv"
+        );
+
+        let (held, routed) = read(
+            ADMIN,
+            "/v1/datasets/upload.LineageItems/rows/2:lineage",
+            SCOPE,
+        );
+        assert!(routed);
+        assert_eq!(held.status, 200, "{}", held.body);
+        let held: Value = serde_json::from_str(&held.body).unwrap();
+        assert_eq!(held["held"], true);
+        assert!(held["data"].is_null());
+        assert!(held["refused"].as_str().is_some(), "{held}");
+
+        for missing in ["999", "not-a-row"] {
+            let (resp, _) = read(
+                ADMIN,
+                &format!("/v1/datasets/upload.LineageItems/rows/{missing}:lineage"),
+                SCOPE,
+            );
+            assert_eq!(resp.status, 404, "{missing}: {}", resp.body);
+        }
+    });
 }
 
 fn load_contacts(
@@ -596,93 +588,95 @@ fn load_contacts(
     generated
 }
 
-/// (#6): a dataset point read keeps the collection gate, then
-/// decides the fetched row under the declared read rules; a withheld row
-/// answers exactly as an absent one.
 #[test]
 fn dataset_point_reads_decide_the_fetched_row() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let reads = policy.reads_slot();
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let (_dir, transport) = open_loading_transport();
-    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
-    let schema_csv = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
-    let rows_csv =
-        "row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n";
-    load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
-    let (page, _) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
-    assert_eq!(page.status, 200, "{}", page.body);
-    let page: Value = serde_json::from_str(&page.body).unwrap();
-    let id_of = |email: &str| {
-        page["records"]
-            .as_array()
+    crate::storage::check_property(|| {
+        let scope = seed::demo_scope();
+        let store = seed::provision(crate::storage::engine().unwrap(), &scope).expect("demo");
+        let policy =
+            ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
+        let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
+        let reads = policy.reads_slot();
+        let host = DevHost::from_store(store, scope, |command| command.payload.clone())
             .unwrap()
-            .iter()
-            .find(|record| record["values"]["email"] == email)
-            .and_then(|record| record["id"].as_str())
-            .unwrap()
-            .to_owned()
-    };
-    let (low, high) = (id_of("alice@example.com"), id_of("bob@example.com"));
+            .with_authorizer(policy);
+        let (_dir, transport) = open_loading_transport();
+        let read =
+            |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
+        let schema_csv = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
+        let rows_csv =
+            "row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n";
+        load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
+        let (page, _) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
+        assert_eq!(page.status, 200, "{}", page.body);
+        let page: Value = serde_json::from_str(&page.body).unwrap();
+        let id_of = |email: &str| {
+            page["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["values"]["email"] == email)
+                .and_then(|record| record["id"].as_str())
+                .unwrap()
+                .to_owned()
+        };
+        let (low, high) = (id_of("alice@example.com"), id_of("bob@example.com"));
 
-    let rule: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
-        "artifactId": "upload.contacts.read.policy", "dependencies": [], "irVersion": "0.1",
-        "kind": "policy", "lifecycle": "active", "name": "contact reads", "namespace": "upload",
-        "payload": {
-            "accessVersion": "0.1", "policyId": "upload.contacts.read",
-            "rules": [{
-                "ruleId": "low_scores", "actions": ["norn.read"],
-                "resourceType": "upload.Contacts",
-                "scope": {"dimensions": ["org", "environment"]},
-                "allOf": [
-                    {"role": {"anyOf": ["admin"]}},
-                    {"resource": {"name": "score", "op": "lt", "value": 50}}
-                ]
-            }]
-        },
-        "provenance": {"source": "authoring_sdk", "sourcePath": "tests/analytics_records.rs"},
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "version": "0.1.0"
-    }))
-    .unwrap();
-    host.install_artifacts(&[rule], norn_cell::provision::DEMO_ROWS_AT + 10)
-        .expect("install the read rule");
-    norn_cell_do::reads::refresh(&reads, &host);
-    assert!(
-        norn_cell_do::reads::current(&reads).is_some_and(|rules| rules.governs("upload.Contacts"))
-    );
+        let rule: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
+            "artifactId": "upload.contacts.read.policy", "dependencies": [], "irVersion": "0.1",
+            "kind": "policy", "lifecycle": "active", "name": "contact reads", "namespace": "upload",
+            "payload": {
+                "accessVersion": "0.1", "policyId": "upload.contacts.read",
+                "rules": [{
+                    "ruleId": "low_scores", "actions": ["norn.read"],
+                    "resourceType": "upload.Contacts",
+                    "scope": {"dimensions": ["org", "environment"]},
+                    "allOf": [
+                        {"role": {"anyOf": ["admin"]}},
+                        {"resource": {"name": "score", "op": "lt", "value": 50}}
+                    ]
+                }]
+            },
+            "provenance": {"source": "authoring_sdk", "sourcePath": "tests/analytics_records.rs"},
+            "scope": {"orgId": "org_demo", "environmentId": "dev"}, "version": "0.1.0"
+        }))
+        .unwrap();
+        host.install_artifacts(&[rule], norn_cell::provision::DEMO_ROWS_AT + 10)
+            .expect("install the read rule");
+        norn_cell_do::reads::refresh(&reads, &host);
+        assert!(
+            norn_cell_do::reads::current(&reads)
+                .is_some_and(|rules| rules.governs("upload.Contacts"))
+        );
 
-    let point = |id: &str| {
-        read(
-            ADMIN,
-            &format!("/v1/objects/upload.Contacts/{}", encode(id)),
-            SCOPE,
-        )
-    };
-    let (readable, routed) = point(&low);
-    assert!(routed && readable.status == 200, "{}", readable.body);
-    assert!(
-        readable.body.contains("alice@example.com"),
-        "{}",
-        readable.body
-    );
-    let (withheld, routed) = point(&high);
-    assert!(routed, "{}", withheld.body);
-    assert_eq!(withheld.status, 404, "{}", withheld.body);
-    assert!(
-        !withheld.body.contains("bob@example.com"),
-        "{}",
-        withheld.body
-    );
-    let (absent, _) = point("no-such-contact");
-    assert_eq!(
-        (absent.status, absent.body.as_str()),
-        (withheld.status, withheld.body.as_str())
-    );
+        let point = |id: &str| {
+            read(
+                ADMIN,
+                &format!("/v1/objects/upload.Contacts/{}", encode(id)),
+                SCOPE,
+            )
+        };
+        let (readable, routed) = point(&low);
+        assert!(routed && readable.status == 200, "{}", readable.body);
+        assert!(
+            readable.body.contains("alice@example.com"),
+            "{}",
+            readable.body
+        );
+        let (withheld, routed) = point(&high);
+        assert!(routed, "{}", withheld.body);
+        assert_eq!(withheld.status, 404, "{}", withheld.body);
+        assert!(
+            !withheld.body.contains("bob@example.com"),
+            "{}",
+            withheld.body
+        );
+        let (absent, _) = point("no-such-contact");
+        assert_eq!(
+            (absent.status, absent.body.as_str()),
+            (withheld.status, withheld.body.as_str())
+        );
+    });
 }
 
 /// B2 + B3 / MANIFEST-MARK-1: adding a marking to a column in a definitions
@@ -711,222 +705,226 @@ impl Transport for PanicTransport {
 
 #[test]
 fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
-    use norn_api::analytics_routes::EngineQuestions;
-    use norn_api::question_routes::AdHocQuestions;
-    use norn_cell_do::questions::DerivedQuestions;
-    use norn_ir::ArtifactEnvelope;
+    crate::storage::check_property(|| {
+        use norn_api::analytics_routes::EngineQuestions;
+        use norn_api::question_routes::AdHocQuestions;
+        use norn_cell_do::questions::DerivedQuestions;
+        use norn_ir::ArtifactEnvelope;
 
-    let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
-    let host = host.with_pseudonym_secret(Some(&[7_u8; 32]));
+        let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
+        let host = host.with_pseudonym_secret(Some(&[7_u8; 32]));
 
-    let (_dir, transport) = open_loading_transport();
-    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
-    let schema_csv = "contact_id,email,score,recorded_at\nC1,alice@example.com,10,2026-10-21T08:00:00Z\nC2,bob@example.com,90,2026-10-22T09:00:00Z\n";
-    let rows_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
-    let generated = load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
+        let (_dir, transport) = open_loading_transport();
+        let read =
+            |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
+        let schema_csv = "contact_id,email,score,recorded_at\nC1,alice@example.com,10,2026-10-21T08:00:00Z\nC2,bob@example.com,90,2026-10-22T09:00:00Z\n";
+        let rows_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
+        let generated = load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
 
-    let v1_manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Contacts")
-        .unwrap()
-        .expect("committed manifest");
-    assert!(v1_manifest.manifest.markings.is_empty());
+        let v1_manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Contacts")
+            .unwrap()
+            .expect("committed manifest");
+        assert!(v1_manifest.manifest.markings.is_empty());
 
-    let (page_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
-    assert!(routed && page_v1.status == 200, "{}", page_v1.body);
-    assert!(page_v1.body.contains("alice@example.com"));
+        let (page_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
+        assert!(routed && page_v1.status == 200, "{}", page_v1.body);
+        assert!(page_v1.body.contains("alice@example.com"));
 
-    let (profile_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts:profile", SCOPE);
-    assert!(routed && profile_v1.status == 200, "{}", profile_v1.body);
-    let profile_v1_doc: Value = serde_json::from_str(&profile_v1.body).unwrap();
-    assert_eq!(
-        profile_v1_doc["engine"],
-        super::analytics_backend::ENGINE_ID.as_str()
-    );
-    assert_eq!(profile_v1_doc["rows"], 2);
-
-    let dq_v1 = DerivedQuestions::new([7; 32], host.scope().clone());
-    let derived_v1 = dq_v1.questions(&host).expect("derived metrics at v1");
-    let engine_q_v1 = EngineQuestions::new(&derived_v1, &transport, host.scope());
-    let q_v1: &dyn AdHocQuestions<NativeEngine> = &engine_q_v1;
-    let question_request =
-        |runtime: &dyn AdHocQuestions<NativeEngine>, method, path, body: &str| {
-            server::handle_with(
-                &host,
-                &principals,
-                Some(runtime),
-                &crate::hosted::request(method, path, SCOPE, ADMIN, 0, body),
-            )
-        };
-    let listed = question_request(q_v1, "GET", "/v1/questions:metrics", "");
-    assert_eq!(listed.status, 200, "{}", listed.body);
-    let listed_doc: Value = serde_json::from_str(&listed.body).unwrap();
-    let score_metric = listed_doc["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["objectType"] == "upload.Contacts" && m["expression"] == "score")
-        .expect("derived score metric")["name"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let question_body = json!({
-        "question": {
-            "irVersion": "0.1",
-            "name": "test.contacts_score",
-            "objectSet": "upload.Contacts",
-            "aggregate": [{"metric": score_metric}],
-            "groupBy": [],
-            "window": {"start": "2026-10-01T00:00:00Z", "end": "2026-11-01T00:00:00Z"},
-            "freshness": {"kind": "live", "maxAgeMs": 60000},
-        }
-    })
-    .to_string();
-    let answer_v1 = question_request(q_v1, "POST", "/v1/questions:evaluate", &question_body);
-    assert_eq!(answer_v1.status, 200, "{}", answer_v1.body);
-
-    let markings_artifact: ArtifactEnvelope = serde_json::from_value(json!({
-        "artifactId": "privacy.markings.entity",
-        "dependencies": [],
-        "irVersion": "0.1",
-        "kind": "entity",
-        "lifecycle": "active",
-        "name": "Personal data markings",
-        "namespace": "privacy",
-        "payload": {
-            "entityVersion": "2.0",
-            "markings": [{
-                "category": "pii.contact",
-                "id": "pii.contact",
-                "label": "Contact",
-                "mask": {"kind": "pseudonym", "subject": "Contact"},
-                "severity": "high"
-            }]
-        },
-        "provenance": {"source": "system", "sourcePath": "test/privacy.markings.entity.json"},
-        "scope": {},
-        "version": "0.1.0"
-    }))
-    .unwrap();
-    let mut contacts_entity_json: Value = serde_json::to_value(
-        generated
-            .artifacts
-            .iter()
-            .find(|a| a.artifact_id == "upload.Contacts.entity")
-            .expect("upload.Contacts entity"),
-    )
-    .unwrap();
-    for prop in contacts_entity_json["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .unwrap()
-    {
-        if prop["id"] == "email" {
-            prop["markings"] = json!(["pii.contact"]);
-        }
-    }
-    let marked_contacts_entity: ArtifactEnvelope =
-        serde_json::from_value(contacts_entity_json).unwrap();
-    host.install_artifacts(
-        &[markings_artifact, marked_contacts_entity],
-        norn_cell::provision::DEMO_ROWS_AT + 10,
-    )
-    .expect("install v2 adding marking to email");
-
-    let (page_v2, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
-    assert!(routed && page_v2.status == 200, "{}", page_v2.body);
-    assert!(
-        !page_v2.body.contains("alice@example.com") && !page_v2.body.contains("bob@example.com"),
-        "post-load marking must mask email on page_objects: {}",
-        page_v2.body
-    );
-    let page_v2_doc: Value = serde_json::from_str(&page_v2.body).unwrap();
-    let first = &page_v2_doc["records"][0];
-    assert_eq!(first["masked"]["email"]["mode"], "pseudonym", "{first}");
-    assert_eq!(
-        first["masked"]["email"]["markings"],
-        json!(["pii.contact"]),
-        "{first}"
-    );
-    assert!(first["masked"].get("score").is_none(), "{first}");
-
-    let first_id = first["id"].as_str().unwrap();
-    let (one_v2, routed) = read(
-        ADMIN,
-        &format!("/v1/objects/upload.Contacts/{}", encode(first_id)),
-        SCOPE,
-    );
-    assert!(routed && one_v2.status == 200, "{}", one_v2.body);
-    assert!(
-        !one_v2.body.contains("alice@example.com") && !one_v2.body.contains("bob@example.com"),
-        "post-load marking must mask email on record_object: {}",
-        one_v2.body
-    );
-    let one_v2_doc: Value = serde_json::from_str(&one_v2.body).unwrap();
-    assert_eq!(one_v2_doc["values"], first["values"]);
-    assert_eq!(one_v2_doc["masked"]["email"]["mode"], "pseudonym");
-
-    let filter_email =
-        json!({"all": [{"property": "email", "op": "eq", "value": "alice@example.com"}]});
-    for parameters in [
-        query(Some(&filter_email), None),
-        query(None, Some("email:asc")),
-    ] {
-        let (response, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &parameters);
-        assert!(
-            routed && response.status == 403,
-            "{parameters}: {}",
-            response.body
-        );
+        let (profile_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts:profile", SCOPE);
+        assert!(routed && profile_v1.status == 200, "{}", profile_v1.body);
+        let profile_v1_doc: Value = serde_json::from_str(&profile_v1.body).unwrap();
         assert_eq!(
-            crate::hosted::json_of(&response)["code"],
+            profile_v1_doc["engine"],
+            super::analytics_backend::ENGINE_ID.as_str()
+        );
+        assert_eq!(profile_v1_doc["rows"], 2);
+
+        let dq_v1 = DerivedQuestions::new([7; 32], host.scope().clone());
+        let derived_v1 = dq_v1.questions(&host).expect("derived metrics at v1");
+        let engine_q_v1 = EngineQuestions::new(&derived_v1, &transport, host.scope());
+        let q_v1: &dyn AdHocQuestions<NativeEngine> = &engine_q_v1;
+        let question_request =
+            |runtime: &dyn AdHocQuestions<NativeEngine>, method, path, body: &str| {
+                server::handle_with(
+                    &host,
+                    &principals,
+                    Some(runtime),
+                    &crate::hosted::request(method, path, SCOPE, ADMIN, 0, body),
+                )
+            };
+        let listed = question_request(q_v1, "GET", "/v1/questions:metrics", "");
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        let listed_doc: Value = serde_json::from_str(&listed.body).unwrap();
+        let score_metric = listed_doc["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["objectType"] == "upload.Contacts" && m["expression"] == "score")
+            .expect("derived score metric")["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let question_body = json!({
+            "question": {
+                "irVersion": "0.1",
+                "name": "test.contacts_score",
+                "objectSet": "upload.Contacts",
+                "aggregate": [{"metric": score_metric}],
+                "groupBy": [],
+                "window": {"start": "2026-10-01T00:00:00Z", "end": "2026-11-01T00:00:00Z"},
+                "freshness": {"kind": "live", "maxAgeMs": 60000},
+            }
+        })
+        .to_string();
+        let answer_v1 = question_request(q_v1, "POST", "/v1/questions:evaluate", &question_body);
+        assert_eq!(answer_v1.status, 200, "{}", answer_v1.body);
+
+        let markings_artifact: ArtifactEnvelope = serde_json::from_value(json!({
+            "artifactId": "privacy.markings.entity",
+            "dependencies": [],
+            "irVersion": "0.1",
+            "kind": "entity",
+            "lifecycle": "active",
+            "name": "Personal data markings",
+            "namespace": "privacy",
+            "payload": {
+                "entityVersion": "2.0",
+                "markings": [{
+                    "category": "pii.contact",
+                    "id": "pii.contact",
+                    "label": "Contact",
+                    "mask": {"kind": "pseudonym", "subject": "Contact"},
+                    "severity": "high"
+                }]
+            },
+            "provenance": {"source": "system", "sourcePath": "test/privacy.markings.entity.json"},
+            "scope": {},
+            "version": "0.1.0"
+        }))
+        .unwrap();
+        let mut contacts_entity_json: Value = serde_json::to_value(
+            generated
+                .artifacts
+                .iter()
+                .find(|a| a.artifact_id == "upload.Contacts.entity")
+                .expect("upload.Contacts entity"),
+        )
+        .unwrap();
+        for prop in contacts_entity_json["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if prop["id"] == "email" {
+                prop["markings"] = json!(["pii.contact"]);
+            }
+        }
+        let marked_contacts_entity: ArtifactEnvelope =
+            serde_json::from_value(contacts_entity_json).unwrap();
+        host.install_artifacts(
+            &[markings_artifact, marked_contacts_entity],
+            norn_cell::provision::DEMO_ROWS_AT + 10,
+        )
+        .expect("install v2 adding marking to email");
+
+        let (page_v2, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
+        assert!(routed && page_v2.status == 200, "{}", page_v2.body);
+        assert!(
+            !page_v2.body.contains("alice@example.com")
+                && !page_v2.body.contains("bob@example.com"),
+            "post-load marking must mask email on page_objects: {}",
+            page_v2.body
+        );
+        let page_v2_doc: Value = serde_json::from_str(&page_v2.body).unwrap();
+        let first = &page_v2_doc["records"][0];
+        assert_eq!(first["masked"]["email"]["mode"], "pseudonym", "{first}");
+        assert_eq!(
+            first["masked"]["email"]["markings"],
+            json!(["pii.contact"]),
+            "{first}"
+        );
+        assert!(first["masked"].get("score").is_none(), "{first}");
+
+        let first_id = first["id"].as_str().unwrap();
+        let (one_v2, routed) = read(
+            ADMIN,
+            &format!("/v1/objects/upload.Contacts/{}", encode(first_id)),
+            SCOPE,
+        );
+        assert!(routed && one_v2.status == 200, "{}", one_v2.body);
+        assert!(
+            !one_v2.body.contains("alice@example.com") && !one_v2.body.contains("bob@example.com"),
+            "post-load marking must mask email on record_object: {}",
+            one_v2.body
+        );
+        let one_v2_doc: Value = serde_json::from_str(&one_v2.body).unwrap();
+        assert_eq!(one_v2_doc["values"], first["values"]);
+        assert_eq!(one_v2_doc["masked"]["email"]["mode"], "pseudonym");
+
+        let filter_email =
+            json!({"all": [{"property": "email", "op": "eq", "value": "alice@example.com"}]});
+        for parameters in [
+            query(Some(&filter_email), None),
+            query(None, Some("email:asc")),
+        ] {
+            let (response, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &parameters);
+            assert!(
+                routed && response.status == 403,
+                "{parameters}: {}",
+                response.body
+            );
+            assert_eq!(
+                crate::hosted::json_of(&response)["code"],
+                "privacy.marked_column"
+            );
+        }
+
+        let profile_v2 = server::analytics(
+            &host,
+            &principals,
+            &PanicTransport,
+            None,
+            &crate::hosted::request(
+                "GET",
+                "/v1/objects/upload.Contacts:profile",
+                SCOPE,
+                ADMIN,
+                0,
+                "",
+            ),
+        )
+        .expect("profile route");
+        assert_eq!(profile_v2.status, 403, "{}", profile_v2.body);
+        assert_eq!(
+            serde_json::from_str::<Value>(&profile_v2.body).unwrap()["code"],
             "privacy.marked_column"
         );
-    }
 
-    let profile_v2 = server::analytics(
-        &host,
-        &principals,
-        &PanicTransport,
-        None,
-        &crate::hosted::request(
-            "GET",
-            "/v1/objects/upload.Contacts:profile",
-            SCOPE,
-            ADMIN,
-            0,
-            "",
-        ),
-    )
-    .expect("profile route");
-    assert_eq!(profile_v2.status, 403, "{}", profile_v2.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&profile_v2.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
+        let dq_v2 = DerivedQuestions::new([7; 32], host.scope().clone());
+        let derived_v2 = dq_v2.questions(&host).expect("derived metrics at v2");
+        let engine_q_v2 = EngineQuestions::new(&derived_v2, &PanicTransport, host.scope());
+        let q_v2: &dyn AdHocQuestions<NativeEngine> = &engine_q_v2;
+        let answer_v2 = question_request(q_v2, "POST", "/v1/questions:evaluate", &question_body);
+        assert_eq!(answer_v2.status, 422, "{}", answer_v2.body);
+        assert_eq!(
+            serde_json::from_str::<Value>(&answer_v2.body).unwrap()["code"],
+            "privacy.marked_column"
+        );
 
-    let dq_v2 = DerivedQuestions::new([7; 32], host.scope().clone());
-    let derived_v2 = dq_v2.questions(&host).expect("derived metrics at v2");
-    let engine_q_v2 = EngineQuestions::new(&derived_v2, &PanicTransport, host.scope());
-    let q_v2: &dyn AdHocQuestions<NativeEngine> = &engine_q_v2;
-    let answer_v2 = question_request(q_v2, "POST", "/v1/questions:evaluate", &question_body);
-    assert_eq!(answer_v2.status, 422, "{}", answer_v2.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&answer_v2.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
-
-    let export_v2 = server::analytics(
-        &host,
-        &principals,
-        &PanicTransport,
-        None,
-        &crate::hosted::request(
-            "GET",
-            "/v1/objects/upload.Contacts:export",
-            &format!("{SCOPE}&columns=score"),
-            ADMIN,
-            0,
-            "",
-        ),
-    )
-    .expect("export route");
-    assert_eq!(export_v2.status, 403, "{}", export_v2.body);
+        let export_v2 = server::analytics(
+            &host,
+            &principals,
+            &PanicTransport,
+            None,
+            &crate::hosted::request(
+                "GET",
+                "/v1/objects/upload.Contacts:export",
+                &format!("{SCOPE}&columns=score"),
+                ADMIN,
+                0,
+                "",
+            ),
+        )
+        .expect("export route");
+        assert_eq!(export_v2.status, 403, "{}", export_v2.body);
+    });
 }

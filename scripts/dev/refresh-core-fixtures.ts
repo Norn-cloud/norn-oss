@@ -1,7 +1,11 @@
+import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
 // Run from the repository root with NORN_BIN pointing to the matching native CLI.
 import assert from "node:assert/strict"
-import { readFileSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { Data, Effect, environment } from "../../tools/norn-ts/src/script-runtime.ts"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../../tools/norn-ts/src/file-system.ts"
+import { homedir } from "node:os"
+import { join, relative, resolve, sep } from "node:path"
+import { compileDefinitions } from "../../tools/norn-ts/src/native-compiler.ts"
 import { parseArtifactJson } from "../../tools/norn-ts/src/canonical.ts"
 import { compilePack } from "../../tools/norn-ts/src/pack.ts"
 import { TOOL_ROOT } from "../../tools/norn-ts/src/profile.ts"
@@ -52,10 +56,33 @@ export function refreshBundles() {
   })
 }
 
-if (import.meta.main) {
-  assert(process.env.NORN_BIN, "set NORN_BIN to the matching compiler")
+class RefreshError extends Data.TaggedError("RefreshError")<{ message: string }> {}
+
+const refreshStress = Effect.scoped(Effect.gen(function* () {
+  const sourcePath = "fixtures/stress/purchase.ts"
+  const result = compileDefinitions(join(root, sourcePath), { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath })
+  if (!result.ok) return yield* new RefreshError({ message: JSON.stringify(result.diagnostics) })
+  assert.deepEqual(result.warnings, [])
+  const dir = yield* Effect.acquireRelease(Effect.sync(() => {
+    const scratch = join(homedir(), ".cache/agent-scratch/stress")
+    mkdirSync(scratch, { recursive: true })
+    return mkdtempSync(join(scratch, "mutant-"))
+  }), path => Effect.sync(() => rmSync(path, { recursive: true, force: true })))
+  const source = readFileSync(join(root, sourcePath), "utf8").replace(/\r\n/g, "\n")
+  const derive = '  derive: [{ field: "rejected", inputRequired: false,\n    expression: Norn.expression(LineInput, x => x.delivered - x.accepted) }],\n'
+  assert.equal(source.split(derive).length, 2)
+  const mutant = join(dir, "purchase.ts")
+  writeFileSync(mutant, source.replace(derive, "").replace('"../../registry/packs/rea/rea"', JSON.stringify(relative(dir, join(root, "registry/packs/rea/rea")).split(sep).join("/"))))
+  const compiled = compileDefinitions(mutant, { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath })
+  if (!compiled.ok) return yield* new RefreshError({ message: JSON.stringify(compiled.diagnostics) })
+  write("fixtures/stress/purchase.json", result.artifacts)
+  write("fixtures/stress/purchase-mutant.json", compiled.artifacts)
+}))
+
+if (import.meta.main) await Effect.runPromise(Effect.gen(function* () {
+  assert(environment("NORN_BIN").NORN_BIN, "set NORN_BIN to the matching compiler")
   const core = compilePack(join(root, "registry/core/src"), { scope: {}, registry: "registry/core", root })
-  if (!core.ok) throw new Error(JSON.stringify(core.failures))
+  if (!core.ok) return yield* new RefreshError({ message: JSON.stringify(core.failures) })
   for (const artifact of core.artifacts) {
     const id = (artifact as { artifactId: string }).artifactId
     assert.match(id, /^[a-zA-Z0-9_.-]+$/)
@@ -63,14 +90,10 @@ if (import.meta.main) {
   }
   const source = join(TOOL_ROOT, "fixtures/jewelry/cp1-inventory.source.ts")
   const inventory = compilePack(source, { scope: { orgId: "org_demo", environmentId: "dev" }, root: TOOL_ROOT, modules: [source] })
-  if (!inventory.ok) throw new Error(JSON.stringify(inventory.failures))
+  if (!inventory.ok) return yield* new RefreshError({ message: JSON.stringify(inventory.failures) })
   write("crates/norn-cell/tests/fixtures/rea-inventory.json", inventory.artifacts, 2)
-  for (const suite of ["registry-packs", "stress-purchase", "inventory-fixture", "core-rea"]) {
-    const run = Bun.spawnSync([process.execPath, "test", `tools/norn-ts/test/${suite}.test.ts`], {
-      cwd: root, stdout: "inherit", stderr: "inherit",
-      env: { ...process.env, NORN_PACKS_UPDATE: "1", NORN_UPDATE_STRESS: "1" },
-    })
-    if (!run.success) throw new Error(`${suite} failed`)
-  }
+  const run = yield* Effect.promise(() => Bun.$`NORN_PACKS_UPDATE=1 ${currentProcess().execPath} test tools/norn-ts/test/registry-packs.test.ts`.cwd(root).nothrow())
+  if (run.exitCode !== 0) return yield* new RefreshError({ message: "registry-packs failed" })
+  yield* refreshStress
   refreshBundles()
-}
+}))

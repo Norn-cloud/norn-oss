@@ -1,4 +1,5 @@
 mod bounds;
+mod tally;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +8,7 @@ use serde_json::Value as Json;
 
 use self::bounds::{effective_slot_ty, type_weight};
 use self::validate::{
-    is_dst_policy_text_const, valid_dst_policy_enum, validate_list_concat_types,
+    is_dst_policy_text_const, tokens_caps, valid_dst_policy_enum, validate_list_concat_types,
     validate_persisted_enums, validate_program, validate_scaled_binary_types,
     validate_scaled_output,
 };
@@ -171,6 +172,23 @@ fn eval_take(text: &str, limit: usize) -> Value {
         .nth(limit)
         .map_or(text.len(), |(offset, _)| offset);
     Value::Text(text.get(..end).unwrap_or(text).to_owned())
+}
+
+fn eval_tokens(slot: &Slot, caps: [u32; 2], fuel: &mut u64) -> Result<Value> {
+    let [count, bytes] = tokens_caps(caps)?;
+    text_max_bytes(&slot.ty)?;
+    let text = slot.value.text()?;
+    charge_units(fuel, type_weight(&slot.ty))?;
+    if bytes == 0 {
+        return Ok(Value::List(Vec::new()));
+    }
+    Ok(Value::List(
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|run| !run.is_empty())
+            .take(count)
+            .map(|run| Value::Text(run.get(..bytes).unwrap_or(run).to_owned()))
+            .collect(),
+    ))
 }
 
 // Conform elements before retaining them. Charge brackets and separators once,
@@ -387,9 +405,21 @@ impl Machine<'_> {
                 charge_units(fuel, text_weight(out_cap))?;
                 Ok(eval_take(text, limit))
             }
+            Op::Tokens {
+                text,
+                max_count,
+                max_bytes,
+            } => eval_tokens(get_slot(text)?, [*max_count, *max_bytes], fuel),
             Op::DaysBetween { from, to } => {
                 let (from, to) = (get(from)?, get(to)?);
                 Ok(Value::Int(calendar::days_between(from.date()?, to.date()?)))
+            }
+            Op::SecondsBetween { from, to } => {
+                let (from, to) = (get(from)?, get(to)?);
+                Ok(Value::Dec(calendar::seconds_between(
+                    from.instant()?,
+                    to.instant()?,
+                )?))
             }
             Op::AddDays { date, days } => {
                 let (date, days) = (get(date)?, get(days)?);
@@ -476,6 +506,11 @@ impl Machine<'_> {
                     .transpose()?;
                 self.ctx.setting(key, date, ty)
             }
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => tally::eval(*list, filter.as_ref(), measure, ty, regs, fuel),
             Op::Fold {
                 list,
                 init,

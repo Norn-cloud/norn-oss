@@ -1,5 +1,5 @@
 //! Lower the bounded arithmetic fragment of typed lifecycle predicates.
-use super::{Node, Normal, Table, bound};
+use super::{Node, Normal, Table, bound, read_fits};
 use std::collections::BTreeSet;
 
 use crate::lifecycle_guard::Predicate as P;
@@ -132,6 +132,12 @@ pub(super) fn typed_guard_normal(
         &mut scale,
         &mut literal_scale,
     )?;
+    for (path, ty) in admitted.read_types() {
+        let name = path.property.as_str();
+        if fields.get(name).is_some_and(|field| !read_fits(ty, field)) {
+            return Err(format!("`{name}` does not match its numeric contract"));
+        }
+    }
     let scale = scale.unwrap_or(literal_scale);
     Ok(Normal {
         node: node(&predicate, fields, scale)?,

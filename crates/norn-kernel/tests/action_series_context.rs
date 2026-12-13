@@ -85,64 +85,68 @@ fn set_company(cell: &mut Cell, active: bool) {
 }
 #[test]
 fn generated_create_uses_derived_slice_rechecks_replay_and_refuses_stale_slices() {
-    let definitions = types();
-    let catalog = TypeCatalog::new(&definitions);
-    let action = action();
-    let invocation = call(&action);
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
-    set_company(&mut cell, true);
-    let ActionOutcome::Committed { record, .. } =
-        commit_action(&mut cell, &catalog, &invocation, &AllowGenerated).expect("generated create")
-    else {
-        panic!("expected a new commit")
-    };
-    assert_eq!(record.object.key, "SO-ACME-2025-00001");
-    assert_eq!(record.input, invocation.input);
-    assert_eq!(
-        record.effective_input,
-        Some(values(json!({
-            "name": "SO-ACME-2025-00001",
-            "company": "ACME"
-        })))
-    );
-    assert_eq!(record.derived_values.len(), 1);
-    assert_eq!(record.precondition_outcomes.len(), 2);
-    set_company(&mut cell, false);
-    let before_replay = cell.ledger().len();
-    assert_eq!(
-        commit_action(&mut cell, &catalog, &invocation, &AllowGenerated)
-            .expect_err("current slice rejects replay")
-            .code(),
-        "action.precondition_failed"
-    );
-    assert_eq!(cell.ledger().len(), before_replay);
-    set_company(&mut cell, true);
-    let before_replay = cell.ledger().len();
-    let ActionOutcome::Replayed { record: replayed } =
-        commit_action(&mut cell, &catalog, &invocation, &AllowGenerated).expect("exact replay")
-    else {
-        panic!("expected replay")
-    };
-    assert_eq!(replayed, record);
-    assert_eq!(cell.ledger().len(), before_replay);
-    let mut fresh = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
-    set_company(&mut fresh, true);
-    let mut host = HookCell::on_commit_once(fresh, |inner| set_company(inner, false));
-    let before = host.cell().ledger().len();
-    let refusal = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
-        .expect_err("slice fact changed before commit");
-    assert_eq!(refusal.code(), "action.precondition_stale_read");
-    assert_eq!(host.cell().ledger().len(), before + 1);
-    assert!(
-        !host
-            .cell()
-            .load(&FactKey::new("test.NamedOrder", "SO-ACME-2025-00001"))
-            .expect("numbered target")
-            .exists()
-    );
-    set_company(host.cell_mut(), true);
-    let outcome = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
-        .expect("next successful call takes the first number");
-    assert!(matches!(outcome, ActionOutcome::Committed { record, .. }
+    norn_testkit::finite::check_property(1..=4, |request_id| {
+        let definitions = types();
+        let catalog = TypeCatalog::new(&definitions);
+        let action = action();
+        let mut invocation = call(&action);
+        invocation.idempotency_key = format!("create-{request_id}");
+        let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
+        set_company(&mut cell, true);
+        let ActionOutcome::Committed { record, .. } =
+            commit_action(&mut cell, &catalog, &invocation, &AllowGenerated)
+                .expect("generated create")
+        else {
+            panic!("expected a new commit")
+        };
+        assert_eq!(record.object.key, "SO-ACME-2025-00001");
+        assert_eq!(record.input, invocation.input);
+        assert_eq!(
+            record.effective_input,
+            Some(values(json!({
+                "name": "SO-ACME-2025-00001",
+                "company": "ACME"
+            })))
+        );
+        assert_eq!(record.derived_values.len(), 1);
+        assert_eq!(record.precondition_outcomes.len(), 2);
+        set_company(&mut cell, false);
+        let before_replay = cell.ledger().len();
+        assert_eq!(
+            commit_action(&mut cell, &catalog, &invocation, &AllowGenerated)
+                .expect_err("current slice rejects replay")
+                .code(),
+            "action.precondition_failed"
+        );
+        assert_eq!(cell.ledger().len(), before_replay);
+        set_company(&mut cell, true);
+        let before_replay = cell.ledger().len();
+        let ActionOutcome::Replayed { record: replayed } =
+            commit_action(&mut cell, &catalog, &invocation, &AllowGenerated).expect("exact replay")
+        else {
+            panic!("expected replay")
+        };
+        assert_eq!(replayed, record);
+        assert_eq!(cell.ledger().len(), before_replay);
+        let mut fresh = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
+        set_company(&mut fresh, true);
+        let mut host = HookCell::on_commit_once(fresh, |inner| set_company(inner, false));
+        let before = host.cell().ledger().len();
+        let refusal = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
+            .expect_err("slice fact changed before commit");
+        assert_eq!(refusal.code(), "action.precondition_stale_read");
+        assert_eq!(host.cell().ledger().len(), before + 1);
+        assert!(
+            !host
+                .cell()
+                .load(&FactKey::new("test.NamedOrder", "SO-ACME-2025-00001"))
+                .expect("numbered target")
+                .exists()
+        );
+        set_company(host.cell_mut(), true);
+        let outcome = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
+            .expect("next successful call takes the first number");
+        assert!(matches!(outcome, ActionOutcome::Committed { record, .. }
         if record.object.key == "SO-ACME-2025-00001"));
+    });
 }

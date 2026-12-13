@@ -5,7 +5,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use norn_ir::Rounding;
-use norn_ir::v2::core::{BinOp, DateOverflowMode, Literal, TrapKind, UnOp};
+use norn_ir::v2::core::{
+    BinOp, DateOverflowMode, Literal, MAX_TAKE_SCALARS, SECONDS_BETWEEN_SCALE, TrapKind, UnOp,
+};
 use norn_ir::v2::ty::CoreType;
 
 use crate::abs::{self, Abs, Fault, clamp_dec, clamp_int};
@@ -91,8 +93,18 @@ fn magnitude(lo: i128, hi: i128) -> (i128, i128) {
     }
 }
 
-pub(crate) fn unary(fun: UnOp, arg: &Abs, traps: &mut Traps) -> Result<Abs, String> {
-    Ok(match (fun, arg) {
+pub(crate) fn unary(fun: UnOp, arg: &Abs, traps: &mut Traps) -> Result<(Abs, u64), String> {
+    if fun == UnOp::Trim
+        && let Abs::Text { max_bytes } = arg
+    {
+        return Ok((
+            Abs::Text {
+                max_bytes: *max_bytes,
+            },
+            arg.weight(),
+        ));
+    }
+    let abs = match (fun, arg) {
         (UnOp::Not, Abs::Bool) | (UnOp::IsSome, Abs::Opt { .. }) => Abs::Bool,
         (UnOp::Len, Abs::Text { max_bytes: max } | Abs::List { max_len: max, .. }) => Abs::Int {
             lo: 0,
@@ -127,7 +139,8 @@ pub(crate) fn unary(fun: UnOp, arg: &Abs, traps: &mut Traps) -> Result<Abs, Stri
             }
         }
         (fun, arg) => return Err(format!("{fun:?} does not apply to {arg:?}")),
-    })
+    };
+    Ok((abs, 0))
 }
 
 pub(crate) fn unary_value(fun: UnOp, arg: &Value) -> Result<Value, Fault> {
@@ -142,6 +155,7 @@ pub(crate) fn unary_value(fun: UnOp, arg: &Value) -> Result<Value, Fault> {
         (UnOp::IsSome, Value::Some(_)) => Ok(Value::Bool(true)),
         (UnOp::Len, Value::Text(text)) => length(text.len()),
         (UnOp::Len, Value::List(items)) => length(items.len()),
+        (UnOp::Trim, Value::Text(text)) => Ok(Value::Text(text.trim().to_owned())),
         (UnOp::Neg, Value::Int(n)) => n.checked_neg().map(Value::Int).ok_or(OVERFLOW),
         (UnOp::Abs, Value::Int(n)) => n.checked_abs().map(Value::Int).ok_or(OVERFLOW),
         (UnOp::Neg, Value::Dec(dec)) => Dec::new(neg(dec.mantissa()), dec.scale())
@@ -489,6 +503,267 @@ pub(crate) fn add_months(
     })
 }
 
+pub(crate) fn intervals_overlap(
+    (a_start, a_end, b_start, b_end): (&Abs, &Abs, &Abs, &Abs),
+    traps: &mut Traps,
+) -> Result<Abs, String> {
+    if !matches!(
+        (a_start, a_end, b_start, b_end),
+        (Abs::Instant, Abs::Instant, Abs::Instant, Abs::Instant)
+    ) {
+        return Err(format!(
+            "intervals-overlap requires four Instant operands, got ({a_start:?}, {a_end:?}, {b_start:?}, {b_end:?})"
+        ));
+    }
+    traps.insert(TrapKind::InvalidInterval);
+    Ok(Abs::Bool)
+}
+
+pub(crate) fn eval_intervals_overlap(
+    (a_start, a_end, b_start, b_end): (&Value, &Value, &Value, &Value),
+) -> Result<Value, Fault> {
+    let (
+        Value::Instant(a_start),
+        Value::Instant(a_end),
+        Value::Instant(b_start),
+        Value::Instant(b_end),
+    ) = (a_start, a_end, b_start, b_end)
+    else {
+        return Err(Fault::Shape);
+    };
+    if a_start >= a_end || b_start >= b_end {
+        return Err(Fault::Trap(TrapKind::InvalidInterval));
+    }
+    Ok(Value::Bool(a_start < b_end && b_start < a_end))
+}
+
+const NANOS_PER_SEC: i128 = 1_000_000_000;
+const INSTANT_MIN: i128 = -62_135_596_800_000_000_000;
+const INSTANT_MAX: i128 = 253_402_300_799_999_999_999;
+const TZ_RESOLVE_COST: u64 = 16;
+
+fn date_to_days(date: Date) -> Option<i64> {
+    norn_ir::calendar::days_from_civil(
+        i64::from(date.year()),
+        u32::from(date.month()),
+        u32::from(date.day()),
+    )
+}
+
+fn add_days_date(date: Date, days: i64) -> Result<Date, TrapKind> {
+    let base = date_to_days(date).ok_or(TrapKind::DateOverflow)?;
+    let target = base.checked_add(days).ok_or(TrapKind::DateOverflow)?;
+    let (year, month, day) =
+        norn_ir::calendar::civil_from_days(target).ok_or(TrapKind::DateOverflow)?;
+    let year = u16::try_from(year).map_err(|_error| TrapKind::DateOverflow)?;
+    let month = u8::try_from(month).map_err(|_error| TrapKind::DateOverflow)?;
+    let day = u8::try_from(day).map_err(|_error| TrapKind::DateOverflow)?;
+    Date::new(year, month, day).ok_or(TrapKind::DateOverflow)
+}
+
+pub(crate) fn starts_with((text, prefix): (&Abs, &Abs)) -> Result<(Abs, u64), String> {
+    if !matches!((text, prefix), (Abs::Text { .. }, Abs::Text { .. })) {
+        return Err(format!(
+            "starts-with requires two Text operands, got ({text:?}, {prefix:?})"
+        ));
+    }
+    Ok((Abs::Bool, text.weight().saturating_add(prefix.weight())))
+}
+
+pub(crate) fn eval_starts_with((text, prefix): (&Value, &Value)) -> Result<Value, Fault> {
+    let (Value::Text(text), Value::Text(prefix)) = (text, prefix) else {
+        return Err(Fault::Shape);
+    };
+    Ok(Value::Bool(text.starts_with(prefix.as_str())))
+}
+
+pub(crate) fn take(text: &Abs, count: u32) -> Result<(Abs, u64), String> {
+    if count > MAX_TAKE_SCALARS {
+        return Err(format!(
+            "take count {count} exceeds static limit {MAX_TAKE_SCALARS}"
+        ));
+    }
+    let Abs::Text { max_bytes } = text else {
+        return Err(format!("take requires a Text operand, got {text:?}"));
+    };
+    let out = Abs::Text {
+        max_bytes: (*max_bytes).min(count.saturating_mul(4)),
+    };
+    let cost = out.weight();
+    Ok((out, cost))
+}
+
+pub(crate) fn eval_take(text: &Value, count: u32) -> Result<Value, Fault> {
+    if count > MAX_TAKE_SCALARS {
+        return Err(Fault::Shape);
+    }
+    let Value::Text(text) = text else {
+        return Err(Fault::Shape);
+    };
+    let limit = usize::try_from(count).map_err(|_error| Fault::Shape)?;
+    let end = text
+        .char_indices()
+        .nth(limit)
+        .map_or_else(|| text.len(), |(offset, _)| offset);
+    let prefix = text.get(..end).ok_or(Fault::Shape)?;
+    Ok(Value::Text(prefix.to_owned()))
+}
+
+pub(crate) fn days_between((from, to): (&Abs, &Abs)) -> Result<Abs, String> {
+    let (Abs::Date { lo: f_lo, hi: f_hi }, Abs::Date { lo: t_lo, hi: t_hi }) = (from, to) else {
+        return Err(format!(
+            "days-between requires two Date operands, got ({from:?}, {to:?})"
+        ));
+    };
+    let lo = date_to_days(*t_lo)
+        .and_then(|t| date_to_days(*f_hi).and_then(|f| t.checked_sub(f)))
+        .ok_or_else(|| "date outside calendar range".to_owned())?;
+    let hi = date_to_days(*t_hi)
+        .and_then(|t| date_to_days(*f_lo).and_then(|f| t.checked_sub(f)))
+        .ok_or_else(|| "date outside calendar range".to_owned())?;
+    Ok(Abs::Int { lo, hi })
+}
+
+pub(crate) fn eval_days_between((from, to): (&Value, &Value)) -> Result<Value, Fault> {
+    let (Value::Date(from), Value::Date(to)) = (from, to) else {
+        return Err(Fault::Shape);
+    };
+    let from_days = date_to_days(*from).ok_or(Fault::Trap(TrapKind::DateOverflow))?;
+    let to_days = date_to_days(*to).ok_or(Fault::Trap(TrapKind::DateOverflow))?;
+    let diff = to_days
+        .checked_sub(from_days)
+        .ok_or(Fault::Trap(TrapKind::DateOverflow))?;
+    Ok(Value::Int(diff))
+}
+
+pub(crate) fn seconds_between((from, to): (&Abs, &Abs), traps: &mut Traps) -> Result<Abs, String> {
+    if !matches!((from, to), (Abs::Instant, Abs::Instant)) {
+        return Err(format!(
+            "seconds-between requires two Instant operands, got ({from:?}, {to:?})"
+        ));
+    }
+    traps.insert(TrapKind::Overflow);
+    Ok(Abs::Dec {
+        scale: SECONDS_BETWEEN_SCALE,
+        lo: neg(MAX_MANTISSA),
+        hi: MAX_MANTISSA,
+        unit: None,
+    })
+}
+
+pub(crate) fn eval_seconds_between((from, to): (&Value, &Value)) -> Result<Value, Fault> {
+    let (Value::Instant(from), Value::Instant(to)) = (from, to) else {
+        return Err(Fault::Shape);
+    };
+    let nanos = num::bounded(to.checked_sub(*from)).map_err(Fault::Trap)?;
+    Dec::new(nanos, SECONDS_BETWEEN_SCALE)
+        .map(Value::Dec)
+        .ok_or(OVERFLOW)
+}
+
+pub(crate) fn add_days((date, days): (&Abs, &Abs), traps: &mut Traps) -> Result<Abs, String> {
+    let (Abs::Date { lo, hi }, Abs::Int { lo: dlo, hi: dhi }) = (date, days) else {
+        return Err(format!("cannot add {days:?} days to {date:?}"));
+    };
+    let start = add_days_date(*lo, *dlo);
+    let end = add_days_date(*hi, *dhi);
+    if start.is_err() || end.is_err() {
+        traps.insert(TrapKind::DateOverflow);
+    }
+    Ok(Abs::Date {
+        lo: start.unwrap_or(DATE_MIN),
+        hi: end.unwrap_or(DATE_MAX),
+    })
+}
+
+pub(crate) fn eval_add_days((date, days): (&Value, &Value)) -> Result<Value, Fault> {
+    let (Value::Date(date), Value::Int(days)) = (date, days) else {
+        return Err(Fault::Shape);
+    };
+    add_days_date(*date, *days)
+        .map(Value::Date)
+        .map_err(Fault::Trap)
+}
+
+pub(crate) fn add_seconds(
+    (instant, seconds): (&Abs, &Abs),
+    traps: &mut Traps,
+) -> Result<Abs, String> {
+    if !matches!((instant, seconds), (Abs::Instant, Abs::Int { .. })) {
+        return Err(format!("cannot add {seconds:?} seconds to {instant:?}"));
+    }
+    traps.insert(TrapKind::DateOverflow);
+    Ok(Abs::Instant)
+}
+
+pub(crate) fn eval_add_seconds((instant, seconds): (&Value, &Value)) -> Result<Value, Fault> {
+    let (Value::Instant(instant), Value::Int(seconds)) = (instant, seconds) else {
+        return Err(Fault::Shape);
+    };
+    let delta = i128::from(*seconds)
+        .checked_mul(NANOS_PER_SEC)
+        .ok_or(Fault::Trap(TrapKind::DateOverflow))?;
+    let shifted = instant
+        .checked_add(delta)
+        .ok_or(Fault::Trap(TrapKind::DateOverflow))?;
+    if !(INSTANT_MIN..=INSTANT_MAX).contains(&shifted) {
+        return Err(Fault::Trap(TrapKind::DateOverflow));
+    }
+    Ok(Value::Instant(shifted))
+}
+
+pub(crate) fn is_dst_policy(value: &str) -> bool {
+    matches!(value, "reject" | "earlier" | "later")
+}
+
+pub(crate) fn is_dst_policy_enum(values: &BTreeSet<String>) -> bool {
+    !values.is_empty() && values.iter().all(|value| is_dst_policy(value))
+}
+
+pub(crate) fn resolve_local_timestamp(
+    (local, zone, policy): (&Abs, &Abs, &Abs),
+    policy_const: Option<&Literal>,
+    traps: &mut Traps,
+) -> Result<(Abs, u64), String> {
+    if !matches!((local, zone), (Abs::Text { .. }, Abs::Text { .. })) {
+        return Err(format!(
+            "resolve-local-timestamp requires Text local and zone operands, got ({local:?}, {zone:?})"
+        ));
+    }
+    let valid_policy = match policy {
+        Abs::Enum(values) => is_dst_policy_enum(values),
+        Abs::Text { .. } => {
+            matches!(policy_const, Some(Literal::Text(text)) if is_dst_policy(text))
+        }
+        Abs::Bool
+        | Abs::Int { .. }
+        | Abs::Dec { .. }
+        | Abs::Currency
+        | Abs::Instant
+        | Abs::Date { .. }
+        | Abs::Duration
+        | Abs::Opt { .. }
+        | Abs::List { .. }
+        | Abs::Record(_)
+        | Abs::Json => false,
+    };
+    if !valid_policy {
+        return Err(format!(
+            "resolve-local-timestamp requires a DST policy enum or valid policy text literal, got {policy:?}"
+        ));
+    }
+    traps.insert(TrapKind::InvalidLocalTimestamp);
+    traps.insert(TrapKind::InvalidTimezone);
+    traps.insert(TrapKind::NonexistentLocalTime);
+    traps.insert(TrapKind::AmbiguousLocalTime);
+    traps.insert(TrapKind::DateOverflow);
+    let cost = TZ_RESOLVE_COST
+        .saturating_add(local.weight())
+        .saturating_add(zone.weight())
+        .saturating_add(policy.weight());
+    Ok((Abs::Instant, cost))
+}
+
 /// What a branch condition proves about one operand.
 pub(crate) enum Narrow {
     Keep,
@@ -530,8 +805,66 @@ pub(crate) const fn flip(fun: BinOp) -> BinOp {
     }
 }
 
-/// Narrow the numeric `x` under `x fun c` for a constant `c`.
+fn narrow_date((xlo, xhi): (Date, Date), fun: BinOp, (clo, chi): (Date, Date)) -> Narrow {
+    let (mut lo, mut hi) = (xlo, xhi);
+    match fun {
+        BinOp::Gt => {
+            let Ok(next) = add_days_date(clo, 1) else {
+                return Narrow::Dead;
+            };
+            lo = lo.max(next);
+        }
+        BinOp::Ge => lo = lo.max(clo),
+        BinOp::Lt => {
+            let Ok(prev) = add_days_date(chi, -1) else {
+                return Narrow::Dead;
+            };
+            hi = hi.min(prev);
+        }
+        BinOp::Le => hi = hi.min(chi),
+        BinOp::Eq => {
+            lo = lo.max(clo);
+            hi = hi.min(chi);
+        }
+        BinOp::Ne if clo == chi => {
+            if lo == clo && hi == clo {
+                return Narrow::Dead;
+            }
+            if lo == clo {
+                let Ok(next) = add_days_date(clo, 1) else {
+                    return Narrow::Dead;
+                };
+                lo = lo.max(next);
+            } else if hi == clo {
+                let Ok(prev) = add_days_date(clo, -1) else {
+                    return Narrow::Dead;
+                };
+                hi = hi.min(prev);
+            } else {
+                return Narrow::Keep;
+            }
+        }
+        BinOp::Ne
+        | BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::And
+        | BinOp::Or => return Narrow::Keep,
+    }
+    if lo > hi {
+        Narrow::Dead
+    } else {
+        Narrow::To(Abs::Date { lo, hi })
+    }
+}
+
+/// Narrow a numeric or date `x` under `x fun c`.
 pub(crate) fn narrow(x: &Abs, fun: BinOp, c: &Abs) -> Narrow {
+    if let (Abs::Date { lo: xlo, hi: xhi }, Abs::Date { lo: clo, hi: chi }) = (x, c) {
+        return narrow_date((*xlo, *xhi), fun, (*clo, *chi));
+    }
     let (Some((xlo, xhi)), Some((clo, chi))) = (x.interval(), c.interval()) else {
         return Narrow::Keep;
     };

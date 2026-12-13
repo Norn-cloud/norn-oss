@@ -112,15 +112,6 @@ pub(crate) fn raw(fields: &[&str], index: usize) -> Observed<V> {
         "extracted_at"=>CLOCK, "payload"=>payload, "payload_digest"=>digest},
     }
 }
-pub(crate) fn loaded() -> (
-    Host,
-    norn_checker::metric::compute::QuestionPlan,
-    QueryContext,
-    Vec<Observed<V>>,
-    tempfile::TempDir,
-) {
-    loaded_with_extra_source_bytes(0)
-}
 pub(crate) fn loaded_with_extra_source_bytes(
     extra: usize,
 ) -> (

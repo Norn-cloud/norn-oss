@@ -18,7 +18,7 @@ mod exact_fixture;
 
 #[test]
 #[allow(clippy::print_stdout, reason = "report the benchmark with --nocapture")]
-fn analytics_vortex_and_parquet_match_exact_cell_question() {
+fn oracle_analytics_vortex_and_parquet_match_exact_cell_question() {
     let (mut cell, question, mut context) = exact_fixture::fixture();
     let mut batch = exact_fixture::load_batch();
     batch.world = norn_cell::MAIN_WORLD.to_owned();

@@ -274,110 +274,103 @@ fn version_evidence(
     )
 }
 
-#[test]
-fn exact_budget_admits_one_historical_proof() {
-    let l = limits();
-    let mut s = mem();
-    put_item(&mut s, "known");
-    let mut bd = DecodeBudget::new(&l);
-    s.read()
-        .fact_version_evidence_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
-        .expect("p")
-        .expect("a");
-    let ex = ReactiveLimits {
-        max_candidate_bytes_per_commit: l
-            .max_candidate_bytes_per_commit
-            .checked_sub(bd.remaining_bytes())
-            .expect("charged bytes"),
-        max_scan: l
-            .max_scan
-            .checked_sub(bd.remaining_rows())
-            .expect("charged rows"),
-        ..l
-    };
-    let mut bd = DecodeBudget::new(&ex);
-    let fk = FactKey::new(ITEM, "item");
-    let BudgetedRead::Found(rec) = s
-        .read()
-        .object_at_version_known_at_with_budget(
-            MAIN_WORLD,
-            &fk,
-            1,
-            LogicalTime::from_millis(0),
-            &mut bd,
-        )
-        .expect("k")
-    else {
-        panic!("fit")
-    };
-    assert!(
-        rec.values["value"] == Value::from("known")
-            && bd.remaining_bytes() == 0
-            && bd.remaining_rows() == 0
-    );
-}
-
-#[test]
-fn historical_receipts_require_the_exact_identity_and_proofs() {
-    let l = limits();
-    let (dir, p, mut s) = disk_fixture();
-    let r1 = write_at(&mut s, 100, item("1"));
-    let r2 = write_at(&mut s, 300, item_delete());
-    let r3 = write_at(&mut s, 302, put(ITEM, "other", "3"));
-    drop(s);
-    let s = disk(&p);
-    assert_eq!(
-        version_receipt(&s, MAIN_WORLD, ITEM, "item", 1).expect("r"),
-        *r1.receipt()
-    );
-    for (w, ty, k, v) in [
-        ("w", ITEM, "item", 1),
-        (MAIN_WORLD, "proof.Input", "item", 1),
-        (MAIN_WORLD, "proof.Child", "item", 1),
-        (MAIN_WORLD, ITEM, "m", 1),
-        (MAIN_WORLD, ITEM, "item", 0),
-        (MAIN_WORLD, ITEM, "item", 3),
-    ] {
-        assert!(
-            version_receipt(&s, w, ty, k, v).is_err()
-                && version_evidence(&s, w, ty, k, v, &l).is_err()
-        );
-    }
-    for (bytes, rows) in [(0, 100), (1_000_000, 1)] {
-        let bl = ReactiveLimits {
-            max_candidate_bytes_per_commit: bytes,
-            max_scan: rows,
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn exact_budget_admits_one_historical_proof(known in "[a-z]{1,12}") {
+        let l = limits();
+        let mut s = mem();
+        put_item(&mut s, known.as_str());
+        let mut bd = DecodeBudget::new(&l);
+        s.read()
+            .fact_version_evidence_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
+            .expect("p")
+            .expect("a");
+        let ex = ReactiveLimits {
+            max_candidate_bytes_per_commit: l
+                .max_candidate_bytes_per_commit
+                .checked_sub(bd.remaining_bytes())
+                .expect("charged bytes"),
+            max_scan: l.max_scan.checked_sub(bd.remaining_rows()).expect("charged rows"),
             ..l
         };
+        let mut bd = DecodeBudget::new(&ex);
+        let fk = FactKey::new(ITEM, "item");
+        let BudgetedRead::Found(rec) = s
+            .read()
+            .object_at_version_known_at_with_budget(
+                MAIN_WORLD,
+                &fk,
+                1,
+                LogicalTime::from_millis(0),
+                &mut bd,
+            )
+            .expect("k")
+        else {
+            panic!("fit")
+        };
         assert!(
-            s.read()
-                .receipt_for_fact_version_with_budget(
-                    MAIN_WORLD,
-                    ITEM,
-                    "item",
-                    1,
-                    &mut DecodeBudget::new(&bl)
-                )
-                .expect("ok")
-                .is_none()
+            rec.values["value"] == Value::from(known.as_str())
+                && bd.remaining_bytes() == 0
+                && bd.remaining_rows() == 0
         );
     }
-    let mut bd = DecodeBudget::new(&l);
-    let got = s
-        .read()
-        .receipt_for_fact_version_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
-        .expect("ok");
-    assert!(
-        got == Some(r1.receipt().clone())
-            && bd.remaining_bytes() < l.max_candidate_bytes_per_commit
-            && bd.remaining_rows() == l.max_scan.checked_sub(2).expect("two proof rows")
-    );
-    verify_receipt_damage(
-        dir.path(),
-        &p,
-        [r1, r2, r3].map(|out| out.receipt().body.commit_seq),
-        &l,
-    );
+
+    #[test]
+    fn historical_receipts_require_the_exact_identity_and_proofs(wrong in "missing-[a-z]{1,12}") {
+        let l = limits();
+        let (dir, p, mut s) = disk_fixture();
+        let r1 = write_at(&mut s, 100, item("1"));
+        let r2 = write_at(&mut s, 300, item_delete());
+        let r3 = write_at(&mut s, 302, put(ITEM, "other", "3"));
+        drop(s);
+        let s = disk(&p);
+        assert_eq!(version_receipt(&s, MAIN_WORLD, ITEM, "item", 1).expect("r"), *r1.receipt());
+        for (w, ty, k, v) in [
+            ("w", ITEM, "item", 1),
+            (MAIN_WORLD, "proof.Input", "item", 1),
+            (MAIN_WORLD, "proof.Child", "item", 1),
+            (MAIN_WORLD, ITEM, wrong.as_str(), 1),
+            (MAIN_WORLD, ITEM, "item", 0),
+            (MAIN_WORLD, ITEM, "item", 3),
+        ] {
+            assert!(
+                version_receipt(&s, w, ty, k, v).is_err()
+                    && version_evidence(&s, w, ty, k, v, &l).is_err()
+            );
+        }
+        for (bytes, rows) in [(0, 100), (1_000_000, 1)] {
+            let bl = ReactiveLimits { max_candidate_bytes_per_commit: bytes, max_scan: rows, ..l };
+            assert!(
+                s.read()
+                    .receipt_for_fact_version_with_budget(
+                        MAIN_WORLD,
+                        ITEM,
+                        "item",
+                        1,
+                        &mut DecodeBudget::new(&bl)
+                    )
+                    .expect("ok")
+                    .is_none()
+            );
+        }
+        let mut bd = DecodeBudget::new(&l);
+        let got = s
+            .read()
+            .receipt_for_fact_version_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
+            .expect("ok");
+        assert!(
+            got == Some(r1.receipt().clone())
+                && bd.remaining_bytes() < l.max_candidate_bytes_per_commit
+                && bd.remaining_rows() == l.max_scan.checked_sub(2).expect("two proof rows")
+        );
+        verify_receipt_damage(
+            dir.path(),
+            &p,
+            [r1, r2, r3].map(|out| out.receipt().body.commit_seq),
+            &l,
+        );
+    }
 }
 
 fn verify_receipt_damage(
@@ -450,278 +443,249 @@ fn verify_receipt_damage(
     assert!(known_evidence(&store, 300, 2, l).is_err());
 }
 
-#[test]
-fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers() {
-    let l = limits();
-    let tiny = ReactiveLimits {
-        max_candidate_bytes_per_commit: 0,
-        ..l
-    };
-    let mut s = mem();
-    for (t, w) in [(10, item("old")), (20, item("corr")), (30, item_delete())] {
-        write_at(&mut s, t, w);
-    }
-    assert!(matches!(
-        known_evidence(&s, 9, 3, &l).expect("ok"),
-        HistoricalEvidence::Missing
-    ));
-    assert!(matches!(
-        known_evidence(&s, 20, 3, &tiny).expect("ok"),
-        HistoricalEvidence::Exhausted
-    ));
-    for (t, v) in [(10, 1), (19, 1), (20, 2), (30, 3)] {
-        let HistoricalEvidence::Found(p) = known_evidence(&s, t, 3, &l).expect("ok") else {
-            panic!("m")
-        };
-        assert!(
-            p.snapshot().version == v
-                && p.snapshot().values.is_none() == (v == 3)
-                && p.receipt().body.logical_time <= t
-        );
-    }
-    let mut partial = false;
-    for bytes in (1..16_384).step_by(32) {
-        let bl = ReactiveLimits {
-            max_candidate_bytes_per_commit: bytes,
-            ..l
-        };
-        let mut bd = DecodeBudget::new(&bl);
-        match s
-            .read()
-            .fact_evidence_known_at_with_budget(MAIN_WORLD, ITEM, "item", cutoff(20, 3), &mut bd)
-            .expect("ok")
-        {
-            HistoricalEvidence::Exhausted => {
-                partial |= bd.remaining_rows() <= l.max_scan.saturating_sub(7);
-            }
-            HistoricalEvidence::Found(p) => assert_eq!(p.snapshot().version, 2),
-            HistoricalEvidence::Missing => panic!("lost"),
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers(before in 10u64..20) {
+        let l = limits();
+        let tiny = ReactiveLimits { max_candidate_bytes_per_commit: 0, ..l };
+        let mut s = mem();
+        for (t, w) in [(10, item("old")), (20, item("corr")), (30, item_delete())] {
+            write_at(&mut s, t, w);
         }
-    }
-    assert!(partial);
-}
-
-#[test]
-fn historical_revision_reproduces_its_prefix_within_budget() {
-    let limits = limits();
-    let tiny = ReactiveLimits {
-        max_candidate_bytes_per_commit: 0,
-        ..limits
-    };
-    let mut r = mem();
-    commit(&mut r, &timed_batch(10, vec![]));
-    let old = r.verified_head().expect("h");
-    commit(
-        &mut r,
-        &CommitBatch {
-            logical_time: 20,
-            events: vec![Value::from("later")],
-            ..batch(vec![])
-        },
-    );
-    let hr = |f, lm: &ReactiveLimits| {
-        r.read()
-            .historical_revision_with_budget(cutoff(10, f), &mut DecodeBudget::new(lm))
-    };
-    assert!(
-        hr(1, &limits).expect("1") == Some(old)
-            && hr(0, &limits).expect("0") == Some(LedgerHead::genesis())
-    );
-    assert!(
-        hr(1, &tiny).expect("t").is_none()
-            && matches!(hr(2, &limits), Err(CellError::TemporalLeakage))
-    );
-}
-
-#[test]
-fn every_written_version_requires_a_receipt_commitment() {
-    let (_dir, pm, mut m) = disk_fixture();
-    let l = limits();
-    let out = write(
-        &mut m,
-        vec![item("1"), item("2"), item_delete(), item_delete()],
-    );
-    assert_eq!(out.receipt().body.written.len(), 4);
-    for row in &out.receipt().body.written {
-        let p = version_evidence(&m, MAIN_WORLD, ITEM, "item", row.version, &l)
-            .expect("p")
-            .expect("b");
-        assert!(
-            row.snapshot_sha256.as_deref() == Some(p.snapshot_sha256())
-                && p.receipt() == out.receipt()
-        );
-    }
-    drop(m);
-    let m = disk(&pm);
-    assert!(
-        historical_object(&m, 1).expect("1").expect("l").values["value"] == Value::from("1")
-            && historical_object(&m, 4).expect("4").is_none()
-    );
-    let mut rc = out.receipt().clone();
-    rc.body.written[0].snapshot_sha256 = None;
-    let enc = serde_json::to_string(&rc.body).expect("e");
-    rc.hash = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(&enc)
-        .expect("h");
-    execute_sql(
-        &pm,
-        "UPDATE _norn_receipt SET receipt=?1,receipt_hash=?2",
-        rusqlite::params![enc, rc.hash],
-    );
-    assert!(
-        m.read().receipt_at(1).expect("r") == Some(rc)
-            && unproven(&historical_object(&m, 1))
-            && unproven(&version_receipt(&m, MAIN_WORLD, ITEM, "item", 1))
-    );
-}
-
-#[test]
-fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
-    for op in ["created", "set", "modified"] {
-        for obs in [false, true] {
-            let mut s = mem();
-            if op != "created" {
-                put_item(&mut s, "one");
-            }
-            let before = s.read().dump().expect("b");
-            let forged = observed_event(obs, fact_event(op, CLASSIFIED));
-            let out = s.commit(&event_batch(vec![forged.clone()], vec![item("two")]));
-            if matches!(op, "created" | "modified") {
-                assert!(unproven(&out));
-                assert_eq!(before, s.read().dump().expect("after refusal"));
-                assert!(unproven(&historical_object(
-                    &s,
-                    if op == "created" { 1 } else { 2 }
-                )));
-            } else {
-                out.expect("ok");
-                assert_no_fact_proof(&s);
-            }
-            let before = s.read().dump().expect("before duplicate");
-            let ev = fact_event(op, "two");
-            assert!(unproven(&s.commit(&event_batch(
-                vec![ev.clone(), observed_event(true, ev.clone())],
-                vec![item("two")]
-            ))));
-            assert_eq!(s.read().dump().expect("after duplicate refusal"), before);
-            record(&mut s, observed_event(obs, ev), vec![item("two")]);
-            let r = s.read();
-            let mut e = r.ledger(0).expect("l").pop().expect("e");
-            assert!(r.verified_history_event(&e).expect("p").is_some());
-            e.event = forged;
+        assert!(matches!(known_evidence(&s, 9, 3, &l).expect("ok"), HistoricalEvidence::Missing));
+        assert!(matches!(
+            known_evidence(&s, 20, 3, &tiny).expect("ok"),
+            HistoricalEvidence::Exhausted
+        ));
+        for (t, v) in [(10, 1), (before, 1), (20, 2), (30, 3)] {
+            let HistoricalEvidence::Found(p) = known_evidence(&s, t, 3, &l).expect("ok") else {
+                panic!("m")
+            };
             assert!(
-                r.verified_history_event(&e).expect("p").is_none()
-                    && r.fact_event_markings(&e).expect("m").is_none()
+                p.snapshot().version == v
+                    && p.snapshot().values.is_none() == (v == 3)
+                    && p.receipt().body.logical_time <= t
             );
         }
-    }
-}
-
-#[test]
-fn history_masks_opaque_payload_kinds() {
-    let opaques: Vec<Json> = serde_json::from_str(&format!(r#"[
-        {{"type":"command.result","message":"{CLASSIFIED}"}},
-        {{"op":"command_enqueued","commandId":"c","generation":1,"idempotencyKey":"c","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
-        {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
-        {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
-        {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-        {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"c","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
-        {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-        {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
-        {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
-    ]"#)).expect("j");
-    for (i, pl) in opaques.into_iter().enumerate() {
-        let mut s = mem();
-        record(&mut s, runtime(pl), vec![item("p")]);
-        assert_masked(&s, i == 0);
-    }
-}
-
-#[test]
-fn history_masks_unproven_findings_and_consumed_payloads() {
-    let ts = UtcTimestamp("2026-10-08T00:00:00Z".into());
-    let f = DataQualityFinding::v2(
-        DataQualityRuleRef::Builtin {
-            id: "u".into(),
-            version: "1".into(),
-        },
-        vec![DataQualitySubject::new(ObjectTypeName(ITEM.into()), "item")],
-        DataQualitySeverity::Error,
-        CLASSIFIED,
-        DataQualityOutcome::NotSatisfied,
-        vec![],
-        ts.clone(),
-        ts,
-        DataQualityFindingStatus::Open,
-    )
-    .expect("f");
-    let finding = norn_ir::runtime_object! {
-        "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&f).expect("finding")
-    };
-    let classified_input =
-        runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
-    let observation =
-        runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
-    let consume_observation = Consumption::Observation {
-        observation_id: "obs".into(),
-    };
-    for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
-        let mut store = mem();
-        if consumes.is_some() {
-            store
-                .inject("obs", &classified_input)
-                .expect("inject observation");
+        let mut partial = false;
+        for bytes in (1..16_384).step_by(32) {
+            let bl = ReactiveLimits { max_candidate_bytes_per_commit: bytes, ..l };
+            let mut bd = DecodeBudget::new(&bl);
+            match s
+                .read()
+                .fact_evidence_known_at_with_budget(
+                    MAIN_WORLD,
+                    ITEM,
+                    "item",
+                    cutoff(20, 3),
+                    &mut bd,
+                )
+                .expect("ok")
+            {
+                HistoricalEvidence::Exhausted => {
+                    partial |= bd.remaining_rows() <= l.max_scan.saturating_sub(7);
+                }
+                HistoricalEvidence::Found(p) => assert_eq!(p.snapshot().version, 2),
+                HistoricalEvidence::Missing => panic!("lost"),
+            }
         }
-        let batch = CommitBatch {
-            consumes,
-            ..event_batch(vec![event], vec![item("p")])
-        };
-        commit(&mut store, &batch);
-        for version in [&store, &replay(&store, 1)] {
-            assert_masked(version, true);
-        }
+        assert!(partial);
     }
-    let mut s = mem();
-    let cmd = OutboxCommand {
-        enqueue_position: None,
-        command_id: "c".into(),
-        generation: 1,
-        idempotency_key: "c".into(),
-        deadline: None,
-        command: runtime_json(r#"{"payload":"p"}"#),
-    };
-    commit(
-        &mut s,
-        &CommitBatch {
-            effects: vec![EffectRow::Enqueue { command: cmd }],
-            ..batch(vec![])
-        },
-    );
-    s.record_performed("c", 1, &classified_input)
-        .expect("record performed result");
-    let res_ev = runtime(
-        json!({"type":"command.result","commandId":"c","generation":1,"result":{"message":CLASSIFIED,"markings":["pii.contact"]}}),
-    );
-    commit(
-        &mut s,
-        &CommitBatch {
-            consumes: Some(Consumption::Result {
-                command_id: "c".into(),
-                generation: 1,
-            }),
-            events: vec![res_ev],
-            ..batch(vec![item("p")])
-        },
-    );
-    for cur in [&s, &replay(&s, 2)] {
-        let ev = history_proofs(cur).0.expect("t");
-        let pg =
-            serde_json::to_string(&cur.read().verified_ledger_page(0, 10).expect("p")).expect("j");
-        assert!(
-            ev.get("commandId").and_then(Value::as_str) == Some("c")
-                && ev.get("result").is_none()
-                && !pg.contains(CLASSIFIED)
+
+    #[test]
+    fn historical_revision_reproduces_its_prefix_within_budget(second in 11u64..1000) {
+        let limits = limits();
+        let tiny = ReactiveLimits { max_candidate_bytes_per_commit: 0, ..limits };
+        let mut r = mem();
+        commit(&mut r, &timed_batch(10, vec![]));
+        let old = r.verified_head().expect("h");
+        commit(
+            &mut r,
+            &CommitBatch {
+                logical_time: second,
+                events: vec![Value::from("later")],
+                ..batch(vec![])
+            },
         );
+        let hr = |f, lm: &ReactiveLimits| {
+            r.read().historical_revision_with_budget(cutoff(10, f), &mut DecodeBudget::new(lm))
+        };
+        assert!(
+            hr(1, &limits).expect("1") == Some(old)
+                && hr(0, &limits).expect("0") == Some(LedgerHead::genesis())
+        );
+        assert!(
+            hr(1, &tiny).expect("t").is_none()
+                && matches!(hr(2, &limits), Err(CellError::TemporalLeakage))
+        );
+    }
+
+    #[test]
+    fn every_written_version_requires_a_receipt_commitment(next in "next-[a-z]{1,12}") {
+        let (_dir, pm, mut m) = disk_fixture();
+        let l = limits();
+        let out = write(&mut m, vec![item("1"), item(next.as_str()), item_delete(), item_delete()]);
+        assert_eq!(out.receipt().body.written.len(), 4);
+        for row in &out.receipt().body.written {
+            let p = version_evidence(&m, MAIN_WORLD, ITEM, "item", row.version, &l)
+                .expect("p")
+                .expect("b");
+            assert!(
+                row.snapshot_sha256.as_deref() == Some(p.snapshot_sha256())
+                    && p.receipt() == out.receipt()
+            );
+        }
+        drop(m);
+        let m = disk(&pm);
+        assert!(
+            historical_object(&m, 1).expect("1").expect("l").values["value"] == Value::from("1")
+                && historical_object(&m, 4).expect("4").is_none()
+        );
+        let mut rc = out.receipt().clone();
+        rc.body.written[0].snapshot_sha256 = None;
+        let enc = serde_json::to_string(&rc.body).expect("e");
+        rc.hash = norn_ir::canonical::HashProfile::Norn1.hash_json(&enc).expect("h");
+        execute_sql(
+            &pm,
+            "UPDATE _norn_receipt SET receipt=?1,receipt_hash=?2",
+            rusqlite::params![enc, rc.hash],
+        );
+        assert!(
+            m.read().receipt_at(1).expect("r") == Some(rc)
+                && unproven(&historical_object(&m, 1))
+                && unproven(&version_receipt(&m, MAIN_WORLD, ITEM, "item", 1))
+        );
+    }
+
+    #[test]
+    fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure(next in "next-[a-z]{1,12}") {
+        for op in ["created", "set", "modified"] {
+            for obs in [false, true] {
+                let mut s = mem();
+                if op != "created" {
+                    put_item(&mut s, "one");
+                }
+                let before = s.read().dump().expect("b");
+                let forged = observed_event(obs, fact_event(op, CLASSIFIED));
+                let out = s.commit(&event_batch(vec![forged.clone()], vec![item(next.as_str())]));
+                if matches!(op, "created" | "modified") {
+                    assert!(unproven(&out));
+                    assert_eq!(before, s.read().dump().expect("after refusal"));
+                    assert!(unproven(&historical_object(&s, if op == "created" { 1 } else { 2 })));
+                } else {
+                    out.expect("ok");
+                    assert_no_fact_proof(&s);
+                }
+                let before = s.read().dump().expect("before duplicate");
+                let ev = fact_event(op, next.as_str());
+                assert!(unproven(&s.commit(&event_batch(
+                    vec![ev.clone(), observed_event(true, ev.clone())],
+                    vec![item(next.as_str())]
+                ))));
+                assert_eq!(s.read().dump().expect("after duplicate refusal"), before);
+                record(&mut s, observed_event(obs, ev), vec![item(next.as_str())]);
+                let r = s.read();
+                let mut e = r.ledger(0).expect("l").pop().expect("e");
+                assert!(r.verified_history_event(&e).expect("p").is_some());
+                e.event = forged;
+                assert!(
+                    r.verified_history_event(&e).expect("p").is_none()
+                        && r.fact_event_markings(&e).expect("m").is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn history_masks_opaque_payload_kinds(command in "cmd-[a-z]{1,12}") {
+        let opaques: Vec<Json> = serde_json::from_str(&format!(r#"[
+                {{"type":"command.result","message":"{CLASSIFIED}"}},
+                {{"op":"command_enqueued","commandId":"{command}","generation":1,"idempotencyKey":"{command}","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
+                {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
+                {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
+                {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+                {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"{command}","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
+                {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+                {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
+                {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
+            ]"#)).expect("j");
+        for (i, pl) in opaques.into_iter().enumerate() {
+            let mut s = mem();
+            record(&mut s, runtime(pl), vec![item("p")]);
+            assert_masked(&s, i == 0);
+        }
+    }
+
+    #[test]
+    fn history_masks_unproven_findings_and_consumed_payloads(delivery in "obs-[a-z]{1,12}") {
+        let ts = UtcTimestamp("2026-10-08T00:00:00Z".into());
+        let f = DataQualityFinding::v2(
+            DataQualityRuleRef::Builtin { id: "u".into(), version: "1".into() },
+            vec![DataQualitySubject::new(ObjectTypeName(ITEM.into()), "item")],
+            DataQualitySeverity::Error,
+            CLASSIFIED,
+            DataQualityOutcome::NotSatisfied,
+            vec![],
+            ts.clone(),
+            ts,
+            DataQualityFindingStatus::Open,
+        )
+        .expect("f");
+        let finding = norn_ir::runtime_object! {
+            "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&f).expect("finding")
+        };
+        let classified_input =
+            runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
+        let observation =
+            runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
+        let consume_observation = Consumption::Observation { observation_id: delivery.into() };
+        for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
+            let mut store = mem();
+            if consumes.is_some() {
+                store.inject("obs", &classified_input).expect("inject observation");
+            }
+            let batch = CommitBatch { consumes, ..event_batch(vec![event], vec![item("p")]) };
+            commit(&mut store, &batch);
+            for version in [&store, &replay(&store, 1)] {
+                assert_masked(version, true);
+            }
+        }
+        let mut s = mem();
+        let cmd = OutboxCommand {
+            enqueue_position: None,
+            command_id: "c".into(),
+            generation: 1,
+            idempotency_key: "c".into(),
+            deadline: None,
+            command: runtime_json(r#"{"payload":"p"}"#),
+        };
+        commit(
+            &mut s,
+            &CommitBatch { effects: vec![EffectRow::Enqueue { command: cmd }], ..batch(vec![]) },
+        );
+        s.record_performed("c", 1, &classified_input).expect("record performed result");
+        let res_ev = runtime(
+            json!({"type":"command.result","commandId":"c","generation":1,"result":{"message":CLASSIFIED,"markings":["pii.contact"]}}),
+        );
+        commit(
+            &mut s,
+            &CommitBatch {
+                consumes: Some(Consumption::Result { command_id: "c".into(), generation: 1 }),
+                events: vec![res_ev],
+                ..batch(vec![item("p")])
+            },
+        );
+        for cur in [&s, &replay(&s, 2)] {
+            let ev = history_proofs(cur).0.expect("t");
+            let pg = serde_json::to_string(&cur.read().verified_ledger_page(0, 10).expect("p"))
+                .expect("j");
+            assert!(
+                ev.get("commandId").and_then(Value::as_str) == Some("c")
+                    && ev.get("result").is_none()
+                    && !pg.contains(CLASSIFIED)
+            );
+        }
     }
 }
 

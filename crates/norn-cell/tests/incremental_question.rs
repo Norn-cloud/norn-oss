@@ -106,52 +106,84 @@ fn measure_advance(members: usize, changed: bool) -> usize {
 
 #[test]
 fn finding_lookups_are_limited_to_changed_receipt_members() {
-    assert_eq!(measure_advance(80, false), 0);
-    assert_eq!(measure_advance(80, true), 1);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &(1usize..96),
+        |members| {
+            assert_eq!(measure_advance(members, false), 0);
+            assert_eq!(measure_advance(members, true), 1);
+
+            Ok(())
+        },
+    );
 }
 
 #[test]
 fn unchanged_receipt_preserves_quarantine_without_rechecking_members() {
-    use norn_kernel::{CellHost, cell_host::CellCommit};
-    let (mut host, plan, context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "invalid");
-    let mut view = IncrementalQuestion::rebuild(host.owner(), &plan, context.clone(), |_| Ok(true))
-        .expect("quarantined generation");
-    assert_eq!(view.result().exclusions.len(), 1);
-    host.commit(CellCommit::empty()).expect("unrelated receipt");
-    assert!(host.owner().verified_head().expect("head").commits > view.result().revision.commits);
-    view.advance(host.owner(), context.clone(), |_| {
-        Err(CellError::ComputeRefused("test.unchanged_member_evaluated"))
-    })
-    .expect("unchanged generation");
-    let mut exact = host
-        .owner()
-        .evaluate_question(&plan, context, |_| Ok(true))
-        .expect("oracle");
-    exact.engine = Engine::Ivm;
-    assert_eq!(view.result(), &exact);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &(75_001i64..100_000),
+        |bad| {
+            use norn_kernel::{CellHost, cell_host::CellCommit};
+            let (mut host, plan, context) = quality_fixture();
+            capture_quality(&mut host, bad, "invalid");
+            let mut view =
+                IncrementalQuestion::rebuild(host.owner(), &plan, context.clone(), |_| Ok(true))
+                    .expect("quarantined generation");
+            assert_eq!(view.result().exclusions.len(), 1);
+            host.commit(CellCommit::empty()).expect("unrelated receipt");
+            assert!(
+                host.owner().verified_head().expect("head").commits
+                    > view.result().revision.commits
+            );
+            view.advance(host.owner(), context.clone(), |_| {
+                Err(CellError::ComputeRefused("test.unchanged_member_evaluated"))
+            })
+            .expect("unchanged generation");
+            let mut exact = host
+                .owner()
+                .evaluate_question(&plan, context, |_| Ok(true))
+                .expect("oracle");
+            exact.engine = Engine::Ivm;
+            assert_eq!(view.result(), &exact);
+
+            Ok(())
+        },
+    );
 }
 
 #[test]
 fn same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute() {
-    let (mut store, plan, context) = fixture();
-    load(&mut store);
-    let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
-        .expect("generation");
-    let before = view.result().clone();
-    let frontier = store.verified_head().expect("head");
-    store
-        .inject("mapping-identity:malformed", &norn_ir::RuntimeValue::Null)
-        .expect("inbox only");
-    assert_eq!(store.verified_head().expect("same frontier"), frontier);
-    let exact = store
-        .evaluate_question(&plan, context.clone(), |_| Ok(true))
-        .expect_err("untrusted source evidence");
-    let delta = view
-        .advance(&store, context, |_| Ok(true))
-        .expect_err("same source refusal");
-    assert_eq!(delta.to_string(), exact.to_string());
-    assert_eq!(view.result(), &before);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &("[a-z]{3,30}"),
+        |invalid| {
+            let (mut store, plan, context) = fixture();
+            load(&mut store);
+            let mut view =
+                IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
+                    .expect("generation");
+            let before = view.result().clone();
+            let frontier = store.verified_head().expect("head");
+            store
+                .inject(
+                    &format!("mapping-identity:{invalid}"),
+                    &norn_ir::RuntimeValue::Null,
+                )
+                .expect("inbox only");
+            assert_eq!(store.verified_head().expect("same frontier"), frontier);
+            let exact = store
+                .evaluate_question(&plan, context.clone(), |_| Ok(true))
+                .expect_err("untrusted source evidence");
+            let delta = view
+                .advance(&store, context, |_| Ok(true))
+                .expect_err("same source refusal");
+            assert_eq!(delta.to_string(), exact.to_string());
+            assert_eq!(view.result(), &before);
+
+            Ok(())
+        },
+    );
 }
 
 proptest::proptest! {
@@ -211,65 +243,83 @@ proptest::proptest! {
 
 #[test]
 fn empty_generation_refuses_a_new_foreign_scope_binding() {
-    let (mut store, plan, context) = fixture();
-    let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
-        .expect("rebuild");
-    let before = view.result().clone();
-    store.bind("scope", "other").expect("bound scope");
-    assert!(matches!(
-        view.advance(&store, context, |_| Ok(true)),
-        Err(CellError::ComputeRefused("core.compute.stale_input"))
-    ));
-    assert_eq!(view.result(), &before);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &("foreign-[a-z]{1,24}"),
+        |scope| {
+            let (mut store, plan, context) = fixture();
+            let mut view =
+                IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
+                    .expect("rebuild");
+            let before = view.result().clone();
+            store.bind("scope", &scope).expect("bound scope");
+            assert!(matches!(
+                view.advance(&store, context, |_| Ok(true)),
+                Err(CellError::ComputeRefused("core.compute.stale_input"))
+            ));
+            assert_eq!(view.result(), &before);
+
+            Ok(())
+        },
+    );
 }
 #[test]
 fn skipped_receipt_or_changed_population_refuses_without_partial_publication() {
-    let (mut store, plan, mut context) = fixture();
-    load(&mut store);
-    let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
-        .expect("rebuild");
-    let before = view.result().clone();
-    context.authorization_epoch = 2;
-    assert!(matches!(
-        view.advance(&store, context.clone(), |_| Ok(true)),
-        Err(CellError::ComputeRefused("core.compute.stale_input"))
-    ));
-    assert_eq!(view.result(), &before);
-    context.authorization_epoch = 1;
-    let at = "2026-10-23T00:00:00Z";
-    store
-        .commit(&CommitBatch {
-            world: WORLD.into(),
-            scope: "synthetic".into(),
-            logical_time: CLOCK,
-            writes: vec![put("SYN-MELT-15-0", 75_000, 70_000, at, "gold")],
-            ..CommitBatch::default()
-        })
-        .expect("one correction");
-    assert!(matches!(
-        view.advance(&store, context.clone(), |_| Err(CellError::ComputeRefused(
-            "test.refusal"
-        ))),
-        Err(CellError::ComputeRefused("test.refusal"))
-    ));
-    assert_eq!(view.result(), &before);
-    view.advance(&store, context.clone(), |_| Ok(true))
-        .expect("retry the same receipt");
-    let before = view.result().clone();
-    for id in ["a", "b"] {
-        store
-            .commit(&CommitBatch {
-                world: WORLD.into(),
-                scope: "synthetic".into(),
-                logical_time: CLOCK,
-                writes: vec![put(id, 1_000, 980, at, "gold")],
-                ..CommitBatch::default()
-            })
-            .expect("commit");
-    }
-    assert!(matches!(
-        view.advance(&store, context, |_| Ok(true)),
-        Err(CellError::ComputeRefused("core.compute.stale_input"))
-    ));
-    assert_eq!(view.result(), &before);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &(1i64..75_000),
+        |amount| {
+            let (mut store, plan, mut context) = fixture();
+            load(&mut store);
+            let mut view =
+                IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
+                    .expect("rebuild");
+            let before = view.result().clone();
+            context.authorization_epoch = 2;
+            assert!(matches!(
+                view.advance(&store, context.clone(), |_| Ok(true)),
+                Err(CellError::ComputeRefused("core.compute.stale_input"))
+            ));
+            assert_eq!(view.result(), &before);
+            context.authorization_epoch = 1;
+            let at = "2026-10-23T00:00:00Z";
+            store
+                .commit(&CommitBatch {
+                    world: WORLD.into(),
+                    scope: "synthetic".into(),
+                    logical_time: CLOCK,
+                    writes: vec![put("SYN-MELT-15-0", 75_000, amount, at, "gold")],
+                    ..CommitBatch::default()
+                })
+                .expect("one correction");
+            assert!(matches!(
+                view.advance(&store, context.clone(), |_| Err(CellError::ComputeRefused(
+                    "test.refusal"
+                ))),
+                Err(CellError::ComputeRefused("test.refusal"))
+            ));
+            assert_eq!(view.result(), &before);
+            view.advance(&store, context.clone(), |_| Ok(true))
+                .expect("retry the same receipt");
+            let before = view.result().clone();
+            for id in ["a", "b"] {
+                store
+                    .commit(&CommitBatch {
+                        world: WORLD.into(),
+                        scope: "synthetic".into(),
+                        logical_time: CLOCK,
+                        writes: vec![put(id, 1_000, 980, at, "gold")],
+                        ..CommitBatch::default()
+                    })
+                    .expect("commit");
+            }
+            assert!(matches!(
+                view.advance(&store, context, |_| Ok(true)),
+                Err(CellError::ComputeRefused("core.compute.stale_input"))
+            ));
+            assert_eq!(view.result(), &before);
+
+            Ok(())
+        },
+    );
 }

@@ -317,58 +317,17 @@ impl SyntaxCompiler<'_> {
     fn data_unsafe_zen(
         &mut self,
         e: P<Node>,
-        args: &[P<Node>],
-        env: &Env,
-        checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
-        hooks: Option<&mut (dyn DecisionHooks + '_)>,
+        _args: &[P<Node>],
+        _env: &Env,
+        _checker: &mut Checker,
+        _expansion: &mut ExpansionBudget,
+        _hooks: Option<&mut (dyn DecisionHooks + '_)>,
     ) -> Result<Expr, CompileError> {
-        let type_args = list_nodes(e.as_call_expression().type_arguments());
-        let (Some(&a0), Some(&t0)) = (args.first(), type_args.first()) else {
-            return Err(CompileError::new(
-                "NORN-FLOW-TYPE",
-                "unsafeZen<T> requires its declared result type and literal ZEN text",
-                e,
-            ));
-        };
-        let Value::String(text) = self.scalar(a0, checker, expansion)? else {
-            return Err(CompileError::new(
-                "NORN-FLOW-TYPE",
-                "unsafeZen<T> requires its declared result type and literal ZEN text",
-                e,
-            ));
-        };
-        if self.forbid_unsafe_zen {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "unsafeZen is forbidden (--forbid-unsafe-zen); replace it with typed TypeScript authoring",
-                e,
-            ));
-        }
-        if env.values().any(|b| matches!(b, Expr::Bound { .. })) {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "a raw decision escape cannot refer to lexical closure bindings",
-                e,
-            ));
-        }
-        let Some(h) = hooks.filter(|h| h.supports_escape()) else {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "raw ZEN cannot be embedded in typed expressions",
-                e,
-            ));
-        };
-        self.warnings.push(diagnostic_for_node(
-            e,
+        Err(CompileError::new(
             "NORN-AUTHORING-UNSAFE-ZEN",
-            "unsafeZen bypasses typed authoring; replace it with plain TypeScript",
-        ));
-        let ty = checker.get_type_from_type_node_exported(t0);
-        let schema = self
-            .schema_budget
-            .value_schema(checker, expansion, ty, e, &HashSet::new())?;
-        h.on_escape(e, &text, schema)
+            "unsafeZen is removed; use typed TypeScript authoring",
+            e,
+        ))
     }
 
     fn data_method_call(

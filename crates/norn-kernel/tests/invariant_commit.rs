@@ -1299,7 +1299,7 @@ fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
         "test.Doc",
         "sum(map(self.effects, #.amount)) != 0",
     );
-    for colliding in [false, true] {
+    norn_testkit::finite::check_property([false, true], |colliding| {
         let doc = fk("test.Doc", "d");
         let (mut writes, mut edges) = (vec![pnew("test.Doc", "d", json!({}))], Vec::new());
         let balanced = [("test.Debit", "z", 100), ("test.Credit", "z", -100)];
@@ -1318,5 +1318,5 @@ fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
         } else {
             assert!(result.is_ok());
         }
-    }
+    });
 }

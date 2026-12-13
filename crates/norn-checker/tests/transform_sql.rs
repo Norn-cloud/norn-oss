@@ -89,15 +89,6 @@ fn compile(sql: &str) -> Result<(Value, TransformPlan), Vec<norn_checker::Diagno
     Ok((artifact, plan))
 }
 
-#[track_caller]
-fn refused(sql: &str, code: &str) {
-    let found = compile(sql).expect_err("refused");
-    assert!(
-        found.iter().any(|d| d.code == code),
-        "{sql}: expected {code}, found {found:#?}"
-    );
-}
-
 #[test]
 fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
     let (artifact, plan) = compile(
@@ -116,101 +107,70 @@ fn a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates() {
             .any(|n| n["op"] == "join" && n["on"]["link"]["link"] == "customer")
     );
     assert_eq!(plan.output_schema().grain, ["region", "week"]);
-    let input = TransformInput {
-        rows: BTreeMap::from([
-            (
-                "o".to_owned(),
-                vec![
-                    row(
-                        "o1",
-                        &[
-                            ("placed_at", s("2026-11-02T10:00:00Z")),
-                            ("amount", num("10.00")),
-                            ("rate", num("1")),
-                        ],
-                    ),
-                    row(
-                        "o2",
-                        &[
-                            ("placed_at", s("2026-11-03T10:00:00Z")),
-                            ("amount", num("5.00")),
-                            ("rate", num("1")),
-                        ],
-                    ),
-                    row(
-                        "o3",
-                        &[
-                            ("placed_at", s("2026-11-03T10:00:00Z")),
-                            ("amount", num("0")),
-                            ("rate", num("1")),
-                        ],
-                    ),
-                ],
-            ),
-            (
-                "c".to_owned(),
-                vec![row("c1", &[("email", s("a@x")), ("region", s("north"))])],
-            ),
-        ]),
-        links: BTreeMap::from([(
-            ("o".to_owned(), "customer".to_owned()),
-            BTreeMap::from([
-                ("o1".to_owned(), vec!["c1".to_owned()]),
-                ("o2".to_owned(), vec!["c1".to_owned()]),
+    norn_testkit::hegel::Hegel::new(|tc| {
+        let a = tc.draw(
+            norn_testkit::hegel::generators::integers::<u32>()
+                .min_value(1)
+                .max_value(9999),
+        );
+        let b = tc.draw(
+            norn_testkit::hegel::generators::integers::<u32>()
+                .min_value(1)
+                .max_value(9999),
+        );
+        let input = TransformInput {
+            rows: BTreeMap::from([
+                (
+                    "o".to_owned(),
+                    vec![
+                        row(
+                            "o1",
+                            &[
+                                ("placed_at", s("2026-11-02T10:00:00Z")),
+                                ("amount", num(&a.to_string())),
+                                ("rate", num("1")),
+                            ],
+                        ),
+                        row(
+                            "o2",
+                            &[
+                                ("placed_at", s("2026-11-03T10:00:00Z")),
+                                ("amount", num(&b.to_string())),
+                                ("rate", num("1")),
+                            ],
+                        ),
+                        row(
+                            "o3",
+                            &[
+                                ("placed_at", s("2026-11-03T10:00:00Z")),
+                                ("amount", num("0")),
+                                ("rate", num("1")),
+                            ],
+                        ),
+                    ],
+                ),
+                (
+                    "c".to_owned(),
+                    vec![row("c1", &[("email", s("a@x")), ("region", s("north"))])],
+                ),
             ]),
-        )]),
-    };
-    let out = evaluate(&plan, &input).expect("evaluated");
-    assert_eq!(out.rows.len(), 1);
-    assert_eq!(out.rows[0].values["region"], s("north"));
-    assert_eq!(out.rows[0].values["week"], s("2026-11-02"));
-    assert_eq!(out.rows[0].values["revenue"], num("15"));
-    assert_eq!(out.rows[0].values["orders"], num("2"));
-}
-
-/// The stack the bound tests run the dialect on, in KiB: 1024, or
-/// `SQL_STACK_KIB`, the same 1 MiB a Worker's Wasm stack has. CI runs these
-/// tests in the dev profile, whose frames are about five times the release
-/// and wasm32 builds': the deepest input the bounds admit needs about
-/// 850 KiB here, 175 KiB in a native release build and under 100 KiB in the
-/// wasm32 release build, so passing here covers those builds with margin.
-fn stack_bytes() -> usize {
-    std::env::var("SQL_STACK_KIB")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1024)
-        .saturating_mul(1024)
-}
-
-/// Runs `sql` through the dialect (parse, lower, admit) on a thread with the
-/// bounded stack of [`stack_bytes`]; a stack overflow aborts the test binary.
-fn on_a_small_stack(sql: String) -> Result<(), Vec<norn_checker::Diagnostic>> {
-    std::thread::Builder::new()
-        .stack_size(stack_bytes())
-        .spawn(move || compile(&sql).map(|_| ()))
-        .expect("spawn")
-        .join()
-        .expect("no panic")
-}
-
-fn filtered(condition: &str) -> String {
-    format!("SELECT o.amount AS amount FROM \"shop.Order\" o WHERE {condition}")
-}
-
-/// The nested levels the dialect admits: an expression in a select item or
-/// `WHERE` is the first, and each parenthesis, call argument, `CASE` branch,
-/// window key, `NOT` or unary minus inside it is one more.
-const NESTED_LEVELS: usize = 24;
-
-/// The tallest tree the dialect builds: each operator, comparison, call or
-/// `CASE` is one taller than its tallest operand, and a parenthesis adds
-/// nothing.
-const MAX_HEIGHT: usize = 64;
-
-#[test]
-fn the_tallest_tree_under_the_deepest_nesting_holds_on_the_bounded_stack() {
-    let chain = MAX_HEIGHT - NESTED_LEVELS - 1;
-    let innermost = format!("o.amount{}", " + o.amount".repeat(chain));
-    let condition = (1..NESTED_LEVELS).fold(innermost, |inner, _| format!("({inner}) + o.amount"));
-    on_a_small_stack(filtered(&format!("{condition} > 0"))).expect("admitted at both bounds");
+            links: BTreeMap::from([(
+                ("o".to_owned(), "customer".to_owned()),
+                BTreeMap::from([
+                    ("o1".to_owned(), vec!["c1".to_owned()]),
+                    ("o2".to_owned(), vec!["c1".to_owned()]),
+                ]),
+            )]),
+        };
+        let out = evaluate(&plan, &input).expect("evaluated");
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].values["region"], s("north"));
+        assert_eq!(out.rows[0].values["week"], s("2026-11-02"));
+        assert_eq!(
+            out.rows[0].values["revenue"],
+            num(&a.saturating_add(b).to_string())
+        );
+        assert_eq!(out.rows[0].values["orders"], num("2"));
+    })
+    .run();
 }

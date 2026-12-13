@@ -26,7 +26,9 @@ use norn_ir::access::{
     AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
-use norn_ir::v2::core::{CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::core::{
+    CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3, TallyFilter, TallyMeasure,
+};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
@@ -962,6 +964,22 @@ fn strings(value: &Value) -> Vec<String> {
 /// Visit every operation of `core`: its body, branches, fold steps and match arms.
 pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     law_flow::each_let(core, &mut |binding| visit(&binding.op));
+}
+
+/// Every outer value an [`Op::Tally`] reads: its list, then the optional
+/// filter and `SumCompare` right-hand sides.
+pub(crate) fn tally_operands(
+    list: ValueId,
+    filter: Option<&TallyFilter>,
+    measure: &TallyMeasure,
+) -> Vec<ValueId> {
+    let mut operands = vec![list];
+    operands.extend(filter.map(|filter| filter.rhs));
+    match measure {
+        TallyMeasure::Count {} => {}
+        TallyMeasure::SumCompare { rhs, .. } => operands.push(*rhs),
+    }
+    operands
 }
 
 fn declassifications(core: &CoreProgram) -> BTreeSet<String> {

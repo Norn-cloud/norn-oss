@@ -1,6 +1,9 @@
+import { currentProcess } from "../../tools/norn-ts/src/runtime-process.ts"
+import { ValidationError } from "../../tools/norn-ts/src/validation.ts"
+import { Effect, printLine, decodeJson } from "../../tools/norn-ts/src/script-runtime.ts"
 // Family split from the original pilot. Never supply this file to reviewers.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "../../tools/norn-ts/src/file-system.ts";
 import { evaluate, exact, overlap } from "./metrics.mjs";
 
 const rule = "For explicit upper bounds, compare the proposed value with the inclusive maximum. Abstain on other constraints or ambiguous values.";
@@ -26,7 +29,7 @@ for (const [family, diagnostic, valid, good, bad] of families) {
     const id = createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16);
     const numbers = fix.match(/\d+/g);
     if (numbers?.length !== 1 || valid(Number(numbers[0])) !== (label === "good") || cases.has(id)) {
-      throw new Error("Ambiguous fixture, label disagreement or ID collision");
+      Effect.runSync(Effect.fail(new ValidationError("Ambiguous fixture, label disagreement or ID collision")))
     }
     cases.set(id, { family, input, label });
   }
@@ -51,14 +54,14 @@ function compare(pair) {
     netCorrectByFamily: Object.fromEntries(byFamily) };
 }
 
-const [, , mode, arm] = process.argv;
+const [, , mode, arm] = currentProcess().argv;
 if (mode === "export" && arms.includes(arm)) {
-  for (const id of ids) console.log(JSON.stringify({
+  for (const id of ids) printLine(JSON.stringify({
     id, ...cases.get(id).input, rule: arm === "with" ? rule : "",
   }));
 } else if (mode === "score") {
-  const pairs = JSON.parse(readFileSync(0, "utf8"));
-  if (!Array.isArray(pairs) || !pairs.length) throw new Error("Expected paired runs");
+  const pairs = decodeJson(readFileSync(0, "utf8"));
+  if (!Array.isArray(pairs) || !pairs.length) Effect.runSync(Effect.fail(new ValidationError("Expected paired runs")))
   const runs = pairs.map(compare);
   const baseline = predict => evaluate(cases, { costMicrousd: 0,
     answers: ids.map(id => ({ id, decision: predict(cases.get(id).input) })) });
@@ -68,8 +71,8 @@ if (mode === "export" && arms.includes(arm)) {
     return [key, values.length < 2 ? null :
       values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (values.length - 1)];
   });
-  console.log(JSON.stringify({ alwaysGood: baseline(() => "good"), lexical: baseline(overlap),
+  printLine(JSON.stringify({ alwaysGood: baseline(() => "good"), lexical: baseline(overlap),
     runs, sampleVarianceCorrectOverTotal: Object.fromEntries(variance) }));
 } else {
-  throw new Error("Usage: node holdout.mjs export with|without, or score < pairs.json");
+  Effect.runSync(Effect.fail(new ValidationError("Usage: node holdout.mjs export with|without, or score < pairs.json")))
 }

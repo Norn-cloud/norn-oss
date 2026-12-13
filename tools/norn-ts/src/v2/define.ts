@@ -1,3 +1,4 @@
+import { Record as Dict } from "effect"
 /**
  * Functional "define it once" builders. A domain declares its version, scope and access once;
  * objects (anchored to L1/L2 interfaces), refusals, actions and laws inherit them. Every builder
@@ -400,7 +401,7 @@ export const link = <const Target extends ObjectRef, const C extends Cardinality
 })
 
 /** An empty record of the declared shape (the shape has no required keys when its member is omitted). */
-const none = <Shape>(): Shape => mint<Shape>({})
+const none = <Shape>(): Shape => mint<Shape>(Dict.empty())
 
 /** The domain-form builders. */
 export const Define = {

@@ -120,160 +120,162 @@ fn strings(values: &[&str]) -> RuntimeValue {
 
 #[test]
 fn principal_inputs_resolve_by_scope_role_and_delegation() {
-    let reviewer = principal("user:rana", ActorKind::User, &["reviewer", "member"]);
-    let resolved = resolve(&reviewer, "org_demo", &Delegation::Direct).expect("resolved");
-    assert_eq!(
-        resolved,
-        BTreeMap::from([
-            ("isReviewer".to_owned(), RuntimeValue::Bool(true)),
-            ("reviewsHere".to_owned(), RuntimeValue::Bool(true)),
-            ("editorRoles".to_owned(), strings(&["reviewer"])),
-            (
-                "subject".to_owned(),
-                RuntimeValue::String("user:rana".into())
-            ),
-            ("level".to_owned(), RuntimeValue::Number(3_i64.into())),
-            ("regions".to_owned(), strings(&["east", "north"])),
-        ])
-    );
+    crate::check_property(["user:rana", "user:omar", "user:kim"], |subject| {
+        let reviewer = principal(subject, ActorKind::User, &["reviewer", "member"]);
+        let resolved = resolve(&reviewer, "org_demo", &Delegation::Direct).expect("resolved");
+        assert_eq!(
+            resolved,
+            BTreeMap::from([
+                ("isReviewer".to_owned(), RuntimeValue::Bool(true)),
+                ("reviewsHere".to_owned(), RuntimeValue::Bool(true)),
+                ("editorRoles".to_owned(), strings(&["reviewer"])),
+                ("subject".to_owned(), RuntimeValue::String(subject.into())),
+                ("level".to_owned(), RuntimeValue::Number(3_i64.into())),
+                ("regions".to_owned(), strings(&["east", "north"])),
+            ])
+        );
 
-    let member = principal("user:omar", ActorKind::User, &["member"]);
-    let resolved = resolve(&member, "org_demo", &Delegation::Direct).expect("resolved");
-    assert_eq!(resolved["isReviewer"], RuntimeValue::Bool(false));
-    assert_eq!(resolved["editorRoles"], strings(&[]));
-    assert_eq!(
-        resolved["subject"],
-        RuntimeValue::String("user:omar".into())
-    );
+        let member = principal("user:omar", ActorKind::User, &["member"]);
+        let resolved = resolve(&member, "org_demo", &Delegation::Direct).expect("resolved");
+        assert_eq!(resolved["isReviewer"], RuntimeValue::Bool(false));
+        assert_eq!(resolved["editorRoles"], strings(&[]));
+        assert_eq!(
+            resolved["subject"],
+            RuntimeValue::String("user:omar".into())
+        );
 
-    let cross_scope = resolve(&reviewer, "org_other", &Delegation::Direct).expect("resolved");
-    assert_eq!(cross_scope["isReviewer"], RuntimeValue::Bool(false));
-    assert_eq!(cross_scope["reviewsHere"], RuntimeValue::Bool(true));
+        let cross_scope = resolve(&reviewer, "org_other", &Delegation::Direct).expect("resolved");
+        assert_eq!(cross_scope["isReviewer"], RuntimeValue::Bool(false));
+        assert_eq!(cross_scope["reviewsHere"], RuntimeValue::Bool(true));
 
-    let agent = principal("agent:drafter", ActorKind::Agent, &["member"]);
-    let agent_resolved = resolve(&agent, "org_demo", &Delegation::Direct).expect("resolved");
-    assert_eq!(agent_resolved["isReviewer"], RuntimeValue::Bool(false));
-    assert_eq!(agent_resolved["editorRoles"], strings(&[]));
-    assert_eq!(
-        agent_resolved["subject"],
-        RuntimeValue::String("agent:drafter".into())
-    );
-    let token = Delegation::Biscuit("token".to_owned());
-    assert_eq!(
-        resolve(&agent, "org_demo", &token),
-        Err("isReviewer".to_owned())
-    );
+        let agent = principal("agent:drafter", ActorKind::Agent, &["member"]);
+        let agent_resolved = resolve(&agent, "org_demo", &Delegation::Direct).expect("resolved");
+        assert_eq!(agent_resolved["isReviewer"], RuntimeValue::Bool(false));
+        assert_eq!(agent_resolved["editorRoles"], strings(&[]));
+        assert_eq!(
+            agent_resolved["subject"],
+            RuntimeValue::String("agent:drafter".into())
+        );
+        let token = Delegation::Biscuit("token".to_owned());
+        assert_eq!(
+            resolve(&agent, "org_demo", &token),
+            Err("isReviewer".to_owned())
+        );
 
-    let tenant_declared = inputs(json!([
-        {"name": "inTenant", "kind": {"holdsRole": {"role": "reviewer", "at": ["org", "tenant"]}}}
-    ]));
-    let keys = holds_role_keys(
-        &catalog(),
-        &tenant_declared,
-        &scope_dimensions(&scope("org_demo")),
-    );
-    assert_eq!(
-        keys.into_iter().collect::<Vec<_>>(),
-        [(
-            "reviewer".to_owned(),
-            vec![ScopeDimension::Org, ScopeDimension::Tenant]
-        )]
-    );
-    let request_scope = scope("org_demo");
-    let missing_dim = resolve_principal_inputs(
-        &catalog(),
-        &pdp(&reviewer, "org_demo", &tenant_declared),
-        &PrincipalContext {
-            principal: &reviewer,
-            request_scope: &request_scope,
-            subject_scope: &request_scope,
-            delegation: &Delegation::Direct,
-        },
-        &tenant_declared,
-    )
-    .expect("resolved");
-    assert_eq!(missing_dim["inTenant"], RuntimeValue::Bool(false));
+        let tenant_declared = inputs(json!([
+            {"name": "inTenant", "kind": {"holdsRole": {"role": "reviewer", "at": ["org", "tenant"]}}}
+        ]));
+        let keys = holds_role_keys(
+            &catalog(),
+            &tenant_declared,
+            &scope_dimensions(&scope("org_demo")),
+        );
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            [(
+                "reviewer".to_owned(),
+                vec![ScopeDimension::Org, ScopeDimension::Tenant]
+            )]
+        );
+        let request_scope = scope("org_demo");
+        let missing_dim = resolve_principal_inputs(
+            &catalog(),
+            &pdp(&reviewer, "org_demo", &tenant_declared),
+            &PrincipalContext {
+                principal: &reviewer,
+                request_scope: &request_scope,
+                subject_scope: &request_scope,
+                delegation: &Delegation::Direct,
+            },
+            &tenant_declared,
+        )
+        .expect("resolved");
+        assert_eq!(missing_dim["inTenant"], RuntimeValue::Bool(false));
+    });
 }
 
 #[test]
 fn principal_inputs_unavailable_duplicates_and_holds_role_edge_cases_fail_closed() {
-    let reviewer = principal("user:rana", ActorKind::User, &["reviewer"]);
-    let declared = declared();
-    let request_scope = scope("org_demo");
-    let context = PrincipalContext {
-        principal: &reviewer,
-        request_scope: &request_scope,
-        subject_scope: &request_scope,
-        delegation: &Delegation::Direct,
-    };
-    for bad_pdp in [
-        pdp(&reviewer, "org_other", &declared),
-        pdp(&reviewer, "org_demo", &declared[3..]),
-    ] {
-        let refused = resolve_principal_inputs(&catalog(), &bad_pdp, &context, &declared)
-            .expect_err("unavailable");
-        assert_eq!(refused.input, "isReviewer");
-    }
-
-    let granted = pdp(&reviewer, "org_demo", &declared);
-    for attributes in [
-        BTreeMap::new(),
-        BTreeMap::from([("id".to_owned(), AttrValue::Long(41_772))]),
-    ] {
-        let mut unmapped = reviewer.clone();
-        unmapped.attributes = attributes;
-        let ctx = PrincipalContext {
-            principal: &unmapped,
-            ..context
+    crate::check_property(["user:rana", "user:omar", "user:kim"], |subject| {
+        let reviewer = principal(subject, ActorKind::User, &["reviewer"]);
+        let declared = declared();
+        let request_scope = scope("org_demo");
+        let context = PrincipalContext {
+            principal: &reviewer,
+            request_scope: &request_scope,
+            subject_scope: &request_scope,
+            delegation: &Delegation::Direct,
         };
-        let refused = resolve_principal_inputs(&catalog(), &granted, &ctx, &declared[3..])
-            .expect_err("unavailable");
-        assert_eq!(refused.input, "subject");
-        assert!(!refused.to_string().contains("41772"));
-    }
+        for bad_pdp in [
+            pdp(&reviewer, "org_other", &declared),
+            pdp(&reviewer, "org_demo", &declared[3..]),
+        ] {
+            let refused = resolve_principal_inputs(&catalog(), &bad_pdp, &context, &declared)
+                .expect_err("unavailable");
+            assert_eq!(refused.input, "isReviewer");
+        }
 
-    let unknown = inputs(json!([
-        {"name": "isOwner", "kind": {"holdsRole": {"role": "owner", "at": "resource"}}}
-    ]));
-    assert_eq!(
-        resolve_principal_inputs(&catalog(), &granted, &context, &unknown)
-            .expect_err("unavailable")
-            .input,
-        "isOwner"
-    );
+        let granted = pdp(&reviewer, "org_demo", &declared);
+        for attributes in [
+            BTreeMap::new(),
+            BTreeMap::from([("id".to_owned(), AttrValue::Long(41_772))]),
+        ] {
+            let mut unmapped = reviewer.clone();
+            unmapped.attributes = attributes;
+            let ctx = PrincipalContext {
+                principal: &unmapped,
+                ..context
+            };
+            let refused = resolve_principal_inputs(&catalog(), &granted, &ctx, &declared[3..])
+                .expect_err("unavailable");
+            assert_eq!(refused.input, "subject");
+            assert!(!refused.to_string().contains("41772"));
+        }
 
-    let holds_grant = |subject_id: &str| grant(subject_id, scope("org_demo"), &[HOLDS_ROLE_ACTION]);
-    let unsorted = BTreeSet::from([(
-        "reviewer".to_owned(),
-        vec![
-            ScopeDimension::Environment,
-            ScopeDimension::Org,
-            ScopeDimension::Org,
-        ],
-    )]);
-    let role_pdp = HoldsRolePolicy::compile(&unsorted)
-        .expect("unsorted keys canonicalize")
-        .pdp(&[holds_grant(&reviewer.subject_id)])
-        .expect("pdp");
-    let one = inputs(json!([
-        {"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}
-    ]));
-    assert_eq!(
-        resolve_principal_inputs(&catalog(), &role_pdp, &context, &one)
-            .expect("canonicalized holdsRole resolves")["isReviewer"],
-        RuntimeValue::Bool(true)
-    );
-    let empty_policy = HoldsRolePolicy::compile(&BTreeSet::new()).expect("empty");
-    assert!(empty_policy.pdp(&[holds_grant("*")]).is_err());
+        let unknown = inputs(json!([
+            {"name": "isOwner", "kind": {"holdsRole": {"role": "owner", "at": "resource"}}}
+        ]));
+        assert_eq!(
+            resolve_principal_inputs(&catalog(), &granted, &context, &unknown)
+                .expect_err("unavailable")
+                .input,
+            "isOwner"
+        );
 
-    let dup = inputs(json!([
-        {"name": "dup", "kind": {"attribute": {"name": "id"}}},
-        {"name": "dup", "kind": {"attribute": {"name": "level"}}}
-    ]));
-    assert_eq!(
-        resolve_principal_inputs(&catalog(), &role_pdp, &context, &dup)
-            .expect_err("duplicate input names must fail closed")
-            .input,
-        "dup"
-    );
+        let holds_grant =
+            |subject_id: &str| grant(subject_id, scope("org_demo"), &[HOLDS_ROLE_ACTION]);
+        let unsorted = BTreeSet::from([(
+            "reviewer".to_owned(),
+            vec![
+                ScopeDimension::Environment,
+                ScopeDimension::Org,
+                ScopeDimension::Org,
+            ],
+        )]);
+        let role_pdp = HoldsRolePolicy::compile(&unsorted)
+            .expect("unsorted keys canonicalize")
+            .pdp(&[holds_grant(&reviewer.subject_id)])
+            .expect("pdp");
+        let one = inputs(json!([
+            {"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}
+        ]));
+        assert_eq!(
+            resolve_principal_inputs(&catalog(), &role_pdp, &context, &one)
+                .expect("canonicalized holdsRole resolves")["isReviewer"],
+            RuntimeValue::Bool(true)
+        );
+        let empty_policy = HoldsRolePolicy::compile(&BTreeSet::new()).expect("empty");
+        assert!(empty_policy.pdp(&[holds_grant("*")]).is_err());
+
+        let dup = inputs(json!([
+            {"name": "dup", "kind": {"attribute": {"name": "id"}}},
+            {"name": "dup", "kind": {"attribute": {"name": "level"}}}
+        ]));
+        assert_eq!(
+            resolve_principal_inputs(&catalog(), &role_pdp, &context, &dup)
+                .expect_err("duplicate input names must fail closed")
+                .input,
+            "dup"
+        );
+    });
 }

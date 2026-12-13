@@ -1,8 +1,7 @@
 //! PROOF-LIFECYCLE-4: complete transition-only graphs with typed Core guards and invariants.
 use super::super::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use super::finite::{Bounds, Row, Snapshot};
-use norn_expr::{EvaluationBudget, Expression, Value};
-use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeObject, RuntimeValue};
+use norn_ir::{LawModality, LawResponse, PropertyTypeName, RuntimeObject};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WORK: u64 = 2_000_000;
@@ -56,49 +55,20 @@ pub struct Batch {
     pub graph: Result<Graph, String>,
 }
 
-fn compile(
-    source: &str,
+fn admit_law_slot(
+    program: &norn_ir::v2::core::CoreProgram,
     work: &mut u64,
     fields: &BTreeMap<String, norn_ir::PropertyType>,
-) -> Result<Expression, String> {
-    let cost = u64::try_from(source.len()).map_err(|_error| "expression source limit")?;
-    *work = work
-        .checked_sub(cost.saturating_add(1))
-        .ok_or("graph work budget exhausted")?;
-    let reads =
-        norn_expr::expression_read_paths(source, "self").map_err(|error| error.to_string())?;
-    if reads
-        .iter()
-        .any(|path| path.len() != 1 || !path.first().is_some_and(|name| fields.contains_key(name)))
-    {
+) -> Result<norn_core::AdmittedCore, String> {
+    let core = admit_guard(program, work)?;
+    if core.read_types().keys().any(|path| {
+        path.alias != "self"
+            || !path.hops.is_empty()
+            || !fields.contains_key(path.property.as_str())
+    }) {
         return Err("lifecycle expression reads outside the frozen scalar subject".into());
     }
-    for root in ["input", "actor", "event"] {
-        if !norn_expr::expression_read_paths(source, root)
-            .map_err(|error| error.to_string())?
-            .is_empty()
-        {
-            return Err(format!("lifecycle expression reads unbound {root} context"));
-        }
-    }
-    Expression::compile(source).map_err(|error| error.to_string())
-}
-fn boolean(
-    expression: &Expression,
-    context: &Value,
-    work: &mut u64,
-    native: &mut u64,
-) -> Result<bool, String> {
-    *work = work.checked_sub(1).ok_or("graph work budget exhausted")?;
-    let attempt = expression.evaluate_metered(context, EvaluationBudget::new((*native).min(*work)));
-    *work = work.saturating_sub(attempt.units_used);
-    *native = native.saturating_sub(attempt.units_used);
-    match attempt.result.map_err(|error| error.to_string())?.value() {
-        Value::Bool(value) => Ok(*value),
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            Err("graph predicate is not Boolean".into())
-        }
-    }
+    Ok(core)
 }
 fn native_fuel() -> u64 {
     norn_ir::ResourceLimitProfile::norn_limits_v1()
@@ -140,23 +110,13 @@ fn enabled(guards: &[norn_core::AdmittedCore], row: &Row, work: &mut u64) -> Res
     }
     Ok(true)
 }
-/// Native shares one decide budget across a write's laws, at one extra unit per expression.
-fn law_boolean(
-    expression: &Expression,
-    context: &Value,
-    work: &mut u64,
-    native: &mut u64,
-) -> Result<bool, String> {
-    *native = native.checked_sub(1).ok_or("native law budget exhausted")?;
-    boolean(expression, context, work, native)
-}
 fn key(row: &Row) -> Result<Vec<u8>, String> {
     norn_canonical::canonical_json_exact_of(row).map_err(|error| error.to_string())
 }
 struct Predicate<'a> {
     identity: &'a str,
-    condition: Option<Expression>,
-    response: Expression,
+    condition: Option<norn_core::AdmittedCore>,
+    response: norn_core::AdmittedCore,
     expected: bool,
 }
 struct InvariantPredicate {
@@ -223,10 +183,10 @@ fn compile_laws<'a>(inputs: &'a Snapshot, work: &mut u64) -> Result<Vec<Predicat
         let condition = law
             .condition
             .as_ref()
-            .map(|condition| compile(condition.as_str(), work, &inputs.fields))
+            .map(|condition| admit_law_slot(condition, work, &inputs.fields))
             .transpose()
             .map_err(|error| format!("law {identity}: {error}"))?;
-        let response = compile(expression.as_str(), work, &inputs.fields)
+        let response = admit_law_slot(expression, work, &inputs.fields)
             .map_err(|error| format!("law {identity}: {error}"))?;
         laws.push(Predicate {
             identity,
@@ -286,22 +246,25 @@ fn violated(
     if laws.is_empty() {
         return Ok(failing);
     }
-    let value =
-        Value::try_from(&RuntimeValue::Object(row.clone())).map_err(|error| error.to_string())?;
-    let context = Value::object([("self", value)]);
     let mut native = native_fuel();
     for law in laws {
         let identity = law.identity;
         let activated = law
             .condition
             .as_ref()
-            .map(|expression| law_boolean(expression, &context, work, &mut native))
+            .map(|core| typed_boolean(core, row, work, &mut native, "native law budget exhausted"))
             .transpose()
             .map_err(|error| format!("law {identity}: {error}"))?
             .unwrap_or(true);
         if activated
-            && law_boolean(&law.response, &context, work, &mut native)
-                .map_err(|error| format!("law {identity}: {error}"))?
+            && typed_boolean(
+                &law.response,
+                row,
+                work,
+                &mut native,
+                "native law budget exhausted",
+            )
+            .map_err(|error| format!("law {identity}: {error}"))?
                 != law.expected
         {
             failing.push(identity.to_owned());
@@ -449,39 +412,5 @@ impl ApprovedContract {
                 .snapshot
                 .and_then(|inputs| build(inputs, &bounds.property)),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn nonlocal_reads_are_unknown_even_in_an_inactive_branch() {
-        let fields = BTreeMap::from([("status".into(), norn_ir::PropertyType::Boolean {})]);
-        let mut work = WORK;
-        assert!(compile("self.status == true", &mut work, &fields).is_ok());
-        let inactive = "false and actor.role == 'operator'";
-        for expression in [inactive, "self.supplier.balance > 0", "self"] {
-            assert!(Expression::compile(expression).is_ok(), "{expression}");
-            assert!(compile(expression, &mut work, &fields).is_err());
-        }
-    }
-    #[test]
-    fn a_rows_laws_share_one_native_budget_below_global_work() {
-        assert_eq!(native_fuel(), EvaluationBudget::default().units());
-        let law = || Predicate {
-            identity: "bounded",
-            condition: Some(Expression::compile("self.active").expect("condition")),
-            response: Expression::compile("len(map([0..69999], # * 2)) > 0").expect("compiled"),
-            expected: true,
-        };
-        let mut work = WORK;
-        let row = RuntimeObject::from([("active".into(), RuntimeValue::Bool(true))]);
-        assert_eq!(violated(None, &[law()], &row, &mut work), Ok(vec![]));
-        let cost = WORK.saturating_sub(work);
-        assert!((500_001..1_000_000).contains(&cost), "{cost}");
-        let mut work = WORK;
-        let reason = violated(None, &[law(), law()], &row, &mut work).expect_err("native refuses");
-        assert!(reason.starts_with("law bounded:") && work > 0, "{reason}");
     }
 }

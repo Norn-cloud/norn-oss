@@ -133,24 +133,16 @@ fn replay_client(
 /// authenticate adapter inputs.
 #[must_use]
 pub fn compare_client(reference: &Report, exercise: &ClientExercise) -> ClientParity {
-    let grades = |r: &Report| {
-        r.findings
-            .iter()
-            .flat_map(|f| &f.evidence)
-            .map(|c| c.grade)
-            .collect::<BTreeSet<_>>()
-    };
-    let evidence_count = match &exercise.outcome {
-        ClientOutcome::Projection(r) => r.findings.iter().fold(0_u64, |n, f| {
-            n.saturating_add(u64::try_from(f.evidence.len()).unwrap_or(u64::MAX))
-        }),
-        ClientOutcome::DeniedRead { .. } => 1,
-        ClientOutcome::Evidence(_) | ClientOutcome::Untested => 0,
-    };
-    let evidence_grades = match &exercise.outcome {
-        ClientOutcome::Projection(r) => grades(r),
-        ClientOutcome::DeniedRead { citation, .. } => [citation.grade].into(),
-        ClientOutcome::Evidence(_) | ClientOutcome::Untested => BTreeSet::new(),
+    let (evidence_count, evidence_grades): (u64, BTreeSet<Grade>) = match &exercise.outcome {
+        ClientOutcome::Projection(r) => {
+            let citations = r.findings.iter().flat_map(|f| &f.evidence);
+            (
+                u64::try_from(citations.clone().count()).unwrap_or(u64::MAX),
+                citations.map(|c| c.grade).collect(),
+            )
+        }
+        ClientOutcome::DeniedRead { citation, .. } => (1, [citation.grade].into()),
+        ClientOutcome::Evidence(_) | ClientOutcome::Untested => (0, BTreeSet::new()),
     };
     let verdict = match &exercise.outcome {
         ClientOutcome::Untested => ParityVerdict::Unknown,

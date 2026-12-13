@@ -9,8 +9,27 @@ use super::expr::{
     TemporalKind, temporal_kind,
 };
 use super::expr_narrow::narrowed_scope;
-use super::expr_render::{render_operand, zen_key};
-use super::value_schema::{ObjectSchema, ValueSchema, literal_schema, merge_schemas};
+use super::expr_render::zen_key;
+use super::value_schema::{
+    ObjectSchema, TemporalSchema, ValueSchema, literal_schema, merge_schemas,
+};
+
+/// How a bound identifier resolves in a [`Scope`].
+#[derive(Clone, Debug)]
+pub(crate) enum ResolvedBinding {
+    /// A dotted read path rooted at a scope binding (e.g. `["input", "amount"]`).
+    Path {
+        /// Ordered path segments (root segments followed by field segments).
+        segments: Vec<String>,
+    },
+    /// An inlined expression to be lowered in its captured scope.
+    Inline {
+        /// The resolved expression after following record/list projections.
+        expr: Expr,
+        /// The scope in which `expr` was bound.
+        scope: Scope,
+    },
+}
 
 pub(crate) fn is_non_neg_int_index(segment: &str) -> Option<usize> {
     if segment == "0" {
@@ -27,7 +46,7 @@ pub(crate) fn resolve_binding(
     binding: Option<&Binding>,
     name: &str,
     path: &[String],
-) -> Result<(String, ValueSchema), ExprError> {
+) -> Result<(ResolvedBinding, ValueSchema), ExprError> {
     let Some(binding) = binding else {
         return Err(ExprError::new(
             "NORN-FLOW-SLICE",
@@ -37,9 +56,9 @@ pub(crate) fn resolve_binding(
     let mut schema = binding.schema().clone();
     let mut optional = false;
     let is_zen = matches!(binding, Binding::Zen { .. });
-    let mut zen_path = match binding {
-        Binding::Zen { zen, .. } => zen.clone(),
-        Binding::Inline { .. } => String::new(),
+    let mut segments: Vec<String> = match binding {
+        Binding::Zen { zen, .. } if !zen.is_empty() => zen.split('.').map(str::to_owned).collect(),
+        Binding::Zen { .. } | Binding::Inline { .. } => Vec::new(),
     };
     for segment in path {
         let array_index =
@@ -71,27 +90,26 @@ pub(crate) fn resolve_binding(
                 format!("expected a declared field, got {segment} on {name}; did you mean {hint}?"),
             ));
         };
-        if array_index {
-            zen_path.push('[');
-            zen_path.push_str(segment);
-            zen_path.push(']');
-        } else {
-            let key = zen_key(segment)?;
-            if !zen_path.is_empty() {
-                zen_path.push('.');
-            }
-            zen_path.push_str(key);
+        if !array_index {
+            zen_key(segment)?;
         }
+        segments.push(segment.clone());
         schema = member;
     }
     if optional {
         schema = schema.into_nullable();
     }
     match binding {
-        Binding::Zen { .. } => Ok((zen_path, schema)),
+        Binding::Zen { .. } => Ok((ResolvedBinding::Path { segments }, schema)),
         Binding::Inline { inline, scope, .. } => {
-            let rendered = resolve_inline_path(inline, scope, name, path)?;
-            Ok((rendered, schema))
+            let expr = resolve_inline_path(inline, name, path)?;
+            Ok((
+                ResolvedBinding::Inline {
+                    expr,
+                    scope: scope.clone(),
+                },
+                schema,
+            ))
         }
     }
 }
@@ -115,12 +133,7 @@ fn lookup_schema_member(
     }
 }
 
-fn resolve_inline_path(
-    inline: &Expr,
-    scope: &Scope,
-    name: &str,
-    path: &[String],
-) -> Result<String, ExprError> {
+fn resolve_inline_path(inline: &Expr, name: &str, path: &[String]) -> Result<Expr, ExprError> {
     let mut expr = inline.clone();
     for (idx, segment) in path.iter().enumerate() {
         match expr {
@@ -196,7 +209,7 @@ fn resolve_inline_path(
             }
         }
     }
-    render_operand(&expr, scope, &BTreeMap::new())
+    Ok(expr)
 }
 
 /// Infers the closed [`ValueSchema`] of `expr` in `scope`.
@@ -700,7 +713,7 @@ fn infer_temporal_call(
                     "resolve_local_timestamp expects 3 string arguments (localWallTime, ianaTz, dstPolicy)",
                 ));
             }
-            Ok(ValueSchema::text())
+            Ok(ValueSchema::temporal(TemporalSchema::Timestamp))
         }
         CallFn::Concat
         | CallFn::Lower
@@ -762,7 +775,7 @@ fn infer_date_arith_call(
                 ),
             ));
         }
-        return Ok(ValueSchema::text());
+        return Ok(ValueSchema::temporal(TemporalSchema::Date));
     }
     Ok(ValueSchema::integer())
 }
@@ -809,7 +822,7 @@ fn infer_timestamp_arith_call(
                 ),
             ));
         }
-        return Ok(ValueSchema::text());
+        return Ok(ValueSchema::temporal(TemporalSchema::Timestamp));
     }
     Ok(ValueSchema::number())
 }
@@ -832,6 +845,28 @@ fn infer_string_call(func: CallFn, arg_types: &[ValueSchema]) -> Result<ValueSch
             "NORN-FLOW-EXPRESSION",
             format!("{} expects {arity} string arguments", func.wire_str()),
         ));
+    }
+    if matches!(func, CallFn::Date | CallFn::Timestamp) {
+        let expected = if func == CallFn::Date {
+            TemporalSchema::Date
+        } else {
+            TemporalSchema::Timestamp
+        };
+        if let Some(ValueSchema::String {
+            temporal: Some(actual),
+            ..
+        }) = arg_types.first()
+            && *actual != expected
+        {
+            return Err(ExprError::new(
+                "NORN-FLOW-EXPRESSION",
+                format!(
+                    "{} cannot convert between dates and timestamps",
+                    func.wire_str()
+                ),
+            ));
+        }
+        return Ok(ValueSchema::temporal(expected));
     }
     if arity == 1 {
         Ok(ValueSchema::text())

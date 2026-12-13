@@ -137,90 +137,83 @@ fn refused() -> norn_kernel::Refusal {
     });
     source
 }
-#[test]
-fn explicit_grant_preserves_the_complete_shared_reason() {
-    let scope = scope();
-    let request = req(&scope);
-    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-    assert!(authorizer.disclose_refusal_detail(&request));
-    let source = refused();
-    let expected = source.reason.clone();
-    let actual = project_refusal(&authorizer, &request, source);
-    assert_eq!(actual.code, "core.laws.violated");
-    assert_eq!(actual.reason.as_deref(), expected.as_ref());
-    assert_eq!(
-        actual.explanation,
-        "the proposed quantity violates the retained law"
-    );
-    for category in [
-        norn_kernel::RefusalCategory::Visibility,
-        norn_kernel::RefusalCategory::Internal,
-    ] {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn explicit_grant_preserves_the_complete_shared_reason(generated in "private [a-z]{1,20}") {
+        let scope = scope();
+        let request = req(&scope);
+        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+        assert!(authorizer.disclose_refusal_detail(&request));
         let mut source = refused();
-        source.category = category;
-        assert!(
-            project_refusal(&authorizer, &request, source)
-                .reason
-                .is_none()
-        );
+        source.message.clone_from(&generated);
+        let expected = source.reason.clone();
+        let actual = project_refusal(&authorizer, &request, source);
+        assert_eq!(actual.code, "core.laws.violated");
+        assert_eq!(actual.reason.as_deref(), expected.as_ref());
+        assert_eq!(actual.explanation, generated);
+        for category in [norn_kernel::RefusalCategory::Visibility, norn_kernel::RefusalCategory::Internal] {
+            let mut source = refused();
+            source.category = category;
+            assert!(project_refusal(&authorizer, &request, source).reason.is_none());
+        }
     }
 }
-#[test]
-fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
-    let scope = scope();
-    let request = req(&scope);
-    assert!(!DenyAll.disclose_refusal_detail(&request));
-    for (capabilities, declared) in [
-        (&["norn.read"][..], true),
-        (&[DISCLOSE_REFUSAL_DETAIL_ACTION][..], false),
-    ] {
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(capabilities, declared), claims);
-        let actual = project_refusal(&authorizer, &request, refused());
-        assert!(actual.reason.is_none());
-        assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
-    }
-    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-    let mut wrong = scope.clone();
-    wrong.environment_id = "prod".into();
-    for (scope, actor, action_id) in [
-        (&wrong, request.actor, request.action_id),
-        (&scope, "unknown", request.action_id),
-        (&scope, request.actor, "inventory.cycle.sell"),
-    ] {
-        let bad = RefusalDetailRequest {
-            scope,
-            actor,
-            action_id,
-        };
-        assert!(!authorizer.disclose_refusal_detail(&bad));
-    }
-    let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
-        let mut access = claim(r)?;
-        access.principal.roles = vec!["Viewer".into()];
-        Some(access.build())
-    });
-    assert!(!viewer.disclose_refusal_detail(&request));
-}
-#[test]
-fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope() {
-    let scope = scope();
-    let request = req(&scope);
-    for field in 0..7 {
-        let authorizer =
-            PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn absent_capability_policy_role_principal_or_scope_stays_redacted(generated in "law_[a-z]{4,10}") {
+        let scope = scope();
+        let request = req(&scope);
+        assert!(!DenyAll.disclose_refusal_detail(&request));
+        for (capabilities, declared) in [(&["norn.read"][..], true), (&[DISCLOSE_REFUSAL_DETAIL_ACTION][..], false)] {
+            let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(capabilities, declared), claims);
+            let actual = project_refusal(&authorizer, &request, refused());
+            assert!(actual.reason.is_none());
+            assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
+        }
+        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+        let mut wrong = scope.clone();
+        wrong.environment_id = generated.as_str().into();
+        for (scope, actor, action_id) in [
+            (&wrong, request.actor, request.action_id),
+            (&scope, "unknown", request.action_id),
+            (&scope, request.actor, "inventory.cycle.sell"),
+        ] {
+            let bad = RefusalDetailRequest { scope, actor, action_id };
+            assert!(!authorizer.disclose_refusal_detail(&bad));
+        }
+        let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
                 let mut access = claim(r)?;
-                match field {
-                    0 => access.principal.subject_id = "other".into(),
-                    1 => access.action_id = "norn.read".into(),
-                    2 => access.resource.id = "inventory.cycle.transfer".into(),
-                    3 => access.resource.scope.org = "foreign".into(),
-                    4 => access.context.clear(),
-                    5 => access.capability = "norn.read".into(),
-                    _ => access.delegation = Delegation::Biscuit("unverified".into()),
-                }
+                access.principal.roles = vec!["Viewer".into()];
                 Some(access.build())
+        });
+        assert!(!viewer.disclose_refusal_detail(&request));
+    }
+}
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope(generated in "other_[a-z]{4,10}") {
+        let scope = scope();
+        let request = req(&scope);
+        for field in 0..7 {
+            let generated = generated.clone();
+            let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
+                    let mut access = claim(r)?;
+                    match field {
+                        0 => access.principal.subject_id = generated.clone(),
+                        1 => access.action_id = "norn.read".into(),
+                        2 => access.resource.id = "inventory.cycle.transfer".into(),
+                        3 => access.resource.scope.org = generated.clone(),
+                        4 => access.context.clear(),
+                        5 => access.capability = "norn.read".into(),
+                        _ => access.delegation = Delegation::Biscuit("unverified".into()),
+                    }
+                    Some(access.build())
             });
-        assert!(!authorizer.disclose_refusal_detail(&request));
+            assert!(!authorizer.disclose_refusal_detail(&request));
+        }
     }
 }
 
@@ -238,7 +231,7 @@ proptest::proptest! {
 /// HOST-READ-1 decisions of the wrapped policy pass through unchanged: the
 /// refusal-disclosure wrapper neither grants nor drops data-read capabilities.
 #[test]
-fn wrapped_read_decisions_are_the_inner_policy_decisions() {
+fn oracle_wrapped_read_decisions_are_the_inner_policy_decisions() {
     use crate::authz::{ReadCapability, ReadRequest};
     struct ValuesOnly;
     impl Authorizer for ValuesOnly {

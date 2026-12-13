@@ -1,0 +1,88 @@
+const FIRE_CANCELLED: Bool;
+type Status = | Empty | Pending | Cancelled | Fired
+struct Timer { status: Status, due: Int, incarnation: Int, moved: Bool }
+struct State { a: Timer, b: Timer, floor: Int, last: Int, clamped: Bool, overflow: Bool, tied: Bool }
+fn eligible(t: Timer, now: Int) -> Bool {
+    (t.status == Pending || (FIRE_CANCELLED && t.status == Cancelled)) && t.due <= now
+}
+fn fired(a: Timer, b: Timer) -> Bool { a.status != Fired && b.status == Fired }
+impl State {
+    action init() -> State {
+        let t = Timer { status: Empty, due: 0, incarnation: 0, moved: false };
+        State { a: t, b: t, floor: 0, last: -1, clamped: false, overflow: false, tied: false }
+    }
+    fn put(self, right: Bool, t: Timer) -> State {
+        if right { Self { ..self, b: t } } else { Self { ..self, a: t } }
+    }
+    action schedule(self, right: Bool, delay: 0..3) -> State {
+        let t = if right { self.b } else { self.a };
+        require t.status != Fired && t.incarnation < 2 && self.floor + delay <= 4;
+        require (t.status == Pending) == (delay == 2);
+        self.put(right, Timer { status: Pending, due: self.floor + delay,
+            incarnation: t.incarnation + 1, moved: t.status == Pending })
+    }
+    action cancel(self, right: Bool) -> State {
+        let t = if right { self.b } else { self.a };
+        require t.status == Pending || t.status == Cancelled;
+        self.put(right, Timer { ..t, status: Cancelled })
+    }
+    action clock(self, sample: 0..5) -> State {
+        Self { ..self, floor: if sample < self.floor { self.floor } else { sample }, clamped: sample < self.floor }
+    }
+    action overflow_probe(self) -> State {
+        require self.floor > 0;
+        let limit = 4;
+        if self.floor + limit > limit { Self { ..self, overflow: true } }
+        else { Self { ..self, a: Timer { ..self.a, status: Pending, due: self.floor + limit } } }
+    }
+    action fire(self) -> State {
+        let a = eligible(self.a, self.floor);
+        let b = eligible(self.b, self.floor);
+        require a || b;
+        let right = b && (!a || self.b.due < self.a.due);
+        let t = if right { self.b } else { self.a };
+        let n = self.put(right, Timer { ..t, status: Fired });
+        Self { ..n, last: self.floor, tied: a && b && self.a.due == self.b.due && !right }
+    }
+    action next(self) -> State {
+        any { any r: Bool { any d: 0..3 { self.schedule(r, d) } }, any r: Bool { self.cancel(r) },
+            any t: 0..5 { self.clock(t) }, self.overflow_probe(), self.fire() }
+    }
+    fn clock_order(self) -> Bool { self.last <= self.floor }
+    fn monotonic(self, n: State) -> Bool {
+        n.floor >= self.floor && n.last >= self.last &&
+        ((fired(self.a, n.a) || fired(self.b, n.b)) ==> n.last == self.floor)
+    }
+    fn pending_only(self, n: State) -> Bool {
+        (fired(self.a, n.a) ==> self.a.status == Pending) && (fired(self.b, n.b) ==> self.b.status == Pending)
+    }
+    fn once(self, n: State) -> Bool {
+        (self.a.status == Fired ==> n.a == self.a) && (self.b.status == Fired ==> n.b == self.b)
+    }
+    fn ordered(self, n: State) -> Bool {
+        (fired(self.a, n.a) ==> (self.a.due <= self.floor && (self.b.status != Pending || self.a.due <= self.b.due))) &&
+        (fired(self.b, n.b) ==> (self.b.due <= self.floor && (self.a.status != Pending || self.b.due < self.a.due)))
+    }
+    fn refused(self, n: State) -> Bool {
+        (!self.overflow && n.overflow) ==> (n.a == self.a && n.b == self.b && n.floor == self.floor)
+    }
+    fn moved_fire() -> Temporal { possibly(fn(s: State) { s.a.status == Fired && s.a.moved }) }
+    fn suppressed() -> Temporal { possibly(fn(s: State) { s.a.status == Cancelled && s.a.due <= s.floor }) }
+    fn tie() -> Temporal { possibly(fn(s: State) { s.tied }) }
+    fn backwards() -> Temporal { possibly(fn(s: State) { s.clamped }) }
+    fn overflow_refused() -> Temporal { possibly(fn(s: State) { s.overflow }) }
+}
+model timers {
+    const FIRE_CANCELLED = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::clock_order];
+    inductive = [State::clock_order];
+    step_properties = [State::monotonic, State::pending_only, State::once, State::ordered, State::refused];
+    deadlock = false;
+}
+model timer_paths {
+    ..timers;
+    properties = [State::moved_fire, State::suppressed, State::tie, State::backwards, State::overflow_refused];
+}
+model cancelled_fire { ..timers; const FIRE_CANCELLED = true; expect = step_property(State::pending_only); }

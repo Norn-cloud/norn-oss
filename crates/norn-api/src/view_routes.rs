@@ -784,7 +784,13 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
             "the view reads data the caller may not see",
             format!("{view_id} reads data whose markings the caller's clearance does not reveal"),
         ),
-        other => Refusal::new(
+        other @ (ViewError::NoColumns
+        | ViewError::HopUnsupported(_)
+        | ViewError::Admit(_)
+        | ViewError::Contract(_)
+        | ViewError::Trap(_)
+        | ViewError::Column { .. }
+        | ViewError::Bus(_)) => Refusal::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "view.refused",
             "the view could not be evaluated",

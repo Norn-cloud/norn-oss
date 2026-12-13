@@ -12,7 +12,8 @@ const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
 /// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`.
-/// Returns `None` for unsupported representations. Range checks belong to [`crate::ValidatedInputs`].
+/// Returns `None` for unsupported representations or out-of-domain enum values.
+/// Numeric range and string/collection size checks belong to [`crate::ValidatedInputs`].
 #[must_use]
 pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     match (ty, value) {
@@ -36,10 +37,12 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
         (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, quantity.amount.scale).map(Value::Dec)
         }
-        (
-            CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency,
-            RuntimeValue::String(text),
-        ) => Some(Value::Text(text.clone())),
+        (CoreType::Enum { values }, RuntimeValue::String(text)) => {
+            values.contains(text).then(|| Value::Text(text.clone()))
+        }
+        (CoreType::Text { .. } | CoreType::Currency, RuntimeValue::String(text)) => {
+            Some(Value::Text(text.clone()))
+        }
         (CoreType::Date, RuntimeValue::String(text)) => Date::parse(text).map(Value::Date),
         (CoreType::Instant, RuntimeValue::String(text)) => {
             parse_instant_nanos(text).map(Value::Instant)

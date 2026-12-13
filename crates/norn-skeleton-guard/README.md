@@ -56,10 +56,10 @@ Tables and loops receive no credit. `hegel-only-properties` rejects proptest,
 proptest-state-machine and quickcheck dependencies.
 
 Rust tests inside `proptest!` are properties. For attributed tests the guard
-recognizes calls to Hegel, property runners, Stateright searches, Verus,
+recognizes calls to Hegel, property runners, Verus,
 Spock, datafox and guard helpers. Use `assert_oracle` or `check_differential`
 for helpers comparing independent implementations. Reserve insta
 `assert_*snapshot!` for results with no other possible check. TypeScript
-`test` and `it` bodies can call `fc.property`, `fc.asyncProperty`, `hegel`,
-`assertOracle`, `checkDifferential`, `datafox` or `assertLint`.
+`test` and `it` bodies must call `checkProperty`, `checkOracle` or
+`checkContract` from `tools/norn-ts/test/property.ts`.
 These structural checks cannot prove what a helper does.

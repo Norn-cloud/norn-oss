@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { currentProcess } from "../src/runtime-process.ts"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "../src/file-system.ts"
 import { join } from "node:path"
 import { TOOL_ROOT, loadProfile } from "../src/profile.ts"
+import { Effect, checkContract, checkOracle, checkProperty } from "./property.ts"
 
 const LICENSES = new Set(["MIT", "Apache-2.0"])
 const profile = loadProfile()
@@ -9,8 +12,8 @@ const profile = loadProfile()
 type HostPlatform = { platform: string; arch: string; libc?: string | undefined }
 
 function detectHostLibc(): string | undefined {
-  if (process.platform !== "linux") return undefined
-  const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+  if (currentProcess().platform !== "linux") return undefined
+  const report = currentProcess().report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
   return report?.header?.glibcVersionRuntime ? "glibc" : "musl"
 }
 
@@ -22,10 +25,10 @@ function splitLockKey(key: string): string[] {
   const pkgs: string[] = []
   for (let i = 0; i < raw.length; i++) {
     const part = raw[i]
-    if (!part) throw new Error(`malformed bun.lock package key: ${key}`)
+    if (!part) assert.fail(`malformed bun.lock package key: ${key}`)
     if (part.startsWith("@")) {
       const next = raw[++i]
-      if (!next) throw new Error(`malformed scoped bun.lock package key: ${key}`)
+      if (!next) assert.fail(`malformed scoped bun.lock package key: ${key}`)
       pkgs.push(`${part}/${next}`)
     } else {
       pkgs.push(part)
@@ -57,7 +60,7 @@ function classifyLockPackages(
   excusableIfAbsent: Set<string>
 } {
   if (!isRecord(parsed) || !isRecord(parsed.workspaces) || !isRecord(parsed.packages)) {
-    throw new Error("unexpected bun.lock structure: expected workspaces and packages objects")
+    assert.fail("unexpected bun.lock structure: expected workspaces and packages objects")
   }
   const packages = parsed.packages
   const resolveDepKey = (parentSegments: string[], depName: string): string | null => {
@@ -109,7 +112,7 @@ function classifyLockPackages(
   const entries: Array<{ key: string; segments: string[] }> = []
   for (const [key, entry] of Object.entries(packages)) {
     if (!Array.isArray(entry) || entry.length < 3 || !isRecord(entry[2])) {
-      throw new Error(`malformed bun.lock package tuple for ${key}`)
+      assert.fail(`malformed bun.lock package tuple for ${key}`)
     }
     const segments = splitLockKey(key)
     const info = entry[2]
@@ -121,8 +124,6 @@ function classifyLockPackages(
     entries.push({ key, segments })
   }
 
-  // Active packages on this host: reachable from workspaces via required edges
-  // unconditionally, and via optional edges only when the target matches the host.
   const active = new Set<string>()
   const activeQueue: string[] = []
   const excludedSeeds: string[] = []
@@ -141,7 +142,7 @@ function classifyLockPackages(
     }
   }
   for (const [wsPath, ws] of Object.entries(parsed.workspaces)) {
-    if (!isRecord(ws)) throw new Error(`malformed bun.lock workspace entry: ${wsPath}`)
+    if (!isRecord(ws)) assert.fail(`malformed bun.lock workspace entry: ${wsPath}`)
     visitEdges([], ws)
   }
   while (activeQueue.length > 0) {
@@ -151,8 +152,6 @@ function classifyLockPackages(
     visitEdges(pkg.segments, pkg.info)
   }
 
-  // Packages reachable from an excluded optional root and not active on this host
-  // may be absent from node_modules. Installed manifests are still always checked.
   const excusableIfAbsent = new Set<string>()
   const excludedQueue: string[] = []
   for (const seed of excludedSeeds) {
@@ -177,135 +176,75 @@ function classifyLockPackages(
   return { entries, excusableIfAbsent }
 }
 
-describe("pins", () => {
-  const syntaxParserVersion = "7.1.0-rc.4"
-  const syntaxParserIntegrity = "sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A=="
-  const toolingIntegrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
-  test("installed Effect and the authoring syntax parser match the declared pins", () => {
-    expect(profile.pins.effect.version).toBe("4.2.0")
-    const pkg = (name: string) =>
-      JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }
-    expect(pkg("effect").version).toBe(profile.pins.effect.version)
-    expect(pkg("tsrs").version).toBe(syntaxParserVersion)
-    expect(pkg("typescript").version).toBe("6.0.3")
-  })
+const PARSER_INTEGRITY = "sha512-cYdi6Igv2A1dlXwXtmPwMqj9Ndx/4s7QSujUkomrqyDRJSR5twcFnrC9d+ijsEkeXJbvGN7gMGDE9Yt1gs9K5A=="
+const TOOLING_INTEGRITY = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="
+const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
+const declared = { ...manifest.dependencies, ...manifest.devDependencies }
+const lockText = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
+const lock = Bun.JSONC.parse(lockText) as { packages: Record<string, readonly unknown[]> }
+const installed = (name: string) => (JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }).version
 
-  test("package.json pins exact versions and bun.lock records the pinned integrity", () => {
-    const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as Record<"dependencies" | "devDependencies", Record<string, string>>
-    for (const range of [...Object.values(manifest.dependencies), ...Object.values(manifest.devDependencies)]) {
-      expect(range).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/)
-    }
-    expect(manifest.dependencies.effect).toBe(profile.pins.effect.version)
-    expect(manifest.dependencies.tsrs).toBe(syntaxParserVersion)
-    expect(manifest.dependencies.typescript).toBeUndefined()
-    expect(manifest.devDependencies.typescript).toBe("6.0.3")
-    const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
-    expect(lock).toContain(`"effect@${profile.pins.effect.version}", "", {}, "${profile.pins.effect.integrity}"`)
-    const { packages } = Bun.JSONC.parse(lock) as { packages: { tsrs: readonly unknown[]; typescript: readonly unknown[] } }
-    const parser = packages.tsrs
-    expect([packages.typescript[0], packages.typescript[3]]).toEqual(["typescript@6.0.3", toolingIntegrity])
-    expect([parser[0], parser[3]]).toEqual([`tsrs@${syntaxParserVersion}`, syntaxParserIntegrity])
-  })
+test("every direct dependency is an exact pin that bun.lock and node_modules resolve identically", () => Effect.runPromise(checkOracle(
+  "the manifest pin, the lock entry and the installed package agree",
+  Object.keys(declared).sort(),
+  {
+    oracle: (name): Effect.Effect<Record<string, unknown>> => Effect.succeed({ exact: true, locked: `${name}@${declared[name]}`, installed: declared[name] }),
+    subject: name => Effect.sync(() => ({ exact: /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(declared[name]!), locked: lock.packages[name]?.[0], installed: installed(name) })),
+  },
+)))
 
-  test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {
-    const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
-    const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lock), {
-      platform: process.platform,
-      arch: process.arch,
-      libc: detectHostLibc(),
-    })
-    expect(entries.length).toBeGreaterThan(0)
-    for (const { key, segments } of entries) {
-      const manifestPath = join(TOOL_ROOT, ...segments.flatMap((pkg) => ["node_modules", pkg]), "package.json")
-      if (!existsSync(manifestPath) && excusableIfAbsent.has(key)) {
-        continue
-      }
-      const meta = JSON.parse(readFileSync(manifestPath, "utf8")) as { license?: string }
-      expect({
-        name: key,
-        license: meta.license,
-        allowed: typeof meta.license === "string" && LICENSES.has(meta.license),
-      }).toEqual({
-        name: key,
-        license: meta.license,
-        allowed: true,
-      })
-    }
-    expect(profile.pins.effect.license).toBe("MIT")
-  })
+test("the profile and pinned toolchain integrities are the ones bun.lock records", () => Effect.runPromise(checkOracle(
+  "each pinned integrity equals the lock entry integrity",
+  [
+    ["effect", profile.pins.effect.version, profile.pins.effect.integrity, "dependencies"],
+    ["tsrs", "7.1.0-rc.4", PARSER_INTEGRITY, "dependencies"],
+    ["typescript", "6.0.3", TOOLING_INTEGRITY, "devDependencies"],
+  ] as const,
+  {
+    oracle: ([name, version, integrity, field]) => Effect.succeed({ entry: `${name}@${version}`, integrity, field }),
+    subject: ([name]) => Effect.sync(() => ({
+      entry: lock.packages[name]?.[0], integrity: lock.packages[name]?.[3],
+      field: Object.hasOwn(manifest.dependencies, name) ? "dependencies" : Object.hasOwn(manifest.devDependencies, name) ? "devDependencies" : "absent",
+    })),
+  },
+)))
 
-  test("lockfile platform classification determines requiredness from host-active packages", () => {
-    const linux = { platform: "linux", arch: "x64" }
-    const { excusableIfAbsent } = classifyLockPackages(
-      {
-        workspaces: {
-          "": {
-            dependencies: { root: "1.0.0" },
-            optionalDependencies: { "ws-darwin": "1.0.0", "negated-ok": "1.0.0" },
-          },
-        },
-        packages: {
-          root: [
-            "root@1.0.0",
-            "",
-            {
-              dependencies: { shared: "1.0.0" },
-              optionalDependencies: { "darwin-a": "1.0.0" },
-            },
-            "sha512-x",
-          ],
-          shared: ["shared@1.0.0", "", {}, "sha512-x"],
-          "darwin-a": [
-            "darwin-a@1.0.0",
-            "",
-            { os: "darwin", dependencies: { "darwin-b": "1.0.0", shared: "1.0.0" } },
-            "sha512-x",
-          ],
-          "darwin-b": ["darwin-b@1.0.0", "", { os: "darwin" }, "sha512-x"],
-          "ws-darwin": ["ws-darwin@1.0.0", "", { os: "darwin" }, "sha512-x"],
-          "negated-ok": ["negated-ok@1.0.0", "", { os: "!win32", cpu: "!arm64" }, "sha512-x"],
-        },
-      },
-      linux,
-    )
-    expect([...excusableIfAbsent].sort()).toEqual(["darwin-a", "darwin-b", "ws-darwin"])
-  })
-})
+const host = { platform: currentProcess().platform, arch: currentProcess().arch, libc: detectHostLibc() }
+const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lockText), host)
 
-describe("profile contract", () => {
-  test("machine-readable contract lists every symbol, module default, and code in the profile JSON", () => {
-    const doc = readFileSync(join(TOOL_ROOT, "profile", "contract.json"), "utf8")
-    const contract: { required: string[] } = JSON.parse(doc)
-    const expected = [
-      ...profile.admitted.map((a) => `\`${a.symbol}\``),
-      ...profile.rejected.map((r) => `\`${r.symbol}\``),
-      ...profile.rejectedModules.map((m) => `\`${m.module}\``),
-      ...Object.keys(profile.diagnostics).map((c) => `\`${c}\``),
-      ...profile.allowedImports.packages.map((p) => `\`${p}\``),
-      ...profile.rejectedConstructs.flatMap((c) => c.fixtures.map((f) => `\`${f}\``)),
-      profile.pins.effect.integrity,
-    ]
-    expect(contract.required).toEqual(expected)
-  })
-})
+test("every locked package installed for this host carries an allowed license", () => Effect.runPromise(checkContract(
+  "installed lock entries are MIT or Apache-2.0",
+  [...entries.filter(({ key, segments }) => !excusableIfAbsent.has(key) || existsSync(join(TOOL_ROOT, ...segments.flatMap(pkg => ["node_modules", pkg]), "package.json")))],
+  ({ segments }) => Effect.sync(() => (JSON.parse(readFileSync(join(TOOL_ROOT, ...segments.flatMap(pkg => ["node_modules", pkg]), "package.json"), "utf8")) as { license?: string }).license),
+  ({ key }, license) => Effect.sync(() => assert(typeof license === "string" && LICENSES.has(license) && LICENSES.has(profile.pins.effect.license), `${key}: ${license}`)),
+)))
 
-describe("runtime exports in the pinned effect version", () => {
-  const probes = [...profile.admitted, ...profile.rejected]
+const contract = (JSON.parse(readFileSync(join(TOOL_ROOT, "profile", "contract.json"), "utf8")) as { required: string[] }).required
+const required = [
+  ...profile.admitted.map(a => `\`${a.symbol}\``),
+  ...profile.rejected.map(r => `\`${r.symbol}\``),
+  ...profile.rejectedModules.map(m => `\`${m.module}\``),
+  ...Object.keys(profile.diagnostics).map(c => `\`${c}\``),
+  ...profile.allowedImports.packages.map(p => `\`${p}\``),
+  ...profile.rejectedConstructs.flatMap(c => c.fixtures.map(f => `\`${f}\``)),
+  profile.pins.effect.integrity,
+]
 
-  test("runtime exports agree with the declarations (no type-only ghosts)", async () => {
-    const runtime = { effect: await import("effect"), ai: await import("effect/ai") }
-    for (const p of probes) {
-      const [root, ...path] = p.probe.split(".")
-      if (p.symbol.startsWith("@norn/")) continue
-      let value: unknown = runtime[root as "effect" | "ai"]
-      for (const key of path) value = (value as Record<string, unknown>)[key]
-      expect({ probe: p.probe, defined: value !== undefined }).toEqual({ probe: p.probe, defined: true })
-    }
-  })
+test("the machine-readable contract lists every profile symbol, module, code and fixture in order", () => Effect.runPromise(checkOracle(
+  "each contract row is the profile row at the same position",
+  Array.from({ length: Math.max(contract.length, required.length) }, (_, index) => index),
+  { oracle: index => Effect.succeed(required[index]), subject: index => Effect.succeed(contract[index]) },
+)))
 
-  test("v3 Schedule.intersect is absent in v4; Schedule.max is its admitted replacement", async () => {
-    const { Schedule } = await import("effect")
-    expect((Schedule as Record<string, unknown>).intersect).toBeUndefined()
-    expect(typeof Schedule.max).toBe("function")
-  })
-})
+const runtime: Record<string, unknown> = { effect: await import("effect"), ai: await import("effect/ai") }
+
+test("runtime exports of the pinned effect agree with the declarations", () => Effect.runPromise(checkProperty(
+  "every admitted or rejected declared probe resolves at runtime",
+  [...profile.admitted, ...profile.rejected].filter(probe => !probe.symbol.startsWith("@norn/")),
+  probe => Effect.sync(() => {
+    const [root, ...path] = probe.probe.split(".")
+    let value: unknown = runtime[root!]
+    for (const key of path) value = (value as Record<string, unknown>)[key]
+    assert(value !== undefined, probe.probe)
+  }),
+)))

@@ -1,3 +1,7 @@
+import { currentProcess, spawnSync } from "./runtime-process.ts"
+import { ValidationError } from "./validation.ts"
+import { Result } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * Shared local runtime cache paths and platform detection used by `norn setup`,
  * `norn check`, `norn explain`, and `norn dev`.
@@ -19,8 +23,7 @@
  * valid generation directory, discovery falls back to the direct layout under
  * `<cacheRoot>/runtime/{checker-wasm,bin,manifest.json}`.
  */
-import { spawnSync } from "node:child_process"
-import { lstatSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, statSync } from "./file-system.ts"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -43,19 +46,11 @@ export interface ActiveRuntimeRoot {
 const VALID_GENERATION_ID = /^[\w.-]+$/
 
 function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => statSync(path).isDirectory()), () => false)
 }
 
 function isRegularFileNoFollow(path: string): boolean {
-  try {
-    return lstatSync(path).isFile()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => lstatSync(path).isFile()), () => false)
 }
 
 /**
@@ -66,25 +61,27 @@ function isRegularFileNoFollow(path: string): boolean {
  * both install and discovery sides.
  */
 export function detectPlatform(
-  platform: string = process.platform,
-  arch: string = process.arch,
+  platform: string = currentProcess().platform,
+  arch: string = currentProcess().arch,
 ): string {
-  let os: string
-  if (platform === "linux") os = "linux"
-  else if (platform === "darwin" || platform === "macos") os = "macos"
-  else throw new Error(`unsupported OS ${platform}: Linux and macOS only`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let os: string
+    if (platform === "linux") os = "linux"
+    else if (platform === "darwin" || platform === "macos") os = "macos"
+    else return yield* Result.fail(new ValidationError(`unsupported OS ${platform}: Linux and macOS only`))
 
-  let cpu: string
-  if (arch === "x64" || arch === "x86_64" || arch === "amd64") cpu = "x64"
-  else if (arch === "arm64" || arch === "aarch64") cpu = "arm64"
-  else throw new Error(`unsupported CPU ${arch}: x64 and arm64 only`)
+    let cpu: string
+    if (arch === "x64" || arch === "x86_64" || arch === "amd64") cpu = "x64"
+    else if (arch === "arm64" || arch === "aarch64") cpu = "arm64"
+    else return yield* Result.fail(new ValidationError(`unsupported CPU ${arch}: x64 and arm64 only`))
 
-  // Match scripts/release/install.sh: a Rosetta shell on Apple Silicon reports x64.
-  if (os === "macos" && cpu === "x64" && platform === process.platform && arch === process.arch) {
-    const check = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" })
-    if (check.status === 0 && check.stdout.trim() === "1") cpu = "arm64"
-  }
-  return `${os}-${cpu}`
+    // Match scripts/release/install.sh: a Rosetta shell on Apple Silicon reports x64.
+    if (os === "macos" && cpu === "x64" && platform === currentProcess().platform && arch === currentProcess().arch) {
+      const check = spawnSync("sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" })
+      if (check.status === 0 && check.stdout.trim() === "1") cpu = "arm64"
+    }
+    return `${os}-${cpu}`
+  }), error => error)
 }
 
 /**
@@ -92,11 +89,13 @@ export function detectPlatform(
  * `linux-x64`) through the shared `detectPlatform` logic.
  */
 export function releasePlatformFor(nodePlatform: string): string {
-  const dash = nodePlatform.indexOf("-")
-  if (dash <= 0 || dash === nodePlatform.length - 1) {
-    throw new Error(`unsupported platform '${nodePlatform}'`)
-  }
-  return detectPlatform(nodePlatform.slice(0, dash), nodePlatform.slice(dash + 1))
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const dash = nodePlatform.indexOf("-")
+    if (dash <= 0 || dash === nodePlatform.length - 1) {
+      return yield* Result.fail(new ValidationError(`unsupported platform '${nodePlatform}'`))
+    }
+    return detectPlatform(nodePlatform.slice(0, dash), nodePlatform.slice(dash + 1))
+  }), error => error)
 }
 
 /**
@@ -106,27 +105,23 @@ export function releasePlatformFor(nodePlatform: string): string {
  * none of `NORN_CACHE_DIR`, `XDG_CACHE_HOME`, or `HOME` set, returns
  * `undefined` rather than leaking the host user's home directory into tests.
  */
-export function nornCacheRoot(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+export function nornCacheRoot(provided?: Readonly<Record<string, string | undefined>>): string | undefined {
+  const env = provided ?? runtimeEnvironment()
   if (env.NORN_CACHE_DIR) return env.NORN_CACHE_DIR
   if (env.XDG_CACHE_HOME) return join(env.XDG_CACHE_HOME, "norn")
   if (env.HOME) return join(env.HOME, ".cache", "norn")
-  return env === process.env ? join(homedir(), ".cache", "norn") : undefined
+  return provided === undefined ? join(homedir(), ".cache", "norn") : undefined
 }
 
 /** Resolve a concrete Norn cache root, falling back to `os.homedir()`. */
-export function defaultCacheRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
+export function defaultCacheRoot(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment()): string {
   return nornCacheRoot(env) ?? join(homedir(), ".cache", "norn")
 }
 
 export function readActiveGenerationId(cacheDir: string): string | undefined {
   const pointerPath = join(cacheDir, "runtime", "current")
   if (!isRegularFileNoFollow(pointerPath)) return undefined
-  let raw: string
-  try {
-    raw = readFileSync(pointerPath, "utf8").trim()
-  } catch {
-    return undefined
-  }
+  const raw = Result.getOrUndefined(Result.try(() => readFileSync(pointerPath, "utf8").trim()))
   if (!raw || raw === "." || raw === ".." || !VALID_GENERATION_ID.test(raw)) return undefined
   const genDir = join(cacheDir, "runtime", "generations", raw)
   return isDirectory(genDir) ? raw : undefined
@@ -147,7 +142,7 @@ export function activeRuntimeDir(cacheDir: string): ActiveRuntimeRoot {
   }
 }
 
-export function cachedCheckerWasmDir(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+export function cachedCheckerWasmDir(env?: Readonly<Record<string, string | undefined>>): string | undefined {
   const root = nornCacheRoot(env)
   return root ? join(activeRuntimeDir(root).dir, "checker-wasm") : undefined
 }

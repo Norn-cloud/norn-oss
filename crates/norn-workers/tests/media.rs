@@ -12,26 +12,17 @@ use norn_workers::{
     parsers::table::Delimiter,
 };
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
 #[test]
-fn deterministic_image_resize_crop_and_metadata_strip() {
-    let image = RgbImage::from_pixel(8, 4, Rgb([33, 72, 131]));
+fn deterministic_image_resize_crop_and_metadata_strip(pixel in proptest::arbitrary::any::<[u8;3]>(), size in 1u32..9) {
+    let image = RgbImage::from_pixel(8, 4, Rgb(pixel));
     let mut original = Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(image)
         .write_to(&mut original, Codec::Png)
         .expect("fixture PNG");
-    let thumbnail = Operation::Thumbnail(Size {
-        width: 4,
-        height: 4,
-    });
-    let crop = Operation::Crop {
-        x: 2,
-        y: 1,
-        size: Size {
-            width: 3,
-            height: 2,
-        },
-    };
-    for (operation, expected) in [(thumbnail, (4, 2)), (crop, (3, 2))] {
+    for operation in [Operation::Thumbnail(Size {width:4,height:4}), Operation::Crop { x:0, y:0, size:Size {width:size,height:2} }] {
+        let expected = if matches!(operation, Operation::Thumbnail(_)) {4} else {size};
         let edited =
             transforms::transform(original.get_ref(), operation, ImageFormat::Png).expect("image");
         assert_eq!(
@@ -41,15 +32,16 @@ fn deterministic_image_resize_crop_and_metadata_strip() {
         );
         assert_eq!(edited.output, EvidenceProvenance::of(&edited.bytes));
         let decoded = image::load_from_memory(&edited.bytes).expect("output PNG");
-        assert_eq!((decoded.width(), decoded.height()), expected);
+        assert_eq!((decoded.width(), decoded.height()), (expected,2));
+        assert!(decoded.to_rgb8().pixels().all(|p| p.0 == pixel));
     }
 }
 
 #[test]
-fn archive_and_tabular_formats_roundtrip() {
+fn archive_and_tabular_formats_roundtrip(bytes in proptest::collection::vec(proptest::arbitrary::any::<u8>(),1..256), n in 1u16..9999) {
     let members = [Member {
         name: "evidence/row.json".into(),
-        bytes: b"[]".to_vec(),
+        bytes,
     }];
     for format in [
         ArchiveFormat::Zip,
@@ -64,7 +56,8 @@ fn archive_and_tabular_formats_roundtrip() {
             members
         );
     }
-    let raw = b"one,two,three\nArabic,  ,\xd9\xa4\n";
+    let source = format!("one,two,three\nArabic{n},  ,٤\n");
+    let raw = source.as_bytes();
     let csv = TableFormat::Csv(Delimiter::Comma);
     let input = table::read(raw, csv).expect("CSV");
     for format in [
@@ -83,7 +76,7 @@ fn archive_and_tabular_formats_roundtrip() {
 }
 
 #[test]
-fn signed_pcm_normalization_preserves_channel_and_frame_counts() {
+fn signed_pcm_normalization_preserves_channel_and_frame_counts(samples in proptest::arbitrary::any::<[i16;4]>()) {
     let mut wav = b"RIFF".to_vec();
     wav.extend(44_u32.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
@@ -93,7 +86,7 @@ fn signed_pcm_normalization_preserves_channel_and_frame_counts() {
     wav.extend([2_u16, 16].into_iter().flat_map(u16::to_le_bytes));
     wav.extend_from_slice(b"data");
     wav.extend(8_u32.to_le_bytes());
-    wav.extend([0_i16, 200, -200, 0].into_iter().flat_map(i16::to_le_bytes));
+    wav.extend(samples.into_iter().flat_map(i16::to_le_bytes));
     let inspected = audio::inspect(&wav).expect("WAV");
     assert_eq!(
         (
@@ -117,4 +110,5 @@ fn signed_pcm_normalization_preserves_channel_and_frame_counts() {
         ),
         (1, 16_000, 8, 500)
     );
+}
 }

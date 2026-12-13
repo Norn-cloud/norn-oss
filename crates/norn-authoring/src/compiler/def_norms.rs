@@ -13,6 +13,7 @@ use super::def_helpers::{
     ANY_TYPE, CompiledExample, DefinitionCompiler, DefinitionSource, EXAMPLE, ExampleExpectation,
     LAW, Members, NORM_MEMBERS, OBJECT_TYPES, OBLIGATION, PROHIBITION, SubjectSchema, is_norm_call,
 };
+use super::law_core::core_program_to_json;
 use super::types::{CompileError, is_string_literal_like};
 use super::value_schema::ExpansionBudget;
 
@@ -215,7 +216,8 @@ impl DefinitionCompiler<'_> {
                     pointer: format!("{slot}/law/condition"),
                     at: self.at(w),
                 });
-                Some(self.lambda(checker, expansion, w, ctx.self_schema)?)
+                let program = self.lambda_core(checker, expansion, w, ctx.self_schema)?;
+                Some(core_program_to_json(&program, w)?)
             }
             None => None,
         };
@@ -224,7 +226,8 @@ impl DefinitionCompiler<'_> {
             pointer: format!("{slot}/law/response/expression"),
             at: self.at(body_node),
         });
-        let body_expr = self.lambda(checker, expansion, body_node, ctx.self_schema)?;
+        let body_program = self.lambda_core(checker, expansion, body_node, ctx.self_schema)?;
+        let body_expr = core_program_to_json(&body_program, body_node)?;
         let rationale = self.string(checker, Self::member(&spec, "because", spec_node)?)?;
         let authority_id = self.string(checker, Self::member(&cite, "authority", cite_node)?)?;
         let authority_ver = self.string(checker, Self::member(&cite, "version", cite_node)?)?;
@@ -305,7 +308,8 @@ impl DefinitionCompiler<'_> {
                 pointer: format!("{pointer}/condition"),
                 at: self.at(when_node),
             });
-            let cond = self.lambda(checker, expansion, when_node, spec.self_schema)?;
+            let cond_program = self.lambda_core(checker, expansion, when_node, spec.self_schema)?;
+            let cond = core_program_to_json(&cond_program, when_node)?;
             let mut src = Map::new();
             src.insert(
                 "artifactId".to_owned(),
@@ -315,7 +319,7 @@ impl DefinitionCompiler<'_> {
             let mut ex = Map::new();
             ex.insert("id".to_owned(), Value::String(label.to_owned()));
             ex.insert("overrides".to_owned(), Value::String(overrides.to_owned()));
-            ex.insert("condition".to_owned(), Value::String(cond));
+            ex.insert("condition".to_owned(), cond);
             ex.insert(
                 "rationale".to_owned(),
                 Value::String(self.string(checker, Self::member(&m, "because", entry)?)?),
@@ -634,8 +638,8 @@ struct NormRuleFields<'a> {
     law_modality: &'a str,
     modality: &'a str,
     rationale: &'a str,
-    condition: Option<String>,
-    body_expr: String,
+    condition: Option<Value>,
+    body_expr: Value,
     exceptions: Vec<Value>,
     slot: &'a str,
     authority_id: String,
@@ -662,7 +666,7 @@ fn build_norm_rule_from_fields(ctx: &NormContext<'_>, f: NormRuleFields<'_>) -> 
     mod_obj.insert("kind".to_owned(), Value::String(f.law_modality.to_owned()));
     let mut resp_obj = Map::new();
     resp_obj.insert("kind".to_owned(), Value::String("predicate".to_owned()));
-    resp_obj.insert("expression".to_owned(), Value::String(f.body_expr));
+    resp_obj.insert("expression".to_owned(), f.body_expr);
 
     let mut law = Map::new();
     law.insert("lawVersion".to_owned(), Value::String("0.1".to_owned()));
@@ -677,7 +681,7 @@ fn build_norm_rule_from_fields(ctx: &NormContext<'_>, f: NormRuleFields<'_>) -> 
     law.insert("scope".to_owned(), Value::Object(scope));
     law.insert("subject".to_owned(), Value::String(ctx.subject.to_owned()));
     if let Some(cond) = f.condition {
-        law.insert("condition".to_owned(), Value::String(cond));
+        law.insert("condition".to_owned(), cond);
     }
     law.insert("modality".to_owned(), Value::Object(mod_obj));
     law.insert("response".to_owned(), Value::Object(resp_obj));

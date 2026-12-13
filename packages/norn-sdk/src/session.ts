@@ -1,3 +1,4 @@
+import { Effect, Option, Schema } from "effect"
 /**
  * Universal governed `SessionActor` TypeScript client (`norn.session.v1`), pluggable
  * CRDT adapter (`CrdtDocAdapter` + `createLoroAdapter` + `createMemoryCrdtAdapter`),
@@ -10,6 +11,8 @@ import {
   createTelemetryEvent,
   type TelemetrySink,
 } from "./telemetry.ts"
+
+const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 export const SESSION_PROTOCOL = "norn.session.v1"
 export const MAX_SESSION_FRAME_BYTES = 256 * 1024
@@ -279,10 +282,15 @@ export class SessionClient {
     return this.#offlineOps.length
   }
 
-  async connect(): Promise<void> {
-    if (this.#state === "revoked" || this.#socket !== null) return
-    this.#setState("connecting")
-    const capability = await this.#options.capability()
+  connect(): Promise<void> {
+    return Effect.runPromise(Effect.suspend(() => {
+      if (this.#state === "revoked" || this.#socket !== null) return Effect.void
+      this.#setState("connecting")
+      return Effect.map(Effect.promise(() => Promise.resolve(this.#options.capability())), capability => this.#open(capability))
+    }))
+  }
+
+  #open(capability: string): void {
     const currentState = this.state
     if (currentState === "closed" || currentState === "revoked" || this.#socket !== null) return
     const opener = this.#options.connect ?? ((target: string) => new WebSocket(target, SESSION_PROTOCOL) as unknown as SocketLike)
@@ -297,13 +305,8 @@ export class SessionClient {
 
     socket.addEventListener("message", (event) => {
       if (this.#socket !== socket || typeof event.data !== "string") return
-      let frame: SessionFrame
-      try {
-        frame = JSON.parse(event.data) as SessionFrame
-      } catch {
-        return
-      }
-      this.#handleFrame(frame)
+      const frame = decodeFrame(event.data)
+      if (Option.isSome(frame)) this.#handleFrame(frame.value as SessionFrame)
     })
 
     socket.addEventListener("close", (event) => {
@@ -425,23 +428,19 @@ export class SessionClient {
       }
       case "sync": {
         if (frame.seq > this.#seq) this.#seq = frame.seq
-        try {
+        Effect.runSync(Effect.ignore(Effect.try(() => {
           const stateVector = frame.state_vector_b64.length > 0 ? decodeBase64Url(frame.state_vector_b64) : new Uint8Array(0)
           const update = frame.update_b64 !== undefined && frame.update_b64.length > 0 ? decodeBase64Url(frame.update_b64) : undefined
           this.#options.onSync?.({ stateVector, ...(update !== undefined ? { update } : {}), seq: frame.seq })
-        } catch {
-          return
-        }
+        })))
         break
       }
       case "op": {
         if (frame.seq > this.#seq) this.#seq = frame.seq
-        try {
+        Effect.runSync(Effect.ignore(Effect.try(() => {
           const payload = decodeBase64Url(frame.payload_b64)
           this.#options.onOp?.({ opId: frame.op_id, payload, seq: frame.seq })
-        } catch {
-          return
-        }
+        })))
         break
       }
       case "presence": {

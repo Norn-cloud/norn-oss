@@ -185,7 +185,7 @@ impl DefinitionCompiler<'_> {
             if let Some(pn) = cm.get("preconditions") {
                 let mut ps = Vec::new();
                 for expr in self.list(checker, pn)? {
-                    ps.push(Value::String(self.zen(checker, expansion, expr, "self")?));
+                    ps.push(self.core_expr(checker, expansion, expr, "self", true)?);
                 }
                 if !ps.is_empty() {
                     c.insert("preconditions".to_owned(), Value::Array(ps));
@@ -203,7 +203,7 @@ impl DefinitionCompiler<'_> {
                     }
                     dm.insert(
                         prop.to_owned(),
-                        Value::String(self.zen(checker, expansion, expr, "self")?),
+                        self.core_expr(checker, expansion, expr, "self", false)?,
                     );
                 }
                 if !dm.is_empty() {
@@ -570,7 +570,15 @@ impl DefinitionCompiler<'_> {
         let m = self.closed_record(
             checker,
             input,
-            &["connector", "operation", "doctype", "name", "fields"],
+            &[
+                "connector",
+                "operation",
+                "doctype",
+                "name",
+                "fields",
+                "expectedModified",
+                "childMerges",
+            ],
             &["connector", "operation", "doctype"],
         )?;
         let op_node = Self::member(&m, "operation", input)?;
@@ -595,7 +603,7 @@ impl DefinitionCompiler<'_> {
         if let Some(name) = m.get("name") {
             obj.insert(
                 "name".to_owned(),
-                Value::String(self.zen(checker, expansion, name, "input")?),
+                self.core_expr(checker, expansion, name, "input", false)?,
             );
         }
         if let Some(fields_node) = m.get("fields") {
@@ -610,10 +618,78 @@ impl DefinitionCompiler<'_> {
                 }
                 vals.insert(
                     field.to_owned(),
-                    Value::String(self.zen(checker, expansion, val, "input")?),
+                    self.core_expr(checker, expansion, val, "input", false)?,
                 );
             }
             obj.insert("fields".to_owned(), Value::Object(vals));
+        }
+        if let Some(expected_modified) = m.get("expectedModified") {
+            obj.insert(
+                "expectedModified".to_owned(),
+                self.core_expr(checker, expansion, expected_modified, "input", false)?,
+            );
+        }
+        if let Some(merges_node) = m.get("childMerges") {
+            let mut merges = Vec::new();
+            for entry in self.list(checker, merges_node)? {
+                let cm = self.closed_record(
+                    checker,
+                    entry,
+                    &[
+                        "field",
+                        "ownershipField",
+                        "ownershipValue",
+                        "rowKeyField",
+                        "rows",
+                    ],
+                    &[
+                        "field",
+                        "ownershipField",
+                        "ownershipValue",
+                        "rowKeyField",
+                        "rows",
+                    ],
+                )?;
+                let mut merge_obj = Map::new();
+                merge_obj.insert(
+                    "field".to_owned(),
+                    Value::String(self.string(checker, Self::member(&cm, "field", entry)?)?),
+                );
+                merge_obj.insert(
+                    "ownershipField".to_owned(),
+                    Value::String(
+                        self.string(checker, Self::member(&cm, "ownershipField", entry)?)?,
+                    ),
+                );
+                merge_obj.insert(
+                    "ownershipValue".to_owned(),
+                    self.core_expr(
+                        checker,
+                        expansion,
+                        Self::member(&cm, "ownershipValue", entry)?,
+                        "input",
+                        false,
+                    )?,
+                );
+                merge_obj.insert(
+                    "rowKeyField".to_owned(),
+                    Value::String(self.string(checker, Self::member(&cm, "rowKeyField", entry)?)?),
+                );
+                merge_obj.insert(
+                    "rows".to_owned(),
+                    self.core_expr(
+                        checker,
+                        expansion,
+                        Self::member(&cm, "rows", entry)?,
+                        "input",
+                        false,
+                    )?,
+                );
+                merges.push(Value::Object(merge_obj));
+            }
+            if !merges.is_empty() {
+                obj.insert("childMerges".to_owned(), Value::Array(merges));
+            }
         }
         Ok(Value::Object(obj))
     }

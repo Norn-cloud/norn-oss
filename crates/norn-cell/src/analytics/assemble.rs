@@ -758,110 +758,71 @@ mod exact_sum_tests {
         }
     }
 
-    #[test]
-    fn summarized_bucket_needs_members_for_both_subtotals() {
-        let mut reported = bucket(Vec::new(), 2);
-        reported.members = None;
-        reported.count = 1;
-        assert!(
-            matches!(assemble_row(&reported, RuntimeValue::Null, 1, false),
-            Err(CellError::Engine(reason)) if reason == "bucket subtotals exceed member capacity")
-        );
-        reported.count = 2;
-        assert!(assemble_row(&reported, RuntimeValue::Null, 1, false).is_ok());
-        reported.nulls = vec![1];
-        assert!(assemble_row(&reported, RuntimeValue::Null, 1, false).is_err());
-    }
-
-    #[test]
-    fn inline_nulls_are_bounded_by_valueless_members() {
-        for (amount, nulls, admitted) in [
-            (Some(0), 1, false),
-            (None, 1, true),
-            (None, 0, true),
-            (None, 2, false),
-        ] {
-            let mut bucket = bucket(
-                vec![MemberRow {
-                    id: "a".into(),
-                    version: 1,
-                    amounts: vec![amount],
-                }],
-                0,
-            );
-            bucket.nulls = vec![nulls];
-            let row = assemble_row(&bucket, RuntimeValue::Null, 1, true);
-            assert_eq!(
-                row.is_ok(),
-                admitted,
-                "amount {amount:?}, nulls {nulls}: {row:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn inline_member_must_have_exact_operand_arity() {
-        for amounts in [vec![], vec![Some(0), Some(17)]] {
-            let bucket = bucket(
-                vec![MemberRow {
-                    id: "a".into(),
-                    version: 1,
-                    amounts,
-                }],
-                0,
-            );
-            assert!(
-                matches!(assemble_row(&bucket, RuntimeValue::Null, 1, true), Err(CellError::Engine(reason)) if reason == "member operand arity")
-            );
-        }
-    }
-
-    #[test]
-    #[allow(clippy::expect_used, reason = "bounded arithmetic witnesses")]
-    fn magnitude_bound_agrees_for_alternating_and_sorted_pairs() {
-        for pairs in [500usize, 501] {
-            let mut terms: Vec<_> = (0..pairs)
-                .flat_map(|_| [math::MAX_VALUE, -math::MAX_VALUE])
-                .collect();
-            for sorted in [false, true] {
-                if sorted {
-                    terms.sort_unstable();
-                }
-                let sum = terms
-                    .iter()
-                    .try_fold(norn_ir::ExactSum::ZERO, |s, t| math::add(s, *t))
-                    .expect("bounded coefficients");
-                let members = terms
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| MemberRow {
-                        id: format!("{i:04}"),
-                        version: 1,
-                        amounts: vec![Some(*t)],
-                    })
+    proptest::proptest! {
+            #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+            #[test]
+            fn bucket_capacity_depends_on_available_operands(present in proptest::collection::vec(proptest::bool::ANY,1..32), nulls in 0u64..34, arity in 0usize..5) {
+                let members=present.iter().enumerate().map(|(i,has)|MemberRow{
+                    id:format!("m{i:02}"),version:1,amounts:vec![has.then_some(0)]
+                }).collect();
+                let mut reported=bucket(members,0);
+                let missing=u64::try_from(present.iter().filter(|v|!**v).count()).unwrap_or_default();
+                reported.nulls=vec![nulls];
+                assert_eq!(assemble_row(&reported,RuntimeValue::Null,1,true).is_ok(),nulls<=missing);
+                reported.members=None;
+                reported.magnitude=vec!["2".into()];
+                assert_eq!(assemble_row(&reported,RuntimeValue::Null,1,false).is_ok(),reported.count.saturating_sub(nulls)>=2);
+                let one=bucket(vec![MemberRow{id:"member".into(),version:1,amounts:vec![Some(0);arity]}],0);
+                let result=assemble_row(&one,RuntimeValue::Null,1,true);
+                if arity==1 {assert!(result.is_ok());} else {assert!(matches!(result,Err(CellError::Engine(reason)) if reason=="member operand arity"));}
+            }
+        #[test]
+        #[allow(clippy::expect_used, reason = "bounded arithmetic witnesses")]
+        fn magnitude_bound_agrees_for_alternating_and_sorted_pairs(distance in 0usize..30) {
+            for pairs in [500usize.saturating_sub(distance),500,501,501usize.saturating_add(distance)] {
+                let mut terms: Vec<_> = (0..pairs)
+                    .flat_map(|_| [math::MAX_VALUE, -math::MAX_VALUE])
                     .collect();
-                let magnitude = i128::from(math::MAX_VALUE)
-                    .checked_mul(i128::try_from(terms.len()).expect("length"))
-                    .expect("bounded");
-                let bucket = bucket(members, magnitude);
-                let admitted = pairs == 500;
-                assert_eq!(
-                    math::decide(sum),
-                    if admitted {
-                        Ok(0)
-                    } else {
-                        Err(math::BoundExceeded)
+                for sorted in [false, true] {
+                    if sorted {
+                        terms.sort_unstable();
                     }
-                );
-                for inline in [false, true] {
-                    let row = assemble_row(&bucket, RuntimeValue::Null, 1, inline);
-                    if admitted {
-                        assert!(row.is_ok());
-                    } else {
-                        assert!(matches!(
-                            row,
-                            Err(CellError::ComputeRefused("core.compute.bound_exceeded"))
-                        ));
+                    let sum = terms
+                        .iter()
+                        .try_fold(norn_ir::ExactSum::ZERO, |s, t| math::add(s, *t))
+                        .expect("bounded coefficients");
+                    let members = terms
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| MemberRow {
+                            id: format!("{i:04}"),
+                            version: 1,
+                            amounts: vec![Some(*t)],
+                        })
+                        .collect();
+                    let magnitude = i128::from(math::MAX_VALUE)
+                        .checked_mul(i128::try_from(terms.len()).expect("length"))
+                        .expect("bounded");
+                    let bucket = bucket(members, magnitude);
+                    let admitted = pairs <= 500;
+                    assert_eq!(
+                        math::decide(sum),
+                        if admitted {
+                            Ok(0)
+                        } else {
+                            Err(math::BoundExceeded)
+                        }
+                    );
+                    for inline in [false, true] {
+                        let row = assemble_row(&bucket, RuntimeValue::Null, 1, inline);
+                        if admitted {
+                            assert!(row.is_ok());
+                        } else {
+                            assert!(matches!(
+                                row,
+                                Err(CellError::ComputeRefused("core.compute.bound_exceeded"))
+                            ));
+                        }
                     }
                 }
             }

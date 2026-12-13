@@ -215,6 +215,7 @@ fn simulate_and_consume_fork_outbox(
 }
 
 fn qualify_nested_scenario_fork(
+    decision: &str,
     d1_cell: &SimCell,
     d1_answer: &ForkQuestionResult,
     main_horizon: u64,
@@ -230,7 +231,7 @@ fn qualify_nested_scenario_fork(
     );
     assert_eq!(
         s1_store.fork_pin().map(|p| p.parent.as_str()),
-        Some("decision-d1")
+        Some(decision)
     );
     let s1_cell = seeded(
         s1_store,
@@ -254,6 +255,7 @@ fn qualify_nested_scenario_fork(
 }
 
 fn assert_fork_world_pin_isolated(
+    decision: &str,
     main_all: &QueryResult,
     fork_cell: &SimCell,
     fork_all: &ForkQuestionResult,
@@ -261,12 +263,12 @@ fn assert_fork_world_pin_isolated(
     assert_eq!(
         fork_all.world,
         World::Fork {
-            id: WorldId("port-strike".to_owned())
+            id: WorldId(decision.to_owned())
         }
     );
     assert!(fork_all.simulated);
     assert_eq!(fork_all.base_query_pin, main_all.query_pin);
-    assert_eq!(fork_all.result.context.world, "port-strike");
+    assert_eq!(fork_all.result.context.world, decision);
     assert_eq!(Some(&fork_all.pin), fork_cell.owner().fork_pin());
     assert_ne!(fork_all.fork_query_pin, main_all.query_pin);
     assert_ne!(fork_all.result.query_pin, main_all.query_pin);
@@ -276,7 +278,31 @@ fn assert_fork_world_pin_isolated(
 }
 
 #[test]
-fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> TestResult {
+fn question_results_and_simulated_commands_are_scoped_to_the_pinned_world() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &("decision-[a-z0-9]{1,30}"),
+        |decision| {
+            let run = || -> TestResult {
+                assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
+                    &decision,
+                )?;
+                assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(&decision)?;
+                assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
+                    &decision,
+                )?;
+                assert_main_only_compute_boundaries_refuse_forked_stores(&decision)?;
+                assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(&decision)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+}
+
+fn assert_fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
         HostStore::open_in_memory(model)?,
@@ -299,7 +325,7 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.owner().verified_head()?;
-    let fork_store = main_cell.owner().fork("port-strike", &base)?;
+    let fork_store = main_cell.owner().fork(decision, &base)?;
     let fork_cell = seeded(
         fork_store,
         &[("lot-4", 60_000, 50_000, "2026-07-11T00:00:00Z")],
@@ -322,11 +348,11 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
     ));
 
     let mut fork_ctx = ctx.clone();
-    fork_ctx.world = "port-strike".to_owned();
+    fork_ctx.world = decision.to_owned();
     let fork_all = fork_cell
         .owner()
         .evaluate_question_in_fork(&plan, fork_ctx.clone(), |_| Ok(true))?;
-    assert_fork_world_pin_isolated(&main_all, &fork_cell, &fork_all)?;
+    assert_fork_world_pin_isolated(decision, &main_all, &fork_cell, &fork_all)?;
 
     assert_fork_pdp_and_withholding(&main_cell, &fork_cell, &plan, ctx, fork_ctx)?;
     Ok(())
@@ -383,8 +409,9 @@ fn assert_fork_pdp_and_withholding(
     Ok(())
 }
 
-#[test]
-fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestResult {
+fn assert_host_compare_composition_returns_frontiers_pins_and_exact_deltas(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
         HostStore::open_in_memory(model)?,
@@ -401,7 +428,7 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
     let base = main_cell.owner().verified_head()?;
 
     let fork_a = seeded(
-        main_cell.owner().fork("option-a", &base)?,
+        main_cell.owner().fork(decision, &base)?,
         &[
             ("w1-b", 40_000, 25_000, "2026-07-09T00:00:00Z"),
             ("w3-a", 40_000, 30_000, "2026-07-22T00:00:00Z"),
@@ -427,7 +454,7 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
     assert_eq!(
         main_vs_a.candidate.world,
         World::Fork {
-            id: WorldId("option-a".to_owned())
+            id: WorldId(decision.to_owned())
         }
     );
     assert!(main_vs_a.candidate.simulated);
@@ -459,8 +486,9 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
     Ok(())
 }
 
-#[test]
-fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> TestResult {
+fn assert_host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins(
+    decision: &str,
+) -> TestResult {
     let (model, recovered_plan) = sum_plan_and_model()?;
     let (_, input_plan) =
         sum_plan_with_window("demo.input_total", "input", "2026-07-06T00:00:00Z")?;
@@ -481,7 +509,7 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
             .owner()
             .evaluate_question(&recovered_plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.owner().verified_head()?;
-    let fork_store = main_cell.owner().fork("option-check", &base)?;
+    let fork_store = main_cell.owner().fork(decision, &base)?;
 
     let fork_input =
         fork_store.evaluate_question_in_fork(&input_plan, ctx.clone(), |_| Ok(true))?;
@@ -529,8 +557,7 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
     Ok(())
 }
 
-#[test]
-fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
+fn assert_main_only_compute_boundaries_refuse_forked_stores(decision: &str) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_cell = seeded(
         HostStore::open_in_memory(model)?,
@@ -541,7 +568,7 @@ fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
         .owner()
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.owner().verified_head()?;
-    let fork_store = main_cell.owner().fork("boundary-check", &base)?;
+    let fork_store = main_cell.owner().fork(decision, &base)?;
 
     let cutoff = KnowledgeCutoff {
         recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK),
@@ -581,8 +608,9 @@ fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult {
+fn assert_nonempty_simulated_outbox_fork_isolation_and_noninterference(
+    decision: &str,
+) -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
     let main_store = HostStore::open_in_memory(model)?;
     let main_dispatches = Arc::new(AtomicU64::new(0));
@@ -607,7 +635,7 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
     ));
 
     let fork_dispatches = Arc::new(AtomicU64::new(0));
-    let d1_store = main_cell.owner().fork("decision-d1", &main_head_before)?;
+    let d1_store = main_cell.owner().fork(decision, &main_head_before)?;
     let mut d1_cell = open_sim_cell(d1_store, Arc::clone(&fork_dispatches))?;
     simulate_and_consume_fork_outbox(&mut d1_cell, &fork_dispatches)?;
 
@@ -619,7 +647,14 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
         &[("\"2026-07-06\"", "45.000000")],
     )?;
 
-    qualify_nested_scenario_fork(&d1_cell, &d1_answer, main_head_before.commits, &plan, &ctx)?;
+    qualify_nested_scenario_fork(
+        decision,
+        &d1_cell,
+        &d1_answer,
+        main_head_before.commits,
+        &plan,
+        &ctx,
+    )?;
 
     assert_eq!(main_cell.owner().image()?, main_image_before);
     assert_eq!(main_cell.owner().verified_head()?, main_head_before);

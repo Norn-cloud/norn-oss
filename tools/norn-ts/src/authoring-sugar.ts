@@ -1,3 +1,4 @@
+import { Data, Result } from "effect"
 /** Expand authoring-only syntax into the closed native profile. Source is never executed. */
 import * as ts from "tsrs/ast"
 import type { Diagnostic } from "./native-compiler.ts"
@@ -27,10 +28,10 @@ export interface ExpandedSource {
   originalPosition(position: { line: number; column: number }): { line: number; column: number }
 }
 
-export class AuthoringSyntaxError extends Error {
+export class AuthoringSyntaxError extends Data.TaggedError("AuthoringSyntaxError")<{ message: string }> {
   readonly diagnostic: Diagnostic
   constructor(node: ts.Node, message: string) {
-    super(message)
+    super({ message })
     const source = node.getSourceFile()
     const position = (offset: number) => {
       const { line, character } = source.getLineAndCharacterOfPosition(offset)
@@ -41,7 +42,9 @@ export class AuthoringSyntaxError extends Error {
 }
 
 function refuse(node: ts.Node, message: string): never {
-  throw new AuthoringSyntaxError(node, message)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    return yield* Result.fail(new AuthoringSyntaxError(node, message))
+  }), error => error)
 }
 
 function unwrap(node: ts.Expression): ts.Expression {

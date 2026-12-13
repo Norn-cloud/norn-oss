@@ -9,7 +9,7 @@ pub mod guarantees;
 pub mod translation;
 
 use crate::members::present_non_null;
-use crate::{IrVersion01, ProvenanceSource, ZenExpression};
+use crate::{IrVersion01, ProvenanceSource};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -71,8 +71,8 @@ pub struct LawIR {
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenExpression")]
-    pub condition: Option<ZenExpression>,
+    #[schemars(with = "crate::v2::core::CoreProgram")]
+    pub condition: Option<crate::v2::core::CoreProgram>,
     /// Admitted temporal wrapper.
     pub modality: LawModality,
     /// Optional progress bound.
@@ -144,8 +144,8 @@ pub struct LawException {
     pub id: String,
     /// The law's own id, or the id of another exception in the same tree.
     pub overrides: String,
-    /// Boolean ZEN predicate over the law subject's `self` environment.
-    pub condition: ZenExpression,
+    /// Total Boolean Core program over the law subject's `self` environment.
+    pub condition: crate::v2::core::CoreProgram,
     /// Reviewed explanation.
     pub rationale: String,
     /// Source location of the declaration.
@@ -226,8 +226,8 @@ pub enum LawModality {
     Eventually {},
     /// Strong until: response holds until the Boolean stop predicate occurs.
     Until {
-        /// Ordinary ZEN stop predicate.
-        predicate: ZenExpression,
+        /// Typed total Boolean Core stop predicate over the subject's `self` environment.
+        predicate: crate::v2::core::CoreProgram,
     },
 }
 
@@ -258,8 +258,8 @@ pub enum LawTiming {
 pub enum LawResponse {
     /// Boolean state predicate.
     Predicate {
-        /// Ordinary ZEN text.
-        expression: ZenExpression,
+        /// Typed total Boolean Core program over the subject's `self` environment.
+        expression: crate::v2::core::CoreProgram,
     },
     /// Existing invariant, never a second expression copy.
     Invariant {

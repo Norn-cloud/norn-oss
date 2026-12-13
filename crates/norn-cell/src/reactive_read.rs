@@ -1838,7 +1838,7 @@ mod binding_read_tests {
         }
     }
 
-    fn seeded_store() -> HostStore {
+    fn seeded_store(email: &str) -> HostStore {
         let mut store = HostStore::open_in_memory(model()).expect("store");
         store
             .commit(&CommitBatch {
@@ -1846,7 +1846,7 @@ mod binding_read_tests {
                 scope: "org_demo/dev".to_owned(),
                 writes: vec![
                     put("test.Customer", "C-1", "one@example.test"),
-                    put("test.KeyAccount", "C-2", "two@example.test"),
+                    put("test.KeyAccount", "C-2", email),
                     put("test.Prospect", "C-3", "three@example.test"),
                     put("test.Order", "O-1", "order@example.test"),
                 ],
@@ -1856,13 +1856,13 @@ mod binding_read_tests {
         store
     }
 
-    fn sorted_customer_ids(store: &HostStore, descending: bool) -> Vec<String> {
+    fn sorted_customer_ids(store: &HostStore, descending: bool, page: usize) -> Vec<String> {
         let mut after = None;
         let mut result = Vec::new();
         loop {
             let mut budget = DecodeBudget::new(&limits());
             let mut page_more = false;
-            for _ in 0..2 {
+            for _ in 0..page {
                 let candidate_bytes = budget.remaining_bytes();
                 let candidate = store
                     .read()
@@ -1900,540 +1900,486 @@ mod binding_read_tests {
         result
     }
 
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "direction, null, tie and query-plan regressions share one fixture"
-    )]
-    fn binding_sorted_candidates_keep_direction_ties_and_nulls_last_across_pages() {
-        let mut definitions = model().definitions_snapshot();
-        let customer = definitions
-            .object_types
-            .iter_mut()
-            .find(|object| object.name.as_str() == "test.Customer")
-            .expect("customer definition");
-        customer.identity.clear();
-        customer
-            .properties
-            .iter_mut()
-            .find(|property| property.id.as_str() == "email")
-            .expect("email property")
-            .constraints
-            .nullable = true;
-        let sort_model = Model::from_snapshot(&definitions).expect("nonunique sort model");
-        let mut store = HostStore::open_in_memory(sort_model).expect("store");
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![
-                    put("test.Customer", "C-same-z", "same"),
-                    put("test.KeyAccount", "C-same-a", "same"),
-                    put("test.Prospect", "C-alpha", "alpha"),
-                    put("test.Customer", "C-beta", "beta"),
-                    put_optional_email("test.Customer", "C-null-z", None),
-                    put_optional_email("test.KeyAccount", "C-null-a", None),
-                ],
-                ..CommitBatch::default()
-            })
-            .expect("sort rows seed");
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            #[allow(
+                clippy::too_many_lines,
+                reason = "direction, null, tie and query-plan regressions share one fixture"
+            )]
+            fn binding_sorted_candidates_keep_direction_ties_and_nulls_last_across_pages(page in 1usize..7) {
+            let mut definitions = model().definitions_snapshot();
+            let customer = definitions
+                .object_types
+                .iter_mut()
+                .find(|object| object.name.as_str() == "test.Customer")
+                .expect("customer definition");
+            customer.identity.clear();
+            customer
+                .properties
+                .iter_mut()
+                .find(|property| property.id.as_str() == "email")
+                .expect("email property")
+                .constraints
+                .nullable = true;
+            let sort_model = Model::from_snapshot(&definitions).expect("nonunique sort model");
+            let mut store = HostStore::open_in_memory(sort_model).expect("store");
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![
+                        put("test.Customer", "C-same-z", "same"),
+                        put("test.KeyAccount", "C-same-a", "same"),
+                        put("test.Prospect", "C-alpha", "alpha"),
+                        put("test.Customer", "C-beta", "beta"),
+                        put_optional_email("test.Customer", "C-null-z", None),
+                        put_optional_email("test.KeyAccount", "C-null-a", None),
+                    ],
+                    ..CommitBatch::default()
+                })
+                .expect("sort rows seed");
 
-        assert_eq!(
-            sorted_customer_ids(&store, false),
-            [
-                "C-alpha".to_owned(),
-                "C-beta".to_owned(),
-                "C-same-a".to_owned(),
-                "C-same-z".to_owned(),
-                "C-null-a".to_owned(),
-                "C-null-z".to_owned(),
-            ]
-        );
-        assert_eq!(
-            sorted_customer_ids(&store, true),
-            [
-                "C-same-a".to_owned(),
-                "C-same-z".to_owned(),
-                "C-beta".to_owned(),
-                "C-alpha".to_owned(),
-                "C-null-a".to_owned(),
-                "C-null-z".to_owned(),
-            ]
-        );
+            assert_eq!(
+                sorted_customer_ids(&store, false, page),
+                [
+                    "C-alpha".to_owned(),
+                    "C-beta".to_owned(),
+                    "C-same-a".to_owned(),
+                    "C-same-z".to_owned(),
+                    "C-null-a".to_owned(),
+                    "C-null-z".to_owned(),
+                ]
+            );
+            assert_eq!(
+                sorted_customer_ids(&store, true, page),
+                [
+                    "C-same-a".to_owned(),
+                    "C-same-z".to_owned(),
+                    "C-beta".to_owned(),
+                    "C-alpha".to_owned(),
+                    "C-null-a".to_owned(),
+                    "C-null-z".to_owned(),
+                ]
+            );
 
-        let reader = store.read();
-        for (sql, bindings, index, range) in [
-            (
-                "EXPLAIN QUERY PLAN SELECT r.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\"), octet_length(r.\"p:email\") FROM \"o:test.Customer\" AS r INDEXED BY \"o:test.Customer/binding-property/email/asc\" WHERE r.\"_world\" = ?1 AND r.\"p:email\" IS NOT NULL AND (r.\"p:email\", r.\"_id\") > (?3, ?2) ORDER BY r.\"p:email\" ASC, r.\"_id\" ASC LIMIT ?4",
-                vec![
-                    SqlValue::from(MAIN_WORLD),
-                    SqlValue::from("C-alpha"),
-                    SqlValue::from("alpha"),
-                    SqlValue::from(2_i64),
-                ],
-                "binding-property/email/asc",
-                "(p:email,_id)>",
-            ),
-            (
-                "EXPLAIN QUERY PLAN SELECT r.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\"), octet_length(r.\"p:email\") FROM \"o:test.Customer\" AS r INDEXED BY \"o:test.Customer/binding-property/email/desc\" WHERE r.\"_world\" = ?1 AND r.\"p:email\" = ?3 AND r.\"_id\" > ?2 ORDER BY r.\"_id\" ASC LIMIT ?4",
-                vec![
-                    SqlValue::from(MAIN_WORLD),
-                    SqlValue::from("C-alpha"),
-                    SqlValue::from("alpha"),
-                    SqlValue::from(2_i64),
-                ],
-                "binding-property/email/desc",
-                "_id>?",
-            ),
-        ] {
-            let details = reader
-                .conn
-                .query(sql, &bindings)
-                .expect("explains sorted query")
+            let reader = store.read();
+            for (sql, bindings, index, range) in [
+                (
+                    "EXPLAIN QUERY PLAN SELECT r.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\"), octet_length(r.\"p:email\") FROM \"o:test.Customer\" AS r INDEXED BY \"o:test.Customer/binding-property/email/asc\" WHERE r.\"_world\" = ?1 AND r.\"p:email\" IS NOT NULL AND (r.\"p:email\", r.\"_id\") > (?3, ?2) ORDER BY r.\"p:email\" ASC, r.\"_id\" ASC LIMIT ?4",
+                    vec![
+                        SqlValue::from(MAIN_WORLD),
+                        SqlValue::from("C-alpha"),
+                        SqlValue::from("alpha"),
+                        SqlValue::from(2_i64),
+                    ],
+                    "binding-property/email/asc",
+                    "(p:email,_id)>",
+                ),
+                (
+                    "EXPLAIN QUERY PLAN SELECT r.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\"), octet_length(r.\"p:email\") FROM \"o:test.Customer\" AS r INDEXED BY \"o:test.Customer/binding-property/email/desc\" WHERE r.\"_world\" = ?1 AND r.\"p:email\" = ?3 AND r.\"_id\" > ?2 ORDER BY r.\"_id\" ASC LIMIT ?4",
+                    vec![
+                        SqlValue::from(MAIN_WORLD),
+                        SqlValue::from("C-alpha"),
+                        SqlValue::from("alpha"),
+                        SqlValue::from(2_i64),
+                    ],
+                    "binding-property/email/desc",
+                    "_id>?",
+                ),
+            ] {
+                let details = reader
+                    .conn
+                    .query(sql, &bindings)
+                    .expect("explains sorted query")
+                    .into_iter()
+                    .map(|row| SqlRow(row).get::<String>(3))
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("plan details");
+                assert!(
+                    details.iter().any(|detail| {
+                        detail.contains("COVERING INDEX")
+                            && detail.contains(index)
+                            && detail.contains(range)
+                    }),
+                    "cursor query must seek through its covering property index: {details:?}"
+                );
+                assert!(
+                    details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
+                    "indexed keyset order must not sort candidates: {details:?}"
+                );
+            }
+        }
+
+        #[test]
+            fn binding_sorted_boundary_snapshot_survives_delete_and_update(moved in "z[a-z]{1,14}") {
+            let mut store = HostStore::open_in_memory(model()).expect("store");
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![
+                        put("test.Customer", "C-anchor", "alpha"),
+                        put("test.Customer", "C-next", "beta"),
+                        put("test.Customer", "C-last", "omega"),
+                    ],
+                    ..CommitBatch::default()
+                })
+                .expect("boundary rows seed");
+            let mut budget = DecodeBudget::new(&limits());
+            let candidate_bytes = budget.remaining_bytes();
+            let anchor = store
+                .read()
+                .binding_sorted_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    "email",
+                    false,
+                    None,
+                    &mut budget,
+                    candidate_bytes,
+                )
+                .expect("first boundary")
+                .expect("candidate fits")
+                .position
+                .expect("first position");
+            assert_eq!(anchor.identity, "C-anchor");
+
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![put("test.Customer", "C-anchor", &moved)],
+                    ..CommitBatch::default()
+                })
+                .expect("moves the boundary row after the snapshot");
+            let mut budget = DecodeBudget::new(&limits());
+            let candidate_bytes = budget.remaining_bytes();
+            let next = store
+                .read()
+                .binding_sorted_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    "email",
+                    false,
+                    Some(&anchor),
+                    &mut budget,
+                    candidate_bytes,
+                )
+                .expect("continue after changed boundary")
+                .expect("candidate fits");
+            assert_eq!(next.identity, Some(("C-next".to_owned(), "test.Customer".to_owned())));
+            let next_position = next.position.expect("next position");
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![FactWriteRow::Delete {
+                        object_type: "test.Customer".to_owned(),
+                        key: "C-next".to_owned(),
+                    }],
+                    ..CommitBatch::default()
+                })
+                .expect("deletes the next boundary row");
+            let mut budget = DecodeBudget::new(&limits());
+            let candidate_bytes = budget.remaining_bytes();
+            let after_delete = store
+                .read()
+                .binding_sorted_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    "email",
+                    false,
+                    Some(&next_position),
+                    &mut budget,
+                    candidate_bytes,
+                )
+                .expect("continue after deleted boundary")
+                .expect("candidate fits");
+            assert_eq!(
+                after_delete.identity,
+                Some(("C-last".to_owned(), "test.Customer".to_owned()))
+            );
+        }
+
+        #[test]
+            #[allow(
+                clippy::too_many_lines,
+                reason = "locator, version and query-plan regressions share one end-to-end fixture"
+            )]
+            fn oversized_binding_identity_advances_by_a_persistent_indexed_locator(email in "[a-z]{4,36}@example.test") {
+            let mut store = seeded_store("two@example.test");
+            let initial_version = store
+                .read()
+                .version(MAIN_WORLD, "test.Customer", "C-1")
+                .expect("initial high-water version");
+            let mut budget = DecodeBudget::new(&limits());
+            let first = store
+                .read()
+                .binding_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    None,
+                    None,
+                    &mut budget,
+                    64,
+                )
+                .expect("metadata read")
+                .expect("candidate fits metadata budget");
+            assert!(first.identity.is_none());
+            assert!(first.has_more);
+            assert_ne!(first.locator, 0);
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![put("test.Customer", "C-1", &email)],
+                    ..CommitBatch::default()
+                })
+                .expect("updates anchor while preserving its high-water row");
+            let updated_version = store
+                .read()
+                .version(MAIN_WORLD, "test.Customer", "C-1")
+                .expect("updated high-water version");
+            assert_eq!(updated_version, initial_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                store
+                    .read()
+                    .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
+                    .expect("updated identity locator")
+                    .expect("updated high-water row"),
+                first.locator,
+                "updating the high-water version must preserve its rowid"
+            );
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![FactWriteRow::Delete {
+                        object_type: "test.Customer".to_owned(),
+                        key: "C-1".to_owned(),
+                    }],
+                    ..CommitBatch::default()
+                })
+                .expect("deletes anchor while preserving its high-water row");
+            let deleted_version = store
+                .read()
+                .version(MAIN_WORLD, "test.Customer", "C-1")
+                .expect("deleted high-water version");
+            assert_eq!(deleted_version, updated_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                store
+                    .read()
+                    .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
+                    .expect("deleted identity locator")
+                    .expect("deleted high-water row"),
+                first.locator,
+                "deleting the anchor must preserve its rowid"
+            );
+            let bytes = budget.remaining_bytes();
+            let next = store
+                .read()
+                .binding_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    None,
+                    Some(first.locator),
+                    &mut budget,
+                    bytes,
+                )
+                .expect("resume read")
+                .expect("candidate fits budget");
+            assert_eq!(next.identity, Some(("C-2".to_owned(), "test.KeyAccount".to_owned())));
+
+            store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    writes: vec![put("test.Customer", "C-1", "recreated@example.test")],
+                    ..CommitBatch::default()
+                })
+                .expect("recreates anchor without replacing its high-water row");
+            let recreated_version = store
+                .read()
+                .version(MAIN_WORLD, "test.Customer", "C-1")
+                .expect("recreated high-water version");
+            assert_eq!(recreated_version, deleted_version.checked_add(1).expect("next version"));
+            assert_eq!(
+                store
+                    .read()
+                    .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
+                    .expect("recreated identity locator")
+                    .expect("recreated high-water row"),
+                first.locator,
+                "recreation must keep the original high-water rowid"
+            );
+            let mut recreated_budget = DecodeBudget::new(&limits());
+            let recreated_bytes = recreated_budget.remaining_bytes();
+            let after_recreate = store
+                .read()
+                .binding_candidate_after_with_budget(
+                    MAIN_WORLD,
+                    "test.Customer",
+                    None,
+                    Some(first.locator),
+                    &mut recreated_budget,
+                    recreated_bytes,
+                )
+                .expect("resume scan after recreation")
+                .expect("candidate after recreation");
+            assert_eq!(
+                after_recreate.identity,
+                Some(("C-2".to_owned(), "test.KeyAccount".to_owned())),
+                "the retained locator must continue after the recreated key"
+            );
+
+            let reader = store.read();
+            let plan = reader.conn.query(
+                            "EXPLAIN QUERY PLAN SELECT v.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\") FROM \"o:test.Customer\" AS r CROSS JOIN \"_norn_version\" AS v ON v.\"world\" = r.\"_world\" AND v.\"root_type\" = ?2 AND v.\"id\" = r.\"_id\" WHERE r.\"_world\" = ?1 AND r.\"_id\" > (SELECT \"id\" FROM \"_norn_version\" WHERE rowid = ?3 AND \"world\" = ?1 AND \"root_type\" = ?2) ORDER BY r.\"_id\" LIMIT 2",
+                            &[SqlValue::from(MAIN_WORLD), SqlValue::from("test.Customer"), SqlValue::from(i64::try_from(first.locator).expect("portable locator"))],
+                        ).expect("explains locator candidate read");
+            let details = plan
                 .into_iter()
                 .map(|row| SqlRow(row).get::<String>(3))
                 .collect::<Result<Vec<_>, _>>()
                 .expect("plan details");
             assert!(
-                details.iter().any(|detail| {
-                    detail.contains("COVERING INDEX")
-                        && detail.contains(index)
-                        && detail.contains(range)
-                }),
-                "cursor query must seek through its covering property index: {details:?}"
+                details
+                    .iter()
+                    .any(|detail| detail.contains("SEARCH r") && detail.contains("INDEX")),
+                "root must drive an indexed world/key range: {details:?}"
             );
             assert!(
-                details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
-                "indexed keyset order must not sort candidates: {details:?}"
+                details
+                    .iter()
+                    .any(|detail| detail.contains("SEARCH v") && detail.contains("INDEX")),
+                "each root must look up its unique version row: {details:?}"
+            );
+            assert!(
+                details.iter().all(|detail| !detail.contains("USE TEMP B-TREE")),
+                "the bounded root scan must not sort a full version history: {details:?}"
             );
         }
     }
 
-    #[test]
-    fn binding_sorted_boundary_snapshot_survives_delete_and_update() {
-        let mut store = HostStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![
-                    put("test.Customer", "C-anchor", "alpha"),
-                    put("test.Customer", "C-next", "beta"),
-                    put("test.Customer", "C-last", "omega"),
-                ],
-                ..CommitBatch::default()
-            })
-            .expect("boundary rows seed");
-        let mut budget = DecodeBudget::new(&limits());
-        let candidate_bytes = budget.remaining_bytes();
-        let anchor = store
-            .read()
-            .binding_sorted_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                "email",
-                false,
-                None,
-                &mut budget,
-                candidate_bytes,
-            )
-            .expect("first boundary")
-            .expect("candidate fits")
-            .position
-            .expect("first position");
-        assert_eq!(anchor.identity, "C-anchor");
-
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![put("test.Customer", "C-anchor", "zulu")],
-                ..CommitBatch::default()
-            })
-            .expect("moves the boundary row after the snapshot");
-        let mut budget = DecodeBudget::new(&limits());
-        let candidate_bytes = budget.remaining_bytes();
-        let next = store
-            .read()
-            .binding_sorted_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                "email",
-                false,
-                Some(&anchor),
-                &mut budget,
-                candidate_bytes,
-            )
-            .expect("continue after changed boundary")
-            .expect("candidate fits");
-        assert_eq!(
-            next.identity,
-            Some(("C-next".to_owned(), "test.Customer".to_owned()))
-        );
-        let next_position = next.position.expect("next position");
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![FactWriteRow::Delete {
-                    object_type: "test.Customer".to_owned(),
-                    key: "C-next".to_owned(),
-                }],
-                ..CommitBatch::default()
-            })
-            .expect("deletes the next boundary row");
-        let mut budget = DecodeBudget::new(&limits());
-        let candidate_bytes = budget.remaining_bytes();
-        let after_delete = store
-            .read()
-            .binding_sorted_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                "email",
-                false,
-                Some(&next_position),
-                &mut budget,
-                candidate_bytes,
-            )
-            .expect("continue after deleted boundary")
-            .expect("candidate fits");
-        assert_eq!(
-            after_delete.identity,
-            Some(("C-last".to_owned(), "test.Customer".to_owned()))
-        );
+    proptest::proptest! {
+        #[test]
+        fn binding_pages_follow_the_root_stream_and_charge_only_fitting_rows(
+            limit in 1usize..6, missing_bytes in 0u64..16
+        ) {
+            let store = seeded_store("two@example.test");
+            let expected = [("C-1", "test.Customer"), ("C-2", "test.KeyAccount"), ("C-3", "test.Prospect")]
+                .map(|(key, ty)| (key.to_owned(), ty.to_owned()));
+            for ty in ["test.Customer", "test.KeyAccount"] {
+                for start in 0..=expected.len() {
+                    let after = start.checked_sub(1).map(|i| expected[i].0.as_str());
+                    let mut budget = DecodeBudget::new(&limits());
+                    let (rows, complete) = store.read()
+                        .binding_rows_after_with_budget(MAIN_WORLD, ty, after, limit, &mut budget)
+                        .expect("keyset page");
+                    let stop = expected.len().min(start.saturating_add(limit));
+                    assert_eq!(rows, expected[start..stop]);
+                    assert_eq!(complete, stop == expected.len());
+                    let filtered:Vec<_> = rows.iter().filter(|(_, t)| store.read().model().is_a(t, "test.KeyAccount")).collect();
+                    assert_eq!(filtered, expected[start..stop].iter().filter(|(_,t)| t=="test.KeyAccount").collect::<Vec<_>>());
+                }
+            }
+            let header = u64::try_from(std::mem::size_of::<(String, String)>()).expect("header");
+            let bytes=header.saturating_sub(missing_bytes);
+            let mut budget = DecodeBudget::new(&ReactiveLimits {max_candidate_bytes_per_commit:bytes, max_scan:limit,..limits()});
+            let (rows,complete)=store.read().binding_rows_after_with_budget(MAIN_WORLD,"test.Customer",None,limit,&mut budget).expect("metadata");
+            assert!(rows.is_empty() && !complete);
+            assert_eq!(budget.remaining_bytes(),bytes);
+        }
     }
 
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "locator, version and query-plan regressions share one end-to-end fixture"
-    )]
-    fn oversized_binding_identity_advances_by_a_persistent_indexed_locator() {
-        let mut store = seeded_store();
-        let initial_version = store
-            .read()
-            .version(MAIN_WORLD, "test.Customer", "C-1")
-            .expect("initial high-water version");
-        let mut budget = DecodeBudget::new(&limits());
-        let first = store
-            .read()
-            .binding_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                None,
-                None,
-                &mut budget,
-                64,
-            )
-            .expect("metadata read")
-            .expect("candidate fits metadata budget");
-        assert!(first.identity.is_none());
-        assert!(first.has_more);
-        assert_ne!(first.locator, 0);
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![put("test.Customer", "C-1", "updated@example.test")],
-                ..CommitBatch::default()
-            })
-            .expect("updates anchor while preserving its high-water row");
-        let updated_version = store
-            .read()
-            .version(MAIN_WORLD, "test.Customer", "C-1")
-            .expect("updated high-water version");
-        assert_eq!(updated_version, initial_version + 1);
-        assert_eq!(
-            store
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values(email in "[a-z]{4,20}@company.test") {
+            let store = seeded_store(&email);
+            let key = [("email".to_owned(), Value::from(email.as_str()))];
+            let mut budget = DecodeBudget::new(&limits());
+            let (rows, complete) = store
                 .read()
-                .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
-                .expect("updated identity locator")
-                .expect("updated high-water row"),
-            first.locator,
-            "updating the high-water version must preserve its rowid"
-        );
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![FactWriteRow::Delete {
-                    object_type: "test.Customer".to_owned(),
-                    key: "C-1".to_owned(),
-                }],
-                ..CommitBatch::default()
-            })
-            .expect("deletes anchor while preserving its high-water row");
-        let deleted_version = store
-            .read()
-            .version(MAIN_WORLD, "test.Customer", "C-1")
-            .expect("deleted high-water version");
-        assert_eq!(deleted_version, updated_version + 1);
-        assert_eq!(
-            store
+                .binding_key_rows_with_budget(
+                    MAIN_WORLD,
+                    "org_demo/dev",
+                    "test.Customer",
+                    &key,
+                    1,
+                    &mut budget,
+                )
+                .expect("identity lookup");
+            assert!(complete);
+            assert_eq!(rows, [("C-2".to_owned(), "test.KeyAccount".to_owned())]);
+
+            let reader = store.read();
+            let plan = reader
+                            .conn
+                            .query(
+                                "EXPLAIN QUERY PLAN SELECT k.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS k INDEXED BY \"o:test.Customer/key:by_email\" JOIN \"o:test.Customer\" AS r ON r.\"_world\" = k.\"_world\" AND r.\"_id\" = k.\"_id\" WHERE k.\"_scope\" = ?1 AND k.\"_world\" = ?2 AND k.\"p:email\" = ?3 AND r.\"_type\" IN ('test.Customer', 'test.KeyAccount', 'test.Prospect') LIMIT ?4",
+                                &[
+                                    SqlValue::from("org_demo/dev"),
+                                    SqlValue::from(MAIN_WORLD),
+                                    SqlValue::from(email.as_str()),
+                                    SqlValue::from(2_i64),
+                                ],
+                            )
+                            .expect("explains key lookup");
+            let details: Vec<String> = plan
+                .into_iter()
+                .map(|row| SqlRow(row).get(3))
+                .collect::<Result<_, _>>()
+                .expect("plan details");
+            assert!(
+                details.iter().any(|detail| {
+                    detail.contains("SEARCH k") && detail.contains("key:by_email")
+                }),
+                "identity lookup should search through its declared key index: {details:?}"
+            );
+
+            let root_plan = reader
+                            .conn
+                            .query(
+                                "EXPLAIN QUERY PLAN SELECT r.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS r WHERE r.\"_world\" = ?1 ORDER BY r.\"_id\" LIMIT ?2",
+                                &[SqlValue::from(MAIN_WORLD), SqlValue::from(2_i64)],
+                            )
+                            .expect("explains root scan");
+            let root_details: Vec<String> = root_plan
+                .into_iter()
+                .map(|row| SqlRow(row).get(3))
+                .collect::<Result<_, _>>()
+                .expect("root plan details");
+            assert!(
+                root_details
+                    .iter()
+                    .any(|detail| detail.contains("INDEX") && detail.contains("autoindex")),
+                "root scan should use the world/id primary index: {root_details:?}"
+            );
+            assert!(
+                root_details.iter().all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+                "root scan order should come from its index: {root_details:?}"
+            );
+
+            let unsupported_key = [("unindexed".to_owned(), Value::from("value"))];
+            let before_rows = budget.remaining_rows();
+            let before_bytes = budget.remaining_bytes();
+            let (fallback, fallback_complete) = store
                 .read()
-                .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
-                .expect("deleted identity locator")
-                .expect("deleted high-water row"),
-            first.locator,
-            "deleting the anchor must preserve its rowid"
-        );
-        let bytes = budget.remaining_bytes();
-        let next = store
-            .read()
-            .binding_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                None,
-                Some(first.locator),
-                &mut budget,
-                bytes,
-            )
-            .expect("resume read")
-            .expect("candidate fits budget");
-        assert_eq!(
-            next.identity,
-            Some(("C-2".to_owned(), "test.KeyAccount".to_owned()))
-        );
-
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                writes: vec![put("test.Customer", "C-1", "recreated@example.test")],
-                ..CommitBatch::default()
-            })
-            .expect("recreates anchor without replacing its high-water row");
-        let recreated_version = store
-            .read()
-            .version(MAIN_WORLD, "test.Customer", "C-1")
-            .expect("recreated high-water version");
-        assert_eq!(recreated_version, deleted_version + 1);
-        assert_eq!(
-            store
-                .read()
-                .identity_locator(MAIN_WORLD, "test.Customer", "C-1")
-                .expect("recreated identity locator")
-                .expect("recreated high-water row"),
-            first.locator,
-            "recreation must keep the original high-water rowid"
-        );
-        let mut recreated_budget = DecodeBudget::new(&limits());
-        let recreated_bytes = recreated_budget.remaining_bytes();
-        let after_recreate = store
-            .read()
-            .binding_candidate_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                None,
-                Some(first.locator),
-                &mut recreated_budget,
-                recreated_bytes,
-            )
-            .expect("resume scan after recreation")
-            .expect("candidate after recreation");
-        assert_eq!(
-            after_recreate.identity,
-            Some(("C-2".to_owned(), "test.KeyAccount".to_owned())),
-            "the retained locator must continue after the recreated key"
-        );
-
-        let reader = store.read();
-        let plan = reader.conn.query(
-            "EXPLAIN QUERY PLAN SELECT v.rowid, octet_length(r.\"_id\") + octet_length(r.\"_type\") FROM \"o:test.Customer\" AS r CROSS JOIN \"_norn_version\" AS v ON v.\"world\" = r.\"_world\" AND v.\"root_type\" = ?2 AND v.\"id\" = r.\"_id\" WHERE r.\"_world\" = ?1 AND r.\"_id\" > (SELECT \"id\" FROM \"_norn_version\" WHERE rowid = ?3 AND \"world\" = ?1 AND \"root_type\" = ?2) ORDER BY r.\"_id\" LIMIT 2",
-            &[SqlValue::from(MAIN_WORLD), SqlValue::from("test.Customer"), SqlValue::from(i64::try_from(first.locator).expect("portable locator"))],
-        ).expect("explains locator candidate read");
-        let details = plan
-            .into_iter()
-            .map(|row| SqlRow(row).get::<String>(3))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("plan details");
-        assert!(
-            details
-                .iter()
-                .any(|detail| detail.contains("SEARCH r") && detail.contains("INDEX")),
-            "root must drive an indexed world/key range: {details:?}"
-        );
-        assert!(
-            details
-                .iter()
-                .any(|detail| detail.contains("SEARCH v") && detail.contains("INDEX")),
-            "each root must look up its unique version row: {details:?}"
-        );
-        assert!(
-            details
-                .iter()
-                .all(|detail| !detail.contains("USE TEMP B-TREE")),
-            "the bounded root scan must not sort a full version history: {details:?}"
-        );
-    }
-
-    #[test]
-    fn binding_rows_are_keyset_ordered_and_leave_sibling_filtering_to_caller() {
-        let store = seeded_store();
-        let mut budget = DecodeBudget::new(&limits());
-        let (rows, complete) = store
-            .read()
-            .binding_rows_after_with_budget(MAIN_WORLD, "test.Customer", None, 10, &mut budget)
-            .expect("customer scan");
-        assert!(complete);
-        assert_eq!(
-            rows,
-            [
-                ("C-1".to_owned(), "test.Customer".to_owned()),
-                ("C-2".to_owned(), "test.KeyAccount".to_owned()),
-                ("C-3".to_owned(), "test.Prospect".to_owned()),
-            ]
-        );
-
-        let model = store.read().model().clone();
-        let mut subtype_budget = DecodeBudget::new(&limits());
-        let (subtype_rows, subtype_complete) = store
-            .read()
-            .binding_rows_after_with_budget(
-                MAIN_WORLD,
-                "test.KeyAccount",
-                None,
-                10,
-                &mut subtype_budget,
-            )
-            .expect("subtype scan");
-        assert!(subtype_complete);
-        assert_eq!(subtype_rows, rows, "the root stream includes siblings");
-        let filtered: Vec<_> = subtype_rows
-            .iter()
-            .filter(|(_, concrete)| model.is_a(concrete, "test.KeyAccount"))
-            .cloned()
-            .collect();
-        assert_eq!(filtered, [("C-2".to_owned(), "test.KeyAccount".to_owned())]);
-
-        let mut after_budget = DecodeBudget::new(&limits());
-        let (after_rows, after_complete) = store
-            .read()
-            .binding_rows_after_with_budget(
-                MAIN_WORLD,
-                "test.Customer",
-                Some("C-1"),
-                10,
-                &mut after_budget,
-            )
-            .expect("continued scan");
-        assert!(after_complete);
-        assert_eq!(after_rows, rows[1..]);
-    }
-
-    #[test]
-    fn binding_row_limit_and_decode_exhaustion_are_incomplete() {
-        let store = seeded_store();
-        let mut row_budget = DecodeBudget::new(&limits());
-        let (page, complete) = store
-            .read()
-            .binding_rows_after_with_budget(MAIN_WORLD, "test.Customer", None, 2, &mut row_budget)
-            .expect("bounded page");
-        assert_eq!(page.len(), 2);
-        assert!(!complete, "lookahead proves another matching row exists");
-
-        let header = u64::try_from(std::mem::size_of::<(String, String)>()).expect("header");
-        let bounded = ReactiveLimits {
-            max_candidate_bytes_per_commit: header,
-            max_scan: 2,
-            ..limits()
-        };
-        let mut byte_budget = DecodeBudget::new(&bounded);
-        let (rows, complete) = store
-            .read()
-            .binding_rows_after_with_budget(MAIN_WORLD, "test.Customer", None, 2, &mut byte_budget)
-            .expect("metadata budget");
-        assert_eq!(rows, [], "identity text is not fetched before charge");
-        assert!(!complete);
-        assert_eq!(byte_budget.remaining_bytes(), header);
-    }
-
-    #[test]
-    fn exact_declared_identity_lookup_uses_its_index_and_encodes_typed_values() {
-        let store = seeded_store();
-        let key = [("email".to_owned(), Value::from("two@example.test"))];
-        let mut budget = DecodeBudget::new(&limits());
-        let (rows, complete) = store
-            .read()
-            .binding_key_rows_with_budget(
-                MAIN_WORLD,
-                "org_demo/dev",
-                "test.Customer",
-                &key,
-                1,
-                &mut budget,
-            )
-            .expect("identity lookup");
-        assert!(complete);
-        assert_eq!(rows, [("C-2".to_owned(), "test.KeyAccount".to_owned())]);
-
-        let reader = store.read();
-        let plan = reader
-            .conn
-            .query(
-                "EXPLAIN QUERY PLAN SELECT k.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS k INDEXED BY \"o:test.Customer/key:by_email\" JOIN \"o:test.Customer\" AS r ON r.\"_world\" = k.\"_world\" AND r.\"_id\" = k.\"_id\" WHERE k.\"_scope\" = ?1 AND k.\"_world\" = ?2 AND k.\"p:email\" = ?3 AND r.\"_type\" IN ('test.Customer', 'test.KeyAccount', 'test.Prospect') LIMIT ?4",
-                &[
-                    SqlValue::from("org_demo/dev"),
-                    SqlValue::from(MAIN_WORLD),
-                    SqlValue::from("two@example.test"),
-                    SqlValue::from(2_i64),
-                ],
-            )
-            .expect("explains key lookup");
-        let details: Vec<String> = plan
-            .into_iter()
-            .map(|row| SqlRow(row).get(3))
-            .collect::<Result<_, _>>()
-            .expect("plan details");
-        assert!(
-            details
-                .iter()
-                .any(|detail| { detail.contains("SEARCH k") && detail.contains("key:by_email") }),
-            "identity lookup should search through its declared key index: {details:?}"
-        );
-
-        let root_plan = reader
-            .conn
-            .query(
-                "EXPLAIN QUERY PLAN SELECT r.\"_id\", r.\"_type\" FROM \"o:test.Customer\" AS r WHERE r.\"_world\" = ?1 ORDER BY r.\"_id\" LIMIT ?2",
-                &[SqlValue::from(MAIN_WORLD), SqlValue::from(2_i64)],
-            )
-            .expect("explains root scan");
-        let root_details: Vec<String> = root_plan
-            .into_iter()
-            .map(|row| SqlRow(row).get(3))
-            .collect::<Result<_, _>>()
-            .expect("root plan details");
-        assert!(
-            root_details
-                .iter()
-                .any(|detail| detail.contains("INDEX") && detail.contains("autoindex")),
-            "root scan should use the world/id primary index: {root_details:?}"
-        );
-        assert!(
-            root_details
-                .iter()
-                .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
-            "root scan order should come from its index: {root_details:?}"
-        );
-
-        let unsupported_key = [("unindexed".to_owned(), Value::from("value"))];
-        let before_rows = budget.remaining_rows();
-        let before_bytes = budget.remaining_bytes();
-        let (fallback, fallback_complete) = store
-            .read()
-            .binding_key_rows_with_budget(
-                MAIN_WORLD,
-                "org_demo/dev",
-                "test.Customer",
-                &unsupported_key,
-                1,
-                &mut budget,
-            )
-            .expect("unsupported lookup falls back");
-        assert_eq!(fallback, []);
-        assert!(!fallback_complete);
-        assert_eq!(budget.remaining_rows(), before_rows);
-        assert_eq!(budget.remaining_bytes(), before_bytes);
+                .binding_key_rows_with_budget(
+                    MAIN_WORLD,
+                    "org_demo/dev",
+                    "test.Customer",
+                    &unsupported_key,
+                    1,
+                    &mut budget,
+                )
+                .expect("unsupported lookup falls back");
+            assert_eq!(fallback, []);
+            assert!(!fallback_complete);
+            assert_eq!(budget.remaining_rows(), before_rows);
+            assert_eq!(budget.remaining_bytes(), before_bytes);
+        }
     }
 }

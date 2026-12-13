@@ -1,5 +1,6 @@
 import type { Json } from "../canonical.ts"
 import { UI_SDK } from "../../generated/ui-sdk.ts"
+import { type CoreWireProgram, coreConstText } from "./core-program.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 import type { LocaleText } from "./labels.ts"
 import type { Message } from "./message.ts"
@@ -26,8 +27,14 @@ export type CallOutcome =
   | "stale" | "subscription_refused" | "timeout" | "cancelled"
 export type RefusalCategory = "visibility" | "permission" | "precondition" | "conflict" | "invalid" | "limit" | "internal"
 export type StateRole = "idle" | "pending" | "error" | "terminal"
-/** A ZEN expression over `input.fields` and `input.event`. */
-export type Zen = string
+/** A typed CoreProgram expression over `input.fields` and `input.event`. */
+export type WidgetExpr = CoreWireProgram
+
+/** A typed boolean widget condition (`norn_ir::WidgetCondition`). */
+export interface WidgetCondition {
+  readonly expression: CoreWireProgram
+  readonly inputs: Readonly<Record<string, unknown>>
+}
 
 export interface ArtifactRef { readonly id: string; readonly version: string }
 export interface PropertyRef { readonly bindingId: string; readonly propertyId: string }
@@ -61,7 +68,7 @@ export interface MachineState {
 }
 
 export type MachineEffect =
-  | { readonly kind: "start"; readonly call: MachineCall; readonly input?: Readonly<Record<string, Zen>> }
+  | { readonly kind: "start"; readonly call: MachineCall; readonly input?: Readonly<Record<string, WidgetExpr>> }
   | { readonly kind: "cancel" }
   | { readonly kind: "navigate"; readonly itemId: string }
 
@@ -70,8 +77,8 @@ export interface MachineTransition {
   readonly from: string
   readonly on: string
   readonly target: string
-  readonly guard?: Zen
-  readonly assign?: Readonly<Record<string, Zen>>
+  readonly guard?: WidgetExpr
+  readonly assign?: Readonly<Record<string, WidgetExpr>>
   readonly effects?: ReadonlyArray<MachineEffect>
 }
 
@@ -83,9 +90,9 @@ export interface Machine {
   readonly transitions: ReadonlyArray<MachineTransition>
 }
 
-/** Quote literal text for ZEN expression slots. */
-export function literal(text: string): Zen {
-  return JSON.stringify(text)
+/** Construct a typed constant text CoreProgram for widget expression slots. */
+export function literal(text: string): WidgetExpr {
+  return coreConstText(text)
 }
 
 type TypedMachine<State extends string, Event extends string> = Omit<Machine, "states" | "events" | "initialStateId" | "transitions"> & {
@@ -109,7 +116,7 @@ export type Component<State extends string = string> =
   | { readonly kind: "action"; readonly placementId: string }
   | { readonly kind: "navigation"; readonly itemId: string }
   | { readonly kind: "control"; readonly label: Text; readonly input: "trigger" | "choice" | "text" }
-  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, Zen>>; readonly heldIn?: ReadonlyArray<State> }
+  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, WidgetExpr>>; readonly heldIn?: ReadonlyArray<State> }
 
 export type ListState = "loading" | "empty" | "unavailable"
 export const LIST_STATES: ReadonlyArray<ListState> = ["loading", "empty", "unavailable"]
@@ -123,18 +130,18 @@ export interface WidgetNode<State extends string = string> {
   readonly children?: ReadonlyArray<WidgetNode<State>>
 }
 
-/** A UI SDK primitive placed on a page: its bindable options as ZEN, and the states it is held open in. */
+/** A UI SDK primitive placed on a page: its bindable options as typed CorePrograms, and the states it is held open in. */
 export function uiSdk<C extends UiSdkComponent, const State extends string = never>(
   nodeId: string,
   component: C,
-  options: { readonly props?: Partial<Record<UiSdkProp<C>, Zen>>; readonly heldIn?: ReadonlyArray<State>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode<State>> } = {},
+  options: { readonly props?: Partial<Record<UiSdkProp<C>, WidgetExpr>>; readonly heldIn?: ReadonlyArray<State>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode<State>> } = {},
 ): WidgetNode<State> {
   return {
     nodeId,
     component: {
       kind: "catalog",
       entry: { entryId: `ui-sdk:${component}` },
-      ...(options.props === undefined ? {} : { props: options.props as Readonly<Record<string, Zen>> }),
+      ...(options.props === undefined ? {} : { props: options.props as Readonly<Record<string, WidgetExpr>> }),
       ...(options.heldIn === undefined ? {} : { heldIn: options.heldIn }),
     },
     ...(options.behaviors === undefined ? {} : { behaviors: options.behaviors }),
@@ -195,7 +202,7 @@ export function page<const State extends string, const Event extends string>(
 export interface ActionBinding {
   readonly bindingId: string
   readonly action: ArtifactRef
-  readonly inputMapping?: Readonly<Record<string, Zen>>
+  readonly inputMapping?: Readonly<Record<string, WidgetExpr>>
   readonly requiredCapability: string
 }
 

@@ -64,7 +64,7 @@ fn normalize(v: Value) -> Value {
         other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }
-fn traces(name: &str) -> Vec<(PathBuf, Vec<Value>)> {
+fn oracle_traces(name: &str) -> Vec<(PathBuf, Vec<Value>)> {
     let root = std::env::var_os("NORN_QUINT_TRACE_DIR").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../verification/kernel-v2/traces"),
         PathBuf::from,
@@ -121,9 +121,15 @@ impl CommitView for View<'_, '_> {
     }
 }
 
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/lookups.rs"]
+mod lookups;
+
 #[test]
 fn commit_admission_quint_traces() {
-    let covered = replay_admission(traces("commit-admission"));
+    #[cfg(kernel_trace)]
+    lookups::check_order();
+    let covered = replay_admission(oracle_traces("commit-admission"));
     for verdict in [
         "commit", "replay", "conflict", "stale", "rollback", "lost_ack",
     ] {
@@ -196,7 +202,10 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
                 .expect("prior receipt");
             let result = store.commit_guarded(
                 &batch,
-                |reader| check_commit(&commit, &commit_model, &View(reader)).map(|_| ()),
+                |reader| {
+                    assert!(prior.is_none(), "a recorded key must short-circuit CAS");
+                    check_commit(&commit, &commit_model, &View(reader)).map(|_| ())
+                },
                 &mut |at| {
                     if seam != 0 && at == point {
                         Err(CellError::Engine("proof interruption".into()))
@@ -339,7 +348,7 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
 
 #[test]
 fn commit_admission_trace_mutants_fail() {
-    let (path, states) = traces("commit-admission")
+    let (path, states) = oracle_traces("commit-admission")
         .into_iter()
         .find(|(_, states)| {
             states
@@ -531,7 +540,7 @@ fn quantity_error(result: &Result<CommitOutcome, CellError>) -> &str {
 fn quantity_v2_quint_traces() {
     let mut coverage = BTreeSet::new();
     let mut mismatches = BTreeMap::<String, (usize, String)>::new();
-    for (path, states) in traces("quantity-ledger") {
+    for (path, states) in oracle_traces("quantity-ledger") {
         let dir = tempfile::tempdir().expect("directory");
         let db = dir.path().join("cell.sqlite");
         let mut store = quantity_seed().open_unsynced(&db);
@@ -782,7 +791,7 @@ fn assert_quantity_state(store: &HostStore, expected: &Value, engine: &NativeEng
 #[test]
 fn projection_trust_quint_traces() {
     let mut coverage = BTreeSet::new();
-    for (path, states) in traces("projection-trust") {
+    for (path, states) in oracle_traces("projection-trust") {
         let dir = tempfile::tempdir().expect("directory");
         let db = dir.path().join("cell.sqlite");
         let mut store = Some(initialized(&db));
@@ -940,149 +949,136 @@ fn projection_trust_quint_traces() {
     eprintln!("projection reopen coverage: {coverage:?}");
 }
 
-#[test]
-fn quantity_closed_slice_refusal_matches_pure_kernel() {
-    use norn_kernel::quantity::{
-        QuantityError, QuantityState, ReservationStatus, prepare_quantity,
-    };
-    let dir = tempfile::tempdir().expect("directory");
-    let db = dir.path().join("cell.sqlite");
-    let mut store = initialized(&db);
-    let reserve = request(
-        json!({"kind":"reserve","reservation_id":"r0", "template_id":"move0-0",
-        "parameters":[{"parameterId":"out","scale":0,"unscaled":"2"},
-                      {"parameterId":"back","scale":0,"unscaled":"0"}], "expires_at":3}),
-        vec![fence(1, 1)],
-    );
-    commit_quantity(&mut store, reserve, "reserve", 0, None).expect("reserve");
-    let void = request(
-        json!({"kind":"void","reservation_id":"r0","resolution":{"kind":"all"}}),
-        vec![fence(1, 2)],
-    );
-    commit_quantity(&mut store, void, "void", 0, None).expect("terminal void");
-    let closed = store
-        .read()
-        .quantity_reservation("main", "proof", "r0")
-        .expect("read")
-        .expect("closed record");
-    assert_eq!(closed.status, ReservationStatus::Void);
-    let subset = request(
-        json!({"kind":"void","reservation_id":"r0", "resolution":{"kind":"subset",
-        "legs":[{"legId":"out","amountUnscaled":"-1"},{"legId":"dest","amountUnscaled":"1"}]}}),
-        vec![],
-    );
-    let state = QuantityState {
-        version: store
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn quantity_closed_slice_refusal_matches_pure_kernel(reservation in "r-[a-z]{1,14}") {
+        use norn_kernel::quantity::{
+            QuantityError, QuantityState, ReservationStatus, prepare_quantity,
+        };
+        let dir = tempfile::tempdir().expect("directory");
+        let db = dir.path().join("cell.sqlite");
+        let mut store = initialized(&db);
+        let reserve = request(
+            json!({"kind":"reserve","reservation_id":reservation.as_str(), "template_id":"move0-0",
+                "parameters":[{"parameterId":"out","scale":0,"unscaled":"2"},
+                              {"parameterId":"back","scale":0,"unscaled":"0"}], "expires_at":3}),
+            vec![fence(1, 1)],
+        );
+        commit_quantity(&mut store, reserve, "reserve", 0, None).expect("reserve");
+        let void = request(
+            json!({"kind":"void","reservation_id":reservation.as_str(),"resolution":{"kind":"all"}}),
+            vec![fence(1, 2)],
+        );
+        commit_quantity(&mut store, void, "void", 0, None).expect("terminal void");
+        let closed = store
             .read()
-            .quantity_version("main", "proof")
-            .expect("version"),
-        pack: Some(serde_json::from_value(pack()).expect("pack")),
-        reservation: Some(closed),
-        ..QuantityState::default()
-    };
-    assert_eq!(
-        prepare_quantity(&subset, &state, 0).expect_err("kernel refuses"),
-        QuantityError::Terminal
-    );
-    let before = store.read().dump().expect("before refused request");
-    let actual =
-        commit_quantity(&mut store, subset, "closed-subset", 0, None).expect_err("cell refuses");
-    assert_eq!(before, store.read().dump().expect("refusal is atomic"));
-    assert!(
-        matches!(actual, CellError::Quantity(QuantityError::Terminal)),
-        "pure kernel refuses Terminal; cell refused {actual:?}"
-    );
-}
-
-#[test]
-fn complete_contract_keeps_workflow_unknowns_and_generates_receipt_goals() {
-    use norn_checker::obligations::{ApprovedContract, DefinitionSource, quint::Bounds};
-    let source = DefinitionSource::parse(
-        include_str!("../../../fixtures/stress/purchase.json"),
-        &format!(
-            "[{},{}]",
-            include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
-            include_str!("../../../registry/core/artifacts/core.units.json")
-        ),
-    )
-    .expect("source");
-    let registry = BTreeSet::new();
-    let authority = ApprovedContract::approve(
-        &source,
-        &registry,
-        json!({"expression":"norn-zen/6"}),
-        json!({"store":"empty"}),
-        json!({"level":"bounded"}),
-    )
-    .expect("admission");
-    let bounds = Bounds {
-        action: "stress.receipt.inspect.action".into(),
-        identity: "receipt-one".into(),
-        inputs: BTreeMap::from([
-            ("delivered".into(), ("1".into(), "4".into())),
-            ("accepted".into(), ("0".into(), "4".into())),
-        ]),
-        seed: 0,
-    };
-    let batch = authority
-        .quint(&source, &registry, &bounds)
-        .expect("generated inventory");
-    assert_eq!(batch.goals.iter().filter(|g| g.is_ok()).count(), 3);
-    assert!(batch.goals.iter().any(|g| {
-        g.as_ref()
-            .is_err_and(|e| e.contains("outside selected one-create pointwise relation"))
-    }));
-    let workflow = authority
-        .quint(
-            &source,
-            &registry,
-            &Bounds {
-                action: "stress.purchase.approve.action".into(),
-                ..bounds
-            },
-        )
-        .expect("workflow inventory");
-    let inventory = workflow
-        .challenge
-        .body()
-        .get("obligations")
-        .and_then(Value::as_array)
-        .expect("workflow obligations");
-    assert_eq!(workflow.goals.len(), inventory.len());
-    assert_eq!(workflow.goals.iter().filter(|goal| goal.is_ok()).count(), 0);
-    let mut lifecycle_goals = 0;
-    for (goal, result) in inventory.iter().zip(&workflow.goals) {
-        let kind = goal
-            .get("goal")
-            .and_then(|value| value.get("kind"))
-            .and_then(Value::as_str)
-            .expect("goal kind");
-        let expected = match kind {
-            "lifecycle_terminal_reachability"
-            | "lifecycle_no_stuck_non_terminal"
-            | "lifecycle_transition_non_vacuity" => {
-                lifecycle_goals += 1;
-                assert_eq!(
-                    goal.get("assessment").and_then(Value::as_str),
-                    Some("unknown")
-                );
-                assert_eq!(
-                    goal.get("reason").and_then(Value::as_str),
-                    Some(
-                        "conditional finite lifecycle goal requires a qualified bounds profile and checked result"
-                    )
-                );
-                "generated goal has no governing law identity"
-            }
-            "initialization" | "non_vacuity" | "law_semantics" | "preservation"
-            | "open_boundary" => "only create-only input writers supported",
-            other => panic!("unclassified workflow goal {other}"),
+            .quantity_reservation("main", "proof", reservation.as_str())
+            .expect("read")
+            .expect("closed record");
+        assert_eq!(closed.status, ReservationStatus::Void);
+        let subset = request(
+            json!({"kind":"void","reservation_id":reservation.as_str(), "resolution":{"kind":"subset",
+                "legs":[{"legId":"out","amountUnscaled":"-1"},{"legId":"dest","amountUnscaled":"1"}]}}),
+            vec![],
+        );
+        let state = QuantityState {
+            version: store.read().quantity_version("main", "proof").expect("version"),
+            pack: Some(serde_json::from_value(pack()).expect("pack")),
+            reservation: Some(closed),
+            ..QuantityState::default()
         };
         assert_eq!(
-            result.as_ref().err().map(String::as_str),
-            Some(expected),
-            "{goal}"
+            prepare_quantity(&subset, &state, 0).expect_err("kernel refuses"),
+            QuantityError::Terminal
+        );
+        let before = store.read().dump().expect("before refused request");
+        let actual = commit_quantity(&mut store, subset, "closed-subset", 0, None)
+            .expect_err("cell refuses");
+        assert_eq!(before, store.read().dump().expect("refusal is atomic"));
+        assert!(
+            matches!(actual, CellError::Quantity(QuantityError::Terminal)),
+            "pure kernel refuses Terminal; cell refused {actual:?}"
         );
     }
-    assert_eq!(lifecycle_goals, 6);
+
+    #[test]
+    fn complete_contract_keeps_workflow_unknowns_and_generates_receipt_goals(receipt in "receipt-[a-z]{1,24}") {
+        use norn_checker::obligations::{ApprovedContract, DefinitionSource, quint::Bounds};
+        let source = DefinitionSource::parse(
+            include_str!("../../../fixtures/stress/purchase.json"),
+            &format!(
+                "[{},{}]",
+                include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+                include_str!("../../../registry/core/artifacts/core.units.json")
+            ),
+        )
+        .expect("source");
+        let registry = BTreeSet::new();
+        let authority = ApprovedContract::approve(
+            &source,
+            &registry,
+            json!({"expression":"norn-zen/6"}),
+            json!({"store":"empty"}),
+            json!({"level":"bounded"}),
+        )
+        .expect("admission");
+        let bounds = Bounds {
+            action: "stress.receipt.inspect.action".into(),
+            identity: receipt.into(),
+            inputs: BTreeMap::from([
+                ("delivered".into(), ("1".into(), "4".into())),
+                ("accepted".into(), ("0".into(), "4".into())),
+            ]),
+            seed: 0,
+        };
+        let batch = authority.quint(&source, &registry, &bounds).expect("generated inventory");
+        assert_eq!(batch.goals.iter().filter(|g| g.is_ok()).count(), 3);
+        assert!(batch.goals.iter().any(|g| {
+            g.as_ref().is_err_and(|e| e.contains("outside selected one-create pointwise relation"))
+        }));
+        let workflow = authority
+            .quint(
+                &source,
+                &registry,
+                &Bounds { action: "stress.purchase.approve.action".into(), ..bounds },
+            )
+            .expect("workflow inventory");
+        let inventory = workflow
+            .challenge
+            .body()
+            .get("obligations")
+            .and_then(Value::as_array)
+            .expect("workflow obligations");
+        assert_eq!(workflow.goals.len(), inventory.len());
+        assert_eq!(workflow.goals.iter().filter(|goal| goal.is_ok()).count(), 0);
+        let mut lifecycle_goals = 0usize;
+        for (goal, result) in inventory.iter().zip(&workflow.goals) {
+            let kind = goal
+                .get("goal")
+                .and_then(|value| value.get("kind"))
+                .and_then(Value::as_str)
+                .expect("goal kind");
+            let expected = match kind {
+                "lifecycle_terminal_reachability"
+                | "lifecycle_no_stuck_non_terminal"
+                | "lifecycle_transition_non_vacuity" => {
+                    lifecycle_goals = lifecycle_goals.saturating_add(1);
+                    assert_eq!(goal.get("assessment").and_then(Value::as_str), Some("unknown"));
+                    assert_eq!(
+                        goal.get("reason").and_then(Value::as_str),
+                        Some(
+                            "conditional finite lifecycle goal requires a qualified bounds profile and checked result"
+                        )
+                    );
+                    "generated goal has no governing law identity"
+                }
+                "initialization" | "non_vacuity" | "law_semantics" | "preservation"
+                | "open_boundary" => "only create-only input writers supported",
+                other => panic!("unclassified workflow goal {other}"),
+            };
+            assert_eq!(result.as_ref().err().map(String::as_str), Some(expected), "{goal}");
+        }
+        assert_eq!(lifecycle_goals, 6);
+    }
 }

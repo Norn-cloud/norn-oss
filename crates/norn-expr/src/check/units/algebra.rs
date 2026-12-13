@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn val_rate_only_matching_identities_cancel() {
-        for (currency, unit) in identities() {
+        crate::check_property(identities(), |(currency, unit)| {
             let rate: Operand<Unit, Currency> = Operand::Rate(currency, unit);
             for other_unit in Unit::iter() {
                 let quantity = Operand::Quantity(other_unit);
@@ -269,7 +269,7 @@ mod tests {
                 assert!(admit(Operation::Multiply, &rate, &other).is_none());
             }
             assert!(admit(Operation::Divide, &Operand::Dimensionless, &rate).is_none());
-        }
+        });
         let zero = Operand::<Unit, Currency>::LiteralZero;
         let qty = Operand::Quantity(Unit::Kilogram);
         let mon = Operand::Money(Currency::Usd);

@@ -133,6 +133,15 @@ impl ObjectSchema {
     }
 }
 
+/// Typed temporal refinement of a closed string schema; its wire form stays `type: "string"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemporalSchema {
+    /// RFC 3339 calendar date, bound as a Core `Date`.
+    Date,
+    /// RFC 3339 timestamp, bound as a Core `Instant`.
+    Timestamp,
+}
+
 /// Closed value schema emitted into `RuleIR`, `ActionIR`, and Function contracts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValueSchema {
@@ -140,6 +149,8 @@ pub enum ValueSchema {
     String {
         /// Optional closed set of allowed string values.
         enum_values: Option<Vec<String>>,
+        /// Typed temporal refinement bound to a Core `Date` or `Instant`.
+        temporal: Option<TemporalSchema>,
         /// Optional display labels.
         labels: SchemaLabels,
     },
@@ -189,6 +200,17 @@ impl ValueSchema {
     pub fn text() -> Self {
         Self::String {
             enum_values: None,
+            temporal: None,
+            labels: SchemaLabels::default(),
+        }
+    }
+
+    /// Typed temporal string schema.
+    #[must_use]
+    pub fn temporal(kind: TemporalSchema) -> Self {
+        Self::String {
+            enum_values: None,
+            temporal: Some(kind),
             labels: SchemaLabels::default(),
         }
     }
@@ -198,6 +220,7 @@ impl ValueSchema {
     pub fn text_enum(values: Vec<String>) -> Self {
         Self::String {
             enum_values: Some(values),
+            temporal: None,
             labels: SchemaLabels::default(),
         }
     }
@@ -319,6 +342,14 @@ impl ValueSchema {
     #[must_use]
     pub fn type_label(&self) -> String {
         match self {
+            Self::String {
+                temporal: Some(TemporalSchema::Timestamp),
+                ..
+            } => "timestamp".to_owned(),
+            Self::String {
+                temporal: Some(TemporalSchema::Date),
+                ..
+            } => "date".to_owned(),
             Self::String { .. } => "string".to_owned(),
             Self::Integer { .. } => "integer".to_owned(),
             Self::Number { .. } => "number".to_owned(),
@@ -408,6 +439,7 @@ impl ValueSchema {
             Self::String {
                 enum_values,
                 labels,
+                ..
             } => {
                 map.insert("type".to_owned(), type_field_value("string", nullable_wrap));
                 if let Some(vals) = enum_values {

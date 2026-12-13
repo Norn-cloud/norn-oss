@@ -132,8 +132,6 @@ pub enum Paradigm {
     ExpectTest,
     /// Dynamic partial-order reduction tests.
     Dpor,
-    /// Model-checking tests using Stateright.
-    Stateright,
     /// Proofs using Verus.
     Verus,
     /// Tests iterating over a case table.
@@ -141,12 +139,11 @@ pub enum Paradigm {
 }
 
 impl Paradigm {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Hegel,
         Self::Proptest,
         Self::ExpectTest,
         Self::Dpor,
-        Self::Stateright,
         Self::Verus,
         Self::Table,
     ];
@@ -257,7 +254,7 @@ impl Config {
 #[rustfmt::skip]
 mod tests {
     use super::*;
-    use Paradigm::{ExpectTest, Proptest, Stateright, Table};
+    use Paradigm::{ExpectTest, Proptest, Table};
 
     #[test]
     fn missing_config_defaults_and_explicit_path_wins() -> Result<(), Box<dyn std::error::Error>> {
@@ -271,10 +268,10 @@ mod tests {
         let other = root.path().join("other.toml");
         assert!(Config::load(root.path(), Some(&other)).is_err());
         std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
-        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nallowed_paradigms = ['table', 'proptest', 'stateright', 'expect_test', 'insta']")?;
+        std::fs::write(&other, "[clones]\nmode = 'deny'\n[tests]\nallowed_paradigms = ['table', 'proptest', 'expect_test', 'insta']")?;
         assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
         let explicit = Config::load(root.path(), Some(&other))?;
-        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, [Table, Proptest, Stateright, ExpectTest, ExpectTest].as_slice()));
+        assert_eq!((explicit.limits.max_file_loc, explicit.clones.mode, explicit.tests.allowed_paradigms.as_slice()), (1000, CloneMode::Deny, [Table, Proptest, ExpectTest, ExpectTest].as_slice()));
         Ok(())
     }
 

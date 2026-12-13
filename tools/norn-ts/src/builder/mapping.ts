@@ -2,11 +2,11 @@
  * Closure-free MappingIR builder (`norn.mapping/1`): the lowering target of
  * `Norn.mapping`. Mirrors `MappingIr` in `crates/norn-ir/src/mapping.rs`: a
  * pinned source-schema binding, the interfaces the mapping reports, and one
- * object map per logical source dataset. Every transform (`subject`,
- * `sourceRecord`, property values, link keys, lifecycle states/transitions)
- * is ZEN Expression text over `input`, typed by the Rust checker against the
- * bound source schema; `onDelete` names the lifecycle state an observed
- * delete lands in.
+ * object map per logical source dataset. Every transform (`when`, `subject`,
+ * `sourceRecord`, property values, nested pivot predicates, link keys,
+ * lifecycle states/transitions) is a typed `CoreProgram` over `input`, typed
+ * by the Rust checker against the bound source schema; `onDelete` names the
+ * lifecycle state an observed delete lands in.
  *
  * The source binding's `sha256` is the envelope hash of the bound
  * `source_schema` artifact as the Rust checker computes it (`ArtifactRef`);
@@ -14,6 +14,7 @@
  * refuses a mismatch (`SOURCE_HASH_MISMATCH`).
  */
 import type { Json } from "../canonical.ts"
+import type { CoreWireProgram } from "./core-program.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 
@@ -31,16 +32,21 @@ export interface ArtifactPin {
 
 export type GapReason = "not_in_source" | "defaulted" | "deferred" | "derived_elsewhere"
 
+export interface NestedPivotDecl {
+  readonly field: string
+  readonly where: CoreWireProgram
+}
+
 export interface ObjectMapDecl {
   readonly id: string
   readonly source: { readonly dataset: string; readonly nestedIn?: { readonly dataset: string; readonly field: string } }
   readonly target: { readonly entity: ArtifactPin; readonly interface: ArtifactPin }
-  readonly when?: string
-  readonly subject: string
-  readonly sourceRecord: string
-  readonly properties?: ReadonlyArray<{ readonly property: string; readonly value: string }>
-  readonly links?: ReadonlyArray<{ readonly link: string; readonly targetMap: string; readonly key: string }>
-  readonly lifecycles?: ReadonlyArray<{ readonly property: string; readonly state?: string; readonly transition?: string; readonly onDelete?: string }>
+  readonly when?: CoreWireProgram
+  readonly subject: CoreWireProgram
+  readonly sourceRecord: CoreWireProgram
+  readonly properties?: ReadonlyArray<{ readonly property: string; readonly value: CoreWireProgram; readonly nested?: NestedPivotDecl }>
+  readonly links?: ReadonlyArray<{ readonly link: string; readonly targetMap: string; readonly key: CoreWireProgram }>
+  readonly lifecycles?: ReadonlyArray<{ readonly property: string; readonly state?: CoreWireProgram; readonly transition?: CoreWireProgram; readonly onDelete?: string }>
   readonly gaps?: ReadonlyArray<{ readonly member: string; readonly reason: GapReason; readonly note?: string }>
   readonly ignoredFields?: ReadonlyArray<{ readonly field: string; readonly reason: string }>
 }

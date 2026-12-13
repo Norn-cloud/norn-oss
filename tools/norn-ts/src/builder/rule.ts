@@ -1,4 +1,5 @@
 import type { Json } from "../canonical.ts"
+import type { CoreWireProgram } from "./core-program.ts"
 import type { ScopeDimension } from "./access.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
@@ -36,7 +37,41 @@ export interface SliceDecl {
   readonly optional?: boolean
 }
 
-/** A JDM decision graph (`application/vnd.gorules.decision`), as `jdm-editor` exchanges it. */
+/** A decision-table row whose present cells are unboxed typed CorePrograms (wildcard = absent input cell). */
+export interface JdmTableRow {
+  readonly _id: string
+  readonly _description?: string
+  readonly [columnId: string]: string | CoreWireProgram | undefined
+}
+
+/** One `key = value` assignment of an expression node. */
+export interface JdmExpression {
+  readonly id: string
+  readonly key: string
+  readonly value: CoreWireProgram
+}
+
+/** One switch branch whose condition is a boolean CoreProgram. */
+export interface JdmSwitchStatement {
+  readonly id: string
+  readonly condition: CoreWireProgram
+  readonly isDefault?: boolean
+}
+
+/** Ordered fold specification with an unboxed typed CoreProgram `initial`. */
+export interface JdmOrderedFold {
+  readonly semanticsVersion: "1.0"
+  readonly order: ReadonlyArray<{ readonly property: string; readonly kind: "string" | "integer" | "decimal" | "date" | "timestamp" }>
+  readonly identity: string
+  readonly itemSchema: Json
+  readonly accumulatorSchema: Json
+  readonly initial: CoreWireProgram
+  readonly maxItems: number
+  readonly maxAccumulatorBytes: number
+  readonly arithmetic: { readonly scale: number; readonly rounding: string }
+}
+
+/** A JDM decision graph (`application/vnd.gorules.decision`) with typed CoreProgram expressions. */
 export interface JdmGraph {
   readonly contentType?: string
   readonly nodes: ReadonlyArray<Json>

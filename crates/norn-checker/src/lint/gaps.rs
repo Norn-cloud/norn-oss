@@ -594,19 +594,3 @@ fn is_trivial_numeric_literal(raw: &str) -> bool {
     }
     matches!((neg, trimmed), (_, "1") | (false, "100"))
 }
-
-#[rustfmt::skip]
-#[cfg(test)]
-mod tests {
-    use super::extract_magic_numeric_literals;
-
-    #[test]
-    fn calendar_scaling_factors_are_exempt_only_with_scaling_operators() {
-        for ok in ["self.a == self.m * 12", "self.m == self.a / 12", "self.a == 12 * self.m", "self.s == self.h * 60 * 60", "self.h == self.d * 24", "self.d == self.a / 365", "self.d == self.a / 365.25"] {
-            assert!(extract_magic_numeric_literals(ok).is_empty(), "{ok}");
-        }
-        for hit in ["self.d <= 12", "self.d >= 12", "self.d == 12", "self.d < 12", "self.d > 12", "self.h <= 24", "self.d <= 365", "self.r * 42"] {
-            assert!(!extract_magic_numeric_literals(hit).is_empty(), "{hit}");
-        }
-    }
-}

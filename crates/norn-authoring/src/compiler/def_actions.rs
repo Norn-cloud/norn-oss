@@ -2,8 +2,9 @@
 //!
 //! The TS builder counterpart is `tools/norn-ts/src/builder/action.ts`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value};
 use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
@@ -15,7 +16,8 @@ use super::def_fields::{MeasureSpec, append_measure_derives};
 use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_slices::{ActionExprTarget, infer_action_writes};
-use super::schema::NullableMode;
+use super::expr_render::{action_stamp_core_program, core_program_to_json, default_text_max_bytes};
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     is_string_literal_like, pinned_dependencies, push_pin_if_absent,
@@ -587,6 +589,10 @@ impl DefinitionCompiler<'_> {
         }
         let mut inferred_ctx: Option<ObjectSchema> = None;
         let mut derives = self.compile_from_caller_derives(checker, members)?;
+        let protected_stamp_fields: HashSet<String> = derives
+            .iter()
+            .filter_map(|d| d.get("field").and_then(Value::as_str).map(str::to_owned))
+            .collect();
         let caller_count = derives.len();
         if let Some(derive_node) = members.get("derive") {
             for (index, entry) in self.list(checker, derive_node)?.into_iter().enumerate() {
@@ -596,11 +602,21 @@ impl DefinitionCompiler<'_> {
                     &["field", "expression", "inputRequired"],
                     &["field", "expression"],
                 )?;
+                let field_node = Self::member(&dm, "field", entry)?;
+                let field_name = self.string(checker, field_node)?;
+                if protected_stamp_fields.get(&field_name).is_some() {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!("fromCaller field {field_name:?} cannot be derived more than once"),
+                        field_node,
+                    ));
+                }
+                let input_required = match dm.get("inputRequired") {
+                    Some(ir) => self.boolean(checker, ir)?,
+                    None => true,
+                };
                 let mut d = Map::new();
-                d.insert(
-                    "field".to_owned(),
-                    Value::String(self.string(checker, Self::member(&dm, "field", entry)?)?),
-                );
+                d.insert("field".to_owned(), Value::String(field_name.clone()));
                 let ptr = format!(
                     "/payload/derive/{}/expression",
                     index.saturating_add(caller_count)
@@ -617,13 +633,12 @@ impl DefinitionCompiler<'_> {
                         pointer: &ptr,
                         root: "input",
                         require_boolean: false,
+                        optional_input_field: (!input_required).then_some(field_name.as_str()),
                     },
                     &mut inferred_ctx,
                 )?;
-                d.insert("expression".to_owned(), Value::String(expr));
-                if let Some(ir) = dm.get("inputRequired")
-                    && !self.boolean(checker, ir)?
-                {
+                d.insert("expression".to_owned(), expr);
+                if !input_required {
                     d.insert("inputRequired".to_owned(), Value::Bool(false));
                 }
                 derives.push(Value::Object(d));
@@ -639,7 +654,7 @@ impl DefinitionCompiler<'_> {
             let mut pres = Vec::new();
             for (index, expr_node) in self.list(checker, pre_node)?.into_iter().enumerate() {
                 let ptr = format!("/payload/preconditions/{index}");
-                pres.push(Value::String(self.compile_action_expr(
+                pres.push(self.compile_action_expr(
                     checker,
                     expansion,
                     ActionExprTarget {
@@ -650,9 +665,10 @@ impl DefinitionCompiler<'_> {
                         pointer: &ptr,
                         root: "",
                         require_boolean: true,
+                        optional_input_field: None,
                     },
                     &mut inferred_ctx,
-                )?));
+                )?);
             }
             if !pres.is_empty() {
                 payload.insert("preconditions".to_owned(), Value::Array(pres));
@@ -667,14 +683,27 @@ impl DefinitionCompiler<'_> {
         members: &Members,
     ) -> Result<Vec<Value>, CompileError> {
         let mut derives = Vec::new();
+        let mut seen = BTreeSet::new();
         if let Some(fc_node) = members.get("fromCaller") {
+            let stamp = action_stamp_core_program(
+                "actor",
+                "subjectId",
+                CoreType::Text {
+                    max_bytes: default_text_max_bytes(),
+                },
+            );
+            let stamp_json = core_program_to_json(&stamp, fc_node)?;
             for field in self.strings(checker, fc_node)? {
+                if !seen.insert(field.clone()) {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!("fromCaller field {field:?} cannot be declared more than once"),
+                        fc_node,
+                    ));
+                }
                 let mut d = Map::new();
                 d.insert("field".to_owned(), Value::String(field));
-                d.insert(
-                    "expression".to_owned(),
-                    Value::String("actor.subjectId".to_owned()),
-                );
+                d.insert("expression".to_owned(), stamp_json.clone());
                 d.insert("inputRequired".to_owned(), Value::Bool(false));
                 derives.push(Value::Object(d));
             }
@@ -841,9 +870,12 @@ impl DefinitionCompiler<'_> {
             return self.pick_action_schema(checker, expansion, target, temporal_wire);
         }
         let read = self.schemas.read(checker, node)?;
-        let closed = self
-            .schemas
-            .closed(&read, NullableMode::Scalar, temporal_wire, expansion)?;
+        let closed = self.schemas.closed(
+            &read,
+            NullableMode::Scalar,
+            TemporalWire::text_if(temporal_wire),
+            expansion,
+        )?;
         match closed {
             ValueSchema::Object(obj) => Ok(*obj),
             ValueSchema::String { .. }

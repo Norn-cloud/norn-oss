@@ -1,4 +1,8 @@
-import { existsSync } from "node:fs"
+import { currentProcess } from "./runtime-process.ts"
+import { ValidationError } from "./validation.ts"
+import { environment } from "./environment.ts"
+import { Clock, Data, Effect, Option, Result, Schema } from "effect"
+import { existsSync } from "./file-system.ts"
 import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { loadChecker } from "./checker-abi.ts"
 import { formatWitnessLines } from "./cli-diagnostic.ts"
@@ -85,7 +89,7 @@ export interface Target {
 }
 
 function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
-  try {
+  const valueResult = Result.try(() => {
     const parsed = new URL(rawUrl)
     const hadQuery = rawUrl.includes("?") || parsed.search !== ""
     const hadHash = rawUrl.includes("#") || parsed.hash !== ""
@@ -93,9 +97,9 @@ function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
     parsed.hash = ""
     const base = sanitizeUrlForDiagnostic(parsed.toString())
     return `${base}${hadQuery ? "?<redacted>" : ""}${hadHash ? "#<redacted>" : ""}`
-  } catch {
-    return "[malformed URL redacted]"
-  }
+  })
+  if (Result.isSuccess(valueResult)) return valueResult.success
+  return "[malformed URL redacted]"
 }
 
 /**
@@ -106,37 +110,38 @@ function sanitizeTargetUrlForDiagnostic(rawUrl: string): string {
  * diverted or silently swallowed into an existing query or fragment.
  */
 export function normalizeTargetUrl(rawUrl: string): string {
-  if (rawUrl.includes("?") || rawUrl.includes("#")) {
-    throw new Error(`refusing target URL with query or fragment: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    throw new Error(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`refusing target URL with unsupported protocol: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new Error(`refusing target URL with embedded credentials: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  if (parsed.hostname.length === 0 || parsed.search !== "" || parsed.hash !== "") {
-    throw new Error(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`)
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, "")
-  return `${parsed.origin}${cleanPath}`
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (rawUrl.includes("?") || rawUrl.includes("#")) {
+      return yield* Result.fail(new ValidationError(`refusing target URL with query or fragment: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    let parsed: URL
+    const parsedResult = Result.try(() => new URL(rawUrl))
+    if (Result.isFailure(parsedResult)) {
+      return yield* Result.fail(new ValidationError(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    } else { parsed = parsedResult.success }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return yield* Result.fail(new ValidationError(`refusing target URL with unsupported protocol: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return yield* Result.fail(new ValidationError(`refusing target URL with embedded credentials: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    if (parsed.hostname.length === 0 || parsed.search !== "" || parsed.hash !== "") {
+      return yield* Result.fail(new ValidationError(`invalid target URL: ${sanitizeTargetUrlForDiagnostic(rawUrl)}`))
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "")
+    return `${parsed.origin}${cleanPath}`
+  }), error => error)
 }
 
 export function credentialsAllowed(url: string): boolean {
   if (url.includes("?") || url.includes("#")) return false
   if (!isFetchableUrl(url)) return false
-  try {
+  const valueResult = Result.try(() => {
     const parsed = new URL(url)
     return parsed.search === "" && parsed.hash === ""
-  } catch {
-    return false
-  }
+  })
+  if (Result.isSuccess(valueResult)) return valueResult.success
+  return false
 }
 
 const COOKIE_MONTHS: Readonly<Record<string, number>> = {
@@ -282,125 +287,106 @@ export function extractCookieHeader(setCookies: ReadonlyArray<string>, nowMs = D
 function cancelBodyWithoutWaiting(response: Response): void {
   const body = response.body
   if (!body) return
-  try {
-    void body.cancel().catch(() => undefined)
-  } catch {
-    // Already locked or disturbed.
-  }
+  Effect.runSync(Effect.ignore(Effect.try(() => { void body.cancel().catch(() => undefined) })))
 }
 
-export async function readBoundedText(
-  response: Response,
-  limit: number,
-  label: string,
-  deadlineMs: number,
-): Promise<string> {
-  const declaredRaw = response.headers.get("content-length")?.trim()
-  if (declaredRaw && /^\d+$/.test(declaredRaw) && Number(declaredRaw) > limit) {
-    cancelBodyWithoutWaiting(response)
-    throw new Error(`${label} response exceeds size limit (${limit} bytes)`)
-  }
-  if (!response.body) return ""
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let totalBytes = 0
-  let text = ""
-  try {
-    for (;;) {
-      const remaining = deadlineMs - Date.now()
-      if (remaining <= 0) {
-        throw new Error(`${label} timed out reading response`)
+class ResponseLimit extends Data.TaggedError("ResponseLimit")<{ message: string }> {}
+
+export function readBoundedText(response: Response, limit: number, label: string, deadlineMs: number): Promise<string> {
+  const oversized = () => new ResponseLimit({ message: `${label} response exceeds size limit (${limit} bytes)` })
+  const timeout = () => new ResponseLimit({ message: `${label} timed out reading response` })
+  return Effect.runPromise(Effect.gen(function* () {
+    const declared = response.headers.get("content-length")?.trim()
+    if (declared && /^\d+$/.test(declared) && Number(declared) > limit) {
+      cancelBodyWithoutWaiting(response)
+      return yield* oversized()
+    }
+    if (!response.body) return ""
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    return yield* Effect.gen(function* () {
+      let size = 0
+      let text = ""
+      for (;;) {
+        const remaining = deadlineMs - (yield* Clock.currentTimeMillis)
+        if (remaining <= 0) return yield* timeout()
+        const chunk = yield* Effect.timeoutOrElse(Effect.promise(() => reader.read()), {
+          duration: remaining,
+          orElse: timeout,
+        })
+        if (chunk.done) return text + decoder.decode()
+        size += chunk.value.byteLength
+        if (size > limit) return yield* oversized()
+        text += decoder.decode(chunk.value, { stream: true })
       }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const readResult = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${label} timed out reading response`)), remaining)
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer)
-      })
-      if (readResult.done) break
-      totalBytes += readResult.value.byteLength
-      if (totalBytes > limit) {
-        throw new Error(`${label} response exceeds size limit (${limit} bytes)`)
-      }
-      text += decoder.decode(readResult.value, { stream: true })
-    }
-    text += decoder.decode()
-    return text
-  } catch (error) {
-    try {
-      void reader.cancel().catch(() => undefined)
-    } catch {
-      // Ignore cancellation errors while surfacing the original failure.
-    }
-    throw error
-  } finally {
-    try {
-      reader.releaseLock()
-    } catch {
-      // Reader already released or detached.
-    }
-  }
+    }).pipe(
+      Effect.onError(() => Effect.ignore(Effect.try(() => { void reader.cancel().catch(() => undefined) }))),
+      Effect.ensuring(Effect.ignore(Effect.try(() => reader.releaseLock()))),
+    )
+  }))
 }
 
 function resolveHttpTimeout(timeoutMs?: number): number {
-  const value = timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`invalid HTTP timeout (${value}ms)`)
-  }
-  return value
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const value = timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+    if (!Number.isFinite(value) || value <= 0) {
+      return yield* Result.fail(new ValidationError(`invalid HTTP timeout (${value}ms)`))
+    }
+    return value
+  }), error => error)
 }
 
 function resolveMaxResponseBytes(maxResponseBytes?: number): number {
-  const value = maxResponseBytes ?? MAX_RESPONSE_BYTES
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`invalid max response size (${value} bytes)`)
-  }
-  return value
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const value = maxResponseBytes ?? MAX_RESPONSE_BYTES
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      return yield* Result.fail(new ValidationError(`invalid max response size (${value} bytes)`))
+    }
+    return value
+  }), error => error)
 }
 
 /** Sign in to Studio by email and password; the session cookie. */
-async function signIn(origin: string, email: string, password: string, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS): Promise<string> {
+class RemoteError extends Data.TaggedError("RemoteError")<{ message: string }> {}
+
+const signIn = Effect.fnUntraced(function* (origin: string, email: string, password: string, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS, send: typeof fetch = fetch) {
   const timeout = resolveHttpTimeout(timeoutMs)
-  const response = await fetch(`${origin}/api/auth/sign-in/email`, {
+  const response = yield* Effect.acquireRelease(Effect.promise(() => send(`${origin}/api/auth/sign-in/email`, {
     method: "POST", redirect: "manual",
     signal: AbortSignal.timeout(timeout),
     headers: { "content-type": "application/json", origin },
     body: JSON.stringify({ email, password }),
-  })
-  try {
-    if (!response.ok) throw new Error(`Studio sign-in refused (${response.status})`)
-    const cookieHeader = extractCookieHeader(response.headers.getSetCookie())
-    if (cookieHeader.length === 0) throw new Error("Studio sign-in returned no session")
-    return cookieHeader
-  } finally {
-    cancelBodyWithoutWaiting(response)
-  }
-}
+  })), answer => Effect.sync(() => cancelBodyWithoutWaiting(answer)))
+  if (!response.ok) return yield* new RemoteError({ message: `Studio sign-in refused (${response.status})` })
+  const cookieHeader = extractCookieHeader(response.headers.getSetCookie())
+  if (cookieHeader.length === 0) return yield* new RemoteError({ message: "Studio sign-in returned no session" })
+  return cookieHeader
+})
 
-export async function post(target: Target, path: string, body?: unknown): Promise<{ status: number; document: Doc }> {
-  const baseUrl = normalizeTargetUrl(target.url)
-  const timeout = resolveHttpTimeout(target.timeoutMs)
-  const maxBytes = resolveMaxResponseBytes(target.maxResponseBytes)
-  const fetchImpl = target.fetchImpl ?? fetch
-  const deadline = Date.now() + timeout
-  const query = new URLSearchParams({ orgId: target.org, environmentId: target.env })
-  const response = await fetchImpl(`${baseUrl}${path}?${query.toString()}`, {
-    redirect: "manual",
-    signal: AbortSignal.timeout(timeout),
-    ...(body === undefined
-      ? { method: "GET", headers: { accept: "application/json", ...target.headers } }
-      : { method: "POST", headers: { "content-type": "application/json", accept: "application/json", ...target.headers }, body: JSON.stringify(body) }),
-  })
-  if (response.status >= 300 && response.status < 400) {
-    cancelBodyWithoutWaiting(response)
-    throw new Error(`${path} answered with unexpected redirect (${response.status})`)
-  }
-  const text = await readBoundedText(response, maxBytes, path, deadline)
-  try { return { status: response.status, document: JSON.parse(text) } }
-  catch { throw new Error(`${path} answered ${response.status} with a non-JSON body`) }
+export function post(target: Target, path: string, body?: unknown): Promise<{ status: number; document: Doc }> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const baseUrl = normalizeTargetUrl(target.url)
+    const timeout = resolveHttpTimeout(target.timeoutMs)
+    const maxBytes = resolveMaxResponseBytes(target.maxResponseBytes)
+    const fetchImpl = target.fetchImpl ?? fetch
+    const deadline = (yield* Clock.currentTimeMillis) + timeout
+    const query = new URLSearchParams({ orgId: target.org, environmentId: target.env })
+    const response = yield* Effect.promise(() => fetchImpl(`${baseUrl}${path}?${query.toString()}`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeout),
+      ...(body === undefined
+        ? { method: "GET", headers: { accept: "application/json", ...target.headers } }
+        : { method: "POST", headers: { "content-type": "application/json", accept: "application/json", ...target.headers }, body: JSON.stringify(body) }),
+    }))
+    if (response.status >= 300 && response.status < 400) {
+      cancelBodyWithoutWaiting(response)
+      return yield* new RemoteError({ message: `${path} answered with unexpected redirect (${response.status})` })
+    }
+    const text = yield* Effect.promise(() => readBoundedText(response, maxBytes, path, deadline))
+    const document = yield* Effect.mapError(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text),
+      () => new RemoteError({ message: `${path} answered ${response.status} with a non-JSON body` }))
+    return { status: response.status, document: document as Doc }
+  }))
 }
 
 function diagnostics(document: Doc): string[] {
@@ -468,32 +454,34 @@ function approvalLines(document: Doc, verb: "signs" | "signed"): string[] {
     : [`  + approval ${a.id}${a.fromRevision === undefined ? "" : ` over revision ${a.fromRevision}`}, ${verb}:`, ...String(a.restatement).split("\n").map((line) => `      ${line}`)].join("\n"))
 }
 
-export async function change(target: Target, command: "plan" | "apply", artifacts: ReadonlyArray<unknown>, json: boolean, expectedVersion?: number, definitions: ReadonlyArray<RetainedDefinitionDoc> = [], omitted: ReadonlyArray<OmittedDefinition> = []): Promise<{ out: string[]; ok: boolean }> {
-  const out: string[] = json ? [] : omittedLines(omitted)
-  const show = (status: number, document: Doc, summary: (d: Doc) => string) => {
-    const ok = status >= 200 && status < 300
-    out.push(json ? JSON.stringify(omitted.length > 0 ? { ...document, omittedDefinitions: omitted } : document) : ok ? summary(document) : refusalSummary(status, document))
-    return ok
-  }
-  const approvals = definitions.map((definition) => ({ kind: definition.kind, id: definition.id, payload: definition.payload }))
-  const body = (extra: ReadonlyMap<string, Record<string, unknown>>) => ({ artifacts, ...(approvals.length > 0 ? { approvals: approvals.map((approval) => ({ ...approval, ...extra.get(approval.id) })) } : {}) })
-  let expected = expectedVersion
-  let planned: Doc | undefined
-  if (command === "plan" || expected === undefined || approvals.length > 0) {
-    const plan = await post(target, PLAN_PATH, body(new Map()))
-    if (command === "plan" || !json || plan.status < 200 || plan.status >= 300) {
-      const ok = show(plan.status, plan.document, (d) => [planSummary(d), ...approvalLines(d, "signs")].join("\n"))
-      if (!ok || command === "plan") return { out, ok }
+export function change(target: Target, command: "plan" | "apply", artifacts: ReadonlyArray<unknown>, json: boolean, expectedVersion?: number, definitions: ReadonlyArray<RetainedDefinitionDoc> = [], omitted: ReadonlyArray<OmittedDefinition> = []): Promise<{ out: string[]; ok: boolean }> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const out: string[] = json ? [] : omittedLines(omitted)
+    const show = (status: number, document: Doc, summary: (d: Doc) => string) => {
+      const ok = status >= 200 && status < 300
+      out.push(json ? JSON.stringify(omitted.length > 0 ? { ...document, omittedDefinitions: omitted } : document) : ok ? summary(document) : refusalSummary(status, document))
+      return ok
     }
-    planned = plan.document
-    expected ??= planned.baseVersion
-    if (typeof expected !== "number") throw new Error("the plan names no base revision")
-  }
-  // Each approval is signed with the words the plan returned for it.
-  const signed = new Map<string, Record<string, unknown>>((planned?.approvals ?? []).map((a: ApprovalDoc) =>
-    [String(a.id), { expectedVersion: a.fromRevision ?? null, signoff: { restatementSha256: a.restatementSha256 } }]))
-  const applied = await post(target, APPLY_PATH, { ...body(signed), expectedVersion: expected })
-  return { out, ok: show(applied.status, applied.document, (d) => [appliedSummary(d), ...approvalLines(d.plan ?? {}, "signed")].join("\n")) }
+    const approvals = definitions.map((definition) => ({ kind: definition.kind, id: definition.id, payload: definition.payload }))
+    const body = (extra: ReadonlyMap<string, Record<string, unknown>>) => ({ artifacts, ...(approvals.length > 0 ? { approvals: approvals.map((approval) => ({ ...approval, ...extra.get(approval.id) })) } : {}) })
+    let expected = expectedVersion
+    let planned: Doc | undefined
+    if (command === "plan" || expected === undefined || approvals.length > 0) {
+      const plan = yield* Effect.promise(() => post(target, PLAN_PATH, body(new Map())))
+      if (command === "plan" || !json || plan.status < 200 || plan.status >= 300) {
+        const ok = show(plan.status, plan.document, (d) => [planSummary(d), ...approvalLines(d, "signs")].join("\n"))
+        if (!ok || command === "plan") return { out, ok }
+      }
+      planned = plan.document
+      expected ??= planned.baseVersion
+      if (typeof expected !== "number") return yield* new RemoteError({ message: "the plan names no base revision" })
+    }
+    // Each approval is signed with the words the plan returned for it.
+    const signed = new Map<string, Record<string, unknown>>((planned?.approvals ?? []).map((a: ApprovalDoc) =>
+      [String(a.id), { expectedVersion: a.fromRevision ?? null, signoff: { restatementSha256: a.restatementSha256 } }]))
+    const applied = yield* Effect.promise(() => post(target, APPLY_PATH, { ...body(signed), expectedVersion: expected }))
+    return { out, ok: show(applied.status, applied.document, (d) => [appliedSummary(d), ...approvalLines(d.plan ?? {}, "signed")].join("\n")) }
+  }))
 }
 
 /**
@@ -515,57 +503,59 @@ function option(args: ReadonlyArray<string>, name: string): string | undefined {
 
 const USAGE = "usage: norn-ts plan|apply <pack-dir|file.ts> --url URL --org ID --env ID (--email EMAIL --password-env VAR | --token-env VAR) [--expected-version N] [--json]\n"
 
-export async function main(command: "plan" | "apply", args: ReadonlyArray<string>): Promise<number> {
-  const input = args[0]
-  const rawUrl = option(args, "--url")
-  const org = option(args, "--org")
-  const env = option(args, "--env")
-  if (!input || input.startsWith("--") || !rawUrl || !org || !env) { process.stderr.write(USAGE); return 2 }
-  let url: string
-  try {
-    url = normalizeTargetUrl(rawUrl)
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
-    return 2
-  }
-  if (!existsSync(input)) { process.stderr.write(`${command}: ${input} does not exist\n`); return 2 }
-  let expected: number | undefined
-  if (args.includes("--expected-version")) {
-    const raw = option(args, "--expected-version")
-    if (raw === undefined || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
-      process.stderr.write("--expected-version requires a non-negative integer\n")
+export function main(command: "plan" | "apply", args: ReadonlyArray<string>): Promise<number> {
+  return Effect.runPromise(Effect.gen(function* () {
+    const input = args[0]
+    const rawUrl = option(args, "--url")
+    const org = option(args, "--org")
+    const env = option(args, "--env")
+    if (!input || input.startsWith("--") || !rawUrl || !org || !env) { currentProcess().stderr.write(USAGE); return 2 }
+    const normalized = Result.try(() => normalizeTargetUrl(rawUrl))
+    if (Result.isFailure(normalized)) {
+      const error = normalized.failure
+      currentProcess().stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       return 2
     }
-    expected = Number(raw)
-  }
-  const email = option(args, "--email")
-  const passwordEnv = option(args, "--password-env")
-  const tokenEnv = option(args, "--token-env")
-  if ((email || tokenEnv) && !credentialsAllowed(url)) { process.stderr.write("credentials are sent only over HTTPS (or HTTP to loopback)\n"); return 2 }
-  const { pack, omitted } = loadPack(input, { orgId: org, environmentId: env })
-  if (!pack.ok) { process.stdout.write(`${JSON.stringify(pack)}\n`); return 1 }
-  // Printed before anything is sent, so a stop below still says what was left out.
-  if (args.includes("--json")) for (const line of omittedLines(omitted)) process.stderr.write(`${line}\n`)
-  let artifacts = pack.artifacts
-  if (pendingSourceSchemas(artifacts)) {
-    const checker = await loadChecker().catch(() => undefined)
-    if (!checker) { process.stderr.write("a mapping binds a source schema by reference; set NORN_CHECKER_WASM_PKG so the checker can pin its hash\n"); return 2 }
-    artifacts = bindSourceSchemas(artifacts, checkPack(checker, artifacts, pack.baseArtifacts).receipt)
-  }
-  const headers: Record<string, string> = {}
-  if (tokenEnv) {
-    const token = process.env[tokenEnv]
-    if (!token) { process.stderr.write("token environment variable is unavailable\n"); return 2 }
-    headers.authorization = `Bearer ${token}`
-  } else if (email) {
-    const password = passwordEnv ? process.env[passwordEnv] : undefined
-    if (!password) { process.stderr.write("--password-env names no set variable\n"); return 2 }
-    const origin = new URL(url).origin
-    // Studio accepts a state change only from its own origin.
-    headers.cookie = await signIn(origin, email, password)
-    headers.origin = origin
-  }
-  const { out, ok } = await change({ url, org, env, headers }, command, artifacts, args.includes("--json"), expected, pack.retained, omitted)
-  process.stdout.write(`${out.join("\n")}\n`)
-  return ok ? 0 : 1
+    const url = normalized.success
+    if (!existsSync(input)) { currentProcess().stderr.write(`${command}: ${input} does not exist\n`); return 2 }
+    let expected: number | undefined
+    if (args.includes("--expected-version")) {
+      const raw = option(args, "--expected-version")
+      if (raw === undefined || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        currentProcess().stderr.write("--expected-version requires a non-negative integer\n")
+        return 2
+      }
+      expected = Number(raw)
+    }
+    const email = option(args, "--email")
+    const passwordEnv = option(args, "--password-env")
+    const tokenEnv = option(args, "--token-env")
+    if ((email || tokenEnv) && !credentialsAllowed(url)) { currentProcess().stderr.write("credentials are sent only over HTTPS (or HTTP to loopback)\n"); return 2 }
+    const { pack, omitted } = loadPack(input, { orgId: org, environmentId: env })
+    if (!pack.ok) { currentProcess().stdout.write(`${JSON.stringify(pack)}\n`); return 1 }
+    // Printed before anything is sent, so a stop below still says what was left out.
+    if (args.includes("--json")) for (const line of omittedLines(omitted)) currentProcess().stderr.write(`${line}\n`)
+    let artifacts = pack.artifacts
+    if (pendingSourceSchemas(artifacts)) {
+      const checker = Option.getOrUndefined(yield* Effect.option(Effect.tryPromise(() => loadChecker())))
+      if (!checker) { currentProcess().stderr.write("a mapping binds a source schema by reference; set NORN_CHECKER_WASM_PKG so the checker can pin its hash\n"); return 2 }
+      artifacts = bindSourceSchemas(artifacts, checkPack(checker, artifacts, pack.baseArtifacts).receipt)
+    }
+    const headers: Record<string, string> = {}
+    if (tokenEnv) {
+      const token = environment(tokenEnv)[tokenEnv]
+      if (!token) { currentProcess().stderr.write("token environment variable is unavailable\n"); return 2 }
+      headers.authorization = `Bearer ${token}`
+    } else if (email) {
+      const password = passwordEnv ? environment(passwordEnv)[passwordEnv] : undefined
+      if (!password) { currentProcess().stderr.write("--password-env names no set variable\n"); return 2 }
+      const origin = new URL(url).origin
+      // Studio accepts a state change only from its own origin.
+      headers.cookie = yield* Effect.scoped(signIn(origin, email, password))
+      headers.origin = origin
+    }
+    const { out, ok } = yield* Effect.promise(() => change({ url, org, env, headers }, command, artifacts, args.includes("--json"), expected, pack.retained, omitted))
+    currentProcess().stdout.write(`${out.join("\n")}\n`)
+    return ok ? 0 : 1
+  }))
 }

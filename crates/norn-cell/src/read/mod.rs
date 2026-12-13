@@ -781,48 +781,61 @@ mod link_candidate_index_tests {
     #[test]
     fn marking_snapshot_rows_seek_live_objects_and_markers_by_key() -> Result<(), crate::CellError>
     {
-        let engine = NativeEngine::open_in_memory()?;
-        for statement in SYSTEM_DDL {
-            engine.execute(statement, &[])?;
-        }
-        engine.execute(
-            r#"CREATE TABLE "o:test.Item" ("_world" TEXT NOT NULL, "_id" TEXT NOT NULL, "_type" TEXT NOT NULL, "_version" INTEGER NOT NULL, PRIMARY KEY ("_world", "_id"))"#,
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(6),
+            &("o:test[.]Item[A-Za-z]{1,16}"),
+            |table| {
+                let run = || -> Result<(), crate::CellError> {
+                    let engine = NativeEngine::open_in_memory()?;
+                    for statement in SYSTEM_DDL {
+                        engine.execute(statement, &[])?;
+                    }
+                    engine.execute(
+            &format!(r#"CREATE TABLE "{table}" ("_world" TEXT NOT NULL, "_id" TEXT NOT NULL, "_type" TEXT NOT NULL, "_version" INTEGER NOT NULL, PRIMARY KEY ("_world", "_id"))"#),
             &[],
         )?;
-        let sql = marking_snapshot_rows_sql("o:test.Item");
-        let bindings = [
-            SqlValue::Text("main".to_owned()),
-            SqlValue::Text("test.Item".to_owned()),
-        ];
-        let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
-        let details = plan
-            .iter()
-            .filter_map(|row| match row.get(3) {
-                Some(SqlValue::Text(detail)) => Some(detail.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            details.iter().all(|detail| !detail.contains("CORRELATED")),
-            "no correlated subquery: {details:?}"
-        );
-        assert!(
-            details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
-            "no temp B-tree: {details:?}"
-        );
-        for table in ["o ", "s ", "ms ", "m "] {
-            assert!(
-                details
-                    .iter()
-                    .any(|detail| detail.starts_with(&format!("SEARCH {table}"))),
-                "{table}is searched by key: {details:?}"
-            );
-        }
-        assert!(
-            details
-                .iter()
-                .all(|detail| !detail.starts_with("SCAN ") || detail.contains("subquery")),
-            "no full table scan: {details:?}"
+                    let sql = marking_snapshot_rows_sql(&table);
+                    let bindings = [
+                        SqlValue::Text("main".to_owned()),
+                        SqlValue::Text("test.Item".to_owned()),
+                    ];
+                    let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
+                    let details = plan
+                        .iter()
+                        .filter_map(|row| match row.get(3) {
+                            Some(SqlValue::Text(detail)) => Some(detail.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(
+                        details.iter().all(|detail| !detail.contains("CORRELATED")),
+                        "no correlated subquery: {details:?}"
+                    );
+                    assert!(
+                        details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
+                        "no temp B-tree: {details:?}"
+                    );
+                    for table in ["o ", "s ", "ms ", "m "] {
+                        assert!(
+                            details
+                                .iter()
+                                .any(|detail| detail.starts_with(&format!("SEARCH {table}"))),
+                            "{table}is searched by key: {details:?}"
+                        );
+                    }
+                    assert!(
+                        details
+                            .iter()
+                            .all(|detail| !detail.starts_with("SCAN ")
+                                || detail.contains("subquery")),
+                        "no full table scan: {details:?}"
+                    );
+                    Ok(())
+                };
+                let result = run();
+                result
+                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
         );
         Ok(())
     }
@@ -830,182 +843,195 @@ mod link_candidate_index_tests {
     #[test]
     fn link_sources_to_uses_covering_target_order_without_prefix_indexes()
     -> Result<(), crate::CellError> {
-        let engine = NativeEngine::open_in_memory()?;
-        for statement in SYSTEM_DDL {
-            engine.execute(statement, &[])?;
-        }
-        let indexes = engine.query(
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(6),
+            &(1i64..1024),
+            |limit| {
+                let run = || -> Result<(), crate::CellError> {
+                    let engine = NativeEngine::open_in_memory()?;
+                    for statement in SYSTEM_DDL {
+                        engine.execute(statement, &[])?;
+                    }
+                    let indexes = engine.query(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '_norn_link_version' AND sql IS NOT NULL ORDER BY name",
             &[],
         )?;
-        let names = indexes
-            .iter()
-            .filter_map(|row| match row.first() {
-                Some(SqlValue::Text(name)) => Some(name.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec![
-                "_norn_link_version/source_link_order",
-                "_norn_link_version/source_order",
-                "_norn_link_version/target_link_order",
-                "_norn_link_version/target_order",
-            ]
-        );
-        let sql = "SELECT \"link\", \"source\" FROM \"_norn_link_version\" WHERE \"world\" = ?1 AND \"target\" = ?2 ORDER BY \"link_table\", \"source\" LIMIT ?3";
-        let bindings = [
-            SqlValue::Text("main".to_owned()),
-            SqlValue::Text("anchor".to_owned()),
-            SqlValue::Integer(8),
-        ];
-        let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
-        let details = plan
-            .iter()
-            .filter_map(|row| match row.get(3) {
-                Some(SqlValue::Text(detail)) => Some(detail.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            details.iter().any(|detail| {
-                detail.contains("USING COVERING INDEX _norn_link_version/target_order")
-            }),
-            "expected covering target_order index: {details:?}"
-        );
-        assert!(
-            details
-                .iter()
-                .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
-            "expected pre-ordered index scan: {details:?}"
+                    let names = indexes
+                        .iter()
+                        .filter_map(|row| match row.first() {
+                            Some(SqlValue::Text(name)) => Some(name.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        names,
+                        vec![
+                            "_norn_link_version/source_link_order",
+                            "_norn_link_version/source_order",
+                            "_norn_link_version/target_link_order",
+                            "_norn_link_version/target_order",
+                        ]
+                    );
+                    let sql = "SELECT \"link\", \"source\" FROM \"_norn_link_version\" WHERE \"world\" = ?1 AND \"target\" = ?2 ORDER BY \"link_table\", \"source\" LIMIT ?3";
+                    let bindings = [
+                        SqlValue::Text("main".to_owned()),
+                        SqlValue::Text("anchor".to_owned()),
+                        SqlValue::Integer(limit),
+                    ];
+                    let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
+                    let details = plan
+                        .iter()
+                        .filter_map(|row| match row.get(3) {
+                            Some(SqlValue::Text(detail)) => Some(detail.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(
+                        details.iter().any(|detail| {
+                            detail.contains("USING COVERING INDEX _norn_link_version/target_order")
+                        }),
+                        "expected covering target_order index: {details:?}"
+                    );
+                    assert!(
+                        details
+                            .iter()
+                            .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+                        "expected pre-ordered index scan: {details:?}"
+                    );
+                    Ok(())
+                };
+                let result = run();
+                result
+                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+            },
         );
         Ok(())
     }
 
-    #[test]
-    fn directional_candidate_pages_seek_covering_indexes_with_and_without_link_type() {
-        let engine = NativeEngine::open_in_memory().expect("opens SQLite");
-        for statement in SYSTEM_DDL {
-            engine
-                .execute(statement, &[])
-                .expect("creates system schema");
-        }
-        let position = LinkPagePosition {
-            link_table: "_link/test.Node/related".to_owned(),
-            source: "anchor".to_owned(),
-            target: "anchor".to_owned(),
-            row_locator: None,
-        };
-        let both_after_outgoing = LinkPagePosition {
-            source: "anchor".to_owned(),
-            target: "target".to_owned(),
-            ..position.clone()
-        };
-        let both_after_incoming = LinkPagePosition {
-            source: "source".to_owned(),
-            target: "anchor".to_owned(),
-            ..position.clone()
-        };
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn directional_candidate_pages_seek_covering_indexes_with_and_without_link_type(anchor in "a[a-z]{1,20}") {
+            let engine = NativeEngine::open_in_memory().expect("opens SQLite");
+            for statement in SYSTEM_DDL {
+                engine.execute(statement, &[]).expect("creates system schema");
+            }
+            let position = LinkPagePosition {
+                link_table: "_link/test.Node/related".to_owned(),
+                source: anchor.as_str().to_owned(),
+                target: anchor.as_str().to_owned(),
+                row_locator: None,
+            };
+            let both_after_outgoing = LinkPagePosition {
+                source: anchor.as_str().to_owned(),
+                target: "target".to_owned(),
+                ..position.clone()
+            };
+            let both_after_incoming = LinkPagePosition {
+                source: "source".to_owned(),
+                target: anchor.as_str().to_owned(),
+                ..position.clone()
+            };
 
-        assert_covering_plan(
-            &engine,
-            "anchor",
-            LinkDirection::Out,
-            None,
-            None,
-            "_norn_link_version/source_order",
-            None,
-            &[],
-        );
-        assert_covering_plan(
-            &engine,
-            "anchor",
-            LinkDirection::In,
-            None,
-            Some(&position),
-            "_norn_link_version/target_order",
-            None,
-            &["(link_table,source)>(?,?)"],
-        );
-        assert_covering_plan(
-            &engine,
-            "anchor",
-            LinkDirection::Out,
-            Some("related"),
-            Some(&both_after_outgoing),
-            "_norn_link_version/source_link_order",
-            None,
-            &["(link_table,target)>(?,?)"],
-        );
-        assert_covering_plan(
-            &engine,
-            "anchor",
-            LinkDirection::In,
-            Some("related"),
-            Some(&both_after_incoming),
-            "_norn_link_version/target_link_order",
-            None,
-            &["(link_table,source)>(?,?)"],
-        );
-    }
-
-    #[test]
-    fn both_locator_branch_ranges_follow_global_tuple_order() {
-        let engine = NativeEngine::open_in_memory().expect("opens SQLite");
-        for statement in SYSTEM_DDL {
-            engine
-                .execute(statement, &[])
-                .expect("creates system schema");
-        }
-        engine
-            .execute(
-                "INSERT INTO \"_norn_link_version\" (\"world\", \"link_table\", \"source\", \"target\", \"link\", \"source_type\", \"target_type\", \"version\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                &[
-                    SqlValue::from("main"),
-                    SqlValue::from("links"),
-                    SqlValue::from("a"),
-                    SqlValue::from("z"),
-                    SqlValue::from("related"),
-                    SqlValue::from("test.Node"),
-                    SqlValue::from("test.Node"),
-                    SqlValue::Integer(1),
-                ],
-            )
-            .expect("inserts locator candidate");
-        let locator = LinkPagePosition {
-            link_table: String::new(),
-            source: String::new(),
-            target: String::new(),
-            row_locator: Some(1),
-        };
-
-        for (branch, endpoint, expected) in [
-            (LinkDirection::Out, "source", Ordering::Greater),
-            (LinkDirection::In, "target", Ordering::Less),
-        ] {
-            let order = link_locator_endpoint_order(&engine, "main", "m", 1, endpoint)
-                .expect("compares endpoint to anchor");
-            assert_eq!(order, expected);
             assert_covering_plan(
                 &engine,
-                "m",
-                branch,
+                anchor.as_str(),
+                LinkDirection::Out,
+                None,
+                None,
+                "_norn_link_version/source_order",
+                None,
+                &[],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::In,
+                None,
+                Some(&position),
+                "_norn_link_version/target_order",
+                None,
+                &["(link_table,source)>(?,?)"],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::Out,
                 Some("related"),
-                Some(&locator),
-                if branch == LinkDirection::Out {
-                    "_norn_link_version/source_link_order"
-                } else {
-                    "_norn_link_version/target_link_order"
-                },
-                Some(expected),
-                if branch == LinkDirection::Out {
-                    &["link_table>?"]
-                } else {
-                    &["link_table>?", "link_table=? AND source>?"]
-                },
+                Some(&both_after_outgoing),
+                "_norn_link_version/source_link_order",
+                None,
+                &["(link_table,target)>(?,?)"],
+            );
+            assert_covering_plan(
+                &engine,
+                anchor.as_str(),
+                LinkDirection::In,
+                Some("related"),
+                Some(&both_after_incoming),
+                "_norn_link_version/target_link_order",
+                None,
+                &["(link_table,source)>(?,?)"],
             );
         }
-        assert!(link_locator_endpoint_order(&engine, "other", "m", 1, "source").is_err());
+
+        #[test]
+            fn both_locator_branch_ranges_follow_global_tuple_order(anchor in "[b-y][a-z]{1,20}") {
+                let engine = NativeEngine::open_in_memory().expect("opens SQLite");
+                for statement in SYSTEM_DDL {
+                    engine
+                        .execute(statement, &[])
+                        .expect("creates system schema");
+                }
+                engine
+                    .execute(
+                        "INSERT INTO \"_norn_link_version\" (\"world\", \"link_table\", \"source\", \"target\", \"link\", \"source_type\", \"target_type\", \"version\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        &[
+                            SqlValue::from("main"),
+                            SqlValue::from("links"),
+                            SqlValue::from("a"),
+                            SqlValue::from("z"),
+                            SqlValue::from("related"),
+                            SqlValue::from("test.Node"),
+                            SqlValue::from("test.Node"),
+                            SqlValue::Integer(1),
+                        ],
+                    )
+                    .expect("inserts locator candidate");
+                let locator = LinkPagePosition {
+                    link_table: String::new(),
+                    source: String::new(),
+                    target: String::new(),
+                    row_locator: Some(1),
+                };
+
+                for (branch, endpoint, expected) in [
+                    (LinkDirection::Out, "source", Ordering::Greater),
+                    (LinkDirection::In, "target", Ordering::Less),
+                ] {
+                    let order = link_locator_endpoint_order(&engine, "main", anchor.as_str(), 1, endpoint)
+                        .expect("compares endpoint to anchor");
+                    assert_eq!(order, expected);
+                    assert_covering_plan(
+                        &engine,
+                        anchor.as_str(),
+                        branch,
+                        Some("related"),
+                        Some(&locator),
+                        if branch == LinkDirection::Out {
+                            "_norn_link_version/source_link_order"
+                        } else {
+                            "_norn_link_version/target_link_order"
+                        },
+                        Some(expected),
+                        if branch == LinkDirection::Out {
+                            &["link_table>?"]
+                        } else {
+                            &["link_table>?", "link_table=? AND source>?"]
+                        },
+                    );
+                }
+                assert!(link_locator_endpoint_order(&engine, "other", anchor.as_str(), 1, "source").is_err());
+            }
     }
 }

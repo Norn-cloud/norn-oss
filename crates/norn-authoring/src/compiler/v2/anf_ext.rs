@@ -9,12 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{BinOp, CoreProgram, Op};
+use norn_ir::v2::core::{BinOp, CoreProgram, Op, ScaledOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
+use super::types::rounding;
 use super::{Core, Env, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
@@ -189,6 +190,113 @@ impl<'a> Core<'a> {
             .checked_add(1)
             .ok_or_else(|| unbounded(at, "the program exceeds the value id space"))?;
         Ok(id)
+    }
+
+    /// `E.listConcat(lhs, rhs)` lowered to [`Op::ListConcat`].
+    pub(super) fn list_concat(
+        &mut self,
+        lhs: P<Node>,
+        rhs: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let (lhs_id, lhs_ty) = self.lower(lhs, depth)?;
+        let (rhs_id, rhs_ty) = self.lower(rhs, depth)?;
+        let (
+            CoreType::List {
+                elem: lhs_elem,
+                max_len: lhs_max,
+            },
+            CoreType::List {
+                elem: rhs_elem,
+                max_len: rhs_max,
+            },
+        ) = (lhs_ty, rhs_ty)
+        else {
+            return Err(ill_typed(at, "E.listConcat"));
+        };
+        let elem =
+            core_ty::join(&lhs_elem, &rhs_elem).ok_or_else(|| ill_typed(at, "E.listConcat"))?;
+        let hard = norn_ir::ValueLimits::DEFAULT.hard_collection_max_items;
+        let max_len = lhs_max
+            .checked_add(rhs_max)
+            .filter(|len| *len <= hard)
+            .ok_or_else(|| unbounded(at, "E.listConcat exceeds the hard collection item limit"))?;
+        self.bind(
+            CoreType::List {
+                elem: Box::new(elem),
+                max_len,
+            },
+            Op::ListConcat {
+                lhs: lhs_id,
+                rhs: rhs_id,
+            },
+            at,
+        )
+    }
+
+    /// `E.scaledBinary(fun, lhs, rhs, { scale, rounding })` lowered to [`Op::ScaledBinary`].
+    pub(super) fn scaled_binary(
+        &mut self,
+        fun_node: P<Node>,
+        lhs: P<Node>,
+        rhs: P<Node>,
+        spec: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let fun = match self.scope.string(fun_node)? {
+            "add" => ScaledOp::Add,
+            "subtract" => ScaledOp::Subtract,
+            "multiply" => ScaledOp::Multiply,
+            "divide" => ScaledOp::Divide,
+            other => {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    format!(
+                        "unknown scaledBinary op {other:?}; use add, subtract, multiply or divide"
+                    ),
+                    fun_node,
+                ));
+            }
+        };
+        let record = self
+            .scope
+            .record(spec, &["scale", "rounding"], &["scale", "rounding"])?;
+        let scale: u8 = self.scope.unsigned(record.require("scale")?)?;
+        let rounding = rounding(self.scope, record.require("rounding")?)?;
+        let (lhs_id, lhs_ty) = self.lower(lhs, depth)?;
+        let (rhs_id, rhs_ty) = self.lower(rhs, depth)?;
+        let ty = match (core_ty::numeric(&lhs_ty), core_ty::numeric(&rhs_ty)) {
+            (Some((_, None)), Some((_, None))) => core_ty::wide(scale, None),
+            (Some((_, lu)), Some((_, ru)))
+                if lu == ru && matches!(fun, ScaledOp::Add | ScaledOp::Subtract) =>
+            {
+                core_ty::wide(scale, lu)
+            }
+            (Some((_, unit)), Some((_, None)))
+                if matches!(fun, ScaledOp::Multiply | ScaledOp::Divide) =>
+            {
+                core_ty::wide(scale, unit)
+            }
+            (Some((_, None)), Some((_, unit))) if matches!(fun, ScaledOp::Multiply) => {
+                core_ty::wide(scale, unit)
+            }
+            (Some(_), Some(_)) if matches!(fun, ScaledOp::Divide) => core_ty::wide(scale, None),
+            _ => None,
+        };
+        let ty = ty.ok_or_else(|| ill_typed(at, "E.scaledBinary"))?;
+        self.bind(
+            ty,
+            Op::ScaledBinary {
+                fun,
+                lhs: lhs_id,
+                rhs: rhs_id,
+                scale,
+                rounding,
+            },
+            at,
+        )
     }
 
     /// `<alias>.<property> <fun> amount`: one side of a ledger transfer.

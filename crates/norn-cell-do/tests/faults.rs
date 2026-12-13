@@ -555,7 +555,7 @@ fn cases() -> u64 {
 
 /// Runs the fixed case set on storage `S`; the first violation names its
 /// seed, case and steps.
-fn run<S: Storage>() -> Result<Stats, String> {
+fn assert_differential<S: Storage>() -> Result<Stats, String> {
     let mut stats = Stats::default();
     for case in 0..cases() {
         let steps = generate(case);
@@ -576,7 +576,8 @@ fn run<S: Storage>() -> Result<Stats, String> {
 
 #[test]
 fn do_requests_fail_closed_and_match_the_oracle_under_faults() {
-    let stats = run::<DoStorageEmulator>().unwrap_or_else(|failure| panic!("{failure}"));
+    let stats =
+        assert_differential::<DoStorageEmulator>().unwrap_or_else(|failure| panic!("{failure}"));
     assert!(
         stats.crash > 0 && stats.io > 0 && stats.commit > 0,
         "crash, io, and commit faults must fire: {stats:?}"
@@ -650,29 +651,27 @@ impl DoStorage for CommitsOnRollback {
     }
 }
 
-/// The request-layer laws can fail: a storage that lets a faulted request's
-/// writes survive is caught, as a state that differs from the oracle's or as
-/// a cell that no longer reopens. The case is fixed and short: an I/O error
-/// at the commit point of each of an install's first two transactions,
-/// whose whole writes this storage commits anyway.
 #[test]
 fn do_request_mutant_whose_writes_survive_a_fault_is_caught() {
-    let at_commit = |transaction| EngineFault {
-        kind: EngineFaultKind::Io,
-        transaction,
-        at_statement: u32::MAX,
-    };
-    let install = |id| Req::Install {
-        id,
-        title: 0,
-        expected: None,
-    };
-    let steps = [
-        Step::Faulted(at_commit(0), install(0)),
-        Step::Faulted(at_commit(1), install(1)),
-        Step::Serve(Req::List { retired: true }),
-    ];
-    let failure = simulate::<CommitsOnRollback>(&steps, &mut Stats::default())
-        .expect_err("a storage whose writes survive a fault must fail the request laws");
-    assert!(failure.contains("law violated"), "{failure}");
+    crate::storage::assert_hegel(5, |case| {
+        let title = case.draw(norn_testkit::hegel::generators::integers::<u64>());
+        let at_commit = |transaction| EngineFault {
+            kind: EngineFaultKind::Io,
+            transaction,
+            at_statement: u32::MAX,
+        };
+        let install = |id| Req::Install {
+            id,
+            title,
+            expected: None,
+        };
+        let steps = [
+            Step::Faulted(at_commit(0), install(0)),
+            Step::Faulted(at_commit(1), install(1)),
+            Step::Serve(Req::List { retired: true }),
+        ];
+        let failure = simulate::<CommitsOnRollback>(&steps, &mut Stats::default())
+            .expect_err("a storage whose writes survive a fault must fail the request laws");
+        assert!(failure.contains("law violated"), "{failure}");
+    });
 }

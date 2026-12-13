@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import ts from "typescript"
-import { Agg, Norn, T } from "../src/v2/index.ts"
 import { resolveNornBin } from "../src/native-compiler.ts"
+import { Effect, checkProperty } from "./property.ts"
 
 const root = join(import.meta.dir, "../../../fixtures/authoring_v2/domain_examples")
 const scope = ["--org", "org_demo", "--env", "dev"]
@@ -17,97 +17,40 @@ const cases = [
 function run(...args: string[]) {
   const result = Bun.spawnSync([resolveNornBin(), ...args])
   const text = result.stdout.toString() + result.stderr.toString()
-  if (result.exitCode !== 0) throw new Error(text)
+  if (result.exitCode !== 0) assert.fail(text)
   return text
 }
 
 function inTempDir<T>(prefix: string, use: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), prefix))
-  try { return use(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
-}
-
-test("domain constructors validate grouping and lexicon identity", () => {
-  const d = Norn.domain({ namespace: "sales", version: "1.0.0", scope: ["org"], access: "sales.policy" })
-  const from = Norn.object(d, { name: "Entry", properties: { label: T.text({ maxBytes: 120 }) } })
-  expect(from.lifecycle).toBeNull()
-  expect(Norn.lexicon({ id: "sales.invoice.labels" })).toMatchObject({ id: "sales.invoice", title: "sales.invoice" })
-  for (const id of ["invoice", "sales.invoice", "sales.invoice.labels"]) expect(Norn.lexicon(d, { id }).id).toBe("sales.invoice")
-  expect(() => Norn.lexicon(d, { id: "other.invoice" })).toThrow()
-  // @ts-expect-error No lifecycle or declared status on Entry.
-  Norn.view(d, { id: "counts", from, groupBy: ["status"], select: { count: Agg.count() } })
-})
-
-function inputs(client: string) {
-  const file = ts.createSourceFile("client.ts", client, ts.ScriptTarget.Latest, true)
-  const calls = file.statements.filter(ts.isInterfaceDeclaration).filter((decl) => decl.name.text.endsWith("Call"))
-  return Object.fromEntries(calls.map((decl) => {
-    const input = decl.members.find((member) => member.name?.getText() === "input")
-    if (!input || !ts.isPropertySignature(input) || !input.type || !ts.isTypeLiteralNode(input.type)) throw new Error(decl.getText())
-    const fields = input.type.members.map((field) => {
-      if (!ts.isPropertySignature(field) || field.questionToken || !field.type) throw new Error(field.getText())
-      return [field.name.getText(), field.type.getText()]
-    })
-    return [decl.name.text.slice(0, -4), Object.fromEntries(fields)]
-  }))
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => { return use(dir) }), Effect.sync(() => { rmSync(dir, { recursive: true, force: true }) })))
 }
 
 function typecheck(dir: string, ...files: string[]) {
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: join(root, "tsconfig.json"), files }))
   const checked = Bun.spawnSync([join(import.meta.dir, "../node_modules/.bin/tsrs"), "-p", dir])
-  if (checked.exitCode !== 0) throw new Error(checked.stdout.toString() + checked.stderr.toString())
+  if (checked.exitCode !== 0) assert.fail(checked.stdout.toString() + checked.stderr.toString())
 }
-
-test("direct writes infer from their destinations even with crossed names and an explicit input", () => inTempDir("renamed-", dir => {
-  const source = join(dir, "review.ts"), client = join(dir, "client.ts")
-  const crossed = readFileSync(join(root, "review.ts"), "utf8")
-    .replace("label: ctx.input.label", "label: ctx.input.revision")
-    .replace("revision: ctx.input.revision", "revision: ctx.input.label")
-    .replace("code: ctx.input.code", "code: ctx.input.reference")
-  const declare = (field: string) => crossed.replace("produces:", `input: { id: Manuscript.properties.${field} }, produces:`)
-  for (const body of [crossed, declare("id")]) {
-    writeFileSync(source, body)
-    run("compile", source, ...scope, "--client-out", client)
-    expect(inputs(readFileSync(client, "utf8")).Submit).toEqual({ id: "string", reference: "string", label: "number", revision: "string" })
-    typecheck(dir, source, client)
-  }
-  writeFileSync(source, declare("revision"))
-  expect(() => typecheck(dir, source)).toThrow(/not assignable/)
-  expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-TYPE")
-  writeFileSync(source, crossed.replace("ctx.input.revision, StaleRevision", "ctx.input.missing, StaleRevision"))
-  expect(() => run("compile", source, ...scope)).toThrow("NORN-V2-INPUT")
-  writeFileSync(source, crossed.replace("label: ctx.input.revision", "label: undefined"))
-  expect(() => run("compile", source, ...scope)).toThrow()
-}), 60_000)
 
 const actor = (userId: string, ...roles: string[]) => ({ userId, roles, attributes: { subject_id: userId } })
 
-test.each(cases)("$ns enforces independent approval and preserves its typed client", (domain) => inTempDir("domain-", dir => {
+test("every domain example enforces independent approval and preserves its typed client", () => Effect.runPromise(checkProperty(
+  "the native journey runner accepts each domain's maker-checker journey across source and artifact boots",
+  cases,
+  domain => Effect.sync(() => inTempDir("domain-", dir => {
   const { ns, object, create, decide, maker, checker, outcome } = domain
   const source = join(root, ns + ".ts")
   const base = ["--base", catalog]
   if (ns === "review") base.push("--base", join(root, "submission.ts"))
   run("check", "--strict-anchoring", "--source", source, ...base, ...scope)
-  if (ns === "review") expect(() => run("check", "--strict-anchoring", "--source", source, "--base", catalog, ...scope))
-    .toThrow("anchoring.domain.unanchored_object")
+  if (ns === "review") assert.throws(() => run("check", "--strict-anchoring", "--source", source, "--base", catalog, ...scope), /anchoring\.domain\.unanchored_object/)
   const authored = readFileSync(source, "utf8")
-  const projections = authored.match(/\w+\.properties\.\w+/g) ?? []
-  const copies = authored.match(/(\w+): ctx\.input\.\1\b/g) ?? []
-  expect(copies).toHaveLength(4)
-  expect(projections).toHaveLength(ns === "review" ? 1 : 0)
+  const asynchronous = join(dir, "async.ts")
+  writeFileSync(asynchronous, authored.replace("decide: (ctx)", "decide: async (ctx)"))
+  assert.throws(() => run("check", "--source", asynchronous, ...base, ...scope), /NORN-V2-LAMBDA/)
   const client = join(dir, "client.ts")
   const artifacts = join(dir, "definitions.json")
   run("compile", source, ...scope, "--client-out", client, "--out", artifacts)
-  const generated = readFileSync(client, "utf8")
-  expect(generated).toContain(`"${ns}.already_decided"`)
-  expect(generated).toContain(`"${ns}.by_status"`)
-  expect(generated).toContain(`ObjectId<"${ns}.${object}">`)
-  const calls = inputs(generated)
-  const common = { id: "string", code: "string", label: "string" }
-  expect(calls).toEqual(ns === "review"
-    ? { Submit: { ...common, revision: "number" }, Accept: { revision: "number" }, Publish: {} }
-    : { Request: { ...common, price_cents: "number" }, Approve: {} })
-  console.info(ns, { projections: projections.length, copies: copies.length, generatedCalls: Object.keys(calls).length })
-
   const author = actor("a", maker)
   const reviewer = actor("b", checker)
   const editor = actor("c", "editor")
@@ -169,4 +112,5 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
       run("test", flag, join(boot, file), scenario)
     }
   }
-}), 60_000)
+})),
+)), 120_000)

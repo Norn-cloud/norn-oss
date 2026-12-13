@@ -42,10 +42,6 @@ fn decision() -> JsonObject {
     perform("norn.decision", "1")
 }
 
-fn question() -> JsonObject {
-    perform("norn.question", "1")
-}
-
 fn tool() -> JsonObject {
     perform("billing.notify", "1")
 }
@@ -134,69 +130,86 @@ fn open_at(path: &std::path::Path) -> Cell {
 /// from its consuming commit; recovery consumes exactly that result, once.
 #[test]
 fn a_result_recorded_apart_is_final_and_consumed_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cell.sqlite");
-    dispatch(&mut open_at(&path), vec![command("ask", decision())]);
-    {
-        let mut store = norn_cell::HostStore::open(
-            &path,
-            Model::from_definitions(&[], &[]).unwrap(),
-            StoreOptions::default(),
-        )
-        .unwrap();
-        let approve = RuntimeValue::Object(answer("approve"));
-        assert!(store.record_parked_apart("ask", 1, &approve).unwrap());
-    }
-    {
-        let mut cell = open_at(&path);
-        assert!(
-            not_pending(&settle(&mut cell, "ask", 1, answer("reject"))),
-            "the recorded result is final across restart"
-        );
-        let parked = cell.owner().read().parked_commands().unwrap();
-        assert_eq!(
-            parked[0].result,
-            Some(RuntimeValue::Object(answer("approve")))
-        );
-        let consumed = Consumed::Result {
-            command: CommandId("ask".into()),
-            generation: Generation(1),
-        };
-        cell.commit_settled(
-            CellCommit::empty().consuming(consumed),
-            Settlement::Recorded,
-        )
-        .unwrap();
-    }
-    let mut cell = open_at(&path);
-    assert!(
-        not_pending(&consume(&mut cell, "ask")),
-        "a retried delivery is refused"
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &"choice-[a-z]{1,14}",
+        |choice| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            dispatch(&mut open_at(&path), vec![command("ask", decision())]);
+            {
+                let mut store = norn_cell::HostStore::open(
+                    &path,
+                    Model::from_definitions(&[], &[]).unwrap(),
+                    StoreOptions::default(),
+                )
+                .unwrap();
+                let approve = RuntimeValue::Object(answer(&choice));
+                assert!(store.record_parked_apart("ask", 1, &approve).unwrap());
+            }
+            {
+                let mut cell = open_at(&path);
+                assert!(
+                    not_pending(&settle(&mut cell, "ask", 1, answer("reject"))),
+                    "the recorded result is final across restart"
+                );
+                let parked = cell.owner().read().parked_commands().unwrap();
+                assert_eq!(
+                    parked[0].result,
+                    Some(RuntimeValue::Object(answer(&choice)))
+                );
+                let consumed = Consumed::Result {
+                    command: CommandId("ask".into()),
+                    generation: Generation(1),
+                };
+                cell.commit_settled(
+                    CellCommit::empty().consuming(consumed),
+                    Settlement::Recorded,
+                )
+                .unwrap();
+            }
+            let mut cell = open_at(&path);
+            assert!(
+                not_pending(&consume(&mut cell, "ask")),
+                "a retried delivery is refused"
+            );
+            assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
+            cell.owner().verified_head().unwrap();
+            Ok(())
+        },
     );
-    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
-    cell.owner().verified_head().unwrap();
 }
 
 /// A refused settled commit records nothing: no result row outlives its
 /// consuming commit (P3 settlement invariant).
 #[test]
 fn a_refused_settlement_records_no_result() {
-    let mut cell = fresh();
-    dispatch(&mut cell, vec![command("ask", decision())]);
-    let refused = settle(&mut cell, "missing", 1, answer("approve"));
-    assert!(matches!(
-        refused,
-        Err(CommitError::Host(CellError::NotPending(_)))
-    ));
-    let mismatched = cell.commit_settled(CellCommit::empty(), Settlement::Record(answer("x")));
-    assert!(matches!(
-        mismatched,
-        Err(CommitError::Host(CellError::Encoding(_)))
-    ));
-    assert_eq!(cell.owner().read().runs("ask").unwrap().len(), 0);
-    let parked = cell.owner().read().parked_commands().unwrap();
-    assert_eq!(parked[0].result, None, "nothing recorded");
-    settle(&mut cell, "ask", 1, answer("approve")).unwrap();
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &"missing-[a-z]{1,16}",
+        |missing| {
+            let mut cell = fresh();
+            dispatch(&mut cell, vec![command("ask", decision())]);
+            let before = cell.owner().image().unwrap();
+            let refused = settle(&mut cell, &missing, 1, answer("approve"));
+            assert!(matches!(
+                refused,
+                Err(CommitError::Host(CellError::NotPending(_)))
+            ));
+            let mismatched =
+                cell.commit_settled(CellCommit::empty(), Settlement::Record(answer("x")));
+            assert!(matches!(
+                mismatched,
+                Err(CommitError::Host(CellError::Encoding(_)))
+            ));
+            assert_eq!(cell.owner().read().runs("ask").unwrap().len(), 0);
+            let parked = cell.owner().read().parked_commands().unwrap();
+            assert_eq!(parked[0].result, None, "nothing recorded");
+            assert_eq!(cell.owner().image().unwrap(), before);
+            settle(&mut cell, "ask", 1, answer("approve")).unwrap();
+            Ok(())
+        },
+    );
 }
 
 /// Run `first` and `second` on two connections to one database file,
@@ -223,39 +236,43 @@ fn race<T: Send + 'static>(
 
 #[test]
 fn racing_connections_resolve_and_consume_a_parked_command_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cell.sqlite");
-    dispatch(&mut open_at(&path), vec![command("ask", decision())]);
-    let settled = |result: Result<(), CommitError<CellError>>| {
-        if not_pending(&result) {
-            return Ok(false);
-        }
-        result.map(|()| true).map_err(|error| error.to_string())
-    };
-    let (decided, expired) = race(
-        &path,
-        move |cell| settled(settle(cell, "ask", 1, answer("approve"))),
-        move |cell| {
-            let expired = BTreeMap::from([("_tag".to_owned(), text("Expired"))]);
-            settled(settle(cell, "ask", 1, expired))
-        },
-    );
-    let recorded = [&decided, &expired]
-        .iter()
-        .filter(|outcome| matches!(outcome, Ok(true)))
-        .count();
-    assert_eq!(
-        recorded, 1,
-        "exactly one resolution is recorded: {decided:?} {expired:?}"
-    );
-    let cell = open_at(&path);
-    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
-    assert_eq!(
-        cell.owner().read().runs("ask").unwrap().len(),
-        1,
-        "one run attempt"
-    );
-    let consuming = cell
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &"choice-[a-z]{1,12}",
+        |choice| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            dispatch(&mut open_at(&path), vec![command("ask", decision())]);
+            let settled = |result: Result<(), CommitError<CellError>>| {
+                if not_pending(&result) {
+                    return Ok(false);
+                }
+                result.map(|()| true).map_err(|error| error.to_string())
+            };
+            let (decided, expired) = race(
+                &path,
+                move |cell| settled(settle(cell, "ask", 1, answer(&choice))),
+                move |cell| {
+                    let expired = BTreeMap::from([("_tag".to_owned(), text("Expired"))]);
+                    settled(settle(cell, "ask", 1, expired))
+                },
+            );
+            let recorded = [&decided, &expired]
+                .iter()
+                .filter(|outcome| matches!(outcome, Ok(true)))
+                .count();
+            assert_eq!(
+                recorded, 1,
+                "exactly one resolution is recorded: {decided:?} {expired:?}"
+            );
+            let cell = open_at(&path);
+            assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
+            assert_eq!(
+                cell.owner().read().runs("ask").unwrap().len(),
+                1,
+                "one run attempt"
+            );
+            let consuming = cell
         .owner()
         .read()
         .receipts()
@@ -265,8 +282,11 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
             matches!(&receipt.body.consumed, Some(norn_cell::Consumption::Result { command_id, .. }) if command_id == "ask")
         })
         .count();
-    assert_eq!(consuming, 1, "one consuming commit");
-    cell.owner().verified_head().unwrap();
+            assert_eq!(consuming, 1, "one consuming commit");
+            cell.owner().verified_head().unwrap();
+            Ok(())
+        },
+    );
 }
 
 /// One step of an arbitrary interleaving.
@@ -352,47 +372,55 @@ proptest! {
 
 #[test]
 fn a_claim_on_a_parked_command_is_refused_by_name() {
-    let mut cell = fresh();
-    dispatch(&mut cell, vec![command("ask", decision())]);
-    let mut store =
-        norn_cell::HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
-    store.bind("scope", "org_demo/dev").unwrap();
-    let enqueue = norn_cell::CommitBatch {
-        world: "main".into(),
-        scope: "org_demo/dev".into(),
-        logical_time: 1,
-        effects: vec![norn_cell::EffectRow::Enqueue {
-            command: cell.owner().read().parked_commands().unwrap()[0]
-                .command
-                .clone(),
-        }],
-        ..norn_cell::CommitBatch::default()
-    };
-    store.commit(&enqueue).unwrap();
-    let claim = norn_cell::CommitBatch {
-        world: "main".into(),
-        scope: "org_demo/dev".into(),
-        logical_time: 2,
-        effects: vec![norn_cell::EffectRow::ClaimPerform {
-            command_id: "ask".into(),
-            generation: 1,
-        }],
-        ..norn_cell::CommitBatch::default()
-    };
-    let refused = store.commit(&claim).unwrap_err();
-    assert!(
-        matches!(refused, CellError::ParkedClaimUnsupported { ref command_id, generation: 1 } if command_id == "ask"),
-        "{refused}"
-    );
-    assert!(
-        refused
-            .to_string()
-            .starts_with("restore.parked_claim_unsupported")
-    );
-    assert_eq!(
-        store.read().parked_commands().unwrap().len(),
-        1,
-        "nothing changed"
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &"ask-[a-z]{1,14}",
+        |id| {
+            let mut cell = fresh();
+            dispatch(&mut cell, vec![command(&id, decision())]);
+            let mut store =
+                norn_cell::HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap())
+                    .unwrap();
+            store.bind("scope", "org_demo/dev").unwrap();
+            let enqueue = norn_cell::CommitBatch {
+                world: "main".into(),
+                scope: "org_demo/dev".into(),
+                logical_time: 1,
+                effects: vec![norn_cell::EffectRow::Enqueue {
+                    command: cell.owner().read().parked_commands().unwrap()[0]
+                        .command
+                        .clone(),
+                }],
+                ..norn_cell::CommitBatch::default()
+            };
+            store.commit(&enqueue).unwrap();
+            let claim = norn_cell::CommitBatch {
+                world: "main".into(),
+                scope: "org_demo/dev".into(),
+                logical_time: 2,
+                effects: vec![norn_cell::EffectRow::ClaimPerform {
+                    command_id: id.clone(),
+                    generation: 1,
+                }],
+                ..norn_cell::CommitBatch::default()
+            };
+            let refused = store.commit(&claim).unwrap_err();
+            assert!(
+                matches!(refused, CellError::ParkedClaimUnsupported { ref command_id, generation: 1 } if command_id == &id),
+                "{refused}"
+            );
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("restore.parked_claim_unsupported")
+            );
+            assert_eq!(
+                store.read().parked_commands().unwrap().len(),
+                1,
+                "nothing changed"
+            );
+            Ok(())
+        },
     );
 }
 
@@ -402,48 +430,55 @@ fn a_claim_on_a_parked_command_is_refused_by_name() {
 /// the completion of another parked command.
 #[test]
 fn queue_progress_never_decodes_unrelated_parked_results() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cell.sqlite");
-    let mut cell = open_at(&path);
-    let mut commands: Vec<_> = (0..8)
-        .map(|index| command(&format!("ask{index}"), decision()))
-        .collect();
-    commands.push(command("notify", tool()));
-    commands.push(command("late", decision()));
-    dispatch(&mut cell, commands);
-    drop(cell);
-    {
-        let mut store = norn_cell::HostStore::open(
-            &path,
-            Model::from_definitions(&[], &[]).unwrap(),
-            StoreOptions::default(),
-        )
-        .unwrap();
-        let approve = RuntimeValue::Object(answer("approve"));
-        for index in 0..8 {
-            assert!(
-                store
-                    .record_parked_apart(&format!("ask{index}"), 1, &approve)
-                    .unwrap()
-            );
-        }
-    }
-    let mut cell = open_at(&path);
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    let corrupted = raw
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(1usize..20),
+        |backlog| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            let mut cell = open_at(&path);
+            let mut commands: Vec<_> = (0..backlog)
+                .map(|index| command(&format!("ask{index}"), decision()))
+                .collect();
+            commands.push(command("notify", tool()));
+            commands.push(command("late", decision()));
+            dispatch(&mut cell, commands);
+            drop(cell);
+            {
+                let mut store = norn_cell::HostStore::open(
+                    &path,
+                    Model::from_definitions(&[], &[]).unwrap(),
+                    StoreOptions::default(),
+                )
+                .unwrap();
+                let approve = RuntimeValue::Object(answer("approve"));
+                for index in 0..backlog {
+                    assert!(
+                        store
+                            .record_parked_apart(&format!("ask{index}"), 1, &approve)
+                            .unwrap()
+                    );
+                }
+            }
+            let mut cell = open_at(&path);
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            let corrupted = raw
         .execute(
             "UPDATE \"_norn_outbox\" SET \"result\" = 'unreadable' WHERE \"command_id\" LIKE 'ask%'",
             [],
         )
         .unwrap();
-    assert_eq!(corrupted, 8);
-    drop(raw);
-    assert!(cell.owner().read().parked_commands().is_err());
-    let performed = cell.perform().unwrap().expect("the tool call is the head");
-    assert_eq!(performed.command.0, "notify");
-    consume(&mut cell, "notify").unwrap();
-    settle(&mut cell, "late", 1, answer("reject")).unwrap();
-    assert!(cell.perform().unwrap().is_none());
+            assert_eq!(corrupted, backlog);
+            drop(raw);
+            assert!(cell.owner().read().parked_commands().is_err());
+            let performed = cell.perform().unwrap().expect("the tool call is the head");
+            assert_eq!(performed.command.0, "notify");
+            consume(&mut cell, "notify").unwrap();
+            settle(&mut cell, "late", 1, answer("reject")).unwrap();
+            assert!(cell.perform().unwrap().is_none());
+            Ok(())
+        },
+    );
 }
 
 fn queues(cell: &Cell) -> Vec<(String, Queue)> {
@@ -469,62 +504,72 @@ fn reissue(cell: &mut Cell, command: Command<JsonObject>) -> Result<(), CommitEr
 /// older generation never re-executes or rewrites the stored payload.
 #[test]
 fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cell.sqlite");
-    let mut cell = open_at(&path);
-    dispatch(
-        &mut cell,
-        vec![command("ask", decision()), command("notify", tool())],
-    );
-    let stored = vec![
-        ("ask".to_owned(), Queue::Parked),
-        ("notify".to_owned(), Queue::Fifo),
-    ];
-    assert_eq!(queues(&cell), stored);
-    reissue(&mut cell, command("notify", tool())).unwrap();
-    let diverged = reissue(&mut cell, command("notify", perform("billing.notify", "2")));
-    assert!(
-        matches!(
-            diverged,
-            Err(CommitError::Host(CellError::OutboxReissueRefused {
-                generation: 1,
-                ..
-            }))
-        ),
-        "{diverged:?}"
-    );
-    let mut moved = command("notify", decision());
-    moved.generation = Generation(2);
-    let moved = reissue(&mut cell, moved);
-    assert!(
-        matches!(
-            moved,
-            Err(CommitError::Host(CellError::OutboxReissueRefused {
-                generation: 2,
-                ..
-            }))
-        ),
-        "{moved:?}"
-    );
-    let mut older = command("notify", perform("billing.notify", "0"));
-    older.generation = Generation(0);
-    reissue(&mut cell, older).unwrap();
-    drop(cell);
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(2u32..100_000),
+        |divergent| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            let mut cell = open_at(&path);
+            dispatch(
+                &mut cell,
+                vec![command("ask", decision()), command("notify", tool())],
+            );
+            let stored = vec![
+                ("ask".to_owned(), Queue::Parked),
+                ("notify".to_owned(), Queue::Fifo),
+            ];
+            assert_eq!(queues(&cell), stored);
+            reissue(&mut cell, command("notify", tool())).unwrap();
+            let diverged = reissue(
+                &mut cell,
+                command("notify", perform("billing.notify", &divergent.to_string())),
+            );
+            assert!(
+                matches!(
+                    diverged,
+                    Err(CommitError::Host(CellError::OutboxReissueRefused {
+                        generation: 1,
+                        ..
+                    }))
+                ),
+                "{diverged:?}"
+            );
+            let mut moved = command("notify", decision());
+            moved.generation = Generation(2);
+            let moved = reissue(&mut cell, moved);
+            assert!(
+                matches!(
+                    moved,
+                    Err(CommitError::Host(CellError::OutboxReissueRefused {
+                        generation: 2,
+                        ..
+                    }))
+                ),
+                "{moved:?}"
+            );
+            let mut older = command("notify", perform("billing.notify", "0"));
+            older.generation = Generation(0);
+            reissue(&mut cell, older).unwrap();
+            drop(cell);
 
-    let cell = open_at(&path);
-    assert_eq!(queues(&cell), stored);
-    let head = cell.owner().read().head_command().unwrap().unwrap();
-    assert_eq!(
-        (head.command.command_id.as_str(), head.command.generation),
-        ("notify", 1)
+            let cell = open_at(&path);
+            assert_eq!(queues(&cell), stored);
+            let head = cell.owner().read().head_command().unwrap().unwrap();
+            assert_eq!(
+                (head.command.command_id.as_str(), head.command.generation),
+                ("notify", 1)
+            );
+            let version = head
+                .command
+                .command
+                .get("payload")
+                .and_then(|payload| payload.get("functionVersion"))
+                .and_then(RuntimeValue::as_str);
+            assert_eq!(version, Some("1"));
+            Ok(())
+        },
     );
-    let version = head
-        .command
-        .command
-        .get("payload")
-        .and_then(|payload| payload.get("functionVersion"))
-        .and_then(RuntimeValue::as_str);
-    assert_eq!(version, Some("1"));
 }
 
 /// An empty queue and a head a restore fenced are different
@@ -532,66 +577,73 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
 /// generation above the fence.
 #[test]
 fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed() {
-    let mut empty = fresh();
-    assert_eq!(empty.claim_perform().unwrap(), ClaimOutcome::Empty);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cell.sqlite");
-    let mut cell = open_at(&path);
-    dispatch(
-        &mut cell,
-        vec![command("notify", tool()), command("later", tool())],
-    );
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    raw.execute(
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &"later-[a-z]{1,12}",
+        |later| {
+            let mut empty = fresh();
+            assert_eq!(empty.claim_perform().unwrap(), ClaimOutcome::Empty);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cell.sqlite");
+            let mut cell = open_at(&path);
+            dispatch(
+                &mut cell,
+                vec![command("notify", tool()), command(&later, tool())],
+            );
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute(
         "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES ('restore:perform_fence:notify', '1')",
         [],
     )
     .unwrap();
-    drop(raw);
-    let notify = CommandId("notify".to_owned());
-    let fenced = ClaimOutcome::HeadFenced {
-        command: notify.clone(),
-        fenced_at: Generation(1),
-    };
-    assert_eq!(cell.claim_perform().unwrap(), fenced);
-    assert!(cell.perform().unwrap().is_none());
-    assert_eq!(
-        cell.claim_reconciled_perform(&notify, Generation(1))
-            .unwrap(),
-        fenced
-    );
-    assert!(matches!(
-        cell.claim_reconciled_perform(&CommandId("later".to_owned()), Generation(1)),
-        Err(CellError::PerformClaimNotPending { ref command_id, generation: 1 }) if command_id == "later"
-    ));
-    let mut next = command("notify", tool());
-    next.generation = Generation(2);
-    let unfenced = reissue(&mut cell, next.clone());
-    assert!(
-        matches!(
-            unfenced,
-            Err(CommitError::Host(CellError::OutboxReissueRefused {
-                generation: 2,
-                ..
-            }))
-        ),
-        "{unfenced:?}"
-    );
-    cell.reconcile_outbox(
-        &notify,
-        Generation(1),
-        norn_kernel::world::outbox_ledger::ReconciliationDecision::AuthorizeReissue {
-            next_generation: 2,
+            drop(raw);
+            let notify = CommandId("notify".to_owned());
+            let fenced = ClaimOutcome::HeadFenced {
+                command: notify.clone(),
+                fenced_at: Generation(1),
+            };
+            assert_eq!(cell.claim_perform().unwrap(), fenced);
+            assert!(cell.perform().unwrap().is_none());
+            assert_eq!(
+                cell.claim_reconciled_perform(&notify, Generation(1))
+                    .unwrap(),
+                fenced
+            );
+            assert!(matches!(
+                cell.claim_reconciled_perform(&CommandId(later.clone()), Generation(1)),
+                Err(CellError::PerformClaimNotPending { ref command_id, generation: 1 }) if command_id == &later
+            ));
+            let mut next = command("notify", tool());
+            next.generation = Generation(2);
+            let unfenced = reissue(&mut cell, next.clone());
+            assert!(
+                matches!(
+                    unfenced,
+                    Err(CommitError::Host(CellError::OutboxReissueRefused {
+                        generation: 2,
+                        ..
+                    }))
+                ),
+                "{unfenced:?}"
+            );
+            cell.reconcile_outbox(
+                &notify,
+                Generation(1),
+                norn_kernel::world::outbox_ledger::ReconciliationDecision::AuthorizeReissue {
+                    next_generation: 2,
+                },
+                None,
+            )
+            .unwrap();
+            reissue(&mut cell, next.clone()).unwrap();
+            assert_eq!(cell.claim_perform().unwrap(), fenced);
+            assert_eq!(
+                cell.claim_reconciled_perform(&notify, Generation(2))
+                    .unwrap(),
+                ClaimOutcome::Fresh(next)
+            );
+            assert!(cell.owner().read().perform_claimed("notify", 2).unwrap());
+            Ok(())
         },
-        None,
-    )
-    .unwrap();
-    reissue(&mut cell, next.clone()).unwrap();
-    assert_eq!(cell.claim_perform().unwrap(), fenced);
-    assert_eq!(
-        cell.claim_reconciled_perform(&notify, Generation(2))
-            .unwrap(),
-        ClaimOutcome::Fresh(next)
     );
-    assert!(cell.owner().read().perform_claimed("notify", 2).unwrap());
 }

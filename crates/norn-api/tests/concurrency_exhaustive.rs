@@ -126,7 +126,7 @@ const ORDERS: [[usize; 3]; 6] = [
     clippy::panic,
     reason = "bounded schedule fixtures"
 )]
-fn live_cache_coalesces_only_same_epoch_and_authority_under_contention() {
+fn oracle_live_cache_coalesces_only_same_epoch_and_authority_under_contention() {
     for order in ORDERS {
         let batch = LiveBatch::default();
         live_order(&batch, order);
@@ -184,7 +184,7 @@ fn object_artifact(name: &str) -> serde_json::Value {
     clippy::panic,
     reason = "bounded schedule fixtures"
 )]
-fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
+fn oracle_definitions_apply_all_orders_of_two_writers_and_a_reader() {
     for order in ORDERS {
         let cell_scope = CellScope {
             org_id: "protocol".into(),
@@ -286,7 +286,7 @@ fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
     clippy::panic,
     reason = "bounded schedule fixtures"
 )]
-fn mapping_binding_cache_isolates_equal_versions_under_parallel_install() {
+fn oracle_mapping_binding_cache_isolates_equal_versions_under_parallel_install() {
     const MAPPING: &str =
         include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json");
     let ready = Barrier::new(2);

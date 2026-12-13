@@ -364,15 +364,7 @@ pub(crate) struct Cell<E: SqlEngine = NativeEngine> {
 }
 
 pub(crate) fn cell() -> Cell {
-    let cell = serve(
-        melt_store(
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-        ),
-        false,
-    );
-    install(&cell);
-    cell
+    cell_on(crate::storage::engine().unwrap(), true)
 }
 
 /// The melt cell on `engine`, the flow installed when `fresh`: a file
@@ -394,7 +386,8 @@ pub(crate) fn cell_on<E: SqlEngine>(engine: E, fresh: bool) -> Cell<E> {
 
 pub(crate) fn cell_with_definition_blind_approver() -> Cell {
     serve(
-        melt_store(
+        melt_store_on(
+            crate::storage::engine().unwrap(),
             DERIVES_LOSS,
             norn_api::action_admission::prepare_action_model,
         ),

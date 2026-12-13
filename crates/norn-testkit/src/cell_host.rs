@@ -963,6 +963,21 @@ pub fn law_link_key(n: u8) -> LinkKey {
     LinkKey::new(law_key(m % LAW_UNIVERSE), link, law_key(m / LAW_UNIVERSE))
 }
 
+pub fn record_write<H: CellHost>(
+    host: &H,
+    key: &FactKey,
+    step: Option<(&str, Vec<JsonValue>)>,
+    observe: impl FnOnce(FactState) -> JsonObject,
+) -> Result<JsonValue, H::Error> {
+    let state = observe(host.load(key)?);
+    let mut row = JsonObject::from([("state".into(), JsonValue::Object(state))]);
+    if let Some((action, args)) = step {
+        row.insert("action".into(), JsonValue::from(action));
+        row.insert("args".into(), JsonValue::Array(args));
+    }
+    Ok(JsonValue::Object(row))
+}
+
 /// Property values `{ "v": value }`.
 #[must_use]
 pub fn law_values(value: u8) -> JsonObject {
