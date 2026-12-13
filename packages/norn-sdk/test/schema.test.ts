@@ -1,21 +1,25 @@
-import { expect, test } from "bun:test"
+import type {} from "../../../tools/norn-ts/fixtures/codegen/usage.ts"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
 import document from "../../../sdks/openapi/norn-api.openapi.json"
 import type { Schemas } from "../src/index.ts"
+import type { FileRoute, GetRoute, Operation, RouteCall } from "../src/client.ts"
 
-test("MAP-ROLES: generated interpretations require exact endpoints and a distinct role", () => {
-  const endpoint = { artifactId: "toy.capacity", version: "1.0.0", sha256: "a".repeat(64) }
-  const interpretation: Schemas["NornIrLawInterpretationIr"] = {
-    format: "norn.interpretation/1", role: "law_interpretation",
-    sourceLayer: endpoint, targetLayer: { ...endpoint, artifactId: "toy.credit" },
-    members: [],
-  }
-  // @ts-expect-error Source records cannot stand in for a law interpretation.
-  const wrongRole: typeof interpretation.role = "source_record"
-  // @ts-expect-error An endpoint cannot omit its content identity.
-  const missingDigest: typeof interpretation.sourceLayer = { artifactId: "toy.capacity", version: "1.0.0" }
-  expect(wrongRole).not.toBe(interpretation.role)
-  expect(missingDigest).not.toHaveProperty("sha256")
-})
+type Require<T extends true> = T
+type Law = Schemas["NornIrLawInterpretationIr"]
+type Instance = Schemas["NornIrEffectiveLawInstance"]
+type RecordRead = RouteCall<Operation<"/v1/objects/{type}/{id}", "get">>
+type RunRead = RouteCall<Operation<"/v1/runs/{id}", "get">>
+export type Contract = [
+  Require<Law["role"] extends "law_interpretation" ? true : false>,
+  Require<Law["sourceLayer"] extends { sha256: string } ? true : false>,
+  Require<Instance extends { origin: unknown, bindings: unknown, paths: unknown } ? true : false>,
+  Require<Extract<FileRoute, GetRoute> extends never ? true : false>,
+  Require<"/v1/objects/{type}:export" extends FileRoute ? true : false>,
+  Require<"/v1/nowhere" extends GetRoute ? false : true>,
+  Require<RecordRead extends { path: { id: string, type: string } } ? true : false>,
+  Require<{ orgId: string } extends RunRead["query"] ? false : true>,
+]
 
 test("every generated local schema reference resolves in the retained contract", () => {
   const value: unknown = document
@@ -29,28 +33,10 @@ test("every generated local schema reference resolves in the retained contract",
           if (typeof target !== "object" || target === null || !(token in target)) throw new Error(`unresolved schema reference ${child}`)
           target = Reflect.get(target, token)
         }
-        expect(target).toBeDefined()
+        assert.notEqual(target, undefined)
       }
       walk(child)
     }
   }
   walk(value)
-})
-
-test("LAW-INSTANCE-CONTRACT-1: effective instances retain origins and bindings", () => {
-  const at: Schemas["NornIrEffectiveLawInstance"]["subject"] = {
-    artifactId: "toy.credit", version: "1.0.0", member: { kind: "type", typeName: "toy.Credit" },
-  }
-  const instance: Schemas["NornIrEffectiveLawInstance"] = {
-    law: { ...at, artifactId: "toy.law", member: { kind: "law", law: "toy.preserve" } },
-    lawDigest: "a".repeat(64), subject: at, subjectDigest: "b".repeat(64),
-    attachment: { kind: "pack", id: "toy.layer" }, origin: at,
-    paths: [[at]], instancePaths: [], bindings: { self: at },
-  }
-  const cell: Schemas["NornIrLawRootOneOf2"] = { kind: "cell", id: "cell_demo" }
-  const entity: Schemas["NornIrLawRootOneOf3"] = { kind: "entity", id: "toy.Credit" }
-  expect(cell.kind).toBe("cell")
-  expect(entity.kind).toBe("entity")
-  expect(instance.law.member.kind).toBe("law")
-  expect(instance.bindings.self).toEqual(instance.subject)
 })
