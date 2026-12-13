@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Test-support harness: proptest-state-machine template for Deciders (dev-dependency only)"
+description = "Test-support harness: hegel state-machine template for Deciders (dev-dependency only)"
 autotests = false
 
 [lib]
@@ -22,8 +22,6 @@ path = "tests/suites.rs"
 insta = { version = "1", features = ["json", "redactions", "glob"] }
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 norn-kernel = { path = "../norn-kernel" }
-proptest = "1.11.0"
-proptest-state-machine = "0.8.0"
 
 [lints]
 workspace = true

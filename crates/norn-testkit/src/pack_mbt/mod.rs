@@ -22,7 +22,7 @@
 //!    writes), full Cedar & `SoD` matrix (`PermissionDenied` + zero ledger
 //!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
 //! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
-//!    shrinkable `proptest` operation sequences with virtual clock steps
+//!    shrinkable hegel operation sequences with virtual clock steps
 //!    , random crash/reopen recovery, and `verify_ledger` integrity
 //!    checks (generalizing).
 

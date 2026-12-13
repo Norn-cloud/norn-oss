@@ -1,11 +1,8 @@
 //! Coverage counters recorded while a machine runs.
 //!
-//! `proptest-state-machine` drives [`StateMachineTest`] through associated
-//! functions (no `self`), so counters live in a thread-local that [`run`]
-//! resets before and drains after the run. The runner never forks, so every
-//! transition is applied on the calling thread.
+//! Counters live in a thread-local that [`run`] resets before and drains
+//! after the run; hegel applies every transition on the calling thread.
 //!
-//! [`StateMachineTest`]: proptest_state_machine::StateMachineTest
 //! [`run`]: crate::run
 
 use std::cell::RefCell;
@@ -102,7 +99,7 @@ impl Coverage {
         assert_eq!(
             missing.len(),
             0,
-            "coverage gap: {missing:?} never exercised; raise cases or reweight strategies\n{self}"
+            "coverage gap: {missing:?} never exercised; raise cases or reweight generators\n{self}"
         );
     }
 }

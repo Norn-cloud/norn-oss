@@ -153,11 +153,12 @@ fn a_retained_widget_keeps_every_ring0_refusal() {
     }
 }
 
-proptest::proptest! {
-    #[test]
-    fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck(
-        rotation in 0usize..32,
-    ) {
+#[test]
+fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck() {
+    norn_testkit::assert_hegel(256, |tc| {
+        use norn_testkit::hegel::generators as gs;
+        let rotation = tc.draw(gs::integers::<usize>().min_value(0).max_value(31));
+
         let broken = edit(approve_machine(), |machine| {
             drop_transition(machine, "on-timeout");
             let transitions = machine["transitions"].as_array_mut().req("transitions");
@@ -186,5 +187,5 @@ proptest::proptest! {
                 .iter()
                 .any(|(code, _)| code == norn_checker::codes::WIDGET_RING1_REQUIRED)
         );
-    }
+    });
 }

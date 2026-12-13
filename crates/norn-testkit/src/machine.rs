@@ -1,22 +1,20 @@
-//! [`DeciderMachine`]: the `proptest-state-machine` adapter for a
-//! [`DeciderModel`].
+//! [`DeciderMachine`]: the hegel state machine for a [`DeciderModel`].
 
 use std::marker::PhantomData;
 
+use hegel::TestCase;
 use norn_kernel::{
     Decider, Effect, EnvelopeKind, StepError, StepResult, World, fold, replay, step,
 };
-use proptest::strategy::{BoxedStrategy, Just, Strategy};
-use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 
 use crate::coverage;
 use crate::laws;
 use crate::model::{DeciderModel, DecisionShape, Outcome, Prediction, Turn, TurnOf};
+use crate::runner::{MachineTest, ReferenceMachine};
 
 /// The reference and concrete machine for model `M`.
 ///
-/// Implements both halves of `proptest-state-machine`: the reference side
-/// advances `M::Model` with [`DeciderModel::predict`] plus the kernel rules,
+/// The reference side advances `M::Model` with [`DeciderModel::predict`] plus the kernel rules,
 /// and the concrete side runs the real decider through
 /// [`step`](norn_kernel::step) and checks the Decider laws (crate docs).
 pub struct DeciderMachine<M>(PhantomData<fn() -> M>);
@@ -93,20 +91,19 @@ fn expect<S>(turn: &Turn<impl Sized>, prediction: &Prediction<S>) -> Expected {
     }
 }
 
-impl<M: DeciderModel> ReferenceStateMachine for DeciderMachine<M> {
+impl<M: DeciderModel> ReferenceMachine for DeciderMachine<M> {
     type State = ReferenceState<M::Model>;
     type Transition = TurnOf<M>;
 
-    fn init_state() -> BoxedStrategy<Self::State> {
-        Just(ReferenceState {
+    fn init_state(_: &TestCase) -> Self::State {
+        ReferenceState {
             model: M::initial_model(),
             expected: None,
-        })
-        .boxed()
+        }
     }
 
-    fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
-        M::turns(&state.model)
+    fn transitions(state: &Self::State, tc: &TestCase) -> Self::Transition {
+        M::turns(&state.model, tc)
     }
 
     fn apply(state: Self::State, turn: &Self::Transition) -> Self::State {
@@ -177,7 +174,7 @@ const fn effect_label<C, T>(effect: &Effect<C, T>) -> &'static str {
     }
 }
 
-impl<M: DeciderModel> StateMachineTest for DeciderMachine<M> {
+impl<M: DeciderModel> MachineTest for DeciderMachine<M> {
     type SystemUnderTest = SystemUnderTest<M::Decider>;
     type Reference = Self;
 

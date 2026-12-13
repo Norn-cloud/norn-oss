@@ -3,7 +3,7 @@
 //! [`MemoryCell`] is the reference host: plain collections, no IO, the outside world a
 //! deterministic responder function. It is test support and makes no durability claim.
 //!
-//! [`CellHostMachine`] is a `proptest-state-machine` adapter that runs any [`SimulatedCell`]
+//! [`CellHostMachine`] is a hegel state machine that runs any [`SimulatedCell`]
 //! against an independent reference model and checks, after every generated operation:
 //!
 //! 1. **Atomicity.** A refused commit changes nothing observable: no fact, no ledger position,
@@ -74,6 +74,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
+use hegel::TestCase;
 use norn_kernel::cell_host::{
     ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality, LinkId,
     Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
@@ -87,13 +88,25 @@ use norn_kernel::{
     Performed, PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadMember, Proposed,
     Provenance, Timer, TimerId, TypeCatalog, WrittenLinkVersion, WrittenVersion,
 };
-use proptest::prelude::*;
-use proptest::strategy::Union;
-use proptest::test_runner::{TestError, TestRunner};
-use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 
 use crate::coverage::{self, Coverage};
-use crate::runner::{Failure, Settings};
+use crate::draw;
+use crate::runner::{
+    Failure, ReferenceMachine, Settings, panic_message, replay_machine, run_machine,
+};
+
+const LAW_LAST: u8 = LAW_UNIVERSE - 1;
+const LAW_PAIRS: u8 = LAW_UNIVERSE * LAW_UNIVERSE;
+
+type Options<'a> = Vec<(u32, Box<dyn Fn(&TestCase) -> CellOp + 'a>)>;
+
+fn choose(tc: &TestCase, options: &Options<'_>) -> CellOp {
+    let weights: Vec<u32> = options.iter().map(|(weight, _)| *weight).collect();
+    match options.get(draw::pick(tc, &weights)) {
+        Some((_, option)) => option(tc),
+        None => tc.reject(),
+    }
+}
 
 mod apply;
 use apply::{ReissueAuthorizations, TransitionExpectations};
@@ -2209,23 +2222,19 @@ impl CellModel {
     /// A dispatch prepared to claim a fresh head; with `twice`, re-issued and
     /// dispatched again, the re-issue computed on the state the dispatch
     /// leaves.
-    fn dispatch_strategy(&self, twice: bool) -> BoxedStrategy<CellOp> {
-        let model = self.clone();
-        self.prepare_perform()
-            .prop_map(move |prepare| {
-                let reissue = if twice {
-                    let mut after = model.clone();
-                    if let Some(commit) = &prepare {
-                        after.commit(commit).ok();
-                    }
-                    after.dispatch();
-                    after.reissue_head()
-                } else {
-                    None
-                };
-                CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
-            })
-            .boxed()
+    fn dispatch_op(&self, tc: &TestCase, twice: bool) -> CellOp {
+        let prepare = self.prepare_perform(tc);
+        let reissue = if twice {
+            let mut after = self.clone();
+            if let Some(commit) = &prepare {
+                after.commit(commit).ok();
+            }
+            after.dispatch();
+            after.reissue_head()
+        } else {
+            None
+        };
+        CellOp::Dispatch(Box::new(Dispatching { prepare, reissue }))
     }
 
     /// A delivery (law 7): recorded exactly when it is the current head's
@@ -2311,7 +2320,7 @@ impl CellModel {
 
     /// The network's transitions (law 7) that the model's state admits,
     /// weighted by `mix`.
-    fn network_strategy(&self, mix: &NetworkMix) -> Vec<(u32, BoxedStrategy<CellOp>)> {
+    fn network_options(&self, mix: &NetworkMix) -> Options<'_> {
         let deliver = |(command, input): (Command<LawCommand>, LawInput), route| {
             CellOp::Deliver(Box::new(Delivery {
                 command,
@@ -2319,29 +2328,39 @@ impl CellModel {
                 route,
             }))
         };
-        let mut options = vec![
-            (mix.dispatch, self.dispatch_strategy(false)),
-            (mix.twin, self.dispatch_strategy(true)),
+        let mut options: Options<'_> = vec![
+            (
+                mix.dispatch,
+                Box::new(|tc: &TestCase| self.dispatch_op(tc, false)),
+            ),
+            (
+                mix.twin,
+                Box::new(|tc: &TestCase| self.dispatch_op(tc, true)),
+            ),
         ];
         let flying: Vec<(Command<LawCommand>, LawInput)> = self
             .in_flight
             .iter()
             .map(|(command, input, _)| (command.clone(), input.clone()))
             .collect();
-        if let Some(oldest) = flying.first() {
+        if let Some(oldest) = flying.first().cloned() {
             options.push((
                 mix.deliver,
-                Just(deliver(oldest.clone(), Route::InOrder)).boxed(),
+                Box::new(move |_: &TestCase| deliver(oldest.clone(), Route::InOrder)),
             ));
-            let count = u8::try_from(flying.len()).unwrap_or(u8::MAX);
-            options.push((mix.lose, (0..count).prop_map(CellOp::Lose).boxed()));
+            let last = u8::try_from(flying.len())
+                .unwrap_or(u8::MAX)
+                .saturating_sub(1);
+            options.push((
+                mix.lose,
+                Box::new(move |tc: &TestCase| CellOp::Lose(draw::int(tc, 0, last))),
+            ));
         }
         if let Some(later) = flying.get(1..).filter(|later| !later.is_empty()) {
+            let later = later.to_vec();
             options.push((
                 mix.reorder,
-                proptest::sample::select(later.to_vec())
-                    .prop_map(move |message| deliver(message, Route::OutOfOrder))
-                    .boxed(),
+                Box::new(move |tc: &TestCase| deliver(draw::select(tc, &later), Route::OutOfOrder)),
             ));
         }
         if !self.sent.is_empty() {
@@ -2352,13 +2371,14 @@ impl CellModel {
                 .collect();
             options.push((
                 mix.duplicate,
-                proptest::sample::select(sent)
-                    .prop_map(move |message| deliver(message, Route::Duplicate))
-                    .boxed(),
+                Box::new(move |tc: &TestCase| deliver(draw::select(tc, &sent), Route::Duplicate)),
             ));
         }
         if let Some(reissue) = self.reissue_head() {
-            options.push((mix.reissue, Just(CellOp::Commit(reissue)).boxed()));
+            options.push((
+                mix.reissue,
+                Box::new(move |_: &TestCase| CellOp::Commit(reissue.clone())),
+            ));
         }
         let seen: Vec<u8> = (0..=LAW_UNIVERSE)
             .filter(|n| self.seen.contains(&law_observed(*n, 0).id))
@@ -2366,31 +2386,25 @@ impl CellModel {
         if !seen.is_empty() {
             options.push((
                 mix.redeliver,
-                (proptest::sample::select(seen), any::<u8>())
-                    .prop_map(|(id, payload)| CellOp::Inject { id, payload })
-                    .boxed(),
+                Box::new(move |tc: &TestCase| CellOp::Inject {
+                    id: draw::select(tc, &seen),
+                    payload: draw::any(tc),
+                }),
             ));
         }
-        let model = self.clone();
         options.push((
             mix.late,
-            any::<u8>()
-                .prop_map(move |payload| CellOp::Reinject(Box::new(model.reinjecting(payload))))
-                .boxed(),
+            Box::new(|tc: &TestCase| CellOp::Reinject(Box::new(self.reinjecting(draw::any(tc))))),
         ));
-        let model = self.clone();
         options.push((
             mix.exchange,
-            (0..LAW_UNIVERSE, any::<u8>())
-                .prop_filter_map(
-                    "the exchange's commits are accepted",
-                    move |(n, payload)| {
-                        model
-                            .exchange(n, payload)
-                            .map(|exchange| CellOp::Exchange(Box::new(exchange)))
-                    },
-                )
-                .boxed(),
+            Box::new(|tc: &TestCase| {
+                let n = draw::int(tc, 0, LAW_LAST);
+                match self.exchange(n, draw::any(tc)) {
+                    Some(exchange) => CellOp::Exchange(Box::new(exchange)),
+                    None => tc.reject(),
+                }
+            }),
         ));
         options
     }
@@ -2434,35 +2448,27 @@ impl CellModel {
     /// when the head already is one: it replaces a head whose result was
     /// lost with its next generation, or consumes a delivered head result
     /// (if any) and enqueues the next generation of a command.
-    fn prepare_perform(&self) -> BoxedStrategy<Option<LawCommit>> {
+    fn prepare_perform(&self, tc: &TestCase) -> Option<LawCommit> {
         if self.fresh_head() {
-            return Just(None).boxed();
+            return None;
         }
-        let next = |id: &CommandId| {
-            self.generations
-                .get(id)
-                .map_or(0, |known| known.0.saturating_add(1))
-        };
         if let Some(reissue) = self.reissue_head() {
-            return Just(Some(reissue)).boxed();
+            return Some(reissue);
         }
-        let consumes = self.outbox.first().map(|head| Consumed::Result {
-            command: head.id.clone(),
-            generation: head.generation,
-        });
-        let generations: Vec<u64> = (0..LAW_UNIVERSE)
-            .map(|n| next(&CommandId(format!("c{n}"))))
-            .collect();
-        (0..LAW_UNIVERSE, any::<u8>())
-            .prop_map(move |(n, payload)| {
-                let generation = generations.get(usize::from(n)).copied().unwrap_or_default();
-                Some(CellCommit {
-                    consumes: consumes.clone(),
-                    effects: vec![Effect::Perform(law_command(n, generation, payload))],
-                    ..CellCommit::empty()
-                })
-            })
-            .boxed()
+        let n = draw::int(tc, 0, LAW_LAST);
+        let payload = draw::any(tc);
+        let generation = self
+            .generations
+            .get(&CommandId(format!("c{n}")))
+            .map_or(0, |known| known.0.saturating_add(1));
+        Some(CellCommit {
+            consumes: self.outbox.first().map(|head| Consumed::Result {
+                command: head.id.clone(),
+                generation: head.generation,
+            }),
+            effects: vec![Effect::Perform(law_command(n, generation, payload))],
+            ..CellCommit::empty()
+        })
     }
 
     /// [`Self::prepare_perform`]'s commit for command `n` and `payload`,
@@ -2659,68 +2665,61 @@ impl CellModel {
     /// removes. Weighted toward the to-one `owner` link and fresh versions so
     /// `commit.link_cardinality` (which needs a commit to pass every earlier
     /// check) is reached; the undeclared `stray` link is rare.
-    fn link_strategy(&self) -> BoxedStrategy<Vec<LinkWrite>> {
-        let link_versions: Vec<FactVersion> = (0..LAW_LINKS)
-            .map(|n| self.link_version(&law_link_key(n)))
-            .collect();
-        let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
-        let link = prop_oneof![
-            3 => 0..pairs,
-            4 => pairs..2 * pairs,
-            1 => 2 * pairs..LAW_LINKS,
-        ];
-        proptest::collection::vec(
-            (
-                link,
-                proptest::bool::weighted(0.8),
-                0_u64..3,
-                proptest::bool::weighted(0.7),
-            ),
-            0..3,
-        )
-        .prop_map(move |links| {
-            links
-                .into_iter()
-                .map(|(n, fresh, stale, add)| LinkWrite {
-                    key: law_link_key(n),
-                    expected: if fresh {
-                        link_versions
-                            .get(usize::from(n))
-                            .copied()
-                            .unwrap_or(FactVersion::ABSENT)
-                    } else {
-                        FactVersion(stale)
-                    },
-                    mutation: if add {
-                        LinkMutation::Add {
-                            values: JsonObject::new(),
-                        }
-                    } else {
-                        LinkMutation::Remove
-                    },
-                })
-                .collect::<Vec<_>>()
+    fn links(&self, tc: &TestCase) -> Vec<LinkWrite> {
+        draw::many(tc, 0, 2, |tc| {
+            let n = match draw::pick(tc, &[3, 4, 1]) {
+                0 => draw::int(tc, 0, LAW_PAIRS - 1),
+                1 => draw::int(tc, LAW_PAIRS, 2 * LAW_PAIRS - 1),
+                _ => draw::int(tc, 2 * LAW_PAIRS, LAW_LINKS - 1),
+            };
+            let fresh = draw::flag(tc, 0.8);
+            let stale = draw::int(tc, 0_u64, 2);
+            let add = draw::flag(tc, 0.7);
+            let key = law_link_key(n);
+            LinkWrite {
+                expected: if fresh {
+                    self.link_version(&key)
+                } else {
+                    FactVersion(stale)
+                },
+                key,
+                mutation: if add {
+                    LinkMutation::Add {
+                        values: JsonObject::new(),
+                    }
+                } else {
+                    LinkMutation::Remove
+                },
+            }
         })
-        .boxed()
     }
 
     /// One effect of a law commit: perform, schedule, or cancel.
-    fn effect_strategy(&self) -> BoxedStrategy<Effect<LawCommand, LawInput>> {
-        let now = self.now;
-        prop_oneof![
-            (0..LAW_UNIVERSE, 0_u64..3, any::<u8>()).prop_map(|(n, generation, payload)| {
-                Effect::Perform(law_command(n, generation, payload))
-            }),
-            (0..LAW_UNIVERSE, 0_u64..20, any::<u8>()).prop_map(move |(n, delay, payload)| {
+    fn effect(&self, tc: &TestCase) -> Effect<LawCommand, LawInput> {
+        match draw::pick(tc, &[1, 1, 1]) {
+            0 => {
+                let n = draw::int(tc, 0, LAW_LAST);
+                let generation = draw::int(tc, 0_u64, 2);
+                Effect::Perform(law_command(n, generation, draw::any(tc)))
+            }
+            1 => {
+                let n = draw::int(tc, 0, LAW_LAST);
+                let delay = draw::int(tc, 0_u64, 19);
                 Effect::Schedule(Timer {
                     id: law_timer_id(n),
-                    due: LogicalTime::from_millis(now.saturating_add(delay)),
-                    payload: LawInput::Timer(payload),
+                    due: LogicalTime::from_millis(self.now.saturating_add(delay)),
+                    payload: LawInput::Timer(draw::any(tc)),
                 })
-            }),
-            (0..LAW_UNIVERSE).prop_map(|n| Effect::CancelTimer(law_timer_id(n))),
-        ]
-        .boxed()
+            }
+            _ => Effect::CancelTimer(law_timer_id(draw::int(tc, 0, LAW_LAST))),
+        }
+    }
+
+    fn blocked_head(&self) -> Option<(CommandId, Generation)> {
+        self.outbox
+            .first()
+            .filter(|_| self.head != HeadOutcome::Fresh)
+            .map(|head| (head.id.clone(), head.generation))
     }
 
     /// A commit built to pass every check before cardinality: it consumes
@@ -2730,177 +2729,124 @@ impl CellModel {
     /// `commit.link_cardinality`; one is otherwise accepted. Generic commits
     /// seldom pass every earlier check, so this keeps the rarer accepted and
     /// cardinality outcomes covered for every host.
-    fn admissible_commit_strategy(&self) -> BoxedStrategy<LawCommit> {
-        let fact_versions: Vec<FactVersion> = (0..LAW_UNIVERSE)
-            .map(|n| self.version(&law_key(n)))
-            .collect();
-        let link_versions: Vec<FactVersion> = (0..LAW_LINKS)
-            .map(|n| self.link_version(&law_link_key(n)))
-            .collect();
-        let mut consumes: Vec<Option<Consumed>> = vec![None];
-        consumes.extend(
+    fn admissible_commit(&self, tc: &TestCase) -> LawCommit {
+        let mut candidates: Vec<Option<Consumed>> = vec![None];
+        candidates.extend(
             self.consume_candidates()
                 .into_iter()
                 .flatten()
                 .filter(|consumed| self.pending(consumed))
                 .map(Some),
         );
-        let pairs = LAW_UNIVERSE * LAW_UNIVERSE;
-        let enqueued_payloads = self.enqueued_payloads.clone();
-        let blocked_head = self
-            .outbox
-            .first()
-            .filter(|_| self.head != HeadOutcome::Fresh)
-            .map(|head| (head.id.clone(), head.generation));
-        (
-            proptest::sample::select(consumes),
-            0..LAW_UNIVERSE,
-            0..LAW_UNIVERSE,
-            1..LAW_UNIVERSE,
-            any::<bool>(),
-            any::<u8>(),
-            proptest::collection::vec(self.effect_strategy(), 0..3),
-        )
-            .prop_map(
-                move |(consumes, source, first, step, two, value, effects)| {
-                    let effects = Self::normalize_effects(
-                        &enqueued_payloads,
-                        blocked_head.as_ref(),
-                        consumes.as_ref(),
-                        effects,
-                    );
-                    let mut targets = vec![first];
-                    if two {
-                        targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
-                    }
-                    let mut objects = targets.clone();
-                    objects.push(source);
-                    objects.sort_unstable();
-                    objects.dedup();
-                    let writes = objects
-                        .into_iter()
-                        .map(|n| FactWrite {
-                            key: law_key(n),
-                            expected: fact_versions
-                                .get(usize::from(n))
-                                .copied()
-                                .unwrap_or(FactVersion::ABSENT),
-                            mutation: FactMutation::Put {
-                                values: law_values(value),
-                            },
-                        })
-                        .collect();
-                    let links = targets
-                        .into_iter()
-                        .map(|target| {
-                            let n = pairs
-                                .wrapping_add(target.wrapping_mul(LAW_UNIVERSE))
-                                .wrapping_add(source);
-                            LinkWrite {
-                                key: law_link_key(n),
-                                expected: link_versions
-                                    .get(usize::from(n))
-                                    .copied()
-                                    .unwrap_or(FactVersion::ABSENT),
-                                mutation: LinkMutation::Add {
-                                    values: JsonObject::new(),
-                                },
-                            }
-                        })
-                        .collect();
-                    CellCommit {
-                        consumes,
-                        reads: Vec::new(),
-                        writes,
-                        events: Vec::new(),
-                        effects,
-                        links,
-                        link_reads: Vec::new(),
-                        predicate_reads: Vec::new(),
-                    }
+        let consumes = draw::select(tc, &candidates);
+        let source = draw::int(tc, 0, LAW_LAST);
+        let first = draw::int(tc, 0, LAW_LAST);
+        let step = draw::int(tc, 1, LAW_LAST);
+        let two = draw::flag(tc, 0.5);
+        let value: u8 = draw::any(tc);
+        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
+        let effects = Self::normalize_effects(
+            &self.enqueued_payloads,
+            self.blocked_head().as_ref(),
+            consumes.as_ref(),
+            effects,
+        );
+        let mut targets = vec![first];
+        if two {
+            targets.push(first.wrapping_add(step) % LAW_UNIVERSE);
+        }
+        let mut objects = targets.clone();
+        objects.push(source);
+        objects.sort_unstable();
+        objects.dedup();
+        let writes = objects
+            .into_iter()
+            .map(|n| FactWrite {
+                key: law_key(n),
+                expected: self.version(&law_key(n)),
+                mutation: FactMutation::Put {
+                    values: law_values(value),
                 },
-            )
-            .boxed()
-    }
-
-    fn commit_strategy(&self) -> BoxedStrategy<LawCommit> {
-        let versions: Vec<FactVersion> = (0..LAW_UNIVERSE)
-            .map(|n| self.version(&law_key(n)))
+            })
             .collect();
-        let expectation = (
-            0..LAW_UNIVERSE,
-            any::<bool>(),
-            0_u64..3,
-            proptest::bool::weighted(0.2),
-        )
-            .prop_map(move |(n, fresh, stale, alias)| {
-                let expected = if fresh {
-                    versions
-                        .get(usize::from(n))
-                        .copied()
-                        .unwrap_or(FactVersion::ABSENT)
-                } else {
-                    FactVersion(stale)
-                };
-                (if alias { law_alias(n) } else { law_key(n) }, expected)
-            });
-        let reads = proptest::collection::vec(expectation.clone(), 0..2).prop_map(|reads| {
-            reads
-                .into_iter()
-                .map(|(key, expected)| FactExpectation { key, expected })
-                .collect::<Vec<_>>()
-        });
-        let writes = proptest::collection::vec(
-            (expectation, proptest::option::weighted(0.8, any::<u8>())),
-            0..3,
-        )
-        .prop_map(|writes| {
-            writes
-                .into_iter()
-                .map(|((key, expected), value)| FactWrite {
-                    key,
-                    expected,
-                    mutation: value.map_or(FactMutation::Delete, |value| FactMutation::Put {
-                        values: law_values(value),
-                    }),
-                })
-                .collect::<Vec<_>>()
-        });
-        let links = self.link_strategy();
-        let effect = self.effect_strategy();
-        let enqueued_payloads = self.enqueued_payloads.clone();
-        let blocked_head = self
-            .outbox
-            .first()
-            .filter(|_| self.head != HeadOutcome::Fresh)
-            .map(|head| (head.id.clone(), head.generation));
-        (
-            proptest::sample::select(self.consume_candidates()),
-            reads,
-            writes,
-            proptest::collection::vec(any::<u8>(), 0..3),
-            proptest::collection::vec(effect, 0..3),
-            links,
-        )
-            .prop_map(move |(consumes, reads, writes, events, effects, links)| {
-                let effects = Self::normalize_effects(
-                    &enqueued_payloads,
-                    blocked_head.as_ref(),
-                    consumes.as_ref(),
-                    effects,
+        let links = targets
+            .into_iter()
+            .map(|target| {
+                let key = law_link_key(
+                    LAW_PAIRS
+                        .wrapping_add(target.wrapping_mul(LAW_UNIVERSE))
+                        .wrapping_add(source),
                 );
-                CellCommit {
-                    consumes,
-                    reads,
-                    writes,
-                    events,
-                    effects,
-                    links,
-                    link_reads: Vec::new(),
-                    predicate_reads: Vec::new(),
+                LinkWrite {
+                    expected: self.link_version(&key),
+                    key,
+                    mutation: LinkMutation::Add {
+                        values: JsonObject::new(),
+                    },
                 }
             })
-            .boxed()
+            .collect();
+        CellCommit {
+            consumes,
+            reads: Vec::new(),
+            writes,
+            events: Vec::new(),
+            effects,
+            links,
+            link_reads: Vec::new(),
+            predicate_reads: Vec::new(),
+        }
+    }
+
+    fn expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
+        let n = draw::int(tc, 0, LAW_LAST);
+        let fresh = draw::flag(tc, 0.5);
+        let stale = draw::int(tc, 0_u64, 2);
+        let alias = draw::flag(tc, 0.2);
+        let expected = if fresh {
+            self.version(&law_key(n))
+        } else {
+            FactVersion(stale)
+        };
+        (if alias { law_alias(n) } else { law_key(n) }, expected)
+    }
+
+    fn generic_commit(&self, tc: &TestCase) -> LawCommit {
+        let consumes = draw::select(tc, &self.consume_candidates());
+        let reads = draw::many(tc, 0, 1, |tc| {
+            let (key, expected) = self.expectation(tc);
+            FactExpectation { key, expected }
+        });
+        let writes = draw::many(tc, 0, 2, |tc| {
+            let (key, expected) = self.expectation(tc);
+            let value = draw::maybe(tc, 0.8, draw::any::<u8>);
+            FactWrite {
+                key,
+                expected,
+                mutation: value.map_or(FactMutation::Delete, |value| FactMutation::Put {
+                    values: law_values(value),
+                }),
+            }
+        });
+        let events = draw::many(tc, 0, 2, draw::any::<u8>);
+        let effects = draw::many(tc, 0, 2, |tc| self.effect(tc));
+        let links = self.links(tc);
+        let effects = Self::normalize_effects(
+            &self.enqueued_payloads,
+            self.blocked_head().as_ref(),
+            consumes.as_ref(),
+            effects,
+        );
+        CellCommit {
+            consumes,
+            reads,
+            writes,
+            events,
+            effects,
+            links,
+            link_reads: Vec::new(),
+            predicate_reads: Vec::new(),
+        }
     }
 }
 
@@ -2941,47 +2887,20 @@ struct NetworkMix {
 }
 
 impl NetworkMix {
-    fn strategy() -> impl Strategy<Value = Self> {
-        let weight = || 1_u32..5;
-        (
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-        )
-            .prop_map(
-                |(
-                    dispatch,
-                    twin,
-                    deliver,
-                    reorder,
-                    duplicate,
-                    lose,
-                    reissue,
-                    redeliver,
-                    late,
-                    exchange,
-                )| {
-                    Self {
-                        dispatch,
-                        twin,
-                        deliver,
-                        reorder,
-                        duplicate,
-                        lose,
-                        reissue,
-                        redeliver,
-                        late,
-                        exchange,
-                    }
-                },
-            )
+    fn draw(tc: &TestCase) -> Self {
+        let weight = |tc: &TestCase| draw::int(tc, 1_u32, 4);
+        Self {
+            dispatch: weight(tc),
+            twin: weight(tc),
+            deliver: weight(tc),
+            reorder: weight(tc),
+            duplicate: weight(tc),
+            lose: weight(tc),
+            reissue: weight(tc),
+            redeliver: weight(tc),
+            late: weight(tc),
+            exchange: weight(tc),
+        }
     }
 }
 
@@ -2991,116 +2910,87 @@ impl Swarm {
     /// is enabled. Commit failures take the I/O-error weight: no extra draw,
     /// so the mix of a host without them is unchanged. The network's mix is
     /// drawn after the rest, and only for a host that declares one.
-    fn strategy(kinds: &'static [FaultKind], network: bool) -> BoxedStrategy<Self> {
-        let base = Self::base(kinds);
-        if network {
-            (base, NetworkMix::strategy())
-                .prop_map(|(base, mix)| Self {
-                    network: Some(mix),
-                    ..base
-                })
-                .no_shrink()
-                .boxed()
-        } else {
-            base.no_shrink().boxed()
-        }
-    }
-
-    fn base(kinds: &'static [FaultKind]) -> impl Strategy<Value = Self> {
+    fn draw(tc: &TestCase, kinds: &'static [FaultKind], network: bool) -> Self {
         let weight =
-            || proptest::option::weighted(0.75, 1_u32..5).prop_map(Option::unwrap_or_default);
-        let operations = (
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-            weight(),
-        );
-        let faults = (weight(), weight());
-        (operations, faults).prop_map(move |(operations, (io_error, crash))| {
-            let (commit, admissible_commit, perform, observe, clock, advance, inject) = operations;
-            let enabled = |kind: FaultKind, weight: u32| {
-                if kinds.contains(&kind) { weight } else { 0 }
-            };
-            let operating = [
-                commit,
-                admissible_commit,
-                perform,
-                observe,
-                clock,
-                advance,
-                inject,
-            ]
-            .iter()
-            .any(|weight| *weight > 0);
-            Self {
-                commit: if operating { commit } else { 1 },
-                admissible_commit,
-                perform,
-                observe,
-                clock,
-                advance,
-                inject,
-                io_error: enabled(FaultKind::IoError, io_error),
-                crash: enabled(FaultKind::Crash, crash),
-                commit_fails: enabled(FaultKind::CommitFails, io_error),
-                network: None,
-            }
-        })
+            |tc: &TestCase| draw::maybe(tc, 0.75, |tc| draw::int(tc, 1_u32, 4)).unwrap_or_default();
+        let commit = weight(tc);
+        let admissible_commit = weight(tc);
+        let perform = weight(tc);
+        let observe = weight(tc);
+        let clock = weight(tc);
+        let advance = weight(tc);
+        let inject = weight(tc);
+        let io_error = weight(tc);
+        let crash = weight(tc);
+        let enabled = |kind: FaultKind, weight: u32| {
+            if kinds.contains(&kind) { weight } else { 0 }
+        };
+        let operating = [
+            commit,
+            admissible_commit,
+            perform,
+            observe,
+            clock,
+            advance,
+            inject,
+        ]
+        .iter()
+        .any(|weight| *weight > 0);
+        Self {
+            commit: if operating { commit } else { 1 },
+            admissible_commit,
+            perform,
+            observe,
+            clock,
+            advance,
+            inject,
+            io_error: enabled(FaultKind::IoError, io_error),
+            crash: enabled(FaultKind::Crash, crash),
+            commit_fails: enabled(FaultKind::CommitFails, io_error),
+            network: network.then(|| NetworkMix::draw(tc)),
+        }
     }
 
-    fn transitions(&self, model: &CellModel) -> BoxedStrategy<CellOp> {
-        let mut options: Vec<(u32, BoxedStrategy<CellOp>)> = Vec::new();
-        if self.commit > 0 {
-            options.push((
+    fn transition(&self, model: &CellModel, tc: &TestCase) -> CellOp {
+        let mut options: Options<'_> = vec![
+            (
                 self.commit,
-                model.commit_strategy().prop_map(CellOp::Commit).boxed(),
-            ));
-        }
-        if self.admissible_commit > 0 {
-            options.push((
+                Box::new(|tc: &TestCase| CellOp::Commit(model.generic_commit(tc))),
+            ),
+            (
                 self.admissible_commit,
-                model
-                    .admissible_commit_strategy()
-                    .prop_map(CellOp::Commit)
-                    .boxed(),
-            ));
-        }
-        if self.perform > 0 {
-            options.push((self.perform, Just(CellOp::Perform).boxed()));
-        }
-        if self.observe > 0 {
-            options.push((self.observe, Just(CellOp::Observe).boxed()));
-        }
-        if self.clock > 0 {
-            options.push((self.clock, Just(CellOp::Clock).boxed()));
-        }
-        if self.advance > 0 {
-            options.push((self.advance, (0_u64..12).prop_map(CellOp::Advance).boxed()));
-        }
-        if self.inject > 0 {
-            options.push((
+                Box::new(|tc: &TestCase| CellOp::Commit(model.admissible_commit(tc))),
+            ),
+            (self.perform, Box::new(|_: &TestCase| CellOp::Perform)),
+            (self.observe, Box::new(|_: &TestCase| CellOp::Observe)),
+            (self.clock, Box::new(|_: &TestCase| CellOp::Clock)),
+            (
+                self.advance,
+                Box::new(|tc: &TestCase| CellOp::Advance(draw::int(tc, 0_u64, 11))),
+            ),
+            (
                 self.inject,
-                (0..=LAW_UNIVERSE, any::<u8>())
-                    .prop_map(|(id, payload)| CellOp::Inject { id, payload })
-                    .boxed(),
-            ));
-        }
+                Box::new(|tc: &TestCase| CellOp::Inject {
+                    id: draw::int(tc, 0, LAW_UNIVERSE),
+                    payload: draw::any(tc),
+                }),
+            ),
+        ];
         for (weight, kind) in [
             (self.io_error, FaultKind::IoError),
             (self.crash, FaultKind::Crash),
             (self.commit_fails, FaultKind::CommitFails),
         ] {
-            if weight > 0 {
-                options.push((weight, fault_strategy(model, kind)));
-            }
+            options.push((
+                weight,
+                Box::new(move |tc: &TestCase| fault_op(model, kind, tc)),
+            ));
         }
         if let Some(mix) = &self.network {
-            options.extend(model.network_strategy(mix));
+            options.extend(model.network_options(mix));
         }
-        Union::new_weighted(options).boxed()
+        options.retain(|(weight, _)| *weight > 0);
+        choose(tc, &options)
     }
 }
 
@@ -3111,12 +3001,15 @@ impl Swarm {
 /// often, after a preparing commit when the head is not fresh. With a head
 /// whose result was lost, half the time a plain perform is generated
 /// instead, to check it is never executed again.
-fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
-    let statement = || prop_oneof![3 => 0_u8..16, 1 => any::<u8>()];
-    let faulted = move |transaction: u8,
-                        at_statement: u8,
-                        prepare: Option<LawCommit>,
-                        target: FaultTarget| {
+fn fault_op(model: &CellModel, kind: FaultKind, tc: &TestCase) -> CellOp {
+    let statement = |tc: &TestCase| {
+        if draw::pick(tc, &[3, 1]) == 0 {
+            draw::int(tc, 0_u8, 15)
+        } else {
+            draw::any(tc)
+        }
+    };
+    let faulted = |transaction: u8, at_statement: u8, prepare: Option<LawCommit>, target| {
         CellOp::Faulted(Box::new(Faulted {
             plan: FaultPlan {
                 kind,
@@ -3127,37 +3020,34 @@ fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
             target,
         }))
     };
-    let commit = (
-        prop_oneof![4 => Just(0_u8), 1 => Just(1_u8)],
-        statement(),
-        prop_oneof![model.admissible_commit_strategy(), model.commit_strategy()],
-    )
-        .prop_map(move |(transaction, at_statement, commit)| {
+    let choices: &[u32] = if model.head == HeadOutcome::Claimed {
+        &[1, 1, 1, 1]
+    } else {
+        &[1, 1]
+    };
+    match draw::pick(tc, choices) {
+        0 => {
+            let transaction = if draw::pick(tc, &[4, 1]) == 0 { 0 } else { 1 };
+            let at_statement = statement(tc);
+            let commit = if draw::pick(tc, &[1, 1]) == 0 {
+                model.admissible_commit(tc)
+            } else {
+                model.generic_commit(tc)
+            };
             faulted(
                 transaction,
                 at_statement,
                 None,
                 FaultTarget::Commit(Box::new(commit)),
             )
-        });
-    let perform = (
-        prop_oneof![Just(0_u8), Just(1_u8)],
-        statement(),
-        model.prepare_perform(),
-    )
-        .prop_map(move |(transaction, at_statement, prepare)| {
+        }
+        1 => {
+            let transaction = draw::int(tc, 0_u8, 1);
+            let at_statement = statement(tc);
+            let prepare = model.prepare_perform(tc);
             faulted(transaction, at_statement, prepare, FaultTarget::Perform)
-        });
-    if model.head == HeadOutcome::Claimed {
-        prop_oneof![
-            commit,
-            perform,
-            Just(CellOp::Perform),
-            Just(CellOp::Perform)
-        ]
-        .boxed()
-    } else {
-        prop_oneof![commit, perform].boxed()
+        }
+        _ => CellOp::Perform,
     }
 }
 
@@ -3172,24 +3062,29 @@ pub struct CellReference {
     swarm: Option<Swarm>,
 }
 
-/// The reference and concrete `proptest-state-machine` for host `H`.
+/// The reference and concrete hegel state machine for host `H`.
 pub struct CellHostMachine<H>(PhantomData<fn() -> H>);
 
-impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
+impl<H: SimulatedCell> ReferenceMachine for CellHostMachine<H> {
     type State = CellReference;
     type Transition = CellOp;
 
-    fn init_state() -> BoxedStrategy<CellReference> {
+    fn init_state(tc: &TestCase) -> CellReference {
         let initial = Self::fresh_reference();
         if H::FAULT_KINDS.is_empty() && !H::NETWORK {
-            return Just(initial).boxed();
+            return initial;
         }
-        Swarm::strategy(H::FAULT_KINDS, H::NETWORK)
-            .prop_map(move |swarm| CellReference {
-                swarm: Some(swarm),
-                ..initial.clone()
-            })
-            .boxed()
+        CellReference {
+            swarm: Some(Swarm::draw(tc, H::FAULT_KINDS, H::NETWORK)),
+            ..initial
+        }
+    }
+
+    fn note(state: &CellReference, settings: &Settings) -> Option<String> {
+        let seed = settings.effective_seed();
+        state.swarm.as_ref().map(|swarm| {
+            format!("swarm: {swarm:?}\nseed: {seed} (replay the run with HEGEL_SEED={seed})")
+        })
     }
 
     /// Shrinking an enqueue must preserve the shared generator's replay
@@ -3214,20 +3109,22 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
         })
     }
 
-    fn transitions(state: &CellReference) -> BoxedStrategy<CellOp> {
+    fn transitions(state: &CellReference, tc: &TestCase) -> CellOp {
         if let Some(swarm) = &state.swarm {
-            return swarm.transitions(&state.model);
+            return swarm.transition(&state.model, tc);
         }
-        prop_oneof![
-            5 => state.model.commit_strategy().prop_map(CellOp::Commit),
-            2 => state.model.admissible_commit_strategy().prop_map(CellOp::Commit),
-            2 => Just(CellOp::Perform),
-            1 => Just(CellOp::Observe),
-            2 => Just(CellOp::Clock),
-            2 => (0_u64..12).prop_map(CellOp::Advance),
-            2 => (0..=LAW_UNIVERSE, any::<u8>()).prop_map(|(id, payload)| CellOp::Inject { id, payload }),
-        ]
-        .boxed()
+        match draw::pick(tc, &[5, 2, 2, 1, 2, 2, 2]) {
+            0 => CellOp::Commit(state.model.generic_commit(tc)),
+            1 => CellOp::Commit(state.model.admissible_commit(tc)),
+            2 => CellOp::Perform,
+            3 => CellOp::Observe,
+            4 => CellOp::Clock,
+            5 => CellOp::Advance(draw::int(tc, 0_u64, 11)),
+            _ => CellOp::Inject {
+                id: draw::int(tc, 0, LAW_UNIVERSE),
+                payload: draw::any(tc),
+            },
+        }
     }
 
     fn apply(mut state: CellReference, op: &CellOp) -> CellReference {
@@ -3367,7 +3264,7 @@ impl<H: SimulatedCell> CellHostMachine<H> {
     /// `reference` after the last of `ops`.
     fn advance(reference: CellReference, ops: &[CellOp]) -> CellReference {
         match ops.last() {
-            Some(op) => <Self as ReferenceStateMachine>::apply(reference, op),
+            Some(op) => <Self as ReferenceMachine>::apply(reference, op),
             None => reference,
         }
     }
@@ -3578,43 +3475,20 @@ pub fn run_cell_host<H: SimulatedCell>(settings: &Settings) -> Result<Coverage, 
             "a host behind a network must commit perform claims (law 7)"
         );
     }
-    let config = settings.config();
-    let mut runner = TestRunner::new(config.clone());
-    let strategy = CellHostMachine::<H>::sequential_strategy(settings.transition_range());
     coverage::reset();
     if H::NETWORK {
         let transitions = CellHostMachine::<H>::construction_case();
         if let Err(reason) = run_sequence::<H>(transitions.clone()) {
+            coverage::take();
             return Err(Failure {
                 reason: format!("construction case: {reason}"),
                 transitions,
             });
         }
     }
-    let result = runner.run(&strategy, |(initial, transitions, seen)| {
-        CellHostMachine::<H>::test_sequential(config.clone(), initial, transitions, seen);
-        Ok(())
-    });
+    let result = run_machine::<CellHostMachine<H>>(settings);
     let counts = coverage::take();
-    match result {
-        Ok(()) => Ok(counts),
-        Err(TestError::Fail(reason, (initial, transitions, _))) => Err(Failure {
-            reason: match &initial.swarm {
-                None => reason.to_string(),
-                Some(swarm) => {
-                    let seed = config.rng_seed;
-                    format!(
-                        "{reason}\nswarm: {swarm:?}\nseed: {seed} (replay the run with PROPTEST_RNG_SEED={seed})"
-                    )
-                }
-            },
-            transitions,
-        }),
-        Err(TestError::Abort(reason)) => Err(Failure {
-            reason: format!("run aborted: {reason}"),
-            transitions: Vec::new(),
-        }),
-    }
+    result.map(|()| counts)
 }
 
 /// Runs the laws over one fixed `transitions` sequence from a fresh host.
@@ -3629,20 +3503,9 @@ pub fn run_cell_host_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Res
 fn run_sequence<H: SimulatedCell>(transitions: Vec<CellOp>) -> Result<(), String> {
     let initial = CellHostMachine::<H>::fresh_reference();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        CellHostMachine::<H>::test_sequential(
-            proptest::test_runner::Config::default(),
-            initial,
-            transitions,
-            None,
-        );
+        replay_machine::<CellHostMachine<H>>(initial, transitions);
     }))
-    .map_err(|panic| {
-        panic
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-            .unwrap_or_default()
-    })
+    .map_err(|panic| panic_message(panic.as_ref()))
 }
 
 /// [`run_cell_host`], panicking with the minimal counterexample on failure.

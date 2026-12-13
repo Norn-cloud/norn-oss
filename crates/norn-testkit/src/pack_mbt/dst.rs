@@ -1,7 +1,7 @@
 //! Seeded multi-entity stateful DST over any admitted pack.
 //!
 //! Generates seeded, shrinkable operation sequences (`Create`, `Transition`,
-//! `MutateNonLifecycle`, `AdvanceClock`, `CleanReopen`) via `proptest`, drives
+//! `MutateNonLifecycle`, `AdvanceClock`, `CleanReopen`) via hegel, drives
 //! a real [`PackHost`], predicts guard/immutability/law outcomes, checks full
 //! facts/versions/links/clock after every step, and verifies the ledger on reopen.
 //! Evidence level: [`EvidenceLevel::Sampled`] (or [`EvidenceLevel::Unknown`] when empty).
@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use hegel::TestCase;
 use norn_kernel::cell_host::{
     FactKey, FactMutation, FactVersion, FactWrite, JsonObject, JsonValue, LinkKey,
 };
@@ -20,8 +21,6 @@ use norn_kernel::{
     CellCommit, CommitError, DecisionRefusal, DecisionTurn, TypeCatalog, World, commit_decision,
     load_slice,
 };
-use proptest::prelude::*;
-use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRng, TestRunner};
 
 use super::coverage::{DomainCoverage, DomainTransition};
 use super::seed::{ensure_unchanged, entity_id, seed_stamped, stamp_link_targets};
@@ -30,6 +29,8 @@ use super::synth::{
     synthesize_guard_satisfying,
 };
 use super::{AdmittedPack, EvidenceLevel, PackHost, action_call_object_type};
+use crate::draw;
+use crate::runner::{Failure, Settings, drive};
 
 /// Configuration for a seeded multi-entity DST run over an [`AdmittedPack`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +103,7 @@ pub enum PackDstStep {
 pub struct PackDstReport {
     /// Honest evidence label ([`EvidenceLevel::Sampled`]).
     pub evidence: EvidenceLevel,
-    /// Number of proptest cases completed.
+    /// Number of hegel cases completed.
     pub cases_run: u32,
     /// Total steps executed across all cases.
     pub steps_run: usize,
@@ -223,51 +224,55 @@ where
         });
     }
 
-    let strategy = dst_sequence_strategy(&targets, config.entities_per_type, config.max_steps);
-    let proptest_cfg = Config {
-        cases: config.cases,
-        failure_persistence: None,
-        ..Config::default()
-    };
-    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &config.seed);
-    let mut runner = TestRunner::new_with_rng(proptest_cfg, rng);
+    let mut seed = [0_u8; 8];
+    seed.copy_from_slice(config.seed.get(..8).unwrap_or(&[0; 8]));
+    let settings = Settings::new(file!())
+        .cases(config.cases)
+        .seed(u64::from_le_bytes(seed));
     let factory = RefCell::new(make_host);
     let accum = RefCell::new(DstRunAccum::default());
 
-    let run_result = runner.run(&strategy, |steps| {
+    let run_result = drive(&settings, |tc, recording| {
+        let steps = dst_sequence(tc, &targets, config.entities_per_type, config.max_steps);
+        recording.borrow_mut().transitions.clone_from(&steps);
         let case_id = {
             let mut acc = accum.borrow_mut();
             acc.cases_run = acc.cases_run.saturating_add(1);
             acc.cases_run
         };
-        let mut host = (factory.borrow_mut())(case_id)
-            .map_err(|err| TestCaseError::fail(format!("host factory: {err}")))?;
-        let mut state = DstCaseState {
-            pack,
-            catalog: &catalog,
-            targets: &targets,
-            entities_per_type: config.entities_per_type,
-            host: &mut host,
-            model: BTreeMap::new(),
-            extra_facts: BTreeMap::new(),
-            extra_links: BTreeSet::new(),
-            coverage: DomainCoverage::default(),
-            reopens: 0,
-            imm_obj_tr_refusals: 0,
-            imm_obj_mut_refusals: 0,
-        };
-        state.execute_all(&steps).map_err(TestCaseError::fail)?;
-        let mut acc = accum.borrow_mut();
-        acc.steps_run = acc.steps_run.saturating_add(steps.len());
-        acc.reopens_verified = acc.reopens_verified.saturating_add(state.reopens);
-        acc.imm_obj_tr_refusals = acc
-            .imm_obj_tr_refusals
-            .saturating_add(state.imm_obj_tr_refusals);
-        acc.imm_obj_mut_refusals = acc
-            .imm_obj_mut_refusals
-            .saturating_add(state.imm_obj_mut_refusals);
-        acc.coverage.merge(&state.coverage);
-        Ok(())
+        let outcome = (factory.borrow_mut())(case_id)
+            .map_err(|err| format!("host factory: {err}"))
+            .and_then(|mut host| {
+                let mut state = DstCaseState {
+                    pack,
+                    catalog: &catalog,
+                    targets: &targets,
+                    entities_per_type: config.entities_per_type,
+                    host: &mut host,
+                    model: BTreeMap::new(),
+                    extra_facts: BTreeMap::new(),
+                    extra_links: BTreeSet::new(),
+                    coverage: DomainCoverage::default(),
+                    reopens: 0,
+                    imm_obj_tr_refusals: 0,
+                    imm_obj_mut_refusals: 0,
+                };
+                state.execute_all(&steps)?;
+                let mut acc = accum.borrow_mut();
+                acc.steps_run = acc.steps_run.saturating_add(steps.len());
+                acc.reopens_verified = acc.reopens_verified.saturating_add(state.reopens);
+                acc.imm_obj_tr_refusals = acc
+                    .imm_obj_tr_refusals
+                    .saturating_add(state.imm_obj_tr_refusals);
+                acc.imm_obj_mut_refusals = acc
+                    .imm_obj_mut_refusals
+                    .saturating_add(state.imm_obj_mut_refusals);
+                acc.coverage.merge(&state.coverage);
+                Ok(())
+            });
+        if let Err(reason) = outcome {
+            std::panic::panic_any(reason);
+        }
     });
 
     let acc = accum.into_inner();
@@ -281,22 +286,22 @@ where
             immutable_object_mutation_refusals: acc.imm_obj_mut_refusals,
             coverage: acc.coverage,
         }),
-        Err(TestError::Fail(reason, minimal_steps)) => Err(format!(
-            "pack DST failed on pack '{}': {reason}; minimal sequence: {minimal_steps:?}",
-            pack.name
-        )),
-        Err(TestError::Abort(reason)) => Err(format!(
-            "pack DST aborted on pack '{}': {reason}",
+        Err(Failure {
+            reason,
+            transitions,
+        }) => Err(format!(
+            "pack DST failed on pack '{}': {reason}; minimal sequence: {transitions:?}",
             pack.name
         )),
     }
 }
 
-fn dst_sequence_strategy(
+fn dst_sequence(
+    tc: &TestCase,
     targets: &[TargetSpec<'_>],
     entities_per_type: u8,
     max_steps: usize,
-) -> BoxedStrategy<Vec<PackDstStep>> {
+) -> Vec<PackDstStep> {
     let type_count = targets.len();
     let max_transitions = targets
         .iter()
@@ -305,29 +310,46 @@ fn dst_sequence_strategy(
         .unwrap_or(1)
         .max(1);
     let slots = entities_per_type.max(1);
-
-    let step_strat = prop_oneof![
-        3 => (0..type_count, 0..slots, 1u64..10_000u64).prop_map(|(type_idx, slot, nonce)| {
-            PackDstStep::Create { type_idx, slot, nonce }
-        }),
-        5 => (0..type_count, 0..slots, 0..max_transitions, 1u64..10_000u64).prop_map(
-            |(type_idx, slot, transition_idx, nonce)| PackDstStep::FireTransition {
-                type_idx,
-                slot,
-                transition_idx,
-                nonce,
+    let entity = |tc: &TestCase| {
+        (
+            draw::below(tc, type_count),
+            draw::int(tc, 0, slots.saturating_sub(1)),
+        )
+    };
+    let nonce = |tc: &TestCase| draw::int(tc, 1_u64, 9_999);
+    draw::many(tc, 1, max_steps.max(1), |tc| {
+        match draw::pick(tc, &[3, 5, 3, 1, 1]) {
+            0 => {
+                let (type_idx, slot) = entity(tc);
+                PackDstStep::Create {
+                    type_idx,
+                    slot,
+                    nonce: nonce(tc),
+                }
+            }
+            1 => {
+                let (type_idx, slot) = entity(tc);
+                PackDstStep::FireTransition {
+                    type_idx,
+                    slot,
+                    transition_idx: draw::below(tc, max_transitions),
+                    nonce: nonce(tc),
+                }
+            }
+            2 => {
+                let (type_idx, slot) = entity(tc);
+                PackDstStep::MutateNonLifecycle {
+                    type_idx,
+                    slot,
+                    nonce: nonce(tc),
+                }
+            }
+            3 => PackDstStep::AdvanceClock {
+                delta_millis: draw::int(tc, 1_000_u64, 86_399_999),
             },
-        ),
-        3 => (0..type_count, 0..slots, 1u64..10_000u64).prop_map(|(type_idx, slot, nonce)| {
-            PackDstStep::MutateNonLifecycle { type_idx, slot, nonce }
-        }),
-        1 => (1_000u64..86_400_000u64).prop_map(|delta_millis| PackDstStep::AdvanceClock {
-            delta_millis,
-        }),
-        1 => Just(PackDstStep::CleanReopen),
-    ];
-
-    prop::collection::vec(step_strat, 1..=max_steps.max(1)).boxed()
+            _ => PackDstStep::CleanReopen,
+        }
+    })
 }
 
 impl<H: PackHost> DstCaseState<'_, H> {

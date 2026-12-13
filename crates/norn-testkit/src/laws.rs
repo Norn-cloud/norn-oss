@@ -6,8 +6,8 @@
 //! apply to any decider (toy or real) and to any initial state, not only the
 //! one `initial_state` returns.
 //!
-//! Every law returns `Result<(), TestCaseError>` so it composes with
-//! [`proptest`] strategies through [`check_property`](crate::check_property).
+//! Every law returns `Result<(), String>` so it composes with hegel
+//! generators through [`check_property`](crate::check_property).
 //! [`drive`], [`step_law`], and [`rejection_is_transparent`] take the `step`
 //! function as a [`StepFn`] parameter: a test passes [`norn_kernel::step`], a mutant self-test
 //! passes a deliberately broken one to prove the law can fail.
@@ -18,10 +18,32 @@ use std::fmt;
 use norn_kernel::{
     Decider, Decision, DecisionOf, Effect, EnvelopeKind, StepError, StepResult, fold,
 };
-use proptest::test_runner::TestCaseError;
-use proptest::{prop_assert, prop_assert_eq};
 
 use crate::model::{DecisionShape, Turn};
+
+macro_rules! law_eq {
+    ($left:expr, $right:expr, $($message:tt)+) => {{
+        let (left, right) = (&$left, &$right);
+        if left != right {
+            return Err(format!(
+                "{}\n  left: {:?}\n right: {:?}",
+                format_args!($($message)+),
+                left,
+                right
+            ));
+        }
+    }};
+}
+
+macro_rules! law {
+    ($condition:expr, $($message:tt)+) => {
+        if !$condition {
+            return Err(format!($($message)+));
+        }
+    };
+}
+
+pub(crate) use law_eq;
 
 /// A decider whose data can be compared and printed, as every law needs.
 pub trait Checkable:
@@ -191,11 +213,11 @@ pub fn step_law<D: Checkable>(
     decider: &D,
     initial: D::State,
     turns: &[Turn<D::Input>],
-) -> Result<Trace<D>, TestCaseError> {
+) -> Result<Trace<D>, String> {
     drive_checked(step, decider, initial, turns, |before, turn, actual| {
         let outcome = decider.decide(before, &turn.input, &turn.observations);
         let expected = kernel_rules(decider, before, turn, outcome);
-        prop_assert_eq!(
+        law_eq!(
             actual,
             &expected,
             "law violated (step): step differs from decide → world check → caps → perform-outside-main → evolve\nstate: {:?}\nturn: {:?}",
@@ -259,11 +281,11 @@ fn drive_checked<D: Decider, X>(
 /// # Errors
 ///
 /// The first turn or split where the equation fails.
-pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(), TestCaseError> {
+pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(), String> {
     for (ix, (state, record)) in trace.states.iter().zip(&trace.turns).enumerate() {
         let prefix = trace.ledger.get(..record.ledger_len).unwrap_or_default();
         let replayed = fold(decider, trace.initial.clone(), prefix);
-        prop_assert_eq!(
+        law_eq!(
             &replayed,
             state,
             "law violated (replay): fold(evolve) over the ledger != materialized state after turn {}",
@@ -271,7 +293,7 @@ pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(),
         );
     }
     let whole = fold(decider, trace.initial.clone(), &trace.ledger);
-    prop_assert_eq!(
+    law_eq!(
         &whole,
         trace.last_state(),
         "law violated (replay): replay(ledger) != materialized state"
@@ -283,7 +305,7 @@ pub fn replay_is_fold<D: Checkable>(decider: &D, trace: &Trace<D>) -> Result<(),
             fold(decider, trace.initial.clone(), prefix),
             suffix,
         );
-        prop_assert_eq!(
+        law_eq!(
             &resumed,
             &whole,
             "law violated (replay): fold(fold(s, ledger[..{}]), ledger[{}..]) != fold(s, ledger)",
@@ -307,19 +329,19 @@ pub fn decide_is_pure<D: Checkable>(
     make: &dyn Fn() -> D,
     state: &D::State,
     turns: &[Turn<D::Input>],
-) -> Result<(), TestCaseError> {
+) -> Result<(), String> {
     let (first, second) = (make(), make());
     for turn in turns {
         let a = first.decide(state, &turn.input, &turn.observations);
         let again = first.decide(state, &turn.input, &turn.observations);
         let b = second.decide(state, &turn.input, &turn.observations);
-        prop_assert_eq!(
+        law_eq!(
             &a,
             &again,
             "law violated (purity): decide is not deterministic on one instance\nturn: {:?}",
             turn
         );
-        prop_assert_eq!(
+        law_eq!(
             &a,
             &b,
             "law violated (purity): decide differs between fresh instances\nturn: {:?}",
@@ -344,7 +366,7 @@ pub fn rejection_is_transparent<D: Checkable>(
     make: &dyn Fn() -> D,
     initial: &D::State,
     turns: &[Turn<D::Input>],
-) -> Result<(), TestCaseError> {
+) -> Result<(), String> {
     let full = drive(step, &make(), initial.clone(), turns);
     let kept: Vec<_> = turns
         .iter()
@@ -353,23 +375,23 @@ pub fn rejection_is_transparent<D: Checkable>(
         .map(|(turn, _)| turn.clone())
         .collect();
     let filtered = drive(step, &make(), initial.clone(), &kept);
-    prop_assert!(
+    law!(
         filtered.turns.iter().all(|record| record.accepted),
         "law violated (rejection): an accepted turn is refused once the refused turns are removed\nfull: {:?}\nfiltered: {:?}",
         full,
         filtered
     );
-    prop_assert_eq!(
+    law_eq!(
         &full.ledger,
         &filtered.ledger,
         "law violated (rejection): refused turns changed the ledger"
     );
-    prop_assert_eq!(
+    law_eq!(
         &full.effects,
         &filtered.effects,
         "law violated (rejection): refused turns changed the effect queue"
     );
-    prop_assert_eq!(
+    law_eq!(
         full.last_state(),
         filtered.last_state(),
         "law violated (rejection): refused turns changed state"

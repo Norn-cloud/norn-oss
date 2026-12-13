@@ -278,17 +278,34 @@ pub(super) fn texts(array: &dyn Array) -> Result<Vec<Option<String>>, CellError>
 mod tests {
     use super::scaled;
 
-    proptest::proptest! {
-        #[test]
-        fn scaling_matches_integer_arithmetic(whole in 1_i128..10_i128.pow(30), fraction in 0_i128..1000,
-            scale in 0_u32..=18, negative in proptest::bool::ANY) {
+    #[test]
+    fn scaling_matches_integer_arithmetic() {
+        norn_testkit::assert_hegel(256, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let whole = tc.draw(
+                gs::integers::<i128>()
+                    .min_value(1)
+                    .max_value(999_999_999_999_999_999_999_999_999_999),
+            );
+            let fraction = tc.draw(gs::integers::<i128>().min_value(0).max_value(999));
+            let scale = tc.draw(gs::integers::<u32>().min_value(0).max_value(18));
+            let negative = tc.draw(gs::booleans());
+
             let sign = if negative { "-" } else { "" };
             let text = format!("{sign}{whole}.{fraction:03}");
-            let expected = scale.checked_sub(3).and_then(|n| whole.checked_mul(1000)?.checked_add(fraction)?.checked_mul(10_i128.pow(n)))
-                .filter(|v| *v < 10_i128.pow(38)).and_then(|v| if negative { v.checked_neg() } else { Some(v) });
-            assert_eq!(scaled(&text,scale),expected);
-            assert_eq!(scaled(&format!("{whole}e{scale}"),scale),None);
-            assert_eq!(scaled(&format!(".{fraction}"),scale),None);
-        }
+            let expected = scale
+                .checked_sub(3)
+                .and_then(|n| {
+                    whole
+                        .checked_mul(1000)?
+                        .checked_add(fraction)?
+                        .checked_mul(10_i128.pow(n))
+                })
+                .filter(|v| *v < 10_i128.pow(38))
+                .and_then(|v| if negative { v.checked_neg() } else { Some(v) });
+            assert_eq!(scaled(&text, scale), expected);
+            assert_eq!(scaled(&format!("{whole}e{scale}"), scale), None);
+            assert_eq!(scaled(&format!(".{fraction}"), scale), None);
+        });
     }
 }

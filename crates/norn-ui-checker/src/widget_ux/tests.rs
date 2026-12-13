@@ -17,15 +17,18 @@ mod decimal_wire_tests {
         inferred_matches_schema(inferred, &schema, None, &mut |_, _| false, "amount")
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-        #[test]
-        fn decimal_mapping_matches_the_shared_decoder(coefficient in 0_u32..1_000_000, fraction in 0_u8..100) {
+    #[test]
+    fn decimal_mapping_matches_the_shared_decoder() {
+        norn_testkit::assert_hegel(64, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let coefficient = tc.draw(gs::integers::<u32>().min_value(0).max_value(999_999));
+            let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
+
             let text = format!("{coefficient}.{fraction:02}");
-            proptest::prop_assert!(accepts(&InferredType::Const(text.clone())).is_ok());
-            proptest::prop_assert!(accepts(&InferredType::Enum(vec![text.clone()])).is_ok());
+            assert!(accepts(&InferredType::Const(text.clone())).is_ok());
+            assert!(accepts(&InferredType::Enum(vec![text.clone()])).is_ok());
             let invalid = format!("{text}1");
-            proptest::prop_assert!(accepts(&InferredType::Const(invalid)).is_err());
-        }
+            assert!(accepts(&InferredType::Const(invalid)).is_err());
+        });
     }
 }
