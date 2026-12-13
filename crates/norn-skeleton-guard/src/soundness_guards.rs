@@ -435,6 +435,9 @@ fn check_admission_contract(
     for path in [
         CAS,
         REPLAY,
+        "crates/norn-kernel/src/commit/stages.rs",
+        "crates/norn-kernel/src/commit/pre.rs",
+        "crates/norn-kernel/src/action_commit/mod.rs",
         TEST,
         "verification/kernel-v2/models/commit-admission.qnt",
         "verification/kernel-v2/models/CommitAdmissionProofs.lean",
