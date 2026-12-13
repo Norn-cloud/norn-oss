@@ -9,11 +9,11 @@ import { checker } from "./checker.ts"
 const { NORN_BIN: native, NORN_CHECKER_WASM_PKG: pkg } = process.env
 if (process.env.CI && (!native || !pkg || !checker)) throw new Error("Client comparison requires the built CLI and WASM checker")
 
-test.each(["commerce", "operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", async journey => {
+test.each(["commerce", "commerce-windowed", "operations", "publication"])("%s report agrees across the CLI and WASM with unobserved clients left unknown", async journey => {
   if (!native || !pkg || !checker) return
   const { compareClients } = await import(pathToFileURL(join(pkg, "norn_checker_wasm.js")).href)
   if (typeof compareClients !== "function") throw new Error("Missing compareClients export")
-  const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey + suffix + ".json"), "utf8"))
+  const fixture = (suffix: string) => JSON.parse(readFileSync(join(import.meta.dir, "../../../fixtures/completeness", journey.replace("-windowed", "") + suffix + ".json"), "utf8"))
   const [probe, policy] = [fixture(""), fixture(".policy")]
   const hasWindows = journey !== "commerce"
   if (hasWindows) for (const window of fixture(".windows")) probe.evidence.push({ pins: probe.pins, observations: [], window })
