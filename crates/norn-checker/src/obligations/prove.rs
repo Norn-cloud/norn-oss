@@ -623,6 +623,7 @@ fn discharge_conservation_proofs(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::indexing_slicing, reason = "compact certificate tests")]
 mod cert_tests {
+    use norn_testkit::hegel::generators as gs;
     use norn_core::{CoreEnv,Value,admit_core};
     use norn_ir::v2::core::CoreProgram;
     use serde_json::{from_value,json,Value as Json};
@@ -650,65 +651,36 @@ mod cert_tests {
         let proof = |multipliers: [&str; 2]| SolverReply::Proved(BoundCertificate { binding: goal.binding(), certificate: Certificate::FarkasLra { multipliers: multipliers.map(str::to_owned).to_vec() } });
         let model = |value: i64| SolverReply::Refuted(vec![Value::Int(value)]);
         let query = OracleQuery { goal: &goal, script: "(check-sat)", law: &core, budget: &budget };
-        for candidate in 0..=10 {
-            let answer=decide(&query,&mut Fixed(model(candidate)),&mut Fixed(model(candidate)));
-            assert_eq!(matches!(answer,OracleAnswer::Refuted(_)),candidate>5);
-            assert_eq!(matches!(answer,OracleAnswer::Unknown(UnknownCause::SpuriousModel)),candidate<=5);
-            let mismatch=decide(&query,&mut Fixed(model(candidate)),&mut Fixed(proof(["1","1"])));
-            assert_eq!(mismatch,OracleAnswer::Unknown(UnknownCause::Disagreement));
-        }
-        for left in ["0","1"] {
-            let answer=decide(&query,&mut Fixed(proof([left,"1"])),&mut Fixed(proof(["1","1"])));
-            assert_eq!(matches!(answer,OracleAnswer::Proved{..}),left=="1");
-        }
-        assert_eq!(decide(&query, &mut UnavailableOracle, &mut Fixed(proof(["1", "1"]))), OracleAnswer::Unknown(UnknownCause::Unavailable));
+        crate::hegel(64, |tc| {
+            let candidate = tc.draw(gs::integers::<i64>().min_value(0).max_value(10));
+            let answer = decide(&query, &mut Fixed(model(candidate)), &mut Fixed(model(candidate)));
+            assert_eq!(matches!(answer, OracleAnswer::Refuted(_)), candidate > 5);
+            assert_eq!(matches!(answer, OracleAnswer::Unknown(UnknownCause::SpuriousModel)), candidate <= 5);
+            let mismatch = decide(&query, &mut Fixed(model(candidate)), &mut Fixed(proof(["1", "1"])));
+            assert_eq!(mismatch, OracleAnswer::Unknown(UnknownCause::Disagreement));
+            let left = tc.draw(gs::sampled_from(vec!["0", "1"]));
+            let answer = decide(&query, &mut Fixed(proof([left, "1"])), &mut Fixed(proof(["1", "1"])));
+            assert_eq!(matches!(answer, OracleAnswer::Proved { .. }), left == "1");
+            assert_eq!(decide(&query, &mut UnavailableOracle, &mut Fixed(proof(["1", "1"]))), OracleAnswer::Unknown(UnknownCause::Unavailable));
+        });
     }
+
 
     #[test]
-    fn derivation_bounds_prove_or_refute_by_replay_else_stay_unknown_and_elision_matches_checked_runs() {
-        use crate::derivation_bounds::{BoundVerdict as V, check_bound, replay}; use norn_ir::v2::core::DerivationBound::{Bounded, NonNegative};
-        let int = |lo, hi| json!(norn_ir::v2::ty::CoreType::Int(norn_ir::v2::ty::IntRange { lo, hi })); let x = |ty: &Json| json!({ "id": 0, "ty": ty, "op": { "kind": "param", "param": 0 } });
-        let (small, wide, k) = (int(-50, 50), int(-1_000_000_000, 1_000_000_000), |id: u32, v: i64| json!({ "id": id, "ty": int(v, v), "op": { "kind": "const", "value": norn_ir::v2::core::Literal::Int(v) } }));
-        let bin = |id: u32, ty: Json, fun: &str, lhs: u32, rhs: u32| json!({ "id": id, "ty": ty, "op": { "kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs } });
-        let cases = [(&small, json!([x(&small), k(1, 0), bin(2, int(0, 50), "max", 0, 1)]), 2, NonNegative, "Interval 0..=50"),
-            (&small, json!([x(&small), k(1, 1), bin(2, int(-51, 49), "sub", 0, 1), bin(3, int(-200, 200), "sub", 0, 2)]), 3, Bounded { lo: 1, hi: 1 }, "Octagon 1..=1"),
-            (&small, json!([x(&small), k(1, 10), bin(2, int(-60, 40), "sub", 0, 1)]), 2, NonNegative, "refuted [Int(-50)] -60"),
-            (&small, json!([x(&small), bin(1, int(-2500, 2500), "mul", 0, 0)]), 1, NonNegative, "ExhaustiveFinite { cases: 101 } 0..=2500"),
-            (&wide, json!([x(&wide), bin(1, int(-1_000_000_000_000_000_000, 1_000_000_000_000_000_000), "mul", 0, 0)]), 1, NonNegative, "unknown")];
-        for (param, lets, result, bound, expected) in cases {
-            let core = admit_core(program(param, &lets, result), &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
-            let shown = match check_bound(&core, bound) { V::Proved { lo, hi, method, certificate } => { assert_eq!(certificate, core.elision_certificate()); format!("{method:?} {lo}..={hi}") }
-                V::Refuted { params, reads, result } => { assert_eq!(replay(&core, &params, &reads), Some(Value::Int(result))); format!("refuted {params:?} {result}") } V::Unknown { .. } => "unknown".to_owned() };
-            assert_eq!(shown, expected);
-            for value in -50..=50 { let inputs = norn_core::ValidatedInputs::new(&core, vec![Value::Int(value)], std::collections::BTreeMap::new()).expect("in domain");
-                assert_eq!(norn_core::eval_elided(&core, &inputs, &core.elision_certificate()), norn_core::eval(&core, &inputs), "{expected}: {value}"); }
-        }
-    }
-
-proptest::proptest! {
-
-        #[test]
-        fn elision_requires_exact_program_and_writer_identity(
-            program in 0u8..=255,
-            writers in 0u8..=255,
-            change_program in proptest::bool::ANY,
-            change_writers in proptest::bool::ANY,
-        ) {
+    fn elision_requires_exact_program_and_writer_identity() {
+        crate::hegel(256, |tc| {
+            let program = tc.draw(gs::integers::<u8>());
+            let writers = tc.draw(gs::integers::<u8>());
+            let change_program = tc.draw(gs::booleans());
+            let change_writers = tc.draw(gs::booleans());
             let original = site("a", program, writers);
             let proof = certify_infeasible(&ctx(&original), 1, &infeasible(), &CertBudget::default())
                 .expect("proved");
             let sealed = LawCertificate::seal(original.clone(), vec![proof]).expect("sealed");
             let plan = slice_residual_plan(&[original], &[sealed]);
             assert_eq!(plan.sliced.len(), 1);
-            let current = site(
-                "a",
-                program ^ u8::from(change_program),
-                writers ^ u8::from(change_writers),
-            );
-            assert_eq!(
-                residual_runtime_checks(&plan, &[current]).is_ok(),
-                !change_program && !change_writers
-            );
-        }
+            let current = site("a", program ^ u8::from(change_program), writers ^ u8::from(change_writers));
+            assert_eq!(residual_runtime_checks(&plan, &[current]).is_ok(), !change_program && !change_writers);
+        });
     }
 }

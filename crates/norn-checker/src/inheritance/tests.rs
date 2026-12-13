@@ -47,7 +47,7 @@ fn evaluate(
 
 #[test]
 fn every_small_single_parent_graph_matches_the_old_oracle() {
-    for size in 0_usize..=4 {
+    norn_testkit::finite::check_property(0_usize..=4, |size| {
         let radix = size + 2;
         for mut encoding in 0..radix.pow(u32::try_from(size).expect("small graph")) {
             let parents: Vec<_> = (0..size)
@@ -63,7 +63,7 @@ fn every_small_single_parent_graph_matches_the_old_oracle() {
             assert_eq!(stepped, oracle(&parents), "{parents:?}");
             assert_eq!(stepped, executor_cycles(&parents), "{parents:?}");
         }
-    }
+    });
 }
 
 /// The recursive `ancestor` pack, run whole by the same executor. It shares no

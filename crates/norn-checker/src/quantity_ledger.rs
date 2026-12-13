@@ -1685,22 +1685,33 @@ fn diag(
 #[cfg(test)]
 mod tests {
     use norn_ir::quantity_ledger::{canonical_parts, checked_pow10};
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
-    proptest! {
-        #[test]
-        fn canonical_decimal_is_exact_and_idempotent(unscaled in any::<i128>(), scale in any::<u8>()) {
+    #[test]
+    fn canonical_decimal_is_exact_and_idempotent() {
+        crate::hegel(256, |tc| {
+            let unscaled = tc.draw(gs::integers::<i128>());
+            let scale = tc.draw(gs::integers::<u8>());
+
             let (coefficient, normalized_scale) = canonical_parts(unscaled, scale);
-            prop_assert!(normalized_scale <= scale);
-            prop_assert_eq!(canonical_parts(coefficient, normalized_scale), (coefficient, normalized_scale));
+            assert!(normalized_scale <= scale);
+            assert_eq!(
+                canonical_parts(coefficient, normalized_scale),
+                (coefficient, normalized_scale)
+            );
             if unscaled != 0 {
-                let gap = scale.checked_sub(normalized_scale).ok_or_else(|| TestCaseError::fail("normalization increased scale"))?;
+                let gap = scale
+                    .checked_sub(normalized_scale)
+                    .expect("normalization increased scale");
                 let factor = checked_pow10(gap);
-                prop_assert_eq!(factor.and_then(|factor| coefficient.checked_mul(factor)), Some(unscaled));
-                prop_assert!(normalized_scale == 0 || coefficient % 10 != 0);
+                assert_eq!(
+                    factor.and_then(|factor| coefficient.checked_mul(factor)),
+                    Some(unscaled)
+                );
+                assert!(normalized_scale == 0 || coefficient % 10 != 0);
             } else {
-                prop_assert_eq!((coefficient, normalized_scale), (0, 0));
+                assert_eq!((coefficient, normalized_scale), (0, 0));
             }
-        }
+        });
     }
 }

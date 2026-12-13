@@ -19,6 +19,7 @@ use crate::{checker_fixture::check_set, ir_fixture as ir};
 use norn_checker::Diagnostic;
 use norn_checker::lifecycle_writes::codes;
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
@@ -94,48 +95,106 @@ fn renamed_entity(kind: &str, namespace: &str) -> Value {
     entity
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn generated_literal_patch_sets_keep_errors_on_their_own_target(
-        masks in proptest::collection::vec((0_u8..8, 0_u8..8), 2..4)
-    ) {
-        let kinds = masks.iter().enumerate().map(|(i,_)|format!("example.Target{i}")).collect::<Vec<_>>();
+#[test]
+fn generated_literal_patch_sets_keep_errors_on_their_own_target() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let masks = tc.draw(
+            gs::vecs(norn_testkit::hegel::tuples!(
+                gs::integers::<u8>().max_value(7),
+                gs::integers::<u8>().max_value(7)
+            ))
+            .min_size(2)
+            .max_size(3),
+        );
+
+        let kinds = masks
+            .iter()
+            .enumerate()
+            .map(|(i, _)| format!("example.Target{i}"))
+            .collect::<Vec<_>>();
         let mut artifacts = Vec::new();
         let mut schemas = serde_json::Map::new();
-        for (i,kind) in kinds.iter().enumerate() {
+        for (i, kind) in kinds.iter().enumerate() {
             let mut entity = renamed_entity(kind, "example");
             for field in 0_u8..3 {
                 let name = format!("p{i}_{field}");
-                entity["payload"]["objectType"]["properties"].as_array_mut().expect("properties").push(json!({"id":name,"type":{"kind":"integer"}}));
-                schemas.insert(name,json!({"type":"integer"}));
+                entity["payload"]["objectType"]["properties"]
+                    .as_array_mut()
+                    .expect("properties")
+                    .push(json!({"id":name,"type":{"kind":"integer"}}));
+                schemas.insert(name, json!({"type":"integer"}));
             }
             artifacts.push(entity);
         }
-        let records = masks.iter().enumerate().map(|(i,(own,wrong))| {
-            let other = kinds.iter().enumerate().find(|(j,_)| *j != i).expect("another target").0;
-            let mut fields = Vec::new();
-            for field in 0_u8..3 {
-                if own & (1_u8 << field) != 0 { fields.push(format!("p{i}_{field}:1")); }
-                if wrong & (1_u8 << field) != 0 { fields.push(format!("p{other}_{field}:1")); }
-            }
-            format!("{{op:'patch',objectType:'{}',key:'{i}',patch:{{{}}}}}",kinds[i],fields.join(","))
-        }).collect::<Vec<_>>();
+        let records = masks
+            .iter()
+            .enumerate()
+            .map(|(i, (own, wrong))| {
+                let other = kinds
+                    .iter()
+                    .enumerate()
+                    .find(|(j, _)| *j != i)
+                    .expect("another target")
+                    .0;
+                let mut fields = Vec::new();
+                for field in 0_u8..3 {
+                    if own & (1_u8 << field) != 0 {
+                        fields.push(format!("p{i}_{field}:1"));
+                    }
+                    if wrong & (1_u8 << field) != 0 {
+                        fields.push(format!("p{other}_{field}:1"));
+                    }
+                }
+                format!(
+                    "{{op:'patch',objectType:'{}',key:'{i}',patch:{{{}}}}}",
+                    kinds[i],
+                    fields.join(",")
+                )
+            })
+            .collect::<Vec<_>>();
         for (i, record) in records.iter().enumerate() {
-            let mut rule = stored_write_rule("patch", "unused", json!({"type":"integer"}), &format!("[{record}]"));
+            let mut rule = stored_write_rule(
+                "patch",
+                "unused",
+                json!({"type":"integer"}),
+                &format!("[{record}]"),
+            );
             rule["artifactId"] = json!(format!("commerce.patch_target_{i}.rule"));
-            let properties = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
+            let properties =
+                &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
             properties["objectType"]["enum"] = json!(kinds);
             properties["patch"]["properties"] = Value::Object(schemas.clone());
             artifacts.push(rule);
         }
         let findings = set_diagnostics(artifacts);
-        for (i,(kind,(_,wrong))) in kinds.iter().zip(&masks).enumerate() {
+        for (i, (kind, (_, wrong))) in kinds.iter().zip(&masks).enumerate() {
             let id = format!("commerce.patch_target_{i}.rule");
-            let errors = findings.iter().filter(|d|d.artifact_id.as_deref() == Some(id.as_str())).collect::<Vec<_>>();
-            proptest::prop_assert_eq!(errors.len(),usize::from(*wrong != 0), "{}: {:?}",kind,findings);
-            proptest::prop_assert!(errors.iter().all(|d|d.message.contains(&format!("{kind:?}"))), "{}: {:?}",kind,errors);
+            let errors = findings
+                .iter()
+                .filter(|d| d.artifact_id.as_deref() == Some(id.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                errors.len(),
+                usize::from(*wrong != 0),
+                "{}: {:?}",
+                kind,
+                findings
+            );
+            assert!(
+                errors
+                    .iter()
+                    .all(|d| d.message.contains(&format!("{kind:?}"))),
+                "{}: {:?}",
+                kind,
+                errors
+            );
         }
-        proptest::prop_assert!(findings.iter().all(|d|d.code == codes::INVALID_STORED_PROPERTY_WRITE), "{:?}",findings);
-    }
+        assert!(
+            findings
+                .iter()
+                .all(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE),
+            "{:?}",
+            findings
+        );
+    });
 }

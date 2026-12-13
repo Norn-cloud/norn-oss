@@ -998,7 +998,7 @@ fn first_unbalanced(
 mod tests {
     use super::*;
     use norn_ir::UnitSystem;
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
     fn q(n: i64) -> Rational {
         Rational::new(n, 1).unwrap()
@@ -1045,19 +1045,33 @@ mod tests {
         (coordinates, vec![writer])
     }
 
-    proptest! {
-        #[test]
-        fn cons_linear_fractional_balance(n in -10000_i64..10000, d in 1_i64..10000, amount in -10000_i64..10000) {
+    #[test]
+    fn cons_linear_fractional_balance() {
+        crate::hegel(256, |tc| {
+            let n = tc.draw(gs::integers::<i64>().min_value(-10000_i64).max_value(9999));
+            let d = tc.draw(gs::integers::<i64>().min_value(1_i64).max_value(9999));
+            let amount = tc.draw(gs::integers::<i64>().min_value(-10000_i64).max_value(9999));
+
             let r = Rational::new(n, d).unwrap();
             let neg = Rational::new(n.checked_neg().unwrap(), d).unwrap();
-            prop_assert_eq!(r.add(neg), Some(q(0)));
-            prop_assert_eq!(r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap()), Some(q(0)));
+            assert_eq!(r.add(neg), Some(q(0)));
+            assert_eq!(
+                r.mul(q(amount)).unwrap().add(neg.mul(q(amount)).unwrap()),
+                Some(q(0))
+            );
             let (mut c, mut w) = system();
-            for coordinate in &mut c { coordinate.weight = Rational::new(1, d).unwrap(); }
-            prop_assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]), Ok(()));
-            let Delta::Affine(rows) = &mut w[0].delta else { unreachable!() };
+            for coordinate in &mut c {
+                coordinate.weight = Rational::new(1, d).unwrap();
+            }
+            assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]), Ok(()));
+            let Delta::Affine(rows) = &mut w[0].delta else {
+                unreachable!()
+            };
             rows[2][2] = q(amount);
-            prop_assert_eq!(check(&c, &w, &[Rational::new(1, d).unwrap(); 3]).is_ok(), amount == 0);
-        }
+            assert_eq!(
+                check(&c, &w, &[Rational::new(1, d).unwrap(); 3]).is_ok(),
+                amount == 0
+            );
+        });
     }
 }

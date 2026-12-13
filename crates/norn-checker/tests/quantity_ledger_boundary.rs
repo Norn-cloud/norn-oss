@@ -127,7 +127,7 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
     let wire = serde_json::to_value(&complete).unwrap();
     let fields = wire.as_object().unwrap();
     assert_eq!(fields.len(), 11);
-    for presence in 1..(1 << fields.len()) - 1 {
+    norn_testkit::finite::check_property(1..(1 << fields.len()) - 1, |presence| {
         let partial = fields
             .iter()
             .enumerate()
@@ -140,7 +140,7 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
                 .expect_err("nonempty partial durable state"),
             diagnostic_codes::PARTIAL_COMMIT_EVIDENCE,
         );
-    }
+    });
 }
 
 #[test]

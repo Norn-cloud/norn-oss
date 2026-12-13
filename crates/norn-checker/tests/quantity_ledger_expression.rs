@@ -23,7 +23,7 @@ use norn_ir::quantity_ledger::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
     LedgerParameterIr, LinearAmountIr,
 };
-use proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
 
 fn parameter(parameter_id: &str, scale: u8) -> LedgerParameterIr {
     LedgerParameterIr {
@@ -75,17 +75,15 @@ fn evaluate_scale_zero(amount: &LinearAmountIr, x: i128, y: i128) -> i128 {
     result
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+#[test]
+fn small_affine_programs_lower_to_the_same_exact_value() {
+    crate::checker_fixture::hegel(96, |tc| {
+        let coefficient_x = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
+        let coefficient_y = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
+        let constant = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
+        let x = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
+        let y = tc.draw(gs::integers::<i16>().min_value(-100_i16).max_value(100));
 
-    #[test]
-    fn small_affine_programs_lower_to_the_same_exact_value(
-        coefficient_x in -100_i16..=100,
-        coefficient_y in -100_i16..=100,
-        constant in -100_i16..=100,
-        x in -100_i16..=100,
-        y in -100_i16..=100,
-    ) {
         let expression = LedgerAmountExpressionNode::Add {
             left: Box::new(LedgerAmountExpressionNode::Add {
                 left: Box::new(LedgerAmountExpressionNode::Multiply {
@@ -102,12 +100,21 @@ proptest! {
         let lowered = lower_ledger_amount_expression(
             &source(0, expression),
             &[parameter("y", 0), parameter("x", 0)],
-        ).map_err(|failure| TestCaseError::fail(format!("unexpected lowering failure: {failure:?}")))?;
+        )
+        .expect("property fixture");
 
         let expected = i128::from(coefficient_x) * i128::from(x)
             + i128::from(coefficient_y) * i128::from(y)
             + i128::from(constant);
-        prop_assert_eq!(evaluate_scale_zero(&lowered, i128::from(x), i128::from(y)), expected);
-        prop_assert!(lowered.terms.windows(2).all(|pair| pair[0].parameter_id < pair[1].parameter_id));
-    }
+        assert_eq!(
+            evaluate_scale_zero(&lowered, i128::from(x), i128::from(y)),
+            expected
+        );
+        assert!(
+            lowered
+                .terms
+                .windows(2)
+                .all(|pair| pair[0].parameter_id < pair[1].parameter_id)
+        );
+    });
 }

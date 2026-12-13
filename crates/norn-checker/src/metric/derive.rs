@@ -826,6 +826,7 @@ mod ontology_derived_measures {
         clippy::indexing_slicing,
         reason = "typed fixture construction and assertions"
     )]
+    use norn_testkit::hegel::generators as gs;
 
     use super::*;
     use norn_ir::metric::{
@@ -1039,10 +1040,10 @@ mod ontology_derived_measures {
         .expect("existing plan");
         let mut showcase = [norn_ir::ExactSum::ZERO; 2];
         let mut count = 0;
-        for line in include_str!("../../../../fixtures/demo/scrap-yield-k1.csv")
+        let rows = include_str!("../../../../fixtures/demo/scrap-yield-k1.csv")
             .lines()
-            .skip(1)
-        {
+            .skip(1);
+        norn_testkit::finite::check_property(rows, |line| {
             let columns: Vec<_> = line.split(',').collect();
             let mass = |column: usize| {
                 let value: i64 = columns[column].parse().expect("integer milligrams");
@@ -1073,7 +1074,7 @@ mod ontology_derived_measures {
                 }
             }
             count += 1;
-        }
+        });
         assert_eq!(count, 80);
         let showcase =
             showcase.map(|sum| compute::arithmetic::decide(sum).expect("bounded result"));
@@ -1084,12 +1085,24 @@ mod ontology_derived_measures {
         );
     }
 
-    proptest::proptest! {
-        #[test]
-        fn structural_conservation_preserves_terms(a in "[a-z]{1,12}", b in "[a-z]{1,12}", c in "[a-z]{1,12}", wrappers in 0usize..8) {
-            proptest::prop_assume!(a != b && a != c && b != c);
-            let expression = format!("{}self.{a} == (self.{b} + self.{c}){}", "(".repeat(wrappers), ")".repeat(wrappers));
-            proptest::prop_assert_eq!(conservation_terms(&expression), Some((PropertyId(a), vec![PropertyId(b), PropertyId(c)])));
-        }
+    #[test]
+    fn structural_conservation_preserves_terms() {
+        crate::hegel(256, |tc| {
+            let a = tc.draw(gs::from_regex("[a-z]{1,12}"));
+            let b = tc.draw(gs::from_regex("[a-z]{1,12}"));
+            let c = tc.draw(gs::from_regex("[a-z]{1,12}"));
+            let wrappers = tc.draw(gs::integers::<usize>().max_value(7));
+
+            tc.assume(a != b && a != c && b != c);
+            let expression = format!(
+                "{}self.{a} == (self.{b} + self.{c}){}",
+                "(".repeat(wrappers),
+                ")".repeat(wrappers)
+            );
+            assert_eq!(
+                conservation_terms(&expression),
+                Some((PropertyId(a), vec![PropertyId(b), PropertyId(c)]))
+            );
+        });
     }
 }

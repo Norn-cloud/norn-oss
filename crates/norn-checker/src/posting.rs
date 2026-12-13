@@ -135,7 +135,7 @@ pub(crate) fn validate_identity(value: &str) -> Result<(), AccountingError> {
 mod tests {
     use super::*;
     use norn_ir::posting::AccountingAccountRef;
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
 
     fn leg(id: usize, unit: &str, amount: i128) -> AccountingLegIr {
         AccountingLegIr {
@@ -154,21 +154,35 @@ mod tests {
         }
     }
 
-    proptest! {
-        #[test]
-        fn permuting_postings_preserves_exact_state_and_verdict(
-            inputs in prop::collection::vec((any::<u8>(), any::<bool>(), -i128::MAX..=i128::MAX), 2..32)
-        ) {
-            let mut ordered: Vec<_> = inputs.into_iter().enumerate()
-                .map(|(id,(key,u,v))| (key, leg(id, if u { "U" } else { "V" }, v), v)).collect();
+    #[test]
+    fn permuting_postings_preserves_exact_state_and_verdict() {
+        crate::hegel(256, |tc| {
+            let inputs = tc.draw(
+                gs::vecs(norn_testkit::hegel::tuples!(
+                    gs::integers::<u8>(),
+                    gs::booleans(),
+                    gs::integers::<i128>().min_value(i128::MAX.saturating_neg())
+                ))
+                .min_size(2)
+                .max_size(31),
+            );
+            let mut ordered: Vec<_> = inputs
+                .into_iter()
+                .enumerate()
+                .map(|(id, (key, u, v))| (key, leg(id, if u { "U" } else { "V" }, v), v))
+                .collect();
             let evaluate = |entries: &[(u8, AccountingLegIr, i128)]| {
-                let legs: Vec<_> = entries.iter().map(|(_,leg,_)| leg.clone()).collect();
-                (entries.iter().try_fold(ExactSum::ZERO, |sum, (_,_,v)| sum.add(*v)),
-                 validate_balanced_accounting_legs("journal", &legs))
+                let legs: Vec<_> = entries.iter().map(|(_, leg, _)| leg.clone()).collect();
+                (
+                    entries
+                        .iter()
+                        .try_fold(ExactSum::ZERO, |sum, (_, _, v)| sum.add(*v)),
+                    validate_balanced_accounting_legs("journal", &legs),
+                )
             };
             let original = evaluate(&ordered);
-            ordered.sort_by_key(|(key,_,_)| *key);
-            prop_assert_eq!(evaluate(&ordered), original);
-        }
+            ordered.sort_by_key(|(key, _, _)| *key);
+            assert_eq!(evaluate(&ordered), original);
+        });
     }
 }

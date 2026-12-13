@@ -618,6 +618,7 @@ fn diag(code: &str, message: &str, path: String) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     use norn_ir::sealing::{ExtensionContributionKind, SEALING_IR_VERSION, SealableNodeKind};
 
@@ -653,16 +654,15 @@ mod tests {
         BTreeMap::from([("type".to_string(), JsonValue::String("object".to_string()))])
     }
 
-    proptest::proptest! {
+    #[test]
+    fn grants_require_both_capabilities_and_the_exposed_owner() {
+        crate::hegel(256, |tc| {
+            let exposed = tc.draw(gs::booleans());
+            let owner = tc.draw(gs::booleans());
+            let read = tc.draw(gs::booleans());
+            let extend = tc.draw(gs::booleans());
+            let name = tc.draw(gs::from_regex("[a-z]{1,12}"));
 
-        #[test]
-        fn grants_require_both_capabilities_and_the_exposed_owner(
-            exposed in proptest::bool::ANY,
-            owner in proptest::bool::ANY,
-            read in proptest::bool::ANY,
-            extend in proptest::bool::ANY,
-            name in "[a-z]{1,12}",
-        ) {
             let seal = if exposed { exposed_base() } else { base() };
             let mut point = extension_point(object_contract());
             if !owner {
@@ -690,6 +690,6 @@ mod tests {
                 requested_by: name,
             };
             assert!(!validate_customization_overlay(&[seal], &[], &[unseal]).ok);
-        }
+        });
     }
 }

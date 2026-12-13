@@ -68,3 +68,15 @@ pub(crate) fn set_codes(
 ) -> BTreeSet<String> {
     codes(&check_set(candidates, base))
 }
+
+pub fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Hegel, Settings};
+    Hegel::new(test)
+        .settings(
+            Settings::new()
+                .test_cases(cases)
+                .derandomize(true)
+                .database(None),
+        )
+        .run();
+}

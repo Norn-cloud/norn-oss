@@ -14,7 +14,7 @@ use norn_ir::{
     ArtifactPayload, PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef,
     PropertyTypeName, RuntimeValue,
 };
-use proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
 
 const MISMATCH: &str = "core.values.unit_mismatch";
 
@@ -63,43 +63,93 @@ fn property(name: &str) -> EffectiveProperty {
     catalog_ref_property("unit", format!("core.units.{name}"), &catalog())
 }
 
-proptest! {
-    #[test]
-    fn val_unit_factor_and_dimension_cannot_be_substituted(index in 0..units::UNITS.len(), candidate in any::<i64>()) {
-        let (code, name, dimension, numerator, denominator) = units::UNITS.get(index).copied().expect("bounded index");
+#[test]
+fn val_unit_factor_and_dimension_cannot_be_substituted() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let index = tc.draw(
+            gs::integers()
+                .min_value(0)
+                .max_value(units::UNITS.len().saturating_sub(1)),
+        );
+        let candidate = tc.draw(gs::integers::<i64>());
+
+        let (code, name, dimension, numerator, denominator) =
+            units::UNITS.get(index).copied().expect("bounded index");
         let constraint = property(name);
         let mut record = norn_ir::runtime_object! { "code" => code, "dimension" => dimension, "numerator" => numerator, "denominator" => denominator };
-        prop_assert!(constraint.check_runtime_value(&record).is_ok());
-        record.as_object_mut().expect("record").insert("numerator".to_owned(), candidate.into());
-        prop_assert_eq!(constraint.check_runtime_value(&record).is_ok(), candidate == numerator);
-        record.as_object_mut().expect("record").insert("numerator".to_owned(), numerator.into());
-        record.as_object_mut().expect("record").insert("denominator".to_owned(), candidate.into());
-        prop_assert_eq!(constraint.check_runtime_value(&record).is_ok(), candidate == denominator);
-        record.as_object_mut().expect("record").insert("denominator".to_owned(), denominator.into());
-        record.as_object_mut().expect("record").insert("dimension".to_owned(), RuntimeValue::from("currency"));
-        prop_assert!(constraint.check_runtime_value(&record).is_err());
+        assert!(constraint.check_runtime_value(&record).is_ok());
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("numerator".to_owned(), candidate.into());
+        assert_eq!(
+            constraint.check_runtime_value(&record).is_ok(),
+            candidate == numerator
+        );
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("numerator".to_owned(), numerator.into());
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("denominator".to_owned(), candidate.into());
+        assert_eq!(
+            constraint.check_runtime_value(&record).is_ok(),
+            candidate == denominator
+        );
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("denominator".to_owned(), denominator.into());
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("dimension".to_owned(), RuntimeValue::from("currency"));
+        assert!(constraint.check_runtime_value(&record).is_err());
         let other_dimension = if dimension == "time" { "mass" } else { "time" };
-        record.as_object_mut().expect("record").insert("dimension".to_owned(), other_dimension.into());
-        prop_assert!(constraint.check_runtime_value(&record).is_err());
-    }
-    #[test]
-    fn val_unit_admission_preserves_case_and_system(code in unit_code(), ucum in any::<bool>()) {
-        let system = if ucum { norn_ir::UnitSystem::Ucum } else { norn_ir::UnitSystem::Qudt };
-        let member = norn_ir::RecordMember { id: PropertyId("amount".to_owned()), property_type: unit_type(&code, system), constraints: PropertyConstraints::default() };
-        let artifact = declaration(PropertyType::Record { members: vec![member] });
+        record
+            .as_object_mut()
+            .expect("record")
+            .insert("dimension".to_owned(), other_dimension.into());
+        assert!(constraint.check_runtime_value(&record).is_err());
+    });
+}
+#[test]
+fn val_unit_admission_preserves_case_and_system() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let code = tc.draw(unit_code());
+        let ucum = tc.draw(gs::booleans());
+
+        let system = if ucum {
+            norn_ir::UnitSystem::Ucum
+        } else {
+            norn_ir::UnitSystem::Qudt
+        };
+        let member = norn_ir::RecordMember {
+            id: PropertyId("amount".to_owned()),
+            property_type: unit_type(&code, system),
+            constraints: PropertyConstraints::default(),
+        };
+        let artifact = declaration(PropertyType::Record {
+            members: vec![member],
+        });
         let findings = unit_findings(&artifact, &[units::pack().expect("pack")]);
         let expected = ucum && units::UNITS.iter().any(|unit| unit.0 == code);
-        prop_assert_eq!(findings.is_empty(), expected);
+        assert_eq!(findings.is_empty(), expected);
         if !expected {
-            prop_assert!(findings.iter().any(|d| d.code == MISMATCH && d.span.as_ref().is_some_and(|s| s.pointer == "/payload/propertyTypes/0/type/members/0/type/unit")));
+            assert!(findings.iter().any(|d| d.code == MISMATCH
+                && d.span.as_ref().is_some_and(
+                    |s| s.pointer == "/payload/propertyTypes/0/type/members/0/type/unit"
+                )));
         }
-    }
+    });
 }
 
 /// Real unit codes, the same codes with every letter's case flipped, and
 /// arbitrary short codes: a bare regex almost never produced a real code, so
 /// the admitted branch went unexercised.
-fn unit_code() -> impl Strategy<Value = String> {
+fn unit_code() -> impl gs::PrintableGenerator<String> {
     let real: Vec<String> = units::UNITS.iter().map(|unit| unit.0.to_owned()).collect();
     let flipped: Vec<String> = real
         .iter()
@@ -115,10 +165,11 @@ fn unit_code() -> impl Strategy<Value = String> {
                 .collect()
         })
         .collect();
-    prop_oneof![
-        2 => prop::sample::select(real),
-        1 => prop::sample::select(flipped),
-        1 => "[A-Za-z]{1,5}",
+    norn_testkit::hegel::one_of![
+        gs::sampled_from(real.clone()),
+        gs::sampled_from(real),
+        gs::sampled_from(flipped),
+        gs::from_regex("[A-Za-z]{1,5}"),
     ]
 }
 

@@ -21,7 +21,7 @@ use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
-use proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const TYPES: [(&str, &str); 4] = [
@@ -177,12 +177,26 @@ fn pipeline() -> TransformPlan {
     )
 }
 
-prop_compose! {
-    fn orders()(rows in prop::collection::vec((0u32..40, 0i64..5_000, 0usize..4), 0..30)) -> Vec<(String, String, String, String)> {
-        rows.into_iter().enumerate().map(|(i, (day, cents, cust))| {
-            (format!("o{i}"), format!("{}T12:00:00Z", add_days("2026-10-01", day)), format!("{}.{:02}", cents / 100, cents % 100), format!("c{cust}"))
-        }).collect()
-    }
+fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<(String, String, String, String)> {
+    let rows = tc.draw(
+        gs::vecs(norn_testkit::hegel::tuples!(
+            gs::integers::<u32>().max_value(39),
+            gs::integers::<i64>().min_value(0).max_value(4_999),
+            gs::integers::<usize>().max_value(3)
+        ))
+        .max_size(29),
+    );
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, (day, cents, cust))| {
+            (
+                format!("o{i}"),
+                format!("{}T12:00:00Z", add_days("2026-10-01", day)),
+                format!("{}.{:02}", cents / 100, cents % 100),
+                format!("c{cust}"),
+            )
+        })
+        .collect()
 }
 
 fn bucket(date: &str, grain: TimeGrain) -> String {
@@ -198,52 +212,110 @@ fn bucket(date: &str, grain: TimeGrain) -> String {
     text
 }
 
-proptest! {
-    #[test]
-    fn evaluation_is_deterministic_under_input_order(rows in orders(), seed in any::<u64>()) {
+#[test]
+fn evaluation_is_deterministic_under_input_order() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let rows = orders(&tc);
+        let seed = tc.draw(gs::integers::<u64>());
+
         let plan = pipeline();
         let customers = vec![
-            row("c0", &[("email", s("a@x")), ("region", s("north")), ("credit", num("0"))]),
-            row("c1", &[("email", s("b@x")), ("region", s("south")), ("credit", num("0"))]),
-            row("c2", &[("email", s("c@x")), ("region", s("north")), ("credit", num("0"))]),
+            row(
+                "c0",
+                &[
+                    ("email", s("a@x")),
+                    ("region", s("north")),
+                    ("credit", num("0")),
+                ],
+            ),
+            row(
+                "c1",
+                &[
+                    ("email", s("b@x")),
+                    ("region", s("south")),
+                    ("credit", num("0")),
+                ],
+            ),
+            row(
+                "c2",
+                &[
+                    ("email", s("c@x")),
+                    ("region", s("north")),
+                    ("credit", num("0")),
+                ],
+            ),
         ];
         let build = |rows: &[(String, String, String, String)]| TransformInput {
             rows: BTreeMap::from([
-                ("order".to_owned(), rows.iter().map(|(id, at, amt, _)| order(id, at, "EGP", amt)).collect()),
+                (
+                    "order".to_owned(),
+                    rows.iter()
+                        .map(|(id, at, amt, _)| order(id, at, "EGP", amt))
+                        .collect(),
+                ),
                 ("customer".to_owned(), customers.clone()),
             ]),
-            links: BTreeMap::from([(("order".to_owned(), "customer".to_owned()), rows.iter().map(|(id, _, _, c)| (id.clone(), vec![c.clone()])).collect())]),
+            links: BTreeMap::from([(
+                ("order".to_owned(), "customer".to_owned()),
+                rows.iter()
+                    .map(|(id, _, _, c)| (id.clone(), vec![c.clone()]))
+                    .collect(),
+            )]),
         };
         let forward = evaluate(&plan, &build(&rows)).expect("forward");
         let mut shuffled = rows.clone();
         let len = shuffled.len().max(1);
-        shuffled.rotate_left(usize::try_from(seed % u64::try_from(len).expect("len")).expect("rot"));
+        shuffled
+            .rotate_left(usize::try_from(seed % u64::try_from(len).expect("len")).expect("rot"));
         shuffled.reverse();
         let backward = evaluate(&plan, &build(&shuffled)).expect("backward");
-        prop_assert_eq!(&forward, &backward);
-        let positive = rows.iter().filter(|(_, _, amt, _)| Decimal::parse(amt).expect("d") > Decimal::ZERO).count();
-        let counted: i64 = forward.rows.iter().map(|r| {
-            let RuntimeValue::Number(n) = &r.values["orders"] else { panic!("a count") };
-            n.to_i64().expect("count")
-        }).sum();
-        prop_assert_eq!(usize::try_from(counted).expect("count"), positive);
-        let members: usize = forward.rows.iter().map(|r| r.members.iter().filter(|m| m.alias == "order").count()).sum();
-        prop_assert_eq!(members, positive);
-    }
+        assert_eq!(&forward, &backward);
+        let positive = rows
+            .iter()
+            .filter(|(_, _, amt, _)| Decimal::parse(amt).expect("d") > Decimal::ZERO)
+            .count();
+        let counted: i64 = forward
+            .rows
+            .iter()
+            .map(|r| {
+                let RuntimeValue::Number(n) = &r.values["orders"] else {
+                    panic!("a count")
+                };
+                n.to_i64().expect("count")
+            })
+            .sum();
+        assert_eq!(usize::try_from(counted).expect("count"), positive);
+        let members: usize = forward
+            .rows
+            .iter()
+            .map(|r| r.members.iter().filter(|m| m.alias == "order").count())
+            .sum();
+        assert_eq!(members, positive);
+    });
+}
 
-    #[test]
-    fn calendar_buckets_follow_iso_utc(day in 0u32..3_000) {
+#[test]
+fn calendar_buckets_follow_iso_utc() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let day = tc.draw(gs::integers::<u32>().max_value(2999));
+
         let date = add_days("2019-12-30", day);
         let week = bucket(&date, TimeGrain::Week);
-        prop_assert_eq!(weekday(&week), 0);
-        prop_assert!((0..7).contains(&days_between(&week, &date)));
+        assert_eq!(weekday(&week), 0);
+        assert!((0..7).contains(&days_between(&week, &date)));
         let month = bucket(&date, TimeGrain::Month);
-        prop_assert!(month.ends_with("-01") && date.starts_with(&month[..8]));
+        assert!(month.ends_with("-01") && date.starts_with(&month[..8]));
         let quarter = bucket(&date, TimeGrain::Quarter);
-        prop_assert!(matches!(&quarter[5..], "01-01" | "04-01" | "07-01" | "10-01"));
-        prop_assert_eq!(bucket(&date, TimeGrain::Year), format!("{}-01-01", &date[..4]));
-        prop_assert_eq!(bucket(&date, TimeGrain::Day), date);
-    }
+        assert!(matches!(
+            &quarter[5..],
+            "01-01" | "04-01" | "07-01" | "10-01"
+        ));
+        assert_eq!(
+            bucket(&date, TimeGrain::Year),
+            format!("{}-01-01", &date[..4])
+        );
+        assert_eq!(bucket(&date, TimeGrain::Day), date);
+    });
 }
 
 const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
