@@ -153,5 +153,130 @@
         }
       ]
     }
+  },
+  "earlier batch denies settlement coverage": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/3/window": {
+        "firstCommit": 1,
+        "throughCommit": 10,
+        "sources": [
+          "settle@1",
+          "report@1"
+        ],
+        "gapFree": true,
+        "coverage": [
+          {
+            "requirementId": "payment",
+            "assertionId": "settlement",
+            "kind": "original",
+            "causalLinksComplete": false
+          }
+        ]
+      }
+    }
+  },
+  "later batch denies settlement coverage": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/5/window": {
+        "firstCommit": 1,
+        "throughCommit": 10,
+        "sources": [
+          "settle@1",
+          "report@1"
+        ],
+        "gapFree": true,
+        "coverage": [
+          {
+            "requirementId": "payment",
+            "assertionId": "settlement",
+            "kind": "original",
+            "causalLinksComplete": false
+          }
+        ]
+      }
+    }
+  },
+  "same settlement interval reports a gap": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "missing_evidence",
+    "reason": "incomplete_window",
+    "set": {
+      "/evidence/5/window": {
+        "firstCommit": 1,
+        "throughCommit": 10,
+        "sources": [
+          "settle@1",
+          "report@1"
+        ],
+        "gapFree": false,
+        "coverage": [
+          {
+            "requirementId": "payment",
+            "assertionId": "settlement",
+            "kind": "original",
+            "causalLinksComplete": true
+          }
+        ]
+      }
+    }
+  },
+  "different incomplete interval leaves full settlement window intact": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "set": {
+      "/evidence/5/window": {
+        "firstCommit": 1,
+        "throughCommit": 11,
+        "sources": [
+          "settle@1",
+          "report@1"
+        ],
+        "gapFree": false,
+        "coverage": [
+          {
+            "requirementId": "payment",
+            "assertionId": "settlement",
+            "kind": "original",
+            "causalLinksComplete": false
+          }
+        ]
+      }
+    }
+  },
+  "duplicate settlement window across batches": {
+    "assertion": "settlement",
+    "trigger": "instance-5",
+    "verdict": "satisfied",
+    "reason": "matched",
+    "set": {
+      "/evidence/3/window": {
+        "firstCommit": 1,
+        "throughCommit": 10,
+        "sources": [
+          "settle@1",
+          "report@1"
+        ],
+        "gapFree": true,
+        "coverage": [
+          {
+            "requirementId": "payment",
+            "assertionId": "settlement",
+            "kind": "original",
+            "causalLinksComplete": true
+          }
+        ]
+      }
+    }
   }
 }

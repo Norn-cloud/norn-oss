@@ -6,7 +6,7 @@ mod precedence;
 use norn_ir::completeness::{
     Analysis, Applicability, Assertion, Batch, Binding, BindingStatus, Capability, Cardinality,
     Citation, Finding, Grade, Kind, Observation, Pins, Probe, Reason, Report, RowPair,
-    SchemaVersion, Verdict, Window,
+    SchemaVersion, Verdict,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -319,7 +319,7 @@ fn compare_batches(
                 Reason::UnsupportedTransition,
             ));
         }
-        let complete = windows.iter().copied().any(|w| covers(w, a));
+        let complete = covers(&windows, a);
         let last_unlinked = events.last_unlinked(a);
         let mut triggered = false;
         let candidates = events
@@ -407,13 +407,41 @@ fn actor_rules<'a>(
     Ok(rules)
 }
 
-fn candidate_windows<'a>(probe: &Probe, batches: &'a [Batch]) -> Vec<&'a Window> {
-    batches
+type CoverageIndex<'a> = BTreeMap<(&'a str, &'a str, Kind, &'a BTreeSet<String>), u64>;
+
+/// Repeated reports for one pinned interval and source set must agree.
+/// A distinct interval may independently prove full coverage.
+fn candidate_windows<'a>(probe: &Probe, batches: &'a [Batch]) -> CoverageIndex<'a> {
+    let mut groups = BTreeMap::new();
+    for window in batches
         .iter()
         .filter(|batch| batch.pins == probe.pins)
         .filter_map(|batch| batch.window.as_ref())
-        .filter(|w| w.gap_free && w.first_commit <= probe.first_commit)
-        .collect()
+        .filter(|w| w.first_commit <= probe.first_commit)
+    {
+        let key = (window.first_commit, window.through_commit, &window.sources);
+        let (gap_free, claims) = groups.entry(key).or_insert_with(|| (true, BTreeMap::new()));
+        *gap_free &= window.gap_free;
+        for c in &window.coverage {
+            let claim = (c.requirement_id.as_str(), c.assertion_id.as_str(), c.kind);
+            *claims.entry(claim).or_insert(true) &= c.causal_links_complete;
+        }
+    }
+    let mut index = CoverageIndex::new();
+    for ((_, through, sources), (gap_free, claims)) in groups {
+        if !gap_free {
+            continue;
+        }
+        for ((requirement, assertion, kind), complete) in claims {
+            if complete {
+                let latest = index
+                    .entry((requirement, assertion, kind, sources))
+                    .or_default();
+                *latest = (*latest).max(through);
+            }
+        }
+    }
+    index
 }
 
 fn effect_kind(analysis: Analysis) -> Option<Kind> {
@@ -427,24 +455,18 @@ fn effect_kind(analysis: Analysis) -> Option<Kind> {
     }
 }
 
-fn covers(w: &Window, a: &Assertion) -> bool {
-    if w.through_commit < a.deadline_commit || w.sources != a.sources {
-        return false;
-    }
-    let kind = effect_kind(a.analysis);
-    let mut found = false;
-    for c in &w.coverage {
-        if c.requirement_id == a.requirement_id
-            && c.assertion_id == a.assertion_id
-            && Some(c.kind) == kind
-        {
-            if !c.causal_links_complete {
-                return false;
-            }
-            found = true;
-        }
-    }
-    found
+fn covers(index: &CoverageIndex<'_>, a: &Assertion) -> bool {
+    effect_kind(a.analysis).is_some_and(|kind| {
+        let key = (
+            a.requirement_id.as_str(),
+            a.assertion_id.as_str(),
+            kind,
+            &a.sources,
+        );
+        index
+            .get(&key)
+            .is_some_and(|through| *through >= a.deadline_commit)
+    })
 }
 
 fn validate_pins(p: &Pins) -> Result<(), &'static str> {
