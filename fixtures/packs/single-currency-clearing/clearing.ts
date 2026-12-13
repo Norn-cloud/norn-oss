@@ -292,7 +292,7 @@ export const SettledRequiresClearScreening = Norn.law({
     response: {
       kind: "predicate",
       expression: Norn.expression(PaymentFacts, self =>
-        self.status !== "settled" || ((self.screening_decision ?? "") === "clear" && self.screening_digest !== null)),
+        self.status !== "settled" || ((self.screening_decision ?? "error") === "clear" && self.screening_digest !== null)),
     },
   },
   dependencies: [{ artifactId: "clearing.PaymentInstruction.entity", kind: "entity", version: "0.1.0", required: true }],
@@ -334,7 +334,7 @@ const InitiatePaymentInput = Schema.Struct({
   receiver_id: Schema.String,
   resource_id: Schema.String,
   action: Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"]),
-  occurred_at: Schema.String,
+  occurred_at: Norn.timestamp("utc"),
   quantity: Schema.String,
   amount_minor: Schema.String,
   unit: Schema.NullOr(Schema.String),

@@ -366,7 +366,7 @@ fn select_fields(
             | PropertyType::Duration
             | PropertyType::JsonExt
             | PropertyType::Ref { .. } => {
-                SchemaProjection::closed_value_type(at, ty, TemporalWire::text_if(temporal_wire))?
+                SchemaProjection::closed_value_type(at, ty, TemporalWire::typed_if(temporal_wire))?
             }
         };
         result.push((

@@ -385,7 +385,7 @@ impl DefinitionCompiler<'_> {
             } else {
                 let node = self.schemas.read_entity_record(checker, type_expr, 0)?;
                 self.schemas
-                    .closed(&node, NullableMode::Any, TemporalWire::Text, expansion)?
+                    .closed(&node, NullableMode::Any, TemporalWire::Typed, expansion)?
             };
             let key_node = self.deref(checker, Self::member(&m, "key", entry)?)?;
             let is_array = !is_string_literal_like(key_node)

@@ -36,7 +36,7 @@ export const Source = Norn.sourceSchema({
 const Input = Schema.Struct({
   id: Schema.String, source_row: Schema.String,
   input: Schema.Finite, recovered: Schema.Finite, loss: Schema.Finite,
-  occurred_at: Schema.String, metal: Schema.String,
+  occurred_at: Norn.timestamp("utc"), metal: Schema.String,
 })
 export const Mapping = Norn.mapping({
   id: "demo.scrap.mapping", title: "Pinned scrap source mapping", version: "0.1.0",

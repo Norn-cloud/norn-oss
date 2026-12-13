@@ -1,6 +1,7 @@
+import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, AgentRole, Resource, Commitment, EconomicEvent, LedgerEffect } from "../rea/rea.ts"
-import { Catalog, Item, Party, PartyRole, Holding, OrderLine, Delivery, Posting, Settlement, SettlementObservation, ISO_4217_CODE_SET } from "../canon/records.ts"
+import { Catalog, Item, Party, PartyRole, Holding, OrderLine, Delivery, Posting, Settlement, SettlementObservation, ISO_4217, ISO_4217_CODE_SET } from "../canon/records.ts"
 
 export const Source = Norn.sourceSchema({
   id: "erpnext.three.source",
@@ -103,6 +104,39 @@ export const Source = Norn.sourceSchema({
   ]
 })
 
+const EmptyRow = Schema.Struct({})
+const ItemRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, code: Schema.String, label: Schema.String,
+})
+const HoldingRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, resource_code: Schema.String, quantity: Norn.decimal(6),
+  unit: Schema.Literals(["g"]), location: Schema.String, item_ref: Schema.String, owner_ref: Schema.String,
+  custodian_ref: Schema.String, stock_cost: Norn.decimal(6), cost_currency: Schema.Literals(ISO_4217),
+  valuation_method: Schema.Literals(["moving_average"]), modified: Norn.timestamp("utc"),
+})
+const PartyRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, label: Schema.String, role: Schema.String,
+})
+const OrderRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, quantity: Norn.decimal(6), unit: Schema.Literals(["g"]),
+  due_at: Norn.timestamp("utc"), provider_ref: Schema.String, receiver_ref: Schema.String, holding_ref: Schema.String,
+})
+const DeliveryRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, quantity: Norn.decimal(6), unit: Schema.Literals(["g"]),
+  occurred_at: Norn.timestamp("utc"), provider_ref: Schema.String, receiver_ref: Schema.String,
+  holding_ref: Schema.String, order_ref: Schema.String,
+})
+const PostingRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, account_code: Schema.String, amount: Norn.decimal(6),
+  currency: Schema.Literals(ISO_4217), book: Schema.Literals(["demo/stock-usd"]),
+  account_role: Schema.Literals(["cogs", "inventory"]), event_ref: Schema.String,
+})
+const SettlementRow = Schema.Struct({
+  name: Schema.String, custom_norn_ref: Schema.String, amount: Norn.decimal(6),
+  currency: Schema.Literals(ISO_4217), kind: Schema.Literals(["payment", "refund"]),
+  payer_ref: Schema.String, payee_ref: Schema.String,
+})
+
 export const Mapping = Norn.mapping({
   id: "erpnext.three.mapping",
   title: "erpnext synthetic observations to the REA canon",
@@ -115,48 +149,63 @@ export const Mapping = Norn.mapping({
       id: "item",
       source: {dataset: "Item"},
       target: {type: Item, interface: Catalog},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Item/' + input.name",
-      properties: [{property: "id", value: "input.custom_norn_ref"}, {property: "code", value: "input.code"}, {property: "label", value: "input.label"}],
+      subject: Norn.expression(ItemRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(ItemRow, input => "erpnext/demo/Item/" + input.name),
+      properties: [
+        {property: "id", value: Norn.expression(ItemRow, input => input.custom_norn_ref)},
+        {property: "code", value: Norn.expression(ItemRow, input => input.code)},
+        {property: "label", value: Norn.expression(ItemRow, input => input.label)},
+      ],
       ignoredFields: [{field: "sku", reason: "Alias only; duplicate SKUs do not establish identity."}, {field: "price", reason: "Sales price is not stock cost, valuation or a ledger effect."}]
     },
     {
       id: "holding",
       source: {dataset: "Warehouse Lot Balance"},
       target: {type: Holding, interface: Resource},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Warehouse Lot Balance/' + input.name",
+      subject: Norn.expression(HoldingRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(HoldingRow, input => "erpnext/demo/Warehouse Lot Balance/" + input.name),
       properties: [
-        {property: "resource_code", value: "input.resource_code"},
-        {property: "quantity", value: "input.quantity"},
-        {property: "observed_at", value: "timestamp(input.modified)"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "valuation_method", value: "input.valuation_method"},
-        {property: "location", value: "input.location"},
-        {property: "quantity_basis", value: "'on_hand'"},
-        {property: "stock_cost", value: "input.stock_cost"},
-        {property: "cost_currency", value: "input.cost_currency"}
+        {property: "resource_code", value: Norn.expression(HoldingRow, input => input.resource_code)},
+        {property: "quantity", value: Norn.expression(HoldingRow, input => input.quantity)},
+        {property: "observed_at", value: Norn.expression(HoldingRow, input => input.modified)},
+        {property: "unit", value: Norn.expression(HoldingRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valuation_method", value: Norn.expression(HoldingRow, input => input.valuation_method)},
+        {property: "location", value: Norn.expression(HoldingRow, input => input.location)},
+        {property: "quantity_basis", value: Norn.expression(EmptyRow, () => "on_hand")},
+        {property: "stock_cost", value: Norn.expression(HoldingRow, input => input.stock_cost)},
+        {property: "cost_currency", value: Norn.expression(HoldingRow, input => input.cost_currency)}
       ],
-      links: [{link: "item", targetMap: "item", key: "input.item_ref"}, {link: "owner", targetMap: "party", key: "input.owner_ref"}, {link: "custodian", targetMap: "party", key: "input.custodian_ref"}]
+      links: [
+        {link: "item", targetMap: "item", key: Norn.expression(HoldingRow, input => input.item_ref)},
+        {link: "owner", targetMap: "party", key: Norn.expression(HoldingRow, input => input.owner_ref)},
+        {link: "custodian", targetMap: "party", key: Norn.expression(HoldingRow, input => input.custodian_ref)},
+      ]
     },
     {
       id: "party",
       source: {dataset: "Party"},
       target: {type: Party, interface: Agent},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Party/' + input.name",
-      properties: [{property: "display_name", value: "input.label"}, {property: "kind", value: "'organization'"}],
+      subject: Norn.expression(PartyRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(PartyRow, input => "erpnext/demo/Party/" + input.name),
+      properties: [
+        {property: "display_name", value: Norn.expression(PartyRow, input => input.label)},
+        {property: "kind", value: Norn.expression(EmptyRow, () => "organization")},
+      ],
       ignoredFields: [{field: "role", reason: "Mapped separately as an AgentRole; a customer role is not an Agent subtype."}]
     },
     {
       id: "party_role",
       source: {dataset: "Party"},
       target: {type: PartyRole, interface: AgentRole},
-      subject: "input.custom_norn_ref + '/role/' + input.role",
-      sourceRecord: "'erpnext/demo/Party/' + input.name",
-      properties: [{property: "role", value: "input.role"}, {property: "valid_from", value: "null"}, {property: "valid_to", value: "null"}],
-      links: [{link: "agent", targetMap: "party", key: "input.custom_norn_ref"}],
+      subject: Norn.expression(PartyRow, input => input.custom_norn_ref + "/role/" + input.role),
+      sourceRecord: Norn.expression(PartyRow, input => "erpnext/demo/Party/" + input.name),
+      properties: [
+        {property: "role", value: Norn.expression(PartyRow, input => input.role)},
+        {property: "valid_from", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valid_to", value: Norn.expression(EmptyRow, () => null)},
+      ],
+      links: [{link: "agent", targetMap: "party", key: Norn.expression(PartyRow, input => input.custom_norn_ref)}],
       gaps: [{member: "counterparty", reason: "not_in_source", note: "The fixture role is scoped to the demo organisation, not an inferred bilateral legal relationship."}],
       ignoredFields: [{field: "label", reason: "Agent label is mapped by party."}]
     },
@@ -164,31 +213,40 @@ export const Mapping = Norn.mapping({
       id: "order",
       source: {dataset: "Sales Order Item"},
       target: {type: OrderLine, interface: Commitment},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Sales Order Item/' + input.name",
-      properties: [{property: "quantity", value: "input.quantity"}, {property: "unit", value: "input.unit"}, {property: "currency", value: "null"}, {property: "due_at", value: "timestamp(input.due_at)"}],
-      lifecycles: [{property: "status", state: "'promised'"}],
-      links: [{link: "provider", targetMap: "party", key: "input.provider_ref"}, {link: "receiver", targetMap: "party", key: "input.receiver_ref"}, {link: "resource", targetMap: "holding", key: "input.holding_ref"}]
+      subject: Norn.expression(OrderRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(OrderRow, input => "erpnext/demo/Sales Order Item/" + input.name),
+      properties: [
+        {property: "quantity", value: Norn.expression(OrderRow, input => input.quantity)},
+        {property: "unit", value: Norn.expression(OrderRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "due_at", value: Norn.expression(OrderRow, input => input.due_at)},
+      ],
+      lifecycles: [{property: "status", state: Norn.expression(EmptyRow, () => "promised")}],
+      links: [
+        {link: "provider", targetMap: "party", key: Norn.expression(OrderRow, input => input.provider_ref)},
+        {link: "receiver", targetMap: "party", key: Norn.expression(OrderRow, input => input.receiver_ref)},
+        {link: "resource", targetMap: "holding", key: Norn.expression(OrderRow, input => input.holding_ref)},
+      ]
     },
     {
       id: "delivery",
       source: {dataset: "Delivery Note Item"},
       target: {type: Delivery, interface: EconomicEvent},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Delivery Note Item/' + input.name",
+      subject: Norn.expression(DeliveryRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(DeliveryRow, input => "erpnext/demo/Delivery Note Item/" + input.name),
       properties: [
-        {property: "quantity", value: "input.quantity"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "action", value: "'transfer_ownership'"},
-        {property: "occurred_at", value: "timestamp(input.occurred_at)"}
+        {property: "quantity", value: Norn.expression(DeliveryRow, input => input.quantity)},
+        {property: "unit", value: Norn.expression(DeliveryRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "action", value: Norn.expression(EmptyRow, () => "transfer_ownership")},
+        {property: "occurred_at", value: Norn.expression(DeliveryRow, input => input.occurred_at)}
       ],
       gaps: [{member: "reverses", reason: "not_in_source", note: "Only completed forward deliveries; returns and corrections require explicit original-event evidence."}],
       links: [
-        {link: "provider", targetMap: "party", key: "input.provider_ref"},
-        {link: "receiver", targetMap: "party", key: "input.receiver_ref"},
-        {link: "resource", targetMap: "holding", key: "input.holding_ref"},
-        {link: "fulfils", targetMap: "order", key: "input.order_ref"}
+        {link: "provider", targetMap: "party", key: Norn.expression(DeliveryRow, input => input.provider_ref)},
+        {link: "receiver", targetMap: "party", key: Norn.expression(DeliveryRow, input => input.receiver_ref)},
+        {link: "resource", targetMap: "holding", key: Norn.expression(DeliveryRow, input => input.holding_ref)},
+        {link: "fulfils", targetMap: "order", key: Norn.expression(DeliveryRow, input => input.order_ref)}
       ],
       ignoredFields: [{field: "posting_state", reason: "Only the explicitly posted synthetic export profile is admitted by its closed source code set."}]
     },
@@ -196,26 +254,33 @@ export const Mapping = Norn.mapping({
       id: "posting",
       source: {dataset: "GL Entry"},
       target: {type: Posting, interface: LedgerEffect},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/GL Entry/' + input.name",
+      subject: Norn.expression(PostingRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(PostingRow, input => "erpnext/demo/GL Entry/" + input.name),
       properties: [
-        {property: "account_code", value: "input.account_code"},
-        {property: "amount", value: "input.amount"},
-        {property: "currency", value: "input.currency"},
-        {property: "book", value: "input.book"},
-        {property: "account_role", value: "input.account_role"}
+        {property: "account_code", value: Norn.expression(PostingRow, input => input.account_code)},
+        {property: "amount", value: Norn.expression(PostingRow, input => input.amount)},
+        {property: "currency", value: Norn.expression(PostingRow, input => input.currency)},
+        {property: "book", value: Norn.expression(PostingRow, input => input.book)},
+        {property: "account_role", value: Norn.expression(PostingRow, input => input.account_role)}
       ],
-      links: [{link: "event", targetMap: "delivery", key: "input.event_ref"}],
+      links: [{link: "event", targetMap: "delivery", key: Norn.expression(PostingRow, input => input.event_ref)}],
       ignoredFields: [{field: "posting_state", reason: "Only the explicitly posted synthetic export profile is admitted by its closed source code set."}]
     },
     {
       id: "settlement",
       source: {dataset: "Payment Entry"},
       target: {type: SettlementObservation, interface: Settlement},
-      subject: "input.custom_norn_ref",
-      sourceRecord: "'erpnext/demo/Payment Entry/' + input.name",
-      properties: [{property: "amount", value: "input.amount"}, {property: "currency", value: "input.currency"}, {property: "kind", value: "input.kind"}],
-      links: [{link: "payer", targetMap: "party", key: "input.payer_ref"}, {link: "payee", targetMap: "party", key: "input.payee_ref"}],
+      subject: Norn.expression(SettlementRow, input => input.custom_norn_ref),
+      sourceRecord: Norn.expression(SettlementRow, input => "erpnext/demo/Payment Entry/" + input.name),
+      properties: [
+        {property: "amount", value: Norn.expression(SettlementRow, input => input.amount)},
+        {property: "currency", value: Norn.expression(SettlementRow, input => input.currency)},
+        {property: "kind", value: Norn.expression(SettlementRow, input => input.kind)},
+      ],
+      links: [
+        {link: "payer", targetMap: "party", key: Norn.expression(SettlementRow, input => input.payer_ref)},
+        {link: "payee", targetMap: "party", key: Norn.expression(SettlementRow, input => input.payee_ref)},
+      ],
       gaps: [{member: "event", reason: "not_in_source", note: "Payment/refund report alone does not prove cash resource movement, settlement finality or balanced GL posting."}]
     }
   ]

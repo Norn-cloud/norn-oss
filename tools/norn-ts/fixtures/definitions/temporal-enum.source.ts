@@ -41,7 +41,7 @@ export const Mapping = Norn.mapping({
     properties: [
       { property: "id", value: Norn.expression(Input, input => input.id) },
       { property: "state", value: Norn.expression(Input, input => input.state) },
-      { property: "created", value: Norn.expression(Input, input => input.created === null ? null : Norn.parseTimestamp(input.created ?? "")) },
+      { property: "created", value: Norn.expression(Input, input => input.created) },
       { property: "day", value: Norn.expression(Input, input => Norn.parseDate(input.day)) },
     ],
   }],

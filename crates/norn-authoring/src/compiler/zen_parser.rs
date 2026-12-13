@@ -187,7 +187,22 @@ impl CoreLowerer {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
                 let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
-                let (lhs, rhs) = self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?;
+                let preserve_int_scale = op == BinaryOp::Mul
+                    && matches!(
+                        (&lhs_ty, &rhs_ty),
+                        (
+                            CoreType::Decimal(_) | CoreType::Quantity(_),
+                            CoreType::Int(_)
+                        ) | (
+                            CoreType::Int(_),
+                            CoreType::Decimal(_) | CoreType::Quantity(_)
+                        )
+                    );
+                let (lhs, rhs) = if preserve_int_scale {
+                    ((lhs_id, lhs_ty), (rhs_id, rhs_ty))
+                } else {
+                    self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?
+                };
                 if op == BinaryOp::Add
                     && let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) =
                         (&lhs.1, &rhs.1)
@@ -309,7 +324,16 @@ impl CoreLowerer {
                 CoreType::Bool,
             ));
         }
-        let (list_id, list_ty) = self.lower(right, scope, depth)?;
+        let (list_expr, mapped) = match right {
+            Expr::Closure {
+                func: ClosureFn::Map,
+                list,
+                binder,
+                body,
+            } => (list.as_ref(), Some((*binder, body.as_ref()))),
+            other => (other, None),
+        };
+        let (list_id, list_ty) = self.lower(list_expr, scope, depth)?;
         let CoreType::List { elem, .. } = list_ty else {
             return Err(ExprError::new(
                 "NORN-FLOW-TYPE",
@@ -326,7 +350,15 @@ impl CoreLowerer {
         let elem_id = self.fresh()?;
         let outer = std::mem::take(&mut self.lets);
         let step_res = (|| -> Result<ValueId, ExprError> {
-            let (lhs, rhs) = self.align_operands(needle, (elem_id, *elem))?;
+            let candidate = if let Some((binder, body)) = mapped {
+                self.binders.push((binder, elem_id, *elem));
+                let res = self.lower(body, scope, depth);
+                self.binders.pop();
+                res?
+            } else {
+                (elem_id, *elem)
+            };
+            let (lhs, rhs) = self.align_operands(needle, candidate)?;
             let (eq, _) = self.bind(
                 CoreType::Bool,
                 Op::Bin {
@@ -869,3 +901,4 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
 }
 
 mod calls;
+mod temporal;

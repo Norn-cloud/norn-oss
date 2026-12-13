@@ -39,17 +39,15 @@ pub(crate) enum NullableMode {
 pub(crate) enum TemporalWire {
     /// Refuse temporal value types.
     Refuse,
-    /// Project temporal value types to untyped wire strings.
-    Text,
-    /// Project temporal value types to typed temporal strings.
+    /// Project temporal value types to typed temporal strings (`CoreType::Instant` / `CoreType::Date`).
     Typed,
 }
 
 impl TemporalWire {
-    /// [`Self::Text`] when `wire` holds, else [`Self::Refuse`].
+    /// [`Self::Typed`] when `wire` holds, else [`Self::Refuse`].
     #[must_use]
-    pub(crate) const fn text_if(wire: bool) -> Self {
-        if wire { Self::Text } else { Self::Refuse }
+    pub(crate) const fn typed_if(wire: bool) -> Self {
+        if wire { Self::Typed } else { Self::Refuse }
     }
 }
 

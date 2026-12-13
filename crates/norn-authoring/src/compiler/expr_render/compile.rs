@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::ty::{CoreType, IntRange};
 use serde_json::Value;
 use tsrs_ast::{Kind, Node, get_source_file_of_node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::super::def_helpers::DefinitionCompiler;
+use super::super::def_helpers::{CALLER_ID, COMMIT_TIME, COMMIT_TIME_MILLIS, DefinitionCompiler};
 use super::super::expr::{
     Binding, CallFn, CompareOp, Expr, ExprError, LogicalOp, Scope, TemporalKind, temporal_kind,
 };
@@ -16,7 +17,10 @@ use super::super::expr_type::type_of;
 use super::super::types::{CompileError, is_string_literal_like};
 use super::super::value_schema::{BudgetExceeded, ExpansionBudget, ObjectSchema, ValueSchema};
 use super::super::zen_reads::validate_core_program_value;
-use super::{core_program_to_json, lower_expr_to_core_bool_json, lower_expr_to_core_json};
+use super::{
+    action_stamp_core_program, core_program_to_json, default_text_max_bytes,
+    lower_expr_to_core_bool_json, lower_expr_to_core_json,
+};
 
 impl DefinitionCompiler<'_> {
     /// Compiles a non-law expression (`Norn.expression(...)` or typed wire [`CoreProgram`]).
@@ -39,23 +43,63 @@ impl DefinitionCompiler<'_> {
         }
         if e.kind() == Kind::CallExpression {
             let id = self.call_id(checker, e);
-            if id.as_deref() == Some("@norn/authoring#Norn.unsafeZen") {
-                return Err(CompileError::new(
-                    "NORN-AUTHORING-UNSAFE-ZEN",
-                    "unsafeZen is removed; use typed Norn.expression(...) or a typed CoreProgram",
-                    e,
-                ));
-            }
-            if id.as_deref() == Some("@norn/authoring#Norn.expression") {
-                let args = e.as_call_expression().arguments().nodes();
-                return self.compile_norn_expression_core(
-                    checker,
-                    expansion,
-                    e,
-                    args,
-                    root,
-                    require_boolean,
-                );
+            let args = e.as_call_expression().arguments().nodes();
+            match id.as_deref() {
+                Some("@norn/authoring#Norn.unsafeZen") => {
+                    return Err(CompileError::new(
+                        "NORN-AUTHORING-UNSAFE-ZEN",
+                        "unsafeZen is removed; use typed Norn.expression(...) or a typed CoreProgram",
+                        e,
+                    ));
+                }
+                Some(CALLER_ID) => {
+                    return Self::compile_stamp_call(
+                        e,
+                        args,
+                        "Norn.callerId",
+                        ("actor", "subjectId"),
+                        CoreType::Text {
+                            max_bytes: default_text_max_bytes(),
+                        },
+                        require_boolean,
+                    );
+                }
+                Some(COMMIT_TIME) => {
+                    return Self::compile_stamp_call(
+                        e,
+                        args,
+                        "Norn.commitTime",
+                        ("clock", "nowIso"),
+                        CoreType::Text {
+                            max_bytes: default_text_max_bytes(),
+                        },
+                        require_boolean,
+                    );
+                }
+                Some(COMMIT_TIME_MILLIS) => {
+                    return Self::compile_stamp_call(
+                        e,
+                        args,
+                        "Norn.commitTimeMillis",
+                        ("clock", "nowMillis"),
+                        CoreType::Int(IntRange {
+                            lo: i64::MIN,
+                            hi: i64::MAX,
+                        }),
+                        require_boolean,
+                    );
+                }
+                Some("@norn/authoring#Norn.expression") => {
+                    return self.compile_norn_expression_core(
+                        checker,
+                        expansion,
+                        e,
+                        args,
+                        root,
+                        require_boolean,
+                    );
+                }
+                _ => {}
             }
         }
         if e.kind() == Kind::ObjectLiteralExpression {
@@ -68,6 +112,32 @@ impl DefinitionCompiler<'_> {
             "expected Norn.expression(Schema, input => ...) or a typed CoreProgram",
             input,
         ))
+    }
+
+    fn compile_stamp_call(
+        call: P<Node>,
+        args: &[P<Node>],
+        name: &str,
+        target: (&str, &str),
+        field_ty: CoreType,
+        require_boolean: bool,
+    ) -> Result<Value, CompileError> {
+        if !args.is_empty() {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                format!("{name}() takes no argument"),
+                call,
+            ));
+        }
+        if require_boolean {
+            return Err(CompileError::new(
+                "NORN-FLOW-EXPRESSION",
+                "expected a boolean CoreProgram",
+                call,
+            ));
+        }
+        let stamp = action_stamp_core_program(target.0, target.1, field_ty);
+        core_program_to_json(&stamp, call)
     }
 
     fn compile_norn_expression_core(

@@ -630,14 +630,14 @@ impl SchemaProjection<'_> {
         self.closed_at(schema, nullable, temporal)
     }
 
-    /// Wire types for syntax-only expressions (`Norn.expression`).
+    /// Wire types for typed expressions (`Norn.expression`).
     pub(crate) fn expression_input(
         &mut self,
         schema: &SchemaNode,
         expansion: &mut ExpansionBudget,
     ) -> Result<ValueSchema, CompileError> {
         self.bounded(schema, expansion)?;
-        self.closed_at(schema, NullableMode::Any, TemporalWire::Text)
+        self.closed_at(schema, NullableMode::Any, TemporalWire::Typed)
     }
 
     fn closed_at(
@@ -794,11 +794,6 @@ impl SchemaProjection<'_> {
             }
             PropertyType::Date if temporal == TemporalWire::Typed => {
                 Ok(ValueSchema::temporal(TemporalSchema::Date))
-            }
-            PropertyType::Timestamp { .. } | PropertyType::Date
-                if temporal == TemporalWire::Text =>
-            {
-                Ok(ValueSchema::text())
             }
             other @ (PropertyType::Text { .. }
             | PropertyType::DecimalBinding { .. }
