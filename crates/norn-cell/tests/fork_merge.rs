@@ -327,7 +327,8 @@ fn assert_nested_exploratory_subfork_refuses_promotion_and_never_enters_main(
     execute(&mut sub, &defs, &sub_cmd)?;
 
     let err = promote_decision_fork(&mut main, &mut sub, &defs, &AllowAll, &[sub_cmd])
-        .expect_err("nested sub-fork S_1 must refuse promotion");
+        .err()
+        .ok_or("nested sub-fork S_1 must refuse promotion")?;
     assert_refused(
         err,
         |r| matches!(r, ForkMergeRefusalReason::NestedForkForbidden { world, parent } if world == "S_1" && parent == decision),
@@ -362,7 +363,8 @@ fn assert_promote_refuses_when_read_version_moved_and_material_outcome_changed(
     let dump_before = main.owner().read().dump()?;
 
     let err = promote_decision_fork(&mut main, &mut fork, &defs, &AllowAll, &[cmd1, cmd2])
-        .expect_err("stale read version must refuse promotion");
+        .err()
+        .ok_or("stale read version must refuse promotion")?;
     assert_refused(err, |r| {
         matches!(
             r,
@@ -435,7 +437,8 @@ fn assert_promote_refuses_revoked_principal_fail_closed_with_zero_main_writes(
             &auth,
             std::slice::from_ref(&cmd),
         )
-        .expect_err("revoked actor must be refused");
+        .err()
+        .ok_or("revoked actor must be refused")?;
         assert_refused(
             err,
             |r| matches!(r, ForkMergeRefusalReason::AuthorizationDenied { actor, .. } if actor == "planner:amal"),
@@ -480,7 +483,8 @@ fn assert_promote_refuses_tampered_authorization_scope(decision: &str) -> TestRe
     execute(&mut fork, &defs, &cmd)?;
     cmd.scope.insert("orgId".to_owned(), "org_other".to_owned());
     let err = promote_decision_fork(&mut main, &mut fork, &defs, &AllowAll, &[cmd])
-        .expect_err("tampered scope must refuse promotion");
+        .err()
+        .ok_or("tampered scope must refuse promotion")?;
     assert_refused(err, |r| {
         matches!(r, ForkMergeRefusalReason::UnauthenticatedForkHistory { .. })
     });
@@ -522,13 +526,15 @@ fn assert_promote_refuses_stale_installed_definitions_and_retired_actions(
         &AllowAll,
         std::slice::from_ref(&cmd),
     )
-    .expect_err("stale AdmittedDefinitions must refuse promotion");
+    .err()
+    .ok_or("stale AdmittedDefinitions must refuse promotion")?;
     assert_refused(
         stale_err,
         |r| matches!(r, ForkMergeRefusalReason::ReplayRejected { code, .. } if code == "core.world.definition_mismatch"),
     );
     let retired_err = promote_decision_fork(&mut main, &mut fork, &retired_defs, &AllowAll, &[cmd])
-        .expect_err("retired action must refuse promotion");
+        .err()
+        .ok_or("retired action must refuse promotion")?;
     assert_refused(
         retired_err,
         |r| matches!(r, ForkMergeRefusalReason::ActionNotAdmitted { action_id } if action_id == "cloud.org.create"),
@@ -541,7 +547,8 @@ fn assert_promote_refuses_empty_or_non_action_fork_history(decision: &str) -> Te
     let mut main = open_seeded_main(&defs)?;
     let mut empty = fork_cell(&main, decision)?;
     let err = promote_decision_fork(&mut main, &mut empty, &defs, &AllowAll, &[])
-        .expect_err("empty decision fork must refuse promotion");
+        .err()
+        .ok_or("empty decision fork must refuse promotion")?;
     assert_refused(err, |r| {
         matches!(r, ForkMergeRefusalReason::NoCommandsToPromote { .. })
     });
@@ -551,7 +558,8 @@ fn assert_promote_refuses_empty_or_non_action_fork_history(decision: &str) -> Te
     raw.commit(CellCommit::empty())?;
     let forged = org_create_call("org-raw", "planner:amal", "forged-key")?;
     let err = promote_decision_fork(&mut main, &mut raw, &defs, &AllowAll, &[forged])
-        .expect_err("raw non-action fork commit must refuse promotion");
+        .err()
+        .ok_or("raw non-action fork commit must refuse promotion")?;
     assert_refused(err, |r| {
         matches!(r, ForkMergeRefusalReason::UnauthenticatedForkHistory { .. })
     });
