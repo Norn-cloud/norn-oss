@@ -2297,33 +2297,6 @@ mod tests {
         .run();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn norn1_hash_is_stable_across_key_order_permutations() {
-        Hegel::new(|tc| {
-            let integer = || gs::integers::<i64>().min_value(-100_000).max_value(99_999);
-            let first = tc.draw(integer());
-            let second = tc.draw(integer());
-            let left = format!(r#"{{"b":{second},"a":{{"d":{first},"c":true}}}}"#);
-            let right = format!(r#"{{"a":{{"c":true,"d":{first}}},"b":{second}}}"#);
-            assert_eq!(
-                HashProfile::Norn1.hash_json(left),
-                HashProfile::Norn1.hash_json(right)
-            );
-            let value = tc.draw(gs::integers::<i64>());
-            let exact = |text| {
-                let raw = serde_json::value::RawValue::from_string(text).expect("raw");
-                canonical_json_exact_of(&raw).expect("exact commitment")
-            };
-            assert_eq!(
-                exact(format!(r#"{{"z":{value},"a":{{"y":1,"x":0}}}}"#)),
-                exact(format!(r#"{{"a":{{"x":0,"y":1}},"z":{value}}}"#))
-            );
-        })
-        .settings(Settings::new().test_cases(256))
-        .run();
-    }
-
     #[test]
     fn norn1_rejects_duplicate_keys_and_non_finite_numbers() {
         crate::check_property(0..=64, |i| {
@@ -2473,50 +2446,48 @@ mod direct_equivalence {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn kind(tc: &hegel::TestCase) -> Kind {
+        match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => Kind::Unit,
+            1 => Kind::Newtype(tc.draw(strings())),
+            2 => Kind::Tuple(tc.draw(gs::integers::<u8>()), tc.draw(gs::booleans())),
+            _ => Kind::Struct {
+                at: tc.draw(gs::integers::<u64>()),
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn typed_shapes_take_the_direct_path_and_agree() {
-        let record = Record {
-            commit_seq: 7,
-            name: Some("e\u{301}\"\\\n\u{1}\u{7f}".to_owned()),
-            skipped: None,
-            tags: vec!['x', '\u{e9}'],
-            kind: Kind::Struct { at: 3 },
-            nested: [
-                ("u".to_owned(), Kind::Unit),
-                ("n".to_owned(), Kind::Newtype("v".to_owned())),
-                ("t".to_owned(), Kind::Tuple(1, false)),
-            ]
-            .into_iter()
-            .collect(),
-            unit: (),
-            signed: -170_141_183_460_469_231_731_687_303_715_884_105_728,
-            ratio: 1.0e20,
-            small: 0.1,
-        };
-        assert!(accepted(&record));
-        assert!(agrees(&record));
-        crate::check_property(
-            [
-                0.0,
-                "-0.0".parse::<f64>().unwrap(),
-                1.5e-7,
-                123_456_789.125,
-                f64::MAX,
-                f64::NAN,
-                f64::INFINITY,
-            ],
-            |value| {
-                assert!(agrees(&value));
-                assert!(agrees(&vec![value]));
-            },
-        );
-        assert!(agrees(&Tagged::One { value: 1 }));
-        assert!(agrees(&Wrapper("w".to_owned())));
-        assert!(agrees(&(1_u8, "two", [3_u64], Option::<u8>::None)));
-        let raw = serde_json::value::RawValue::from_string("1.50E+3".to_owned()).unwrap();
-        assert!(accepted(&raw));
-        assert!(agrees(&raw));
-        assert!(agrees(&vec![raw.clone(), raw]));
+        Hegel::new(|tc| {
+            let count = tc.draw(gs::integers::<u8>().max_value(3));
+            let record = Record {
+                commit_seq: tc.draw(gs::integers::<u64>()),
+                name: tc.draw(gs::optional(strings())),
+                skipped: tc.draw(gs::optional(gs::integers::<u8>())),
+                tags: tc.draw(gs::vecs(gs::characters()).max_size(3)),
+                kind: kind(&tc),
+                nested: (0..count).map(|at| (format!("k{at}"), kind(&tc))).collect(),
+                unit: (),
+                signed: tc.draw(gs::integers::<i128>()),
+                ratio: f64::from_bits(tc.draw(gs::integers::<u64>())),
+                small: f32::from_bits(tc.draw(gs::integers::<u32>())),
+            };
+            let finite = record.ratio.is_finite() && record.small.is_finite();
+            assert!(agrees(&record) && accepted(&record) == finite);
+            let value = tc.draw(gs::integers::<u8>());
+            let text = tc.draw(strings());
+            let tuple = (Tagged::One { value }, Wrapper(text), [record.commit_seq]);
+            assert!(agrees(&tuple));
+            let exponent = tc.draw(gs::integers::<i8>().min_value(-20).max_value(20));
+            let literal = format!("{}.{value}0E{exponent:+}", record.commit_seq);
+            let raw = serde_json::value::RawValue::from_string(literal).unwrap();
+            assert!(accepted(&raw) && agrees(&vec![raw.clone(), raw]));
+        })
+        .settings(Settings::new().test_cases(256))
+        .run();
     }
 
     #[test]

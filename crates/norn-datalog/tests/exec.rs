@@ -156,26 +156,6 @@ fn refused(program: &Program, facts: &Facts, budget: ExecBudget) -> norn_datalog
     evaluate(program, facts, Budget::default(), budget).expect_err("must be refused")
 }
 
-#[test]
-fn a_program_the_contract_refuses_is_never_run() {
-    let mut program = reachability();
-    program.rules.push(rule(
-        "reached.loop",
-        over("reached", &["a"]),
-        vec![
-            positive("node", &["a"]),
-            Literal::Negative(over("isolated", &["a"])),
-        ],
-    ));
-    let facts = graph_facts(2, &[(0, 1)], &[0]);
-    let diagnostic = refused(&program, &facts, ExecBudget::default());
-    assert_eq!(diagnostic.code, Code::RecursionThroughNegation);
-    assert_eq!(
-        Err(diagnostic),
-        norn_datalog::validate(&program, Budget::default()).map(|_plan| ())
-    );
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn graphs(tc: &TestCase) -> (norn_datalog::graph::Graph<usize>, Vec<usize>) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
@@ -278,6 +258,22 @@ fn recursion_and_negation_agree_with_graph_search() {
                 }
             );
         }
+
+        let mut looped = program.clone();
+        looped.rules.push(rule(
+            "reached.loop",
+            over("reached", &["a"]),
+            vec![
+                positive("node", &["a"]),
+                Literal::Negative(over("isolated", &["a"])),
+            ],
+        ));
+        let diagnostic = refused(&looped, &facts, ExecBudget::default());
+        assert_eq!(diagnostic.code, Code::RecursionThroughNegation);
+        assert_eq!(
+            Err(diagnostic),
+            norn_datalog::validate(&looped, Budget::default()).map(|_plan| ())
+        );
 
         let mut program = program;
         program

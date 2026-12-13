@@ -765,16 +765,18 @@ mod tests {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn rejects_non_json_and_overflowing_literals() {
-        crate::check_property(
-            [
-                "", "-", "+1", "01", "1.", ".5", "1e", "1e+", "NaN", "inf", "Infinity", "0x10",
-                " 1", "1e400", "-1e400",
-            ],
-            |literal| {
-                assert!(JsonNumber::parse_literal(literal).is_err(), "{literal:?}");
-            },
-        );
+    fn accepts_exactly_the_finite_literals_serde_json_reads() {
+        use norn_testkit::hegel::{Hegel, generators as gs};
+        let alphabet = ['0', '1', '4', '9', '-', '+', '.', 'e', 'E', ' ', 'x', 'N'];
+        Hegel::new(|tc| {
+            let picks = tc.draw(gs::vecs(gs::integers::<usize>().max_value(11)).max_size(7));
+            let literal: String = picks.into_iter().map(|at| alphabet[at]).collect();
+            let finite = serde_json::from_str::<f64>(&literal).is_ok_and(f64::is_finite);
+            let expected = finite && !literal.contains(' ');
+            assert_eq!(JsonNumber::parse_literal(&literal).is_ok(), expected);
+        })
+        .run();
     }
 }

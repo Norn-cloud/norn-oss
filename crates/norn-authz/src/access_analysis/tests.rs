@@ -1,14 +1,8 @@
-//! Differential check of [`super::analyze`] against the production Cedar
-//! [`crate::Pdp`] over `fixtures/row_independence.json`: a `Proven` answer
-//! must give every principal one decision across the rows, a `Dependent` one
-//! must change some principal's decision across them, and `Unknown` makes no
-//! claim. The principals cover roles, a presented delegation token and a
-//! subject without a capability grant.
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessIr, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::v2::label::RowIndependence;
+use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 use serde_json::{Value, from_value, json};
 
 use super::{AnalysisQuery, PolicyPin, RequestStage, analyze};
@@ -17,10 +11,24 @@ use crate::{Delegation, EntityRef, Pdp, ResourceInput, ScopeKey, UnboundProfile}
 use crate::{VerifiedPrincipal, compile};
 
 const ORDER: &str = "commerce.SalesOrder";
+const VIEW: &str = "commerce.order.view";
 
-fn access(case: &Value) -> AccessIr {
-    let policy = json!({ "accessVersion": "0.1", "policyId": "p", "rules": case["rules"] });
+fn access(rules: &[Value]) -> AccessIr {
+    let rules: Vec<Value> = (0..)
+        .zip(rules)
+        .map(|(index, rule)| {
+            let mut rule = rule.clone();
+            rule["ruleId"] = json!(format!("r{index}"));
+            rule
+        })
+        .collect();
+    let policy = json!({ "accessVersion": "0.1", "policyId": "p", "rules": rules });
     from_value(policy).expect("AccessIR decodes")
+}
+
+fn rule(action: &str, resource_type: &str, dimensions: &Value, all_of: &[Value]) -> Value {
+    json!({ "actions": [action], "resourceType": resource_type,
+        "scope": { "dimensions": dimensions }, "allOf": all_of })
 }
 
 fn decisions(access: &AccessIr) -> Vec<BTreeSet<bool>> {
@@ -107,56 +115,116 @@ fn decisions(access: &AccessIr) -> Vec<BTreeSet<bool>> {
     views.collect()
 }
 
+fn run_analysis(
+    rules: &[Value],
+    capability: &str,
+    stage: RequestStage,
+    policy_pin: &str,
+    lineage: &BTreeSet<String>,
+) -> RowIndependence {
+    let query = AnalysisQuery {
+        capability,
+        stage,
+        policy_pin,
+        lineage,
+    };
+    let policies = [access(rules)];
+    let pin = PolicyPin {
+        pin: "pin-1",
+        policies: &policies,
+    };
+    analyze(&pin, &query).independence
+}
+
 #[test]
 fn analysis_agrees_with_the_cedar_pdp_across_role_scope_relation_and_deny_matrices() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("fixtures/row_independence.json"))
-        .expect("fixture decodes");
     let lineage = BTreeSet::from([ORDER.to_owned(), "commerce.Orderable".to_owned()]);
-    crate::check_property(&cases, |case| {
-        let (access, why) = (access(case), &case["why"]);
-        let stage = if case["stage"] == "slice" {
-            RequestStage::Slice
-        } else {
-            RequestStage::Direct
-        };
-        let capability = case["capability"].as_str().expect("capability");
-        let query = AnalysisQuery {
+    let with = |rules: &[Value], extra: Value, capability: &str, stage: RequestStage| {
+        run_analysis(
+            &[rules, &[extra]].concat(),
             capability,
             stage,
-            policy_pin: "pin-1",
-            lineage: &lineage,
-        };
-        let policies = std::slice::from_ref(&access);
-        let found = analyze(
-            &PolicyPin {
-                pin: "pin-1",
-                policies,
-            },
-            &query,
+            "pin-1",
+            &lineage,
         )
-        .independence;
-        let expected: RowIndependence = from_value(case["expect"].clone()).expect("expectation");
-        assert_eq!(found, expected, "{why}");
-        if case["pdp"] == true {
-            let varies = decisions(&access).iter().any(|views| views.len() > 1);
-            assert_eq!(varies, expected == RowIndependence::Dependent, "{why}");
+    };
+    Hegel::new(|tc| {
+        let roles = ["auditor", "approver"];
+        let pick =
+            |options: [&'static str; 2]| options[tc.draw(gs::integers::<usize>().max_value(1))];
+        let dims = [json!(["org", "tenant"]), json!(["org"])][usize::from(tc.draw(gs::booleans()))]
+            .clone();
+        let role = |name: &str| json!({ "role": { "anyOf": [name] } });
+        let mut rules = Vec::new();
+        for _ in 0..tc.draw(gs::integers::<usize>().max_value(3)) {
+            let mut all_of = Vec::new();
+            if tc.draw(gs::booleans()) {
+                all_of.push(role(pick(roles)));
+            }
+            if all_of.is_empty() || tc.draw(gs::booleans()) {
+                let relation = pick(["watchers", "customer"]);
+                all_of.push(json!({ "rel": { "from": "resource", "role": relation } }));
+            }
+            rules.push(rule(VIEW, ORDER, &dims, &all_of));
         }
-        let empty = BTreeSet::new();
-        for (pin, lin) in [("pin-0", &lineage), ("pin-1", &empty)] {
-            let bad = AnalysisQuery {
-                policy_pin: pin,
-                lineage: lin,
-                ..query
-            };
-            let res = analyze(
-                &PolicyPin {
-                    pin: "pin-1",
-                    policies,
-                },
-                &bad,
-            )
-            .independence;
-            assert_eq!(res, RowIndependence::Unknown, "{why}");
+        let direct = RequestStage::Direct;
+        let base = run_analysis(&rules, VIEW, direct, "pin-1", &lineage);
+        let varies = decisions(&access(&rules))
+            .iter()
+            .any(|views| views.len() > 1);
+        assert_eq!(varies, base == RowIndependence::Dependent, "{rules:?}");
+        assert_ne!(base, RowIndependence::Unknown);
+        for (pin, lineage) in [("pin-0", &lineage), ("pin-1", &BTreeSet::new())] {
+            assert_eq!(
+                run_analysis(&rules, VIEW, direct, pin, lineage),
+                RowIndependence::Unknown
+            );
         }
-    });
+        let granted = role(pick(roles));
+        let grant = |action: &str, ty: &str| rule(action, ty, &json!(["org"]), &[granted.clone()]);
+        assert_eq!(
+            with(&rules, grant("commerce.order.approve", ORDER), VIEW, direct),
+            base
+        );
+        assert_eq!(
+            with(&rules, grant(VIEW, "commerce.Orderable"), VIEW, direct),
+            base
+        );
+        let marking = json!({ "marking": { "anyOf": ["count.secret"] } });
+        let marked = with(&rules, rule(VIEW, ORDER, &dims, &[marking]), VIEW, direct);
+        assert_eq!(marked, RowIndependence::Dependent);
+        let entitled = json!({ "entitlement": { "kind": "none" } });
+        let entitled = with(&rules, rule(VIEW, ORDER, &dims, &[entitled]), VIEW, direct);
+        let expected =
+            [RowIndependence::Unknown, base][usize::from(base == RowIndependence::Dependent)];
+        assert_eq!(entitled, expected);
+        let read: Vec<Value> = rules
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule["actions"] = json!([READ_ACTION]);
+                rule
+            })
+            .collect();
+        assert_eq!(
+            run_analysis(&read, READ_ACTION, direct, "pin-1", &lineage),
+            base
+        );
+        let slice = with(
+            &read,
+            grant(SLICE_READ_ACTION, ORDER),
+            READ_ACTION,
+            RequestStage::Slice,
+        );
+        assert_eq!(
+            slice,
+            with(&read, grant(READ_ACTION, ORDER), READ_ACTION, direct)
+        );
+        assert_eq!(
+            with(&read, grant(SLICE_READ_ACTION, ORDER), READ_ACTION, direct),
+            base
+        );
+    })
+    .settings(Settings::new().test_cases(128))
+    .run();
 }

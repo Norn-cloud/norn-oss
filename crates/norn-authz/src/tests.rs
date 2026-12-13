@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use cedar_policy::{Authorizer, Context, Decision, Entities, EntityUid, Request};
 use norn_ir::access::AccessIr;
+use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 use serde_json::{Value, json};
 
 use crate::{
@@ -199,20 +200,20 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
         .to_string(),
     );
     let policy = compiled(ORDER_ACCESS);
-    crate::check_property([vec![], vec!["auditor"], vec!["approver"]], |roles| {
-        for watchers in [vec![], vec!["alice"], vec!["bob"]] {
-            for accounts in [vec![], vec!["so1"], vec!["so2"]] {
-                let patch = json!({"action":"commerce.order.view","roles":roles,"watchers":watchers,"accounts":accounts});
-                let view = roles.contains(&"auditor") || watchers.contains(&"alice");
-                assert_eq!(decide(&policy, &patch), verdict(view));
-                assert_eq!(
-                    decide(&principal_rel, &patch),
-                    verdict(accounts.contains(&"so1"))
-                );
-                assert_eq!(decide(&hostile, &patch), Decision::Deny);
-            }
-        }
-    });
+    Hegel::new(|tc| {
+        let mut subset = |names: &[&'static str]| -> Vec<&'static str> {
+            names.iter().copied().filter(|_| tc.draw(gs::booleans())).collect()
+        };
+        let (roles, watchers) = (subset(&["auditor", "approver", "intruder"]), subset(&["alice", "bob"]));
+        let accounts = subset(&["so1", "so2"]);
+        let patch = json!({"action":"commerce.order.view","roles":roles,"watchers":watchers,"accounts":accounts});
+        let view = roles.contains(&"auditor") || watchers.contains(&"alice");
+        assert_eq!(decide(&policy, &patch), verdict(view));
+        assert_eq!(decide(&principal_rel, &patch), verdict(accounts.contains(&"so1")));
+        assert_eq!(decide(&hostile, &patch), Decision::Deny);
+    })
+    .settings(Settings::new().test_cases(64))
+    .run();
 }
 
 mod pdp {
@@ -220,6 +221,8 @@ mod pdp {
         AccessRequest, AttrValue, AuthzSchema, Binding, ConjunctOutcome, Delegation, DenyReason,
         EntityRef, Pdp, PdpDecision, ScopeKey, UnboundProfile, compile,
     };
+
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 
     use super::{MARKING_SCHEMA, ORDER_ACCESS, PROJECTED, access_ir, attrs, compiled, grant};
 
@@ -370,41 +373,48 @@ mod pdp {
 
     #[test]
     fn wildcard_grants_and_requests_and_orgless_catalogs_refuse() {
-        let grant_err = Pdp::new(compiled(ORDER_ACCESS), &[grant("alice", scope(), &["*"])])
-            .expect_err("wildcard cap refused");
-        assert!(grant_err.has(crate::AuthzCode::GrantInvalid), "{grant_err}");
-
         let pdp = pdp();
-        crate::check_property(["*subject", "*capability", "*action"], |key| {
-            let decision = pdp.decide(&mutated(key));
-            assert_eq!(
-                decision,
-                PdpDecision::Deny(DenyReason::InvalidRequest),
-                "{key}"
+        Hegel::new(|tc| {
+            let flag = || tc.draw(gs::booleans());
+            let wildcard = || [" *", "*", "* "][tc.draw(gs::integers::<usize>().max_value(2))].to_owned();
+            let mut caps = vec!["order.approve".to_owned()];
+            caps.extend(flag().then(wildcard));
+            match Pdp::new(compiled(ORDER_ACCESS), &[grant("alice", scope(), &caps)]) {
+                Err(refused) => return assert!(caps.len() > 1 && refused.has(crate::AuthzCode::GrantInvalid), "{refused}"),
+                Ok(_) => assert_eq!(caps.len(), 1),
+            }
+            let mut request = approve(&["approver"], true);
+            let wild = [flag(), flag(), flag()];
+            let fields = [&mut request.principal.subject_id, &mut request.capability, &mut request.action_id];
+            fields.into_iter().zip(wild).filter(|(_, wild)| *wild).for_each(|(field, _)| *field = wildcard());
+            let expected = if wild.contains(&true) { PdpDecision::Deny(DenyReason::InvalidRequest) } else { PdpDecision::Allow };
+            assert_eq!(pdp.decide(&request), expected);
+            let extra = ["environment", "workspace"].into_iter().filter(|_| flag());
+            let dimensions: Vec<&str> = ["tenant"].into_iter().chain(extra).collect();
+            let generic_no_org = access_ir(serde_json::json!({
+                "accessVersion": "0.1", "policyId": "core.entitlements", "rules": [],
+                "genericRules": [{ "ruleId": "entitlement.none", "target": { "kind": "allAdmittedObjectTypes" },
+                    "actions": { "kind": "allAdmittedActions" }, "scope": { "dimensions": dimensions },
+                    "allOf": [{ "entitlement": { "kind": "none" } }] }]
+            }));
+            let base_projection = norn_projections::project_cedar_schema(&[], &[], &[]);
+            let inferred = crate::infer_principal_attributes(
+                std::slice::from_ref(&generic_no_org),
+                &base_projection,
+            )
+            .expect("generic rule principal attributes infer");
+            let projection = norn_projections::project_cedar_schema_with_principal_attributes(
+                &[],
+                &[],
+                &[],
+                &inferred,
             );
-        });
-
-        let generic_no_org = access_ir(serde_json::json!({
-            "accessVersion": "0.1", "policyId": "core.entitlements", "rules": [],
-            "genericRules": [{ "ruleId": "entitlement.none", "target": { "kind": "allAdmittedObjectTypes" },
-                "actions": { "kind": "allAdmittedActions" }, "scope": { "dimensions": ["tenant"] },
-                "allOf": [{ "entitlement": { "kind": "none" } }] }]
-        }));
-        let base_projection = norn_projections::project_cedar_schema(&[], &[], &[]);
-        let inferred = crate::infer_principal_attributes(
-            std::slice::from_ref(&generic_no_org),
-            &base_projection,
-        )
-        .expect("generic rule principal attributes infer");
-        let projection = norn_projections::project_cedar_schema_with_principal_attributes(
-            &[],
-            &[],
-            &[],
-            &inferred,
-        );
-        let schema = AuthzSchema::from_projected_cedarschema(&projection.schema).expect("schema");
-        let err = crate::compile_all_projected(&schema, &[generic_no_org], &projection)
-            .expect_err("generic rule without org must fail even on empty catalog");
-        assert!(err.has(crate::AuthzCode::AccessScopeOrgRequired), "{err}");
+            let schema = AuthzSchema::from_projected_cedarschema(&projection.schema).expect("schema");
+            let err = crate::compile_all_projected(&schema, &[generic_no_org], &projection)
+                .expect_err("generic rule without org must fail even on empty catalog");
+            assert!(err.has(crate::AuthzCode::AccessScopeOrgRequired), "{err}");
+        })
+        .settings(Settings::new().test_cases(32))
+        .run();
     }
 }

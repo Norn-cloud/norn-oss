@@ -2,7 +2,7 @@ use super::*;
 #[path = "../../../crates/norn-kernel/src/commit/overlay_core.rs"]
 mod selectors;
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 type Host = LawSqlite<false, FaultEngine<NativeEngine>>;
 type Batch = CellCommit<LawEvent, LawCommand, LawInput>;
 
@@ -14,7 +14,7 @@ fn edge_key() -> LinkKey {
     LinkKey::new(law_key(0), "rel", law_key(1))
 }
 
-fn snapshot(host: &Host, batch: &Batch) -> stream::Result<JVal> {
+fn snapshot(host: &Host, batch: &Batch) -> spock::Result<JVal> {
     use selectors::{EdgeDelta, EdgeMutation, EdgePresence, RowChange, RowSource};
     let mut rows = json!({});
     for (i, name) in [(0_u8, "a"), (1, "b")] {
@@ -58,7 +58,7 @@ fn snapshot(host: &Host, batch: &Batch) -> stream::Result<JVal> {
     Ok(rows)
 }
 
-fn stage(host: &Host, batch: &mut Batch, i: u8, op: &str) -> stream::Result {
+fn stage(host: &Host, batch: &mut Batch, i: u8, op: &str) -> spock::Result {
     let stale = u64::from(op == "Stale");
     if i == 2 {
         let key = edge_key();
@@ -83,12 +83,12 @@ fn stage(host: &Host, batch: &mut Batch, i: u8, op: &str) -> stream::Result {
 }
 
 #[test]
-fn trace_overlay() -> stream::Result {
+fn trace_overlay() -> spock::Result {
     let mut host = Host::sim_new();
     let mut batch = Batch::empty();
     let mut view = snapshot(&host, &batch)?;
     let mut edits = json!({"left":"Keep","right":"Keep","link":"Keep"});
-    stream::record(|action, a| {
+    spock::record(|action, a| {
         let event = match action {
             "init" => "Idle",
             "begin" => "Began",

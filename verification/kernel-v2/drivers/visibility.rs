@@ -2,7 +2,7 @@ use super::super::policy::{LocalObjectAccess, with_authority};
 use super::*;
 use crate::object_links::{VisibleLinkFilter, visible_links_touching};
 #[path = "stream.rs"]
-mod stream;
+mod spock;
 
 fn page(cell: &LocalCell, who: &LocalActor, limit: usize) -> TestResult<(usize, bool)> {
     let (version, snapshot) = cell.prepare_read().map_err(rerr)?;
@@ -37,7 +37,7 @@ fn trace_visibility() -> TestResult {
     let mut visible = true;
     let mut cleared = false;
     let mut rows = 0_usize;
-    stream::record(|action, args| {
+    spock::record(|action, args| {
         let seed = |world: &LocalCell, id: &str| {
             call_in(
                 world,

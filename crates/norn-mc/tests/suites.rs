@@ -38,14 +38,7 @@ fn compare(
 
 #[test]
 fn escrow_fault_model_and_reduction_agree() {
-    for variant in [
-        Escrow::Sound,
-        Escrow::Leak,
-        Escrow::Overcredit,
-        Escrow::DoubleConsume,
-        Escrow::ConsumePinned,
-        Escrow::Resurrection,
-    ] {
+    norn_testkit::finite::check_property(Escrow::ALL, |variant| {
         for pair in ["a", "b", "c"] {
             let result = compare(&escrow(&[(pair, variant)]), FairnessMode::None).unwrap();
             let claim = |fault| {
@@ -55,7 +48,8 @@ fn escrow_fault_model_and_reduction_agree() {
                 })
             };
             let expected = match variant {
-                Escrow::Sound | Escrow::Disputes => None,
+                Escrow::Disputes => continue,
+                Escrow::Sound => None,
                 Escrow::Leak | Escrow::Overcredit => Some(Property::Law {
                     name: format!("conservation_{pair}"),
                 }),
@@ -65,85 +59,67 @@ fn escrow_fault_model_and_reduction_agree() {
             };
             assert_eq!(result.map(|(_, property)| property), expected);
         }
-    }
+    });
 }
 
 #[test]
 fn order_reduction_and_resource_bounds_agree_with_full_search() {
-    for variant in [Order::Sound, Order::DoublePack, Order::DoubleClose] {
+    norn_testkit::finite::check_property(Order::ALL, |variant| {
         let model = orders(&[("1", Order::Sound), ("2", variant)]);
         let result = compare(&model, FairnessMode::None).unwrap();
         assert_eq!(result.is_none(), variant == Order::Sound);
         let limits = config(FairnessMode::None, false);
+        let bounded = |max_states, max_depth| {
+            let limits = McConfig {
+                max_states,
+                max_depth,
+                ..limits
+            };
+            check(&model, &limits).unwrap().outcome
+        };
         let full = check(&model, &limits).unwrap();
         for max_states in 1..full.stats.states_explored {
-            let report = check(
-                &model,
-                &McConfig {
-                    max_states,
-                    ..limits
-                },
-            )
-            .unwrap();
-            assert!(matches!(report.outcome, McOutcome::BudgetExceeded { .. }));
+            let outcome = bounded(max_states, limits.max_depth);
+            assert!(matches!(outcome, McOutcome::BudgetExceeded { .. }));
         }
         if let McOutcome::VerifiedBounded { max_depth, .. } = full.outcome {
             for depth in 1..max_depth {
-                let report = check(
-                    &model,
-                    &McConfig {
-                        max_depth: depth,
-                        ..limits
-                    },
-                )
-                .unwrap();
-                assert!(matches!(report.outcome, McOutcome::BoundedExhausted { .. }));
+                let outcome = bounded(limits.max_states, depth);
+                assert!(matches!(outcome, McOutcome::BoundedExhausted { .. }));
             }
         }
-    }
+    });
 }
 
 #[test]
 fn fair_search_matches_enabledness_model() {
-    for fairness in [
-        FairnessMode::None,
-        FairnessMode::WeakFairness,
-        FairnessMode::StrongFairness,
-    ] {
-        for guarded in [true, false] {
-            let starvation = match fairness {
-                FairnessMode::None => true,
-                FairnessMode::WeakFairness => guarded,
-                FairnessMode::StrongFairness => false,
-            };
-            let model = switch_job(guarded);
-            let result = check(&model, &config(fairness, false)).unwrap();
-            assert_eq!(verdict(&result.outcome).is_some(), starvation);
-            if let McOutcome::Violation(trace) = result.outcome {
-                replay(&model, &trace).unwrap();
+    norn_testkit::finite::check_property(fixtures::fairness::ALL, |fairness| {
+        let fair = fairness != FairnessMode::StrongFairness;
+        for (model, starves) in [
+            (switch_job(true), fair),
+            (switch_job(false), fairness == FairnessMode::None),
+            (payout(Payout::Unbounded, &["p1"]), fair),
+            (payout(Payout::NoEscalation, &["p1"]), fair),
+            (escrow(&[("a", Escrow::Disputes)]), fair),
+        ] {
+            let report = check(&model, &config(fairness, false)).unwrap();
+            assert_eq!(verdict(&report.outcome).is_some(), starves);
+            if let McOutcome::Violation(trace) = &report.outcome {
+                assert_eq!(trace.kind, ViolationKind::Liveness);
+                replay(&model, trace).unwrap();
             }
         }
-    }
-    for model in [
-        payout(Payout::Unbounded, &["p1"]),
-        payout(Payout::NoEscalation, &["p1"]),
-        escrow(&[("a", Escrow::Disputes)]),
-    ] {
-        let weak = check(&model, &config(FairnessMode::WeakFairness, false)).unwrap();
-        let strong = check(&model, &config(FairnessMode::StrongFairness, false)).unwrap();
-        let trace = fixtures::violation(&weak.outcome);
-        assert_eq!(trace.kind, ViolationKind::Liveness);
-        replay(&model, trace).unwrap();
-        assert!(verdict(&strong.outcome).is_none());
-    }
-    for variant in [Payout::Bounded, Payout::NoEscalation] {
-        compare(&payout(variant, &["p1", "p2"]), FairnessMode::None).unwrap();
-    }
+        if fairness == FairnessMode::None {
+            for variant in [Payout::Bounded, Payout::NoEscalation] {
+                compare(&payout(variant, &["p1", "p2"]), fairness).unwrap();
+            }
+        }
+    });
 }
 
 #[test]
 fn lifecycle_timer_matches_integer_ceiling() {
-    for tick in 0u64..=16 {
+    norn_testkit::finite::check_property(0u64..=16, |tick| {
         for ms in 0u64..=128 {
             let ir:Lifecycle=serde_json::from_value(json!({"property":"status","initial":["a"],"terminal":["b"],"transitions":[{"id":"go","from":["a"],"to":"b","trigger":{"kind":"timer","millis":ms.to_string()}}]})).unwrap();
             let got =
@@ -152,5 +128,5 @@ fn lifecycle_timer_matches_integer_ceiling() {
                 (1..=128u32).find(|n| u64::from(*n).saturating_mul(tick) >= ms && tick > 0);
             assert_eq!(got.ok(), expected.map(Some));
         }
-    }
+    });
 }

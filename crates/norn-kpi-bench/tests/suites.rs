@@ -5,6 +5,7 @@ use norn_kpi_bench::{
     QUADRATIC_EXPONENT_CAP, ScalingKpi, ScalingPoint, SuiteConfig, compare_reports,
     growth_exponent, percentile,
 };
+use norn_testkit::hegel::{Hegel, generators as gs};
 
 fn bench(name: &str, p99_us: f64, throughput_per_sec: f64) -> BenchmarkKpi {
     BenchmarkKpi {
@@ -93,46 +94,40 @@ fn percentiles_use_nearest_rank() {
 #[test]
 fn compare_reports_flags_only_regressions_past_tolerance() {
     let baseline = report(vec![bench("a", 10.0, 1_000.0)], vec![curve(10, 40)]);
-    crate::check_property(["a", "b"], |name| {
-        for p99_us in [10., 10.5, 12.] {
-            for per_sec in [850., 980., 1000.] {
-                for work_at_4n in [40, 160] {
-                    for max_pct in [10., 25.] {
-                        let mut findings = Vec::new();
-                        if name == "a" {
-                            if p99_us * 10. > 100. + max_pct {
-                                findings.push("a:p99_us");
-                            }
-                            if per_sec < 1000. - max_pct * 10. {
-                                findings.push("a:throughput_per_sec");
-                            }
-                        } else {
-                            findings.push("a:missing");
-                        }
-                        if work_at_4n > 40 {
-                            findings.push("scaling.core_fold:exponent");
-                        }
-
-                        let current = report(
-                            vec![bench(name, p99_us, per_sec)],
-                            vec![curve(10, work_at_4n)],
-                        );
-                        let comparison = compare_reports(&baseline, &current, max_pct);
-                        let got: Vec<String> = comparison
-                            .findings
-                            .iter()
-                            .map(|finding| format!("{}:{}", finding.target, finding.metric))
-                            .collect();
-                        assert_eq!(got, findings);
-                        assert_eq!(
-                            (comparison.passed, comparison.compared),
-                            (findings.is_empty(), 3)
-                        );
-                    }
-                }
-            }
-        }
-    });
+    Hegel::new(|tc| {
+        let present = tc.draw(gs::booleans());
+        let tenths = tc.draw(gs::integers::<u32>().min_value(50).max_value(200));
+        let tens = tc.draw(gs::integers::<u32>().min_value(50).max_value(150));
+        let power = tc.draw(gs::integers::<u32>().max_value(3));
+        let slack = tc.draw(gs::integers::<u32>().max_value(50));
+        let findings: Vec<_> = [
+            (present && tenths > slack.saturating_add(100), "a:p99_us"),
+            (
+                present && tens.saturating_add(slack) < 100,
+                "a:throughput_per_sec",
+            ),
+            (!present, "a:missing"),
+            (power > 1, "scaling.core_fold:exponent"),
+        ]
+        .into_iter()
+        .filter_map(|(found, finding)| found.then_some(finding))
+        .collect();
+        let name = if present { "a" } else { "b" };
+        let current = report(
+            vec![bench(name, f64::from(tenths) / 10., f64::from(tens) * 10.)],
+            vec![curve(10, 10_u64.saturating_mul(4_u64.pow(power)))],
+        );
+        let comparison = compare_reports(&baseline, &current, f64::from(slack) + 0.5);
+        let got: Vec<String> = comparison
+            .findings
+            .iter()
+            .map(|finding| format!("{}:{}", finding.target, finding.metric))
+            .collect();
+        assert_eq!(got, findings);
+        assert_eq!(comparison.passed, findings.is_empty());
+        assert_eq!(comparison.compared, 3);
+    })
+    .run();
 }
 
 fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {

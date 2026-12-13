@@ -4427,6 +4427,7 @@ dependencies = [
  "cedar-policy",
  "norn-ir",
  "norn-projections",
+ "norn-testkit",
  "serde_json",
 ]
 
@@ -4578,6 +4579,7 @@ dependencies = [
  "norn-core",
  "norn-ir",
  "norn-projections",
+ "norn-testkit",
  "norn-ui-checker",
  "serde",
  "serde_json",
@@ -4722,6 +4724,7 @@ dependencies = [
  "norn-match",
  "norn-olap-datafusion",
  "norn-projections",
+ "norn-testkit",
  "serde",
  "serde_json",
 ]
@@ -4740,6 +4743,7 @@ version = "0.1.0"
 dependencies = [
  "norn-core",
  "norn-ir",
+ "norn-testkit",
  "serde",
  "serde_json",
 ]
@@ -4784,6 +4788,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "norn-ir",
+ "norn-testkit",
  "petgraph 0.8.3",
  "rapidfuzz",
  "serde",
