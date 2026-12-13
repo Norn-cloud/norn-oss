@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     use crate::approvals::{HeldCall, ParkedCall};
     use crate::authz::{AccessRequest, Authorizer, DenyAll};
-    use crate::scope::CellScope;
+    use crate::scope::demo_scope;
 
     struct RecordingAuthorizer {
         allowed: BTreeSet<String>,
@@ -199,16 +199,9 @@ mod tests {
             allowed: allowed.iter().map(|s| (*s).to_owned()).collect(),
             queried: Arc::clone(&queried),
         };
-        let host = DevHost::from_store(
-            store,
-            CellScope {
-                org_id: "org_demo".into(),
-                environment_id: "dev".into(),
-            },
-            |command| command.payload.clone(),
-        )
-        .unwrap()
-        .with_authorizer(authorizer);
+        let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
+            .unwrap()
+            .with_authorizer(authorizer);
         (host, queried)
     }
 

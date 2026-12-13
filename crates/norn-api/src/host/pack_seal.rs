@@ -234,13 +234,19 @@ impl<E: SqlEngine> DevHost<E> {
                 .installed_definitions(Some(number))
                 .map_err(Refusal::host)?
                 .ok_or_else(denied)?;
-            let record = store
+            let export = store
                 .export_record(set.commit_seq)
                 .map_err(Refusal::host)?
-                .and_then(|record| record.definition_install)
                 .ok_or_else(denied)?;
-            if record.installed.version != number
-                || record.installed.canonical_set != set.canonical_set
+            let record = export.definition_install.ok_or_else(denied)?;
+            if set.version != number
+                || record.installed != set
+                || store
+                    .read()
+                    .receipt_at(set.commit_seq)
+                    .map_err(Refusal::host)?
+                    .as_ref()
+                    != Some(&export.receipt)
                 || record
                     .diff
                     .get("packSealPolicy")
