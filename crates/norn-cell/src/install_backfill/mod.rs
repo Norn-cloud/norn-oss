@@ -244,6 +244,7 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         None,
         Some(cell.scope.as_str()),
     )?;
+    crate::definition_scope::check_install_policy(&cell.store.conn, input, false)?;
     crate::definition_scope::bind_cell_scope(&cell.store.conn, cell.scope.as_str())?;
     crate::migration::apply_model_migration(
         &cell.store.conn,

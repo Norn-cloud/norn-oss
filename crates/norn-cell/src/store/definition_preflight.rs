@@ -8,6 +8,20 @@ use super::{
     validate_readmission, verify_admission_receipt,
 };
 
+/// A live writer must detect missing seal metadata just as a reopening host does.
+fn active_install<E: SqlEngine>(
+    engine: &E,
+    version: u64,
+) -> Result<InstalledDefinitionSet, CellError> {
+    let active =
+        definition_by_version(engine, version)?.ok_or_else(|| CellError::LedgerCorrupt {
+            seq: version,
+            reason: "active definitions version has no retained set".to_owned(),
+        })?;
+    crate::store::HostStore::read_pack_seal(engine, &active)?;
+    Ok(active)
+}
+
 pub(crate) fn preflight_definition_install<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
@@ -26,12 +40,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         });
     }
     let previous = actual_version
-        .map(|version| {
-            definition_by_version(engine, version)?.ok_or_else(|| CellError::LedgerCorrupt {
-                seq: version,
-                reason: "active definitions version has no retained set".to_owned(),
-            })
-        })
+        .map(|version| active_install(engine, version))
         .transpose()?;
     if let Some(change) = install.retained {
         preflight_retained(previous.as_ref(), previous_model, install, change)?;

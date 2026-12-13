@@ -381,8 +381,7 @@ mod tests {
             let other = PackSeal::new(SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes(), &original, &ids).map_err(|e| e.message)?;
             for (base_artifacts, sealed, allowed) in [(&[][..], Some(policy()?), false), (&base[..], Some(policy()?), true), (&[][..], None, false), (&[][..], Some(other), false), (&[][..], Some(policy()?), true)] {
                 let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
-                let result = if let Some(pin) = sealed { LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin) }
-                    else { LocalCell::open_wal_file(&path, scope.clone(), 1, &packs) };
+                let result = sealed.map_or_else(|| LocalCell::open_wal_file(&path, scope.clone(), 1, &packs), |pin| LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin));
                 if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }
@@ -394,7 +393,11 @@ mod tests {
         }
         let late = DevHost::from_store(HostStore::provision_definitions(NativeEngine::open(&dir.path().join("late.sqlite"), StoreOptions::default())?, model(&original)?, &def_input(original.clone(), "late", 1), &scope.key())?, scope.clone(), |c| c.payload.clone()).map_err(|e| e.message)?.with_pack_seal(policy()?);
         assert!(late.pack_seal_deviations().is_err());
-        assert_eq!(late.install_definitions(model(&original)?, def_input(original.clone(), "late2", 2), Some(1)).err().ok_or("late seal accepted")?.code, "defs.migration_refused");
+        let input = def_input(original.clone(), "v2", 2);
+        for target in [&late, &host] {
+            let attempts = [target.install_definitions(model(&original)?, input.clone(), Some(1)), target.install_definitions_with_backfill(model(&original)?, &input, Some(1), &[])];
+            assert_eq!(attempts.each_ref().map(|r| r.as_ref().err().map(|e| e.code.as_str())), [Some("defs.migration_refused"); 2]);
+        }
         host = host.with_pack_seal(policy()?);
         let unsigned = host.install_definitions(model(&drift)?, def_input(drift, "v2", 2), Some(1)); assert_eq!(unsigned.err().ok_or("missing approval accepted")?.code, "defs.sealed");
         let (foreign, other_cell) = (CellScope { environment_id: "other".into(), ..scope.clone() }, norn_ir::cell_id::CellId::try_from("f".repeat(32))?);
@@ -413,8 +416,7 @@ mod tests {
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
         }
         assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
-        let current = host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?;
-        let rollback = policy()?.review_bytes(&scope, &cell_id, &current, &original, "restore").map_err(|e| e.message)?;
+        let rollback = policy()?.review_bytes(&scope, &cell_id, &host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?, &original, "restore").map_err(|e| e.message)?;
         let prior = host.pack_seal.replace(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
         host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).map_err(|e| e.message)?;
         host = host.with_pack_seal(prior);
@@ -423,8 +425,7 @@ mod tests {
         assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
         assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
         NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default()).and_then(|raw| raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_definition_version" SET "installed_at" = 42 WHERE "version" = 1"#, &[])))?;
-        assert!(host.pack_seal_deviations().is_err());
-        assert!([1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
+        assert!(host.pack_seal_deviations().is_err() && [1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
         Ok(())
     }
 
@@ -455,8 +456,7 @@ mod tests {
         for (step, expect_hit, expect_err) in [("repeat", true, false), ("install_v2", false, false), ("external_tamper", false, true)] {
             if step == "install_v2" {
                 let v2_set = item_set(&["cache.Item", "cache.Extra"]);
-                let v2_model = reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?;
-                host.install_definitions(v2_model, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
+                host.install_definitions(reopen_model(&v2_set, Serving::ACTIONS).map_err(|e| e.message)?, def_input(v2_set, "r-v2", 2), Some(1)).map_err(|e| e.message)?;
                 assert!(host.cached_view_rows(&v1_key).map_err(|e| e.message)?.is_none(), "install clears view results");
                 host.cell().map_err(|e| e.message)?.owner().shrink_memory();
             } else if step == "external_tamper" {
