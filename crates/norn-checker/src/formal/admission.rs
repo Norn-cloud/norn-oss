@@ -116,54 +116,6 @@ impl Checks<'_> {
         }
     }
 
-    fn required_guards<'a>(
-        &mut self,
-        expressions: impl Iterator<Item = &'a str>,
-        at: &str,
-    ) -> String {
-        use crate::structural::{
-            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
-        };
-        let guards: Vec<_> = expressions.collect();
-        let combined = conjunction(guards.iter().copied());
-        let before = self.out.len();
-        self.dead(&combined, at);
-        if self.out.len() != before || guards.len() > 16 {
-            return combined;
-        }
-        let predicates: Vec<_> = guards
-            .iter()
-            .filter(|g| g.len() <= 4096)
-            .map(|g| CanonicalNormalizer::normalize(g))
-            .collect();
-        for (i, p) in predicates.iter().enumerate() {
-            for q in predicates.iter().take(i) {
-                let names = p.var_map.keys().chain(q.var_map.keys());
-                let boolean = names.clone().all(|v| self.boolean_fields.contains(v));
-                let integer = names.clone().all(|v| self.integer_fields.contains(v));
-                if !boolean && !integer {
-                    continue;
-                }
-                let proof = RelationProver::prove_aligned(p, q);
-                if proof.relation == SemanticRelation::Contradictory
-                    && ((boolean && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
-                        || (integer && proof.evidence == StructuralEvidenceLevel::CheckedProof))
-                {
-                    self.emit(
-                        DEAD,
-                        at,
-                        format!(
-                            "required guards are contradictory: {} and {}",
-                            p.source, q.source
-                        ),
-                    );
-                    return combined;
-                }
-            }
-        }
-        combined
-    }
-
     fn typed_dead(&mut self, program: &norn_ir::v2::core::CoreProgram, at: &str) {
         use crate::structural::{
             CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,

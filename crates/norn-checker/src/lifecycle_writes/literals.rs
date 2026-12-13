@@ -187,7 +187,33 @@ fn collect_records_in_block<'a>(
             Op::Fold { step, .. } => {
                 collect_records_in_block(step, &bindings, out);
             }
-            _ => {}
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::List { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => {}
         }
         bindings.insert(binding.id, &binding.op);
     }
@@ -209,118 +235,124 @@ pub(super) fn records(program: &CoreProgram) -> Vec<Record> {
     out
 }
 
+fn extract_closed_list<'a>(
+    id: ValueId,
+    bindings: &BTreeMap<ValueId, &'a Op>,
+    program: &'a CoreProgram,
+    depth: usize,
+    out: &mut Vec<Record>,
+) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match bindings.get(&id) {
+        Some(Op::List { items }) => items.iter().all(|item| {
+            extract_closed_item(*item, bindings, program, depth.saturating_add(1), out)
+        }),
+        Some(Op::ListConcat { lhs, rhs }) => {
+            extract_closed_list(*lhs, bindings, program, depth.saturating_add(1), out)
+                && extract_closed_list(*rhs, bindings, program, depth.saturating_add(1), out)
+        }
+        Some(Op::If {
+            then, otherwise, ..
+        }) => {
+            extract_closed_list_block(then, bindings, program, depth.saturating_add(1), out)
+                && extract_closed_list_block(
+                    otherwise,
+                    bindings,
+                    program,
+                    depth.saturating_add(1),
+                    out,
+                )
+        }
+        Some(Op::Match { table, .. }) => program.tables.get(*table).is_some_and(|t| {
+            t.arms.iter().all(|arm| {
+                extract_closed_list_block(
+                    &arm.body,
+                    bindings,
+                    program,
+                    depth.saturating_add(1),
+                    out,
+                )
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn extract_closed_item<'a>(
+    id: ValueId,
+    bindings: &BTreeMap<ValueId, &'a Op>,
+    program: &'a CoreProgram,
+    depth: usize,
+    out: &mut Vec<Record>,
+) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match bindings.get(&id) {
+        Some(Op::Record { fields }) => {
+            let mut members = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                members.push((k.clone(), resolve_value(*v, bindings, 1)));
+            }
+            out.push(Record {
+                members,
+                closed: true,
+            });
+            true
+        }
+        Some(Op::If {
+            then, otherwise, ..
+        }) => {
+            extract_closed_item_block(then, bindings, program, depth.saturating_add(1), out)
+                && extract_closed_item_block(
+                    otherwise,
+                    bindings,
+                    program,
+                    depth.saturating_add(1),
+                    out,
+                )
+        }
+        _ => false,
+    }
+}
+
+fn extract_closed_list_block<'a>(
+    block: &'a Block,
+    outer: &BTreeMap<ValueId, &'a Op>,
+    program: &'a CoreProgram,
+    depth: usize,
+    out: &mut Vec<Record>,
+) -> bool {
+    let mut bindings = outer.clone();
+    for binding in &block.lets {
+        bindings.insert(binding.id, &binding.op);
+    }
+    extract_closed_list(block.result, &bindings, program, depth, out)
+}
+
+fn extract_closed_item_block<'a>(
+    block: &'a Block,
+    outer: &BTreeMap<ValueId, &'a Op>,
+    program: &'a CoreProgram,
+    depth: usize,
+    out: &mut Vec<Record>,
+) -> bool {
+    let mut bindings = outer.clone();
+    for binding in &block.lets {
+        bindings.insert(binding.id, &binding.op);
+    }
+    extract_closed_item(block.result, &bindings, program, depth, out)
+}
+
 /// Every closed fact-change record constructor of a fact-list program when
 /// the program is provably composed only of static lists, `if`/`match`
 /// branches, and closed record constructors. Returns `None` if any dynamic or
 /// opaque item could emit an arbitrary fact at runtime.
 pub(super) fn closed_fact_records(program: &CoreProgram) -> Option<Vec<Record>> {
-    fn extract_list<'a>(
-        id: ValueId,
-        bindings: &BTreeMap<ValueId, &'a Op>,
-        program: &'a CoreProgram,
-        depth: usize,
-        out: &mut Vec<Record>,
-    ) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
-        }
-        match bindings.get(&id) {
-            Some(Op::List { items }) => items
-                .iter()
-                .all(|item| extract_item(*item, bindings, program, depth.saturating_add(1), out)),
-            Some(Op::ListConcat { lhs, rhs }) => {
-                extract_list(*lhs, bindings, program, depth.saturating_add(1), out)
-                    && extract_list(*rhs, bindings, program, depth.saturating_add(1), out)
-            }
-            Some(Op::If {
-                then, otherwise, ..
-            }) => {
-                extract_list_block(then, bindings, program, depth.saturating_add(1), out)
-                    && extract_list_block(
-                        otherwise,
-                        bindings,
-                        program,
-                        depth.saturating_add(1),
-                        out,
-                    )
-            }
-            Some(Op::Match { table, .. }) => program.tables.get(*table).is_some_and(|t| {
-                t.arms.iter().all(|arm| {
-                    extract_list_block(&arm.body, bindings, program, depth.saturating_add(1), out)
-                })
-            }),
-            _ => false,
-        }
-    }
-
-    fn extract_item<'a>(
-        id: ValueId,
-        bindings: &BTreeMap<ValueId, &'a Op>,
-        program: &'a CoreProgram,
-        depth: usize,
-        out: &mut Vec<Record>,
-    ) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
-        }
-        match bindings.get(&id) {
-            Some(Op::Record { fields }) => {
-                let mut members = Vec::with_capacity(fields.len());
-                for (k, v) in fields {
-                    members.push((k.clone(), resolve_value(*v, bindings, 1)));
-                }
-                out.push(Record {
-                    members,
-                    closed: true,
-                });
-                true
-            }
-            Some(Op::If {
-                then, otherwise, ..
-            }) => {
-                extract_item_block(then, bindings, program, depth.saturating_add(1), out)
-                    && extract_item_block(
-                        otherwise,
-                        bindings,
-                        program,
-                        depth.saturating_add(1),
-                        out,
-                    )
-            }
-            _ => false,
-        }
-    }
-
-    fn extract_list_block<'a>(
-        block: &'a Block,
-        outer: &BTreeMap<ValueId, &'a Op>,
-        program: &'a CoreProgram,
-        depth: usize,
-        out: &mut Vec<Record>,
-    ) -> bool {
-        let mut bindings = outer.clone();
-        for binding in &block.lets {
-            bindings.insert(binding.id, &binding.op);
-        }
-        extract_list(block.result, &bindings, program, depth, out)
-    }
-
-    fn extract_item_block<'a>(
-        block: &'a Block,
-        outer: &BTreeMap<ValueId, &'a Op>,
-        program: &'a CoreProgram,
-        depth: usize,
-        out: &mut Vec<Record>,
-    ) -> bool {
-        let mut bindings = outer.clone();
-        for binding in &block.lets {
-            bindings.insert(binding.id, &binding.op);
-        }
-        extract_item(block.result, &bindings, program, depth, out)
-    }
-
     let mut out = Vec::new();
-    extract_list_block(&program.body, &BTreeMap::new(), program, 0, &mut out).then_some(out)
+    extract_closed_list_block(&program.body, &BTreeMap::new(), program, 0, &mut out).then_some(out)
 }
 
 /// One complete scalar or record literal; other programs stay computed.
@@ -339,8 +371,9 @@ pub(super) fn whole_value(program: &CoreProgram) -> Value {
 
 /// The literal when `program` returns exactly one string or enum literal.
 pub(super) fn whole_literal(program: &CoreProgram) -> Option<String> {
-    match whole_value(program) {
-        Value::Str(value) => Some(value),
-        _ => None,
+    if let Value::Str(value) = whole_value(program) {
+        Some(value)
+    } else {
+        None
     }
 }

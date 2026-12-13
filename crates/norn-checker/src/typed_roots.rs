@@ -995,7 +995,7 @@ fn validate_action_derivation_steps(
                 }
             }
             Err(error) => {
-                diagnostics.push_core_error(error, &path, "derivation", ACTION_CODE, artifact_id);
+                diagnostics.push_core_error(&error, &path, "derivation", ACTION_CODE, artifact_id);
             }
         }
     }
@@ -1887,9 +1887,10 @@ fn bind_exact_rule_graph(
     let Some(fields) = records.get(&input_name).cloned() else {
         return;
     };
-    let output_fields = match &output_type {
-        Type::Record(output_name) => records.get(output_name).cloned().unwrap_or_default(),
-        _ => BTreeMap::new(),
+    let output_fields = if let Type::Record(output_name) = &output_type {
+        records.get(output_name).cloned().unwrap_or_default()
+    } else {
+        BTreeMap::new()
     };
     let Ok(mut env) =
         ZenTypeEnv::input_only_with_records(records, fields.clone(), EnvOptions::default())
@@ -1907,6 +1908,16 @@ fn bind_exact_rule_graph(
             env = next;
         }
     }
+    check_exact_graph_expressions(graph, &env, &output_fields, diagnostics, artifact_id);
+}
+
+fn check_exact_graph_expressions(
+    graph: &norn_ir::JdmGraph,
+    env: &ZenTypeEnv,
+    output_fields: &BTreeMap<String, Type>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
+    artifact_id: Option<&str>,
+) {
     let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     for (node_index, node) in graph.nodes.iter().enumerate() {
         let norn_ir::JdmNode::ExpressionNode { content, .. } = node else {
@@ -1920,11 +1931,10 @@ fn bind_exact_rule_graph(
             let path = format!(
                 "payload.graph.nodes[{node_index}].content.expressions[{expr_index}].value"
             );
-            if let Err(error) =
-                admit_program_against_env(&assignment.value, &env, &expected, budget)
+            if let Err(error) = admit_program_against_env(&assignment.value, env, &expected, budget)
             {
                 diagnostics.push_core_error(
-                    error,
+                    &error,
                     &path,
                     "assignment",
                     "core.values.inexact",

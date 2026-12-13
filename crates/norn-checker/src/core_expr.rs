@@ -63,9 +63,6 @@ pub(crate) struct ProgramReads {
     pub(crate) whole_root: bool,
 }
 
-/// Engine tag for typed Core decision graph/table admission and evaluation.
-pub(crate) const DECISION_ENGINE_TAG: &str = "norn-core-decision/1";
-
 /// Whether `program` is the exact canonical 2-let actor stamp (`self.actor` -> `.subjectId`).
 #[must_use]
 pub(crate) fn is_actor_subject_stamp(program: &CoreProgram) -> bool {
@@ -136,7 +133,8 @@ fn stamped_fields(
 ) -> BTreeSet<String> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for step in &action.derive {
-        *counts.entry(step.field.as_str()).or_insert(0) += 1;
+        let count = counts.entry(step.field.as_str()).or_insert(0);
+        *count = count.saturating_add(1);
     }
     action
         .derive
@@ -210,7 +208,7 @@ pub(crate) fn trusted_server_derived_fields(action: &norn_ir::ActionRoot) -> BTr
     let aggregates_len = action.aggregates.len();
     let mut trusted = BTreeSet::new();
     for step in &action.derive {
-        if required_fields.get(step.field.as_str()).is_some() {
+        if required_fields.contains(step.field.as_str()) {
             trusted.remove(&step.field);
             continue;
         }

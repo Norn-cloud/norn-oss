@@ -57,7 +57,7 @@ pub(super) fn check_action_expression_with_cost(
     match admit_program_against_env(program, environment, expected, budget) {
         Ok(admitted) => Some(admitted.report().cost_bound),
         Err(error) => {
-            diagnostics.push_core_error(error, path, label, ACTION_CODE, artifact_id);
+            diagnostics.push_core_error(&error, path, label, ACTION_CODE, artifact_id);
             None
         }
     }

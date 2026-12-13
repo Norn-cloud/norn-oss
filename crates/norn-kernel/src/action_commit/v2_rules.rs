@@ -529,18 +529,6 @@ pub(super) fn footprint(
             | Op::IntervalsOverlap { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
-            | Op::DaysBetween { .. }
-            | Op::AddDays { .. }
-            | Op::AddSeconds { .. }
-            | Op::ResolveLocalTimestamp { .. }
-            | Op::ListConcat { .. }
-            | Op::ScaledBinary { .. }
-            | Op::Unwrap { .. }
-            | Op::Record { .. }
-            | Op::List { .. }
-            | Op::Field { .. }
-            | Op::StartsWith { .. }
-            | Op::Take { .. }
             | Op::Tokens { .. }
             | Op::DaysBetween { .. }
             | Op::SecondsBetween { .. }
@@ -550,6 +538,10 @@ pub(super) fn footprint(
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Field { .. }
             | Op::ReadSetting { .. } => {}
         }
     }

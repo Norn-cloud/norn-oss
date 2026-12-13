@@ -18,12 +18,6 @@ const TIME_INTERVAL_ANCESTORS: &[&str] = &[
     "time.MaterializedWindow",
 ];
 
-const ALLEN_INTERVAL_BUILTINS: &[&str] = &[
-    "intervals_overlap",
-    "interval_gap_seconds",
-    "interval_intersection_seconds",
-];
-
 const FIX_INTERVAL: &str = "Have the interval-bound object type transitively implement core.TimeInterval (or extend time.WorkingWindow or time.MaterializedWindow) so temporal ordering law C6 (start < end) is enforced.";
 
 fn push_interval(
@@ -258,70 +252,4 @@ fn resolve_interval_targets_from_programs(
     let mut all = fallback_targets.clone();
     all.extend(slices.iter().map(|s| s.object_type.as_str().to_owned()));
     all
-}
-
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn visit_expr_identifiers(expr: &str, mut visit: impl FnMut(&str, usize, &[u8]) -> bool) {
-    let bytes = expr.as_bytes();
-    let mut i = 0_usize;
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    while let Some(&byte) = bytes.get(i) {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == q {
-                quote = None;
-            }
-            i = i.saturating_add(1);
-            continue;
-        }
-        if byte == b'\'' || byte == b'"' {
-            quote = Some(byte);
-            i = i.saturating_add(1);
-            continue;
-        }
-        if byte.is_ascii_alphabetic() || byte == b'_' {
-            let mut token = Vec::new();
-            while let Some(&b) = bytes.get(i) {
-                if is_ident_byte(b) {
-                    token.push(b);
-                    i = i.saturating_add(1);
-                } else {
-                    break;
-                }
-            }
-            if let Ok(ident) = std::str::from_utf8(&token)
-                && visit(ident, i, bytes)
-            {
-                return;
-            }
-            continue;
-        }
-        i = i.saturating_add(1);
-    }
-}
-
-pub(super) fn uses_allen_interval_builtin(expr: &str) -> bool {
-    let mut found = false;
-    visit_expr_identifiers(expr, |ident, after, bytes| {
-        if !ALLEN_INTERVAL_BUILTINS.contains(&ident) {
-            return false;
-        }
-        let mut look = after;
-        while bytes.get(look).is_some_and(u8::is_ascii_whitespace) {
-            look = look.saturating_add(1);
-        }
-        if bytes.get(look) == Some(&b'(') {
-            found = true;
-            return true;
-        }
-        false
-    });
-    found
 }

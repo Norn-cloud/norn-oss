@@ -820,8 +820,8 @@ fn check_standard_admitted(
     }
 }
 
-fn check_standard(program: &norn_ir::v2::core::CoreProgram, path: String, sink: &mut Sink<'_>) {
-    let _ = check_standard_admitted(program, &path, sink);
+fn check_standard(program: &norn_ir::v2::core::CoreProgram, path: &str, sink: &mut Sink<'_>) {
+    let _ = check_standard_admitted(program, path, sink);
 }
 
 fn check_boolean_standard(
@@ -922,8 +922,15 @@ fn check_expression_node(content: &str, body: &JdmExpressionContent, sink: &mut 
                 format!("{path}.key"),
             );
         }
-        check_standard(&expression.value, format!("{path}.value"), sink);
+        check_standard(&expression.value, &format!("{path}.value"), sink);
     }
+}
+
+#[derive(Clone, Copy)]
+enum ColumnKind {
+    UnaryInput,
+    ExpressionInput,
+    Output,
 }
 
 fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_>) {
@@ -972,13 +979,6 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
         |index| format!("{content}.rules[{index}]._id"),
         sink,
     );
-    #[derive(Clone, Copy)]
-    enum ColumnKind {
-        UnaryInput,
-        ExpressionInput,
-        Output,
-    }
-
     let columns: BTreeMap<&str, ColumnKind> = body
         .inputs
         .iter()
@@ -1017,7 +1017,7 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
             match kind {
                 ColumnKind::UnaryInput => check_unary(cell, path, sink),
                 ColumnKind::ExpressionInput => check_boolean_standard(cell, path, sink),
-                ColumnKind::Output => check_standard(cell, path, sink),
+                ColumnKind::Output => check_standard(cell, &path, sink),
             }
         }
     }

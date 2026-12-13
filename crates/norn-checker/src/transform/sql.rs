@@ -983,7 +983,7 @@ struct Scope {
     base: String,
     /// Alias → the columns its scan reads: `id` and its stored properties.
     columns: BTreeMap<String, BTreeSet<String>>,
-    /// Flat row column name → CoreType used when lowering `input.<column>` reads.
+    /// Flat row column name → `CoreType` used when lowering `input.<column>` reads.
     column_types: BTreeMap<String, norn_ir::v2::ty::CoreType>,
 }
 

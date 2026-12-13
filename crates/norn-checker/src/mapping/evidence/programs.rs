@@ -18,6 +18,10 @@ pub(super) fn identity_chunk_programs(
             crate::core_expr::core_read_text("input", "name", IDENTITY_TEXT_MAX_BYTES),
         ));
     }
+    Ok((identity_chunk_guard(keys)?, identity_chunk_subject(keys)?))
+}
+
+fn identity_chunk_guard(keys: &[&ReviewedKey]) -> Result<CoreProgram, String> {
     let mut guard_lets = vec![Let {
         id: ValueId::from_raw(0),
         ty: text_ty(),
@@ -70,15 +74,17 @@ pub(super) fn identity_chunk_programs(
             eq_id
         });
     }
-    let guard_prog = CoreProgram {
+    Ok(CoreProgram {
         params: IdxVec::new(),
         tables: IdxVec::new(),
         body: Block {
             lets: guard_lets,
             result: acc.unwrap_or_else(|| ValueId::from_raw(0)),
         },
-    };
+    })
+}
 
+fn identity_chunk_subject(keys: &[&ReviewedKey]) -> Result<CoreProgram, String> {
     let mut subj_lets = vec![Let {
         id: ValueId::from_raw(0),
         ty: text_ty(),
@@ -156,15 +162,14 @@ pub(super) fn identity_chunk_programs(
         };
     }
     subj_lets.extend(last_block.lets);
-    let subject_prog = CoreProgram {
+    Ok(CoreProgram {
         params: IdxVec::new(),
         tables: IdxVec::new(),
         body: Block {
             lets: subj_lets,
             result: last_block.result,
         },
-    };
-    Ok((guard_prog, subject_prog))
+    })
 }
 
 pub(super) fn reference_chunk_program(

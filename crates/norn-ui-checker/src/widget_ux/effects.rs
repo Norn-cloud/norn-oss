@@ -5,7 +5,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
-use norn_ir::v2::idx::{IdxVec, ValueId};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, ArtifactKind,

@@ -114,44 +114,7 @@ impl<'s> Builder<'s> {
                     },
                 ))
             }
-            Ex::Number(number) => {
-                let normalized = zen_number(number);
-                if let Some((_, frac)) = normalized.split_once('.') {
-                    let scale = u8::try_from(frac.len()).map_err(|error| {
-                        refusal(
-                            &format!("decimal literal scale exceeds supported precision: {error}"),
-                            at,
-                        )
-                    })?;
-                    let lit = norn_ir::DecimalLiteral(normalized.clone());
-                    let ty = CoreType::Decimal(Box::new(DecimalTy {
-                        scale,
-                        lo: lit.clone(),
-                        hi: lit.clone(),
-                        rounding: None,
-                    }));
-                    Ok(self.push(
-                        ty,
-                        Op::Const {
-                            value: Literal::Decimal(lit),
-                        },
-                    ))
-                } else {
-                    let parsed = normalized.parse::<i64>().map_err(|error| {
-                        refusal(&format!("integer literal out of i64 range: {error}"), at)
-                    })?;
-                    let ty = CoreType::Int(IntRange {
-                        lo: parsed,
-                        hi: parsed,
-                    });
-                    Ok(self.push(
-                        ty,
-                        Op::Const {
-                            value: Literal::Int(parsed),
-                        },
-                    ))
-                }
-            }
+            Ex::Number(number) => self.lower_number(number, at),
             Ex::Text(text) => {
                 let max_bytes = u32::try_from(text.len())
                     .unwrap_or(DEFAULT_TEXT_BYTES)
@@ -200,30 +163,7 @@ impl<'s> Builder<'s> {
                     },
                 ))
             }
-            Ex::Binary(op, left, right) => {
-                let (lhs, lty) = self.lower(left, at)?;
-                let (rhs, rty) = self.lower(right, at)?;
-                let (fun, out_ty) = match *op {
-                    "+" => (BinOp::Add, join_arith_type(&lty, &rty)),
-                    "-" => (BinOp::Sub, join_arith_type(&lty, &rty)),
-                    "*" => (BinOp::Mul, join_arith_type(&lty, &rty)),
-                    "==" => (BinOp::Eq, CoreType::Bool),
-                    "!=" => (BinOp::Ne, CoreType::Bool),
-                    "<" => (BinOp::Lt, CoreType::Bool),
-                    "<=" => (BinOp::Le, CoreType::Bool),
-                    ">" => (BinOp::Gt, CoreType::Bool),
-                    ">=" => (BinOp::Ge, CoreType::Bool),
-                    "and" => (BinOp::And, CoreType::Bool),
-                    "or" => (BinOp::Or, CoreType::Bool),
-                    other => {
-                        return Err(refusal(
-                            format!("unsupported binary operator {other:?}"),
-                            at,
-                        ));
-                    }
-                };
-                Ok(self.push(out_ty, Op::Bin { fun, lhs, rhs }))
-            }
+            Ex::Binary(op, left, right) => self.lower_binary(op, left, right, at),
             Ex::IsNull(inner, negated) => {
                 let (arg, _) = self.lower(inner, at)?;
                 let (is_some, _) = self.push(
@@ -272,6 +212,76 @@ impl<'s> Builder<'s> {
         }
     }
 
+    fn lower_number(&mut self, number: &str, at: usize) -> Result<(ValueId, CoreType), Refusal> {
+        let normalized = zen_number(number);
+        if let Some((_, frac)) = normalized.split_once('.') {
+            let scale = u8::try_from(frac.len()).map_err(|error| {
+                refusal(
+                    format!("decimal literal scale exceeds supported precision: {error}"),
+                    at,
+                )
+            })?;
+            let lit = norn_ir::DecimalLiteral(normalized.clone());
+            let ty = CoreType::Decimal(Box::new(DecimalTy {
+                scale,
+                lo: lit.clone(),
+                hi: lit.clone(),
+                rounding: None,
+            }));
+            Ok(self.push(
+                ty,
+                Op::Const {
+                    value: Literal::Decimal(lit),
+                },
+            ))
+        } else {
+            let parsed = normalized.parse::<i64>().map_err(|error| {
+                refusal(format!("integer literal out of i64 range: {error}"), at)
+            })?;
+            let ty = CoreType::Int(IntRange {
+                lo: parsed,
+                hi: parsed,
+            });
+            Ok(self.push(
+                ty,
+                Op::Const {
+                    value: Literal::Int(parsed),
+                },
+            ))
+        }
+    }
+
+    fn lower_binary(
+        &mut self,
+        op: &str,
+        left: &Ex,
+        right: &Ex,
+        at: usize,
+    ) -> Result<(ValueId, CoreType), Refusal> {
+        let (lhs, lty) = self.lower(left, at)?;
+        let (rhs, rty) = self.lower(right, at)?;
+        let (fun, out_ty) = match op {
+            "+" => (BinOp::Add, join_arith_type(&lty, &rty)),
+            "-" => (BinOp::Sub, join_arith_type(&lty, &rty)),
+            "*" => (BinOp::Mul, join_arith_type(&lty, &rty)),
+            "==" => (BinOp::Eq, CoreType::Bool),
+            "!=" => (BinOp::Ne, CoreType::Bool),
+            "<" => (BinOp::Lt, CoreType::Bool),
+            "<=" => (BinOp::Le, CoreType::Bool),
+            ">" => (BinOp::Gt, CoreType::Bool),
+            ">=" => (BinOp::Ge, CoreType::Bool),
+            "and" => (BinOp::And, CoreType::Bool),
+            "or" => (BinOp::Or, CoreType::Bool),
+            other => {
+                return Err(refusal(
+                    format!("unsupported binary operator {other:?}"),
+                    at,
+                ));
+            }
+        };
+        Ok(self.push(out_ty, Op::Bin { fun, lhs, rhs }))
+    }
+
     fn lower_block(&mut self, ex: &Ex, at: usize) -> Result<(Block, CoreType), Refusal> {
         let start = self.lets.len();
         let (result, ty) = self.lower(ex, at)?;
@@ -294,9 +304,10 @@ impl<'s> Builder<'s> {
                 arg: val_id,
             },
         );
-        let unwrapped_ty = match val_ty {
-            CoreType::Option { inner } => *inner,
-            other => other,
+        let unwrapped_ty = if let CoreType::Option { inner } = val_ty {
+            *inner
+        } else {
+            val_ty
         };
         let unwrap_id = self.alloc();
         let then_block = Block {
@@ -327,18 +338,20 @@ impl<'s> Builder<'s> {
 }
 
 fn widen_numeric_type(ty: &CoreType) -> CoreType {
-    match ty {
-        CoreType::Int(_) => CoreType::Int(IntRange {
+    if let CoreType::Int(_) = ty {
+        CoreType::Int(IntRange {
             lo: i64::MIN,
             hi: i64::MAX,
-        }),
-        CoreType::Decimal(dec) => CoreType::Decimal(Box::new(DecimalTy {
+        })
+    } else if let CoreType::Decimal(dec) = ty {
+        CoreType::Decimal(Box::new(DecimalTy {
             scale: dec.scale,
             lo: norn_ir::DecimalLiteral("-999999999999999999".to_owned()),
             hi: norn_ir::DecimalLiteral("999999999999999999".to_owned()),
             rounding: dec.rounding,
-        })),
-        other => other.clone(),
+        }))
+    } else {
+        ty.clone()
     }
 }
 

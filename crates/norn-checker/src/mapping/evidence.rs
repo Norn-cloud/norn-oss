@@ -526,6 +526,8 @@ pub fn source_owned_identity_subject(
     })
 }
 
+type PendingIdentities<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<(Vec<u8>, Vec<u8>)>>;
+
 #[allow(
     clippy::too_many_lines,
     reason = "one role-based pass binds every identity chunk and source-owned declaration"
@@ -546,7 +548,7 @@ fn validate_reviewed_identity_maps(
         })
         .map(|edge| (edge.dataset.as_str(), edge.target.as_str()))
         .collect();
-    let mut pending: BTreeMap<(&str, &str), BTreeSet<(Vec<u8>, Vec<u8>)>> = identities
+    let mut pending: PendingIdentities<'_> = identities
         .iter()
         .map(|identity| {
             let profiles = reviewed_identity_profiles(identity.0, &evidence.reviewed_keys, source)?;

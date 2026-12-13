@@ -28,7 +28,7 @@ enum Slot {
     /// A value fixed by the mapping (a constant, a gap or a null link).
     Fixed(Value),
     /// A value computed from source fields that all have declared code sets.
-    Coded(AdmittedCore),
+    Coded(Box<AdmittedCore>),
 }
 
 struct MapState {
@@ -93,7 +93,7 @@ fn slot_for(
     fields
         .iter()
         .all(|field| coded.contains_key(field))
-        .then_some(Slot::Coded(admitted))
+        .then_some(Slot::Coded(Box::new(admitted)))
 }
 
 fn map_state(

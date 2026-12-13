@@ -206,7 +206,7 @@ fn check_single_post_slice_step(
             admitted.report().cost_bound,
         )),
         Err(error) => {
-            diagnostics.push_core_error(error, &path, "derivation", ACTION_CODE, artifact_id);
+            diagnostics.push_core_error(&error, &path, "derivation", ACTION_CODE, artifact_id);
             None
         }
     }

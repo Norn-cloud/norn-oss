@@ -33,7 +33,7 @@ impl DerefMut for ExpressionDiagnostics<'_> {
 impl ExpressionDiagnostics<'_> {
     pub(crate) fn push_core_error(
         &mut self,
-        error: CoreAdmissionError,
+        error: &CoreAdmissionError,
         path: &str,
         label: &str,
         fallback_code: &str,
@@ -50,6 +50,8 @@ impl ExpressionDiagnostics<'_> {
                 format!("{label} program is invalid: {}", error.message),
             )
         };
+        let index = self.legacy.len();
+        self.locations.remove(&index);
         self.legacy
             .push(invalid_diagnostic(code, message, path, artifact_id));
     }

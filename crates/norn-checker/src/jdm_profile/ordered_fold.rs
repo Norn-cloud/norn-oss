@@ -54,7 +54,7 @@ pub(super) fn check_ordered_fold(
             (FoldOrderKind::String, Some(Schema::String(_)))
                 | (FoldOrderKind::Integer, Some(Schema::Integer))
         );
-        if !typed || required.get(&key.property).is_none() || !keys.insert(&key.property) {
+        if !typed || !required.contains(&key.property) || !keys.insert(&key.property) {
             invalid(
                 sink,
                 "order keys must be distinct required non-null properties of the declared scalar type",

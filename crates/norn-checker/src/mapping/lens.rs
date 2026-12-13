@@ -249,10 +249,10 @@ pub(super) fn enum_text_admitted(
     ) else {
         return false;
     };
-    match admitted.range() {
-        norn_core::Abs::Opt { inner, .. } => matches!(inner.as_ref(), norn_core::Abs::Text { .. }),
-        norn_core::Abs::Text { .. } => true,
-        _ => false,
+    if let norn_core::Abs::Opt { inner, .. } = admitted.range() {
+        matches!(inner.as_ref(), norn_core::Abs::Text { .. })
+    } else {
+        matches!(admitted.range(), norn_core::Abs::Text { .. })
     }
 }
 

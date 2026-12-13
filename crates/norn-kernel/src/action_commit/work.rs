@@ -14,9 +14,8 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::{Decimal, ResourceLimitProfile, RuntimeValue};
 
 pub(crate) use reads::{
-    CoreRootReads, core_flat_self_roots, core_owned_row_self_properties, core_reads_clock,
-    core_reads_only_input, core_reads_root, core_root_reads, first_slice_derivation_index,
-    trusted_server_derived_fields,
+    core_flat_self_roots, core_owned_row_self_properties, core_reads_clock, core_reads_only_input,
+    core_reads_root, core_root_reads, first_slice_derivation_index, trusted_server_derived_fields,
 };
 
 use crate::TypeCatalog;
@@ -450,7 +449,10 @@ fn project_core_value(
             let Ok(encoded) = norn_ir::canonical::canonical_json_of(value) else {
                 return Ok(None);
             };
-            Ok(Some(Value::Json(encoded)))
+            let Ok(text) = String::from_utf8(encoded) else {
+                return Ok(None);
+            };
+            Ok(Some(Value::Json(text)))
         }
         (
             CoreType::Bool
@@ -538,7 +540,7 @@ pub(super) fn core_value_to_runtime(value: &Value) -> Result<RuntimeValue, Strin
                 .ok_or_else(|| "instant value is outside RFC 3339 wire range".to_owned())?,
         ),
         Value::Duration(nanos) => {
-            RuntimeValue::String(super::v2_values::format_duration_nanos(*nanos))
+            RuntimeValue::String(super::v2_exec::values::format_duration_nanos(*nanos))
         }
         Value::None => RuntimeValue::Null,
         Value::Some(inner) => core_value_to_runtime(inner)?,

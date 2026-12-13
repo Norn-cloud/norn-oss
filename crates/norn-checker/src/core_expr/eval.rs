@@ -173,42 +173,6 @@ pub(crate) fn core_value_to_expr(value: &Value) -> Result<ExprValue, String> {
     }
 }
 
-/// Convert a [`norn_core::Value`] into a [`norn_ir::RuntimeValue`].
-pub(crate) fn core_value_to_runtime(value: &Value) -> Result<RuntimeValue, String> {
-    match value {
-        Value::None => Ok(RuntimeValue::Null),
-        Value::Some(inner) => core_value_to_runtime(inner),
-        Value::Bool(flag) => Ok(RuntimeValue::Bool(*flag)),
-        Value::Int(n) => Ok(RuntimeValue::Number(norn_ir::Decimal::from(*n))),
-        Value::Dec(dec) => dec
-            .to_string()
-            .parse::<norn_ir::Decimal>()
-            .map(RuntimeValue::Number)
-            .map_err(|error| error.to_string()),
-        Value::Text(text) => Ok(RuntimeValue::String(text.clone())),
-        Value::Date(date) => Ok(RuntimeValue::String(date.to_string())),
-        Value::Instant(nanos) => Ok(RuntimeValue::String(format_instant_nanos(*nanos)?)),
-        Value::Duration(nanos) => Ok(RuntimeValue::String(nanos.to_string())),
-        Value::List(items) => items
-            .iter()
-            .map(core_value_to_runtime)
-            .collect::<Result<Vec<_>, _>>()
-            .map(RuntimeValue::Array),
-        Value::Record(fields) => fields
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), core_value_to_runtime(v)?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()
-            .map(RuntimeValue::Object),
-        Value::Json(text) => serde_json::from_str(text).map_err(|error| error.to_string()),
-    }
-}
-
-/// Convert a [`norn_core::Value`] into a [`serde_json::Value`].
-pub(crate) fn core_value_to_json(value: &Value) -> Result<serde_json::Value, String> {
-    let runtime = core_value_to_runtime(value)?;
-    serde_json::to_value(runtime).map_err(|error| error.to_string())
-}
-
 fn format_instant_nanos(nanos: i128) -> Result<String, String> {
     const NANOS_PER_SEC: i128 = 1_000_000_000;
     const SECS_PER_DAY: i128 = 86_400;
@@ -219,7 +183,7 @@ fn format_instant_nanos(nanos: i128) -> Result<String, String> {
         .map_err(|error| format!("instant days out of range: {error}"))?;
     let day_secs = u32::try_from(total_secs.rem_euclid(SECS_PER_DAY))
         .map_err(|error| format!("instant seconds out of range: {error}"))?;
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = norn_ir::calendar::civil_from_days(days);
     let hour = day_secs / 3600;
     let minute = (day_secs % 3600) / 60;
     let second = day_secs % 60;
@@ -234,24 +198,6 @@ fn format_instant_nanos(nanos: i128) -> Result<String, String> {
             "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}Z"
         ))
     }
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days.saturating_add(719_468);
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (
-        year,
-        u32::try_from(m).unwrap_or(1),
-        u32::try_from(d).unwrap_or(1),
-    )
 }
 
 fn lookup_expr_path<'a>(context: &'a ExprValue, path: &ReadPath) -> Option<&'a ExprValue> {

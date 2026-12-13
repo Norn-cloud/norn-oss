@@ -211,7 +211,7 @@ pub struct ScanInput {
 #[derive(Debug, Clone)]
 pub struct TypedExpression {
     /// The admitted Core program.
-    pub core: AdmittedCore,
+    pub core: Box<AdmittedCore>,
     /// The row environment (`input` bound to the node's columns).
     pub env: ZenTypeEnv,
     /// The expected result type at admission.
@@ -1015,7 +1015,7 @@ impl Builder<'_, '_> {
                 let range = core.range().clone();
                 Some((
                     TypedExpression {
-                        core,
+                        core: Box::new(core),
                         env,
                         expected: expected.clone(),
                     },
@@ -1029,7 +1029,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn read_columns(&mut self, schema: &NodeSchema, program: &CoreProgram) -> Vec<Column> {
+    fn read_columns(schema: &NodeSchema, program: &CoreProgram) -> Vec<Column> {
         crate::model_privacy::expression_columns(schema, program)
             .into_iter()
             .cloned()
@@ -1040,7 +1040,7 @@ impl Builder<'_, '_> {
         let schema = self.schema(input)?.clone();
         let predicate_at = format!("{at}/predicate");
         let (predicate_expr, _) = self.typed(&schema, predicate, &Type::Bool, &predicate_at)?;
-        let read = self.read_columns(&schema, predicate);
+        let read = Self::read_columns(&schema, predicate);
         if !self.read_markings(read.iter(), &predicate_at)?.is_empty() {
             self.fail(
                 metric_codes::MARKED_FIELD,
@@ -1112,7 +1112,7 @@ impl Builder<'_, '_> {
                 );
                 continue;
             };
-            let reads = self.read_columns(&schema, &column.expression);
+            let reads = Self::read_columns(&schema, &column.expression);
             let mut computed = Column::derived(&column.name, ty, PropertyAdditivity::Undeclared {});
             computed.markings = self.read_markings(reads.iter(), &pointer)?;
             for read in reads {

@@ -1,7 +1,7 @@
 //! Record-level typed Core guard admission and budgeted evaluation for
 //! declarative definitions such as automations (`AUTOMATION-1`).
 //!
-//! Uses `norn-core` directly against the derived [`ZenTypeEnv`] so every guard
+//! Uses `norn-core` directly against the derived [`norn_expr::ZenTypeEnv`] so every guard
 //! is checked over stored properties of `self` only and evaluated
 //! deterministically under an explicit fuel budget.
 
@@ -122,8 +122,8 @@ pub fn evaluate_record_guard(
         .map_err(|error| error.to_string())?;
     let (value, _) =
         crate::core_expr::eval_core_with_runtime_row(&admitted, SELF_VARIABLE, values)?;
-    match value {
-        norn_core::Value::Bool(flag) => Ok(flag),
-        other => Err(format!("guard program returned {other:?}, expected bool")),
-    }
+    let norn_core::Value::Bool(flag) = value else {
+        return Err(format!("guard program returned {value:?}, expected bool"));
+    };
+    Ok(flag)
 }

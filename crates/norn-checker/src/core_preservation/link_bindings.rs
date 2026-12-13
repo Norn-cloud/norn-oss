@@ -328,6 +328,30 @@ fn unconditional_links_expression(
     }
 }
 
+fn collect_list_items(
+    id: norn_ir::v2::idx::ValueId,
+    bindings: &BTreeMap<norn_ir::v2::idx::ValueId, &norn_ir::v2::core::Op>,
+    depth: usize,
+    out: &mut Vec<norn_ir::v2::idx::ValueId>,
+) -> bool {
+    use norn_ir::v2::core::Op;
+
+    if depth > 64 {
+        return false;
+    }
+    match bindings.get(&id) {
+        Some(Op::List { items }) => {
+            out.extend_from_slice(items);
+            true
+        }
+        Some(Op::ListConcat { lhs, rhs }) => {
+            collect_list_items(*lhs, bindings, depth.saturating_add(1), out)
+                && collect_list_items(*rhs, bindings, depth.saturating_add(1), out)
+        }
+        _ => false,
+    }
+}
+
 fn extract_guaranteed_add_links(
     program: &norn_ir::v2::core::CoreProgram,
     object_kind: &str,
@@ -346,27 +370,6 @@ fn extract_guaranteed_add_links(
         .iter()
         .map(|binding| (binding.id, &binding.op))
         .collect();
-    fn collect_list_items(
-        id: norn_ir::v2::idx::ValueId,
-        bindings: &BTreeMap<norn_ir::v2::idx::ValueId, &Op>,
-        depth: usize,
-        out: &mut Vec<norn_ir::v2::idx::ValueId>,
-    ) -> bool {
-        if depth > 64 {
-            return false;
-        }
-        match bindings.get(&id) {
-            Some(Op::List { items }) => {
-                out.extend_from_slice(items);
-                true
-            }
-            Some(Op::ListConcat { lhs, rhs }) => {
-                collect_list_items(*lhs, bindings, depth.saturating_add(1), out)
-                    && collect_list_items(*rhs, bindings, depth.saturating_add(1), out)
-            }
-            _ => false,
-        }
-    }
 
     let mut items = Vec::new();
     if !collect_list_items(program.body.result, &bindings, 0, &mut items) {
@@ -382,7 +385,7 @@ fn extract_guaranteed_add_links(
         Some(Op::Read { path }) => {
             (path.alias == "event"
                 && path.hops.len() == 1
-                && path.hops[0].as_str() == "input"
+                && path.hops.first().is_some_and(|hop| hop.as_str() == "input")
                 && path.property.as_str() == object_id_field)
                 || (path.alias == "input"
                     && path.hops.is_empty()

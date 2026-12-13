@@ -125,7 +125,8 @@ pub(crate) fn abs_matches_zen(actual: &Abs, expected: &Type, env: &ZenTypeEnv) -
         | (Abs::Int { .. }, Type::Integer)
         | (Abs::Int { .. } | Abs::Dec { unit: None, .. }, Type::Number)
         | (Abs::Dec { .. }, Type::DecimalBinding { .. })
-        | (Abs::Json, Type::Json) => true,
+        | (Abs::Json, Type::Json)
+        | (Abs::Enum(_), Type::Text { .. }) => true,
         (
             Abs::Dec {
                 scale, unit: None, ..
@@ -151,7 +152,6 @@ pub(crate) fn abs_matches_zen(actual: &Abs, expected: &Type, env: &ZenTypeEnv) -
         (Abs::Enum(values), Type::Enum { values: expected }) => {
             values.iter().all(|v| expected.iter().any(|e| e == v))
         }
-        (Abs::Enum(_), Type::Text { .. }) => true,
         (Abs::List { elem, .. }, Type::List(exp_elem)) => abs_matches_zen(elem, exp_elem, env),
         (Abs::Record(members), Type::Record(name)) => {
             let Some(record) = env.record(name.as_str()) else {
@@ -249,26 +249,18 @@ fn resolve_path_type<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Typ
         .get(&path.alias)
         .ok_or_else(|| format!("undeclared read alias {:?}", path.alias))?;
     for hop in &path.hops {
-        let record_name = match current {
-            Type::Record(name) => name.as_str(),
-            Type::Optional(inner) => match inner.as_ref() {
-                Type::Record(name) => name.as_str(),
-                _ => {
-                    return Err(format!(
-                        "read path {:?} traverses non-record member {:?}",
-                        path.alias,
-                        hop.as_str()
-                    ));
-                }
-            },
-            _ => {
-                return Err(format!(
-                    "read path {:?} traverses non-record member {:?}",
-                    path.alias,
-                    hop.as_str()
-                ));
-            }
+        let stripped = match current {
+            Type::Optional(inner) => inner.as_ref(),
+            other => other,
         };
+        let Type::Record(name) = stripped else {
+            return Err(format!(
+                "read path {:?} traverses non-record member {:?}",
+                path.alias,
+                hop.as_str()
+            ));
+        };
+        let record_name = name.as_str();
         let record = env
             .record(record_name)
             .ok_or_else(|| format!("unknown record {record_name:?} in read path"))?;
@@ -278,26 +270,18 @@ fn resolve_path_type<'a>(path: &ReadPath, env: &'a ZenTypeEnv) -> Result<&'a Typ
             .ok_or_else(|| format!("unknown hop {:?} on record {record_name:?}", hop.as_str()))?;
         current = &field.ty;
     }
-    let record_name = match current {
-        Type::Record(name) => name.as_str(),
-        Type::Optional(inner) => match inner.as_ref() {
-            Type::Record(name) => name.as_str(),
-            _ => {
-                return Err(format!(
-                    "read path {:?}.{} targets a non-record root",
-                    path.alias,
-                    path.property.as_str()
-                ));
-            }
-        },
-        _ => {
-            return Err(format!(
-                "read path {:?}.{} targets a non-record root",
-                path.alias,
-                path.property.as_str()
-            ));
-        }
+    let stripped = match current {
+        Type::Optional(inner) => inner.as_ref(),
+        other => other,
     };
+    let Type::Record(name) = stripped else {
+        return Err(format!(
+            "read path {:?}.{} targets a non-record root",
+            path.alias,
+            path.property.as_str()
+        ));
+    };
+    let record_name = name.as_str();
     let record = env
         .record(record_name)
         .ok_or_else(|| format!("unknown record {record_name:?}"))?;
@@ -370,8 +354,7 @@ pub(crate) fn admit_program_against_env_any(
         )));
     }
     for (path, read_ty) in core.read_types() {
-        let declared =
-            resolve_path_type(path, env).map_err(|message| CoreAdmissionError::invalid(message))?;
+        let declared = resolve_path_type(path, env).map_err(CoreAdmissionError::invalid)?;
         if !core_type_matches_zen(read_ty, declared, env) {
             return Err(CoreAdmissionError::invalid(format!(
                 "read path {:?}.{} declares {read_ty:?}, incompatible with environment type {declared:?}",
@@ -381,7 +364,7 @@ pub(crate) fn admit_program_against_env_any(
         }
     }
     for path in program.read_paths() {
-        resolve_path_type(&path, env).map_err(|message| CoreAdmissionError::invalid(message))?;
+        resolve_path_type(&path, env).map_err(CoreAdmissionError::invalid)?;
     }
     Ok(core)
 }
