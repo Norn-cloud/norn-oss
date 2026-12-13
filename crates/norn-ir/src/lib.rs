@@ -1402,7 +1402,7 @@ define_payload_root!(
             response => "response" as LawResponse
         }
         optional {
-            condition => "condition" as ZenExpression,
+            condition => "condition" as v2::core::CoreProgram,
             timing => "timing" as LawTiming,
             exceptions => "exceptions" as Vec<LawException>,
             settings => "settings" as Vec<LawSettingBinding>

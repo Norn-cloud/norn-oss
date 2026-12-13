@@ -41,6 +41,13 @@ mod lowering;
 )]
 #[path = "programs.rs"]
 mod programs;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    reason = "exhaustive and table-driven scaled arithmetic suite"
+)]
+#[path = "scaled.rs"]
+mod scaled;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::unwrap_used,

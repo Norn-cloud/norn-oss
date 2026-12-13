@@ -2,4 +2,4 @@ name = "norn-core"
 ring = "Zero"
 allowed_norn = ["norn-ir", "norn-canonical", "norn-match"]
 dev_only_norn = []
-third_party = []
+third_party = ["jiff"]

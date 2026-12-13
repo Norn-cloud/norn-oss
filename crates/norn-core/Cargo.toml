@@ -15,6 +15,9 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+# Pure civil calendar and TZif reader for the pinned offline 2025b tzdb bundle
+# (never host zoneinfo, host TZ, clock, or runtime `jiff-tzdb`).
+jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 # Program digests that bind validated inputs to their admitted program.
 norn-canonical = { path = "../norn-canonical" }
 norn-ir = { path = "../norn-ir" }

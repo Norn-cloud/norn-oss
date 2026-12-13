@@ -112,13 +112,13 @@ impl RequirementView {
                 isolate(&law.scope.commitments.join(", "))
             ));
         }
-        let activation = format!(
-            "{}; {}",
-            visible(&w.activation),
-            isolate(law.condition.as_ref().map_or("true", |c| c.0.as_str()))
-        );
+        let condition_text = match &law.condition {
+            Some(program) => core_text(program)?,
+            None => "true".to_owned(),
+        };
+        let activation = format!("{}; {}", visible(&w.activation), isolate(&condition_text));
         let response = match &law.response {
-            LawResponse::Predicate { expression } => expression.0.clone(),
+            LawResponse::Predicate { expression } => core_text(expression)?,
             LawResponse::Invariant {
                 object_type,
                 invariant_id,
@@ -193,6 +193,7 @@ impl RequirementView {
             if !exceptions.insert(&e.id) {
                 return Err("law.validation.invalid_document");
             }
+            let condition = core_text(&e.condition)?;
             slots.push(slot(
                 &law.id,
                 &format!(
@@ -201,20 +202,27 @@ impl RequirementView {
                 ),
                 &w.labels.exception,
                 isolate(&if e.overrides == law.id {
-                    format!(
-                        "{}; {}#{}",
-                        e.condition.0, e.source.artifact_id, e.source.pointer
-                    )
+                    format!("{condition}; {}#{}", e.source.artifact_id, e.source.pointer)
                 } else {
                     format!(
-                        "{}; overrides {}; {}#{}",
-                        e.condition.0, e.overrides, e.source.artifact_id, e.source.pointer
+                        "{condition}; overrides {}; {}#{}",
+                        e.overrides, e.source.artifact_id, e.source.pointer
                     )
                 }),
             ));
         }
         Ok(slots)
     }
+}
+
+fn core_text(program: &crate::v2::core::CoreProgram) -> Result<String, &'static str> {
+    let Ok(bytes) = crate::canonical::canonical_json_of(program) else {
+        return Err("law.validation.invalid_document");
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Err("law.validation.invalid_document");
+    };
+    Ok(text)
 }
 
 fn slot(law_id: &str, pointer: &str, label: &str, text: String) -> RequirementSlot {
