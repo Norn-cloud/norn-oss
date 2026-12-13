@@ -165,40 +165,34 @@ fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
 
 #[test]
 fn inherited_interface_link_intersections_keep_fields_and_inverses() {
-    crate::check_property(
-        [
-            ("[]", false),
-            (
-                r#"[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]"#,
-                true,
-            ),
-        ],
-        |(raw_objects, want_sources)| {
-            let mut model = inherited_owner_model(&serde_json::from_str(raw_objects).unwrap());
-            let first = model.env();
-            model.interfaces[4].extends.reverse();
-            assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
-            let Type::Record(target) = &first.record("test.Both").unwrap().fields["owner"].ty
-            else {
-                panic!("required reference")
-            };
-            let fields = &first.record(target).unwrap().fields;
-            assert_eq!(
-                (&fields["alpha"].ty, &fields["beta"].ty),
-                (&Type::text(), &Type::Integer)
+    crate::check_property([false, true], |want_sources| {
+        let mut types = Vec::new();
+        if want_sources {
+            types.push(serde_json::json!({"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}));
+        }
+        let mut model = inherited_owner_model(&serde_json::Value::Array(types));
+        let first = model.env();
+        model.interfaces[4].extends.reverse();
+        assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
+        let Type::Record(target) = &first.record("test.Both").unwrap().fields["owner"].ty else {
+            panic!("required reference")
+        };
+        let fields = &first.record(target).unwrap().fields;
+        assert_eq!(
+            (&fields["alpha"].ty, &fields["beta"].ty),
+            (&Type::text(), &Type::Integer)
+        );
+        assert_eq!(fields.contains_key("sources"), want_sources);
+        if want_sources {
+            assert!(
+                first
+                    .record("test.TargetA")
+                    .unwrap()
+                    .fields
+                    .contains_key("sources")
             );
-            assert_eq!(fields.contains_key("sources"), want_sources);
-            if want_sources {
-                assert!(
-                    first
-                        .record("test.TargetA")
-                        .unwrap()
-                        .fields
-                        .contains_key("sources")
-                );
-            }
-        },
-    );
+        }
+    });
 }
 
 #[test]

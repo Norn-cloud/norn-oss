@@ -220,9 +220,13 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
         let put = put_fact(fk("law.ParentSubtype", key), LIVE, law_values(7));
         commit_writes::<(), (), ()>(vec![put])
     };
-    norn_testkit::finite::check_property([("k0", true), ("k1", false)], |(key, required)| {
-        let result = check_commit(&commit(key), &CommitModel::new(&catalog), &view);
-        if required {
+    norn_testkit::finite::check_property(0..3, |index| {
+        let result = check_commit(
+            &commit(&format!("k{index}")),
+            &CommitModel::new(&catalog),
+            &view,
+        );
+        if law_link_key(4).source != law_key(index) {
             assert!(matches!(result, Err(CommitError::LinkRequired { .. })));
         } else {
             assert!(result.is_ok());

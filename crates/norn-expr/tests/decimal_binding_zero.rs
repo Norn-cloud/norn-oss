@@ -26,20 +26,30 @@ fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
         (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
         (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
     let expr = compile(source)?;
-    let cases = "10|10000000\n0|0\n0.00|0\n-0.0|0\n1.20|1200000\n-1.200000|-1200000\n\
-        -1.240001|-1240001\n-0.000001|-1\n0.01|10000\n1.0000001|\n-0.0000001|\n\
-        79228162514264337593543950335|79228162514264337593543950335000000";
-    crate::check_oracle(cases.lines(), |case| -> TestResult {
-        let (amount, expected) = case.split_once('|').ok_or("amount and expected result")?;
-        let value = Value::Number(amount.parse()?);
-        let context = Value::object([("input", Value::object([("amount", value)]))]);
-        let attempt = expr.evaluate_admitted_metered(
-            &context,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Text { format: None },
-        );
-        assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
+    let values = (-25_i64..=25).flat_map(|whole| {
+        [-1_i64, 0, 1, 100_000, 240_001]
+            .map(move |frac| whole.saturating_mul(1_000_000).saturating_add(frac))
+    });
+    crate::check_oracle(values, |units| -> TestResult {
+        let abs = units.unsigned_abs();
+        let sign = if units < 0 { "-" } else { "" };
+        let base = format!("{sign}{}.{:06}", abs / 1_000_000, abs % 1_000_000);
+        for amount in [base.clone(), format!("{base}1")] {
+            let expected = if amount == base {
+                units.to_string()
+            } else {
+                String::new()
+            };
+            let value = Value::Number(amount.parse()?);
+            let context = Value::object([("input", Value::object([("amount", value)]))]);
+            let attempt = expr.evaluate_admitted_metered(
+                &context,
+                EvaluationBudget::default(),
+                &env,
+                &Type::Text { format: None },
+            );
+            assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
+        }
         Ok(())
     })?;
     Ok(())

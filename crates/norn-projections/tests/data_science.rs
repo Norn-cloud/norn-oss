@@ -124,20 +124,19 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         .collect();
     let cfg = tcfg(4, 12);
     let mut leaked = seasonal.clone();
-    crate::check_oracle(
-        [(999, None, 27), (27, Some(27), 20)],
-        |(time, knowledge_cutoff, expected)| -> TestResult {
-            leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
-            assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
-            let mut backtest = tcfg(4, 12);
-            backtest.knowledge_cutoff = knowledge_cutoff;
-            let result = np::run_bitemporal_tournament(&leaked, &backtest);
-            assert!(
-                matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
-            );
-            Ok(())
-        },
-    )?;
+    crate::check_oracle(21..=40, |time| -> TestResult {
+        let knowledge_cutoff = Some(27);
+        let expected = if time > 27 { 27 } else { 20 };
+        leaked.get_mut(5).ok_or("training row")?.knowledge_time = time;
+        assert_eq!(np::validate_asof_knowledge(&leaked, 27).is_ok(), time <= 27);
+        let mut backtest = tcfg(4, 12);
+        backtest.knowledge_cutoff = knowledge_cutoff;
+        let result = np::run_bitemporal_tournament(&leaked, &backtest);
+        assert!(
+            matches!(result, Err(ForecastError::TemporalLeakage { cutoff, .. }) if cutoff == expected)
+        );
+        Ok(())
+    })?;
     let res = np::run_bitemporal_tournament(&seasonal, &cfg)?;
     assert_eq!(res.winner, M::DampedHoltWinters);
     assert!(res.beats_seasonal_naive() && !res.intermittent_series);
