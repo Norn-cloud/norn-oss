@@ -47,6 +47,20 @@ impl LocalCell {
         Self::open_wal_with_policy(db_path, scope, clock_ms, packs, Some(policy))
     }
 
+    /// Prepare operator review bytes for an independently admitted canonical
+    /// set. No signing key is needed and the cell remains unchanged.
+    /// # Errors
+    /// See [`crate::host::DevHost::pack_seal_review_bytes`].
+    pub fn pack_seal_review_bytes(
+        &self,
+        expected_version: u64,
+        proposed: &str,
+        reason: &str,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.host
+            .pack_seal_review_bytes(expected_version, proposed, reason)
+    }
+
     /// Protected IDs diverging from the configured baseline, or no seal.
     /// # Errors
     /// Missing or unreadable installed definitions.

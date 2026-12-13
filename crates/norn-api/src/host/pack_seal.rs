@@ -20,6 +20,15 @@ pub struct PackSeal {
     approval: Option<(String, Signature)>,
 }
 
+fn stale() -> Refusal {
+    Refusal::new(
+        http::StatusCode::CONFLICT,
+        "defs.stale",
+        "the protected definitions changed",
+        "replan against the current revision",
+    )
+}
+
 fn denied() -> Refusal {
     Refusal::new(
         http::StatusCode::FORBIDDEN,
@@ -138,6 +147,15 @@ impl PackSeal {
         Ok(())
     }
 
+    fn changes_protected(
+        &self,
+        active: &InstalledDefinitionSet,
+        proposed: &str,
+    ) -> Result<bool, Refusal> {
+        let ids = self.baseline.keys().cloned().collect();
+        Ok(pins(proposed, &ids)? != pins(&active.canonical_set, &ids)?)
+    }
+
     fn review(
         &self,
         scope: &CellScope,
@@ -150,10 +168,7 @@ impl PackSeal {
             self.check_initial(proposed)?;
             return Ok(None);
         };
-        let ids = self.baseline.keys().cloned().collect();
-        let next = pins(proposed, &ids)?;
-        let prior = pins(&active.canonical_set, &ids)?;
-        if prior == next {
+        if !self.changes_protected(active, proposed)? {
             return Ok(None);
         }
         let (reason, signature) = approval.ok_or_else(denied)?;
@@ -299,21 +314,52 @@ impl<E: SqlEngine> DevHost<E> {
         Err(denied())
     }
 
+    fn seal_cell_id(&self) -> Result<norn_ir::cell_id::CellId, Refusal> {
+        self.cell()?
+            .owner()
+            .cell_id()
+            .map_err(Refusal::host)?
+            .ok_or_else(denied)
+    }
+
+    /// Prepare an offline review of an independently admitted canonical set.
+    /// The caller must inspect both sets before signing. Installation still
+    /// checks authority, the live version and the exact proposed bytes.
+    /// # Errors
+    /// Refuses unsealed or unauditable history, a stale base, an invalid
+    /// rationale, or a proposal without a protected change.
+    pub fn pack_seal_review_bytes(
+        &self,
+        expected_version: u64,
+        proposed: &str,
+        reason: &str,
+    ) -> Result<Vec<u8>, Refusal> {
+        let policy = self.pack_seal.as_ref().ok_or_else(denied)?;
+        let (active, _) = self.audited_definitions(None)?;
+        if active.version != expected_version {
+            return Err(stale());
+        }
+        if !policy.changes_protected(&active, proposed)? {
+            return Err(denied());
+        }
+        policy.review_bytes(
+            self.scope(),
+            &self.seal_cell_id()?,
+            &active,
+            proposed,
+            reason,
+        )
+    }
+
     pub(crate) fn check_pack_seal(
         &self,
         active: &InstalledDefinitionSet,
         proposed: &str,
     ) -> Result<(), Refusal> {
         if let Some(policy) = &self.pack_seal {
-            let cell_id = self
-                .cell()?
-                .owner()
-                .cell_id()
-                .map_err(Refusal::host)?
-                .ok_or_else(denied)?;
             policy.review(
                 self.scope(),
-                &cell_id,
+                &self.seal_cell_id()?,
                 Some(active),
                 proposed,
                 policy.approval.as_ref(),
@@ -346,12 +392,7 @@ impl<E: SqlEngine> DevHost<E> {
             .installed_definitions(None)
             .map_err(Refusal::host)?;
         if active.as_ref().map(|set| set.version) != expected {
-            return Err(Refusal::new(
-                http::StatusCode::CONFLICT,
-                "defs.stale",
-                "the protected definitions changed",
-                "replan against the current revision",
-            ));
+            return Err(stale());
         }
         let cell_id = store.cell_id().map_err(Refusal::host)?.ok_or_else(denied)?;
         let audit = policy.review(

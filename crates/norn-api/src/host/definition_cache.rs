@@ -382,7 +382,7 @@ mod tests {
             for (base_artifacts, sealed, allowed) in [(&[][..], Some(policy()?), false), (&base[..], Some(policy()?), true), (&[][..], None, false), (&[][..], Some(other), false), (&[][..], Some(policy()?), true)] {
                 let packs = LocalCellPacks { base_artifacts, app_artifacts: &[] };
                 let result = sealed.map_or_else(|| LocalCell::open_wal_file(&path, scope.clone(), 1, &packs), |pin| LocalCell::open_sealed_wal_file(&path, scope.clone(), 1, &packs, pin));
-                if allowed { assert_eq!(result.map_err(|e| e.message)?.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); }
+                if allowed { let cell = result.map_err(|e| e.message)?; assert_eq!(cell.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![])); assert!(cell.pack_seal_review_bytes(1, &changed, reason).is_ok()); }
                 else { assert_eq!(result.err().ok_or("unprotected boot")?.code, "defs.sealed"); }
             }
             let alter = |sql| NativeEngine::open(&path, StoreOptions { journal_mode: norn_cell::JournalMode::Wal, ..StoreOptions::default() }).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)));
@@ -415,16 +415,16 @@ mod tests {
             assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?.ok_or("no seal")?, if ok { vec!["cache.Item.entity", "cache.Unit.entity"] } else { vec![] });
         }
         assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
-        let rollback = policy()?.review_bytes(&scope, &cell_id, &host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?, &original, "restore").map_err(|e| e.message)?;
+        let rollback = host.pack_seal_review_bytes(2, &original, "restore").map_err(|e| e.message)?; assert_eq!(host.pack_seal_review_bytes(1, &original, "restore").err().ok_or("stale review")?.code, "defs.stale");
         let prior = host.pack_seal.replace(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
         host.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v3", 3), Some(2), &[]).map_err(|e| e.message)?;
         host = host.with_pack_seal(prior);
-        assert_eq!(host.install_definitions(model(&changed)?, def_input(changed, "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
+        assert_eq!(host.install_definitions(model(&changed)?, def_input(changed.clone(), "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
         let host = host.with_pack_seal(policy()?); assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
         assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
         for sql in ["UPDATE _norn_meta SET key='lost' WHERE key='binding:packSealPolicy'", "UPDATE _norn_meta SET key='binding:packSealPolicy' WHERE key='lost'; UPDATE _norn_definition_version SET installed_at=42 WHERE version=1"] {
             NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default()).and_then(|raw| raw.definition_writes(|| raw.execute_batch(sql)))?;
-            assert!(host.pack_seal_deviations().is_err() && [1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
+            assert!(host.pack_seal_deviations().is_err() && host.pack_seal_review_bytes(3, &changed, reason).is_err() && [1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
         }
         Ok(())
     }
