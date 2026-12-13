@@ -413,7 +413,7 @@ fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
 fn pointwise_recovery_tracks_rule_failure_not_original_outcome() {
     let mut ty = model(&[]);
     ty.invariants = j(
-        r#"[{"id":"nonnegative","expression":"self.amount >= 0","message":"nonnegative amount"}]"#,
+        r#"[{"id":"nonnegative","classification":"integrity","message":"nonnegative amount","rule":{"ruleId":"nonnegative","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}}}]"#,
     );
     let catalog = TypeCatalog::new([&ty]);
     let key = fk(ORDER, "SO-1");

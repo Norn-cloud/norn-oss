@@ -26,7 +26,7 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
     for (target, field, predicate, expected) in [
         ("missing.metric", metric, "== 1", None), (metric, text, "== 1", None),
         (text, metric, "== 1", None), (metric, metric, "== 9007199254740993", None),
-        (metric, metric, "== 7", Some(7.0)),
+        (metric, metric, "== 7", Some(7)),
     ] {
         obj.values.insert("metric_expr".into(), Text(target.into()));
         limit.values.insert("predicate_expr".into(), Text(format!("{field} {predicate}")));
@@ -54,7 +54,7 @@ fn scoped_goal_records_drive_graph_and_integer_solve() -> TestResult {
         assert_eq!(graph.evidence.downstream.len(), 2);
         let solve = query.optimize()?;
         assert_eq!(solve.snapshot, graph.snapshot);
-        assert_eq!(serde_json::to_value(solve.evidence)?["solution"], json!({(metric):1.0}));
+        assert_eq!(serde_json::to_value(solve.evidence)?["solution"], json!({(metric):1}));
         assert_eq!(query.discover()?.evidence.directly_follows.edges.iter().map(|e| e.count).sum::<usize>(), if seq == 2 { 1 } else { 2 });
     }
     "fork".clone_into(&mut goal.world);
