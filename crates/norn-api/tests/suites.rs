@@ -37,6 +37,17 @@ macro_rules! forward_engine_metadata {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn ints<T: hegel::generators::Integer>(lo: T, hi: T) -> hegel::generators::IntegerGenerator<T> {
+    hegel::generators::integers().min_value(lo).max_value(hi)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "support/action_cell.rs"]
 mod action_cell;
 #[path = "support/cell_fixture.rs"]

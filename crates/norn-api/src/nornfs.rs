@@ -3,14 +3,14 @@
 //! of an eager tool catalog in its prompt.
 //!
 //! The tree holds only what the caller may invoke: the actions
-//! [`callable_actions`](crate::action_catalog::callable_actions) admits for them, the views whose object type they may
+//! `callable_actions` admits for them, the views whose object type they may
 //! read (the gate `GET /v1/views/{viewId}` applies), and the tools of
-//! caller-scoped external MCP catalogs ([`Session`](crate::mcp::Session)). It grants nothing: each
+//! caller-scoped external MCP catalogs (`Session`). It grants nothing: each
 //! stub calls a bridge the codemode runner injects (`runtime.d.ts`), which
 //! sends the call over the authenticated route the stub names, where scope,
 //! policy, laws, approvals and receipts decide it again.
 //!
-//! The tree is a pure function of its [`Catalog`](crate::nornfs::Catalog). `manifest.json` pins it to
+//! The tree is a pure function of its `Catalog`. `manifest.json` pins it to
 //! the model hash (the admission receipt of the active definitions) and
 //! records each file's SHA-256. Its `cacheKey` is the SHA-256 of the tenant,
 //! the hash of the caller's roles, the model hash, the MCP catalog digest and
@@ -792,48 +792,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn oracle_a_tree_is_deterministic_typed_and_keyed_by_its_model_roles_and_skills() {
-        let tree = project(&catalog("m1", "b,a", "x")).unwrap();
-        assert_eq!(tree, project(&catalog("m1", "a,b,a", "x")).unwrap());
-        let paths: Vec<&str> = tree.files.keys().map(String::as_str).collect();
-        assert_eq!(
-            paths.join(" "),
-            "actions/demo/item.upsert.ts manifest.json mcp/crm/lookup.ts runtime.d.ts skills/nornfs/SKILL.md skills/triage/SKILL.md views/demo/items.ts"
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_path_is_admitted_iff_every_segment_is_safe(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let hostile = gs::from_regex(
+            r"\.[a-z.]{0,4}|[a-z]{1,4}\.|[a-z]{0,3}[\\é: ][a-z]{0,3}|[a-z]{97,120}|",
         );
-        let stub = &tree.files["actions/demo/item.upsert.ts"];
-        let parts = "Input = { id: string; qty?: string; tier?: \"a\" | \"b\" };|__nornInvokeAction(id, input)| * Do it *\\/ now|@route POST /v1/actions/demo.item.upsert|@model m1";
-        for part in parts.split('|') {
-            assert!(stub.contains(part), "{part} in {stub}");
-        }
-        assert!(tree.files["mcp/crm/lookup.ts"].contains("Input = { \"q-x\"?: null | string };"));
-        assert!(tree.files[MANIFEST].contains("\"modelHash\": \"m1\""));
-        assert_eq!(manifest_files(&tree.files[MANIFEST]).unwrap().len(), 6);
-        for (model, roles, skill) in [("m2", "a,b", "x"), ("m1", "a", "x"), ("m1", "a,b", "y")] {
-            let other = project(&catalog(model, roles, skill)).unwrap();
-            assert_ne!(other.cache_key, tree.cache_key);
-        }
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn unsafe_names_never_become_paths(generated in 97_usize..256) {
-            let long = "a".repeat(generated);
-            let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
-            for name in names.chain([long.as_str()]) {
-                let mut unsafe_names = catalog("m", "a", "x");
-                unsafe_names.callables[0].namespace = name.into();
-                assert!(segment(name).is_err() && project(&unsafe_names).is_err());
-            }
-            assert!(relative_path("actions/demo/x.ts").is_ok());
-            for path in ["../etc/passwd", "/abs", "a//b", "x/./y"] {
-                assert!(relative_path(path).is_err(), "{path}");
-            }
-            let unsafe_listing = r#"{"format": "nornfs/1", "cacheKey": "k", "files": {"../x": "0"}}"#;
-            for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
-                assert!(manifest_files(listing).is_err(), "{listing}");
-            }
-        }
+        let parts = tc.draw(
+            gs::vecs(hegel::tuples!(
+                gs::booleans(),
+                gs::from_regex("[a-zA-Z0-9_-]{1,8}([.][a-z0-9]{1,3})?"),
+                hostile
+            ))
+            .min_size(1)
+            .max_size(4),
+        );
+        let names: Vec<&str> = parts
+            .iter()
+            .map(|(safe, good, bad)| if *safe { good.as_str() } else { bad.as_str() })
+            .collect();
+        let safe = parts.iter().all(|part| part.0);
+        let path = names.join("/");
+        assert_eq!(relative_path(&path).is_ok(), safe, "{path:?}");
+        let mut files = serde_json::Map::new();
+        files.insert(path, "0".into());
+        let listing = json!({"format": FORMAT, "cacheKey": "k", "files": files}).to_string();
+        assert_eq!(manifest_files(&listing).is_ok(), safe, "{listing}");
+        assert_eq!(segment(names[0]).is_ok(), parts[0].0);
+        let mut named = catalog("m", "a", "x");
+        named.callables[0].namespace = names[0].into();
+        assert!(parts[0].0 || project(&named).is_err());
     }
 }

@@ -47,13 +47,11 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(generated in 1_u64..3_500_000) {
-        for confirmed in [false, true] {
-            assert_timer_disposition(confirmed, generated).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-        }
+#[hegel::test(crate::hegel_cases(6))]
+fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(tc: hegel::TestCase) {
+    let generated = tc.draw(crate::ints::<u64>(1, 3_499_999));
+    for confirmed in [false, true] {
+        assert_timer_disposition(confirmed, generated).expect("property");
     }
 }
 
@@ -112,7 +110,8 @@ fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {
     }
     let before = host.verified_head().map_err(refused)?;
     let wake = |ms| run_due(&host, LogicalTime::from_millis(ms)).map_err(refused);
-    assert_eq!(wake(due.saturating_sub(early))?.timers, 0);
+    let before_due = due.checked_sub(early).ok_or("time before epoch")?;
+    assert_eq!(wake(before_due)?.timers, 0);
     let at = if confirm {
         due
     } else {

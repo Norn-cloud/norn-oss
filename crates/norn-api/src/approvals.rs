@@ -980,6 +980,7 @@ fn compare(actual: &RuntimeValue, op: &str, expected: &Value) -> Option<bool> {
 mod tests {
     //! APPROVAL-WHEN-1: which calls a narrowed approval holds.
     use super::*;
+    use hegel::generators as gs;
     use norn_kernel::cell_host::FactVersion;
     use serde_json::json;
 
@@ -1011,65 +1012,82 @@ mod tests {
         }
     }
 
-    /// Exact spelling survives parking. Every command input participates in retry identity.
-    #[test]
-    fn oracle_a_parked_call_reads_back_its_exact_input_or_none() {
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_parked_call_reads_back_its_exact_input_or_none(tc: hegel::TestCase) {
         let source = include_str!("../tests/fixtures/parked-approval.json");
         let parked = |exact: Value| {
             let mut value: Value = serde_json::from_str(source).unwrap();
             *value.get_mut("exactInput").unwrap() = exact;
             RuntimeValue::from_json(value).unwrap()
         };
-        let decomposed = URL_SAFE_NO_PAD.encode(r#"{"title":"cafe\u0301"}"#);
-        let mut call = held_call(&parked(json!(decomposed))).unwrap().call;
-        let title = call.input.get("title");
-        assert_eq!(title, Some(&RuntimeValue::String("cafe\u{301}".to_owned())));
+        let title = tc.draw(gs::from_regex("[a-zA-Z\u{e9}\u{301}\u{202e} ]{0,12}"));
+        let encoded = URL_SAFE_NO_PAD.encode(json!({ "title": title }).to_string());
+        let call = held_call(&parked(json!(encoded))).unwrap().call;
+        let read = call.input.get("title");
+        assert_eq!(read, Some(&RuntimeValue::String(title)));
         assert_eq!(held_call(&parked(Value::Null)), None);
-        assert_eq!(held_call(&parked(json!(1))), None);
-        let mut commands = std::collections::BTreeSet::new();
-        for bits in 0..128_u16 {
-            let part = |mask: u16| if bits & mask == 0 { "a" } else { "b" };
+        let number = tc.draw(gs::integers::<i64>());
+        assert_eq!(held_call(&parked(json!(number))), None);
+        let parts = || {
+            hegel::tuples!(
+                crate::ints::<u8>(0, 127),
+                crate::ints::<u8>(0, 2),
+                crate::ints::<u8>(0, 2)
+            )
+        };
+        let (first, second) = (tc.draw(parts()), tc.draw(parts()));
+        let id = |(bits, pin, trace): (u8, u8, u8)| {
+            let part = |mask: u8| if bits & mask == 0 { "a" } else { "b" };
             let mut active = gate(&Value::Null);
             active.definition = part(1).into();
             active.revision = if bits & 2 == 0 { 1 } else { 2 };
+            let mut call = call.clone();
             call.action = part(4).into();
             call.binding.action_digest = part(8).into();
             call.idempotency_key = part(16).into();
             call.requester.subject = part(32).into();
             call.input =
                 RuntimeObject::from([("title".into(), RuntimeValue::String(part(64).into()))]);
-            for pin in [None, Some(1), Some(2)] {
-                call.binding.definitions_version = pin;
-                for trace in [None, Some("x"), Some("y")] {
-                    call.trace =
-                        trace.map(|id| serde_json::from_value(json!({"traceId":id})).unwrap());
-                    let id = command_id(&active, &call).unwrap();
-                    assert_eq!(command_id(&active, &call).unwrap(), id);
-                    assert!(commands.insert(id), "alias at {bits} {pin:?} {trace:?}");
-                }
-            }
-        }
-        assert_eq!(commands.len(), 1152);
+            call.binding.definitions_version = [None, Some(1), Some(2)][usize::from(pin)];
+            let traced = [None, Some("x"), Some("y")][usize::from(trace)];
+            call.trace = traced.map(|id| serde_json::from_value(json!({ "traceId": id })).unwrap());
+            command_id(&active, &call).unwrap()
+        };
+        assert_eq!(id(first), id(first));
+        assert_eq!(
+            id(first) == id(second),
+            first == second,
+            "{first:?} {second:?}"
+        );
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn when_reads_the_target_record_by_its_exact_key(generated in "law_[a-z]{4,10}") {
-            let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
-            let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
-            let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
-            let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
-            let record = json!({"amount":"1","object":object});
-            let call = || put_at("norn.ActionCall", "purchasing.request.submit/k1", record.clone());
-            let target = vec![call(), line(), pr("PR-1", "3"), pr(generated.as_str(), "2500.00")];
-            for (writes, why) in [
-                (target, "the target's 2500 waits"),
-                (vec![call(), line()], "no target values: held"),
-                (vec![pr(generated.as_str(), "5")], "no call record: held"),
-            ] {
-                assert!(applies(&large, &writes, typed), "{why}");
-            }
+    #[hegel::test(crate::hegel_cases(6))]
+    fn when_reads_the_target_record_by_its_exact_key(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
+        let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
+        let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
+        let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
+        let record = json!({"amount":"1","object":object});
+        let call = || {
+            put_at(
+                "norn.ActionCall",
+                "purchasing.request.submit/k1",
+                record.clone(),
+            )
+        };
+        let target = vec![
+            call(),
+            line(),
+            pr("PR-1", "3"),
+            pr(generated.as_str(), "2500.00"),
+        ];
+        for (writes, why) in [
+            (target, "the target's 2500 waits"),
+            (vec![call(), line()], "no target values: held"),
+            (vec![pr(generated.as_str(), "5")], "no call record: held"),
+        ] {
+            assert!(applies(&large, &writes, typed), "{why}");
         }
     }
 }

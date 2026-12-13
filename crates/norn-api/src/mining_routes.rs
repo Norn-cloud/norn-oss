@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
-use norn_cell::mining::{ObservedFlow, SuggestionStatus, suggest_conservation};
+use norn_cell::mining::{
+    ConservationSuggestion, ObservedFlow, SuggestionStatus, suggest_conservation,
+};
 use norn_checker::obligations::conservation::{Coordinate, Failure, Rational};
 use norn_ir::{UnitRef, UnitSystem};
 use serde::{Deserialize, Serialize};
@@ -248,7 +250,12 @@ pub fn discover_conservation<E: SqlEngine>(
         request.training_records,
         &anchors,
     )
-    .map_err(|failure| match failure {
+    .map_err(discovery_refusal)?;
+    Ok(discovery_response(suggestion))
+}
+
+fn discovery_refusal(failure: Failure) -> Refusal {
+    match failure {
         Failure::Malformed => Refusal::invalid("malformed conservation discovery request"),
         Failure::Unknown(detail) => Refusal::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -280,8 +287,10 @@ pub fn discover_conservation<E: SqlEngine>(
             code,
         )
         .with_category(RefusalCategory::Invalid),
-    })?;
+    }
+}
 
+fn discovery_response(suggestion: ConservationSuggestion) -> NornMiningDiscoverResponse {
     let status = match suggestion.status {
         SuggestionStatus::SuggestedNotAdmitted => "suggested_not_admitted".to_owned(),
     };
@@ -313,7 +322,7 @@ pub fn discover_conservation<E: SqlEngine>(
         })
         .collect();
 
-    Ok(NornMiningDiscoverResponse {
+    NornMiningDiscoverResponse {
         format: "norn.mining.conservation/1".to_owned(),
         status,
         window: suggestion.window,
@@ -321,5 +330,5 @@ pub fn discover_conservation<E: SqlEngine>(
         training_records: suggestion.training_records,
         supporting_records: suggestion.supporting_records,
         counterexamples,
-    })
+    }
 }

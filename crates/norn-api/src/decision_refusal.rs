@@ -157,6 +157,7 @@ fn law_pin<E: SqlEngine>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "DIAG-DISCLOSE-1 unit checks")]
 mod tests {
+    use hegel::generators as gs;
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
@@ -268,38 +269,37 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn decisions_bind_solely_to_their_decider_law_action(generated in "constitution[.]melt[.][a-z]{5,9}") {
-            let held = generated.as_str();
-            for (call, bound, other, subject) in [
-                (Some(held), held, DECISION_REFUSAL_ACTION, Some("decision/dec_test")),
-                (None, DECISION_REFUSAL_ACTION, "ops.refund.approve", None),
-            ] {
-                let decision = sample_decision(call);
-                assert_eq!(decider_law_action(&decision), bound);
-                let (host, queried) = host_with(&[other, "ops.refund.approve"]);
-                let cell = host.cell().unwrap();
-                let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                    .expect_err("unevaluable decider law must refuse");
-                assert_eq!(refused.status, StatusCode::FORBIDDEN);
-                assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
-                assert!(refused.reason.is_none());
-                assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
-                assert_eq!(*queried.lock().unwrap(), vec![bound]);
-                let (host, queried) = host_with(&[bound]);
-                let cell = host.cell().unwrap();
-                let disclosed = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                    .expect_err("unevaluable decider law must refuse");
-                assert_eq!(*queried.lock().unwrap(), vec![bound]);
-                let reason = disclosed.reason.expect("explicit grant discloses reason");
-                assert_eq!(reason.law, "ops.refund.finance_limit");
-                assert!(reason.values.is_empty(), "an unevaluated law copies no values");
-                if let Some(subject) = subject {
-                    assert_eq!(reason.subject, subject);
-                }
+    #[hegel::test(crate::hegel_cases(16))]
+    fn decider_detail_discloses_iff_its_bound_action_is_granted(tc: hegel::TestCase) {
+        const HELD: &str = "constitution.melt.release";
+        let held = tc.draw(gs::booleans());
+        let grants = tc.draw(gs::vecs(gs::booleans()).min_size(3).max_size(3));
+        let candidates = [HELD, DECISION_REFUSAL_ACTION, "ops.refund.approve"];
+        let allowed: Vec<&str> = candidates
+            .iter()
+            .zip(&grants)
+            .filter_map(|(action, granted)| granted.then_some(*action))
+            .collect();
+        let decision = sample_decision(held.then_some(HELD));
+        let bound = if held { HELD } else { DECISION_REFUSAL_ACTION };
+        assert_eq!(decider_law_action(&decision), bound);
+        let (host, queried) = host_with(&allowed);
+        let cell = host.cell().unwrap();
+        let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+            .expect_err("unevaluable decider law must refuse");
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
+        assert_eq!(*queried.lock().unwrap(), vec![bound]);
+        if allowed.contains(&bound) {
+            let reason = refused.reason.expect("explicit grant discloses reason");
+            assert_eq!(reason.law, "ops.refund.finance_limit");
+            assert!(reason.values.is_empty());
+            if held {
+                assert_eq!(reason.subject, "decision/dec_test");
             }
+        } else {
+            assert!(refused.reason.is_none());
+            assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
         }
     }
 }

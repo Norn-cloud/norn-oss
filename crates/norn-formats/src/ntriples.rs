@@ -176,28 +176,37 @@ fn validate_absolute_iri(iri: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
-    proptest::proptest! {
-        #[test]
-        fn printed_statements_round_trip_as_a_set(
-            values in proptest::collection::vec((r#"[a-zé0-9 \n\t\r"\\]{0,24}"#,0_u8..4),1..16),
-        ) {
-            let mut triples = Vec::new();
-            let mut doc = String::new();
-            for (value,kind) in values {
-                let object = match kind {
-                    0 => Term::Blank("node".into()),
-                    1 => Term::Iri("urn:object".into()),
-                    _ => Term::Literal { value, datatype: if kind==2 { RDF_LANG_STRING } else { "urn:custom" }.into(), language:(kind==2).then(||"en".into()) },
-                };
-                let subject = Term::Blank("subject".into());
-                let line = format!("{subject} <urn:p> {object} .\n");
-                doc.push_str(&line.repeat(2));
-                triples.push(Triple {subject,predicate:"urn:p".into(),object});
-            }
-            triples.sort();
-            triples.dedup();
-            assert_eq!(parse(doc.as_bytes()),Ok(triples));
+    #[hegel::test(crate::hegel_cases(256))]
+    fn printed_statements_round_trip_as_a_set(tc: hegel::TestCase) {
+        let text = gs::from_regex(r#"[a-zé0-9 \n\t\r"\\]{0,24}"#);
+        let pairs = hegel::tuples!(text, gs::integers::<u8>().max_value(3));
+        let values = tc.draw(gs::vecs(pairs).min_size(1).max_size(15));
+        let mut triples = Vec::new();
+        let mut doc = String::new();
+        for (value, kind) in values {
+            let datatype = if kind == 2 { RDF_LANG_STRING } else { "urn:x" };
+            let object = match kind {
+                0 => Term::Blank("node".into()),
+                1 => Term::Iri("urn:object".into()),
+                _ => Term::Literal {
+                    value,
+                    datatype: datatype.into(),
+                    language: (kind == 2).then(|| "en".into()),
+                },
+            };
+            let subject = Term::Blank("subject".into());
+            let line = format!("{subject} <urn:p> {object} .\n");
+            doc.push_str(&line.repeat(2));
+            triples.push(Triple {
+                subject,
+                predicate: "urn:p".into(),
+                object,
+            });
         }
+        triples.sort();
+        triples.dedup();
+        assert_eq!(parse(doc.as_bytes()), Ok(triples));
     }
 }

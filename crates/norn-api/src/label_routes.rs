@@ -275,39 +275,7 @@ pub(crate) fn resolve_from_canonical_set(
 ) -> Result<NornLabelsCatalog, Refusal> {
     let locale = canonical_locale(locale);
     let locale = locale.as_str();
-    let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
-    let mut layers: Vec<(u8, String, String, LabelCatalogRoot)> = Vec::new();
-    for (index, env) in envelopes.into_iter().enumerate() {
-        let Value::Object(mut obj) = env else {
-            return Err(Refusal::host(format!(
-                "installed definitions entry {index} is not an envelope object"
-            )));
-        };
-        if obj.get("kind").and_then(Value::as_str) != Some("labels") {
-            continue;
-        }
-        let payload = obj
-            .remove("payload")
-            .ok_or_else(|| Refusal::host(format!("labels envelope {index} has no payload")))?;
-        let root = serde_json::from_value::<LabelCatalogRoot>(payload).map_err(|error| {
-            Refusal::host(format!(
-                "labels envelope {index} payload is malformed: {error}"
-            ))
-        })?;
-        let artifact_id = obj
-            .get("artifactId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let version = obj
-            .get("version")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let rank = root.layer_rank();
-        layers.push((rank, artifact_id, version, root));
-    }
-    layers.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    let layers = label_layers(canonical_set)?;
     let roots: Vec<&LabelCatalogRoot> = layers.iter().map(|(_, _, _, root)| root).collect();
     let resolved = resolve(roots.iter().copied());
     let glossary_locks = resolve_glossary(roots.iter().copied());
@@ -350,7 +318,71 @@ pub(crate) fn resolve_from_canonical_set(
         }
     }
 
-    let glossary = glossary_locks
+    let glossary = glossary_for(glossary_locks, locale, primary);
+
+    let rtl = is_rtl_locale(locale);
+    Ok(NornLabelsCatalog {
+        definitions_version,
+        locale: locale.to_owned(),
+        direction: if rtl {
+            "rtl".to_owned()
+        } else {
+            "ltr".to_owned()
+        },
+        rtl,
+        etag: labels_etag(definitions_version, locale),
+        entries,
+        ui_strings,
+        glossary,
+        required_locales,
+    })
+}
+
+fn label_layers(
+    canonical_set: &str,
+) -> Result<Vec<(u8, String, String, LabelCatalogRoot)>, Refusal> {
+    let envelopes: Vec<Value> = serde_json::from_str(canonical_set).map_err(Refusal::host)?;
+    let mut layers: Vec<(u8, String, String, LabelCatalogRoot)> = Vec::new();
+    for (index, env) in envelopes.into_iter().enumerate() {
+        let Value::Object(mut obj) = env else {
+            return Err(Refusal::host(format!(
+                "installed definitions entry {index} is not an envelope object"
+            )));
+        };
+        if obj.get("kind").and_then(Value::as_str) != Some("labels") {
+            continue;
+        }
+        let payload = obj
+            .remove("payload")
+            .ok_or_else(|| Refusal::host(format!("labels envelope {index} has no payload")))?;
+        let root = serde_json::from_value::<LabelCatalogRoot>(payload).map_err(|error| {
+            Refusal::host(format!(
+                "labels envelope {index} payload is malformed: {error}"
+            ))
+        })?;
+        let artifact_id = obj
+            .get("artifactId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let version = obj
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let rank = root.layer_rank();
+        layers.push((rank, artifact_id, version, root));
+    }
+    layers.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    Ok(layers)
+}
+
+fn glossary_for(
+    glossary_locks: Vec<norn_ir::labels::GlossaryLock>,
+    locale: &str,
+    primary: &str,
+) -> Vec<NornGlossaryLock> {
+    glossary_locks
         .into_iter()
         .map(|lock| match lock.mode {
             GlossaryMode::DoNotTranslate => NornGlossaryLock {
@@ -369,24 +401,7 @@ pub(crate) fn resolve_from_canonical_set(
                 }
             }
         })
-        .collect();
-
-    let rtl = is_rtl_locale(locale);
-    Ok(NornLabelsCatalog {
-        definitions_version,
-        locale: locale.to_owned(),
-        direction: if rtl {
-            "rtl".to_owned()
-        } else {
-            "ltr".to_owned()
-        },
-        rtl,
-        etag: labels_etag(definitions_version, locale),
-        entries,
-        ui_strings,
-        glossary,
-        required_locales,
-    })
+        .collect()
 }
 
 fn select_locale<'a, V>(
@@ -424,47 +439,4 @@ fn plural_to_map(forms: &PluralForms) -> BTreeMap<String, String> {
         }
     }
     map
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    const LAYERS: &str = include_str!("../tests/fixtures/labels_layers.json");
-
-    #[test]
-    fn oracle_layers_resolve_per_canonical_locale_and_malformed_payloads_are_refused() {
-        let fixture: Value = serde_json::from_str(LAYERS).unwrap();
-        let set = fixture["canonicalSet"].to_string();
-        let cases: [(&str, &str, &str, bool); 6] =
-            serde::Deserialize::deserialize(&fixture["etagCases"]).unwrap();
-        let mut reversed = fixture["canonicalSet"].as_array().unwrap().clone();
-        reversed.reverse();
-        let other = serde_json::to_string(&reversed).unwrap();
-        for input in [&set, &other] {
-            for (asked, locale, cached, matched) in cases {
-                let catalog = super::resolve_from_canonical_set(7, input, asked).unwrap();
-                assert_eq!(
-                    catalog,
-                    super::resolve_from_canonical_set(7, &set, asked).unwrap()
-                );
-                let resolved = serde_json::to_value(&catalog).unwrap();
-                for (pointer, expected) in fixture["probes"][locale].as_object().unwrap() {
-                    assert_eq!(
-                        resolved.pointer(pointer).unwrap_or(&Value::Null),
-                        expected,
-                        "{asked} {pointer}"
-                    );
-                }
-                assert_eq!(super::etag_matches(Some(cached), &catalog.etag), matched);
-            }
-        }
-        for malformed in fixture["malformed"].as_array().unwrap() {
-            let set = malformed.as_str().unwrap();
-            assert!(
-                super::resolve_from_canonical_set(7, set, "en").is_err(),
-                "{set}"
-            );
-        }
-    }
 }

@@ -1,7 +1,5 @@
 pub(crate) const PATHS: &[&str] = &[
     ".github/name-gate.json",
-    "crates/norn-api/tests/function_receipt_set.json",
-    "crates/norn-api/tests/serving_model_hashes.json",
     "crates/norn-checker/tests/golden/check-receipt.retail.json",
     "crates/norn-checker/tests/snapshots/blank-namespace.entity.json",
     "crates/norn-checker/tests/snapshots/effectful-ts-boundary.customization.json",
@@ -45,7 +43,6 @@ pub(crate) const PATHS: &[&str] = &[
     "crates/norn-expr/tests/golden/retail_env.json",
     "crates/norn-formats/tables/norn.formats.owl.datatypes.json",
     "crates/norn-formats/tables/norn.formats.xsd.scalar_types.json",
-    "crates/norn-formats/tests/goldens/owl/ledger.output.json",
     "crates/norn-ir/tests/golden/law-pins.json",
     "crates/norn-ir/tests/golden/norn.limits.v1.canonical.json",
     "crates/norn-ir/tests/golden/runtime-decimals-document.json",

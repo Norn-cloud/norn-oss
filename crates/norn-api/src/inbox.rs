@@ -1574,48 +1574,57 @@ fn failing_sources<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
+    use hegel::generators as gs;
 
     fn total_matches_lines_law() -> LawIR {
         serde_json::from_str(r#"{"condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"amount":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}}},"maxLen":1000},"op":{"kind":"read","path":{"alias":"self","property":"lines"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":1000},"op":{"kind":"un","fun":"len","arg":0}},{"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}],"result":3}},"id":"canon.ItemizedDocument.total_matches_lines","lawVersion":"0.1","modality":{"kind":"always"},"owner":"canon","provenance":{"source":"authoring_sdk","sourcePath":"x.ts"},"rationale":"r","response":{"expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"list","elem":{"kind":"record","members":{"amount":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}}},"maxLen":1000},"op":{"kind":"read","path":{"alias":"self","property":"lines"}}},{"id":2,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":3,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"fold","list":1,"init":2,"acc":4,"elem":5,"step":{"lets":[{"id":6,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"field","record":5,"field":"amount"}},{"id":7,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"bin","fun":"add","lhs":4,"rhs":6}}],"result":7}}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":3}}],"result":8}},"kind":"predicate"},"scope":{"objectTypes":["canon.ItemizedDocument"],"root":{"id":"canon.ItemizedDocument","kind":"entity"}},"severity":"error","subject":"canon.ItemizedDocument"}"#).unwrap()
     }
 
-    proptest! {
-        /// A total held to the sum of its lines is fixed to that exact sum,
-        /// at the property's scale; a total that already matches offers nothing.
-        #[test]
-        fn the_expected_total_is_the_exact_sum_of_the_lines(
-            cents in proptest::collection::vec(0_u32..1_000_000, 1..8),
-            off in 1_u32..1000,
-        ) {
-            let law = total_matches_lines_law();
-            let text = |cents: u64| format!("{}.{:02}", cents / 100, cents % 100);
-            let sum: u64 = cents.iter().map(|c| u64::from(*c)).sum();
-            let lines = RuntimeValue::from_json_text(format!(
-                "[{}]",
-                cents.iter().map(|c| text(u64::from(*c))).collect::<Vec<_>>().join(",")
-            )).unwrap();
-            let wrong = RuntimeValue::from_json_text(text(sum + u64::from(off))).unwrap();
-            let values = BTreeMap::from([
-                ("total".to_owned(), wrong),
-                ("lines.amount".to_owned(), lines.clone()),
-            ]);
-            let (property, value) = expected(&law, &values).unwrap();
-            prop_assert_eq!(property.as_str(), "total");
-            prop_assert_eq!(shown(&value, Some(2)), text(sum));
-            let right = BTreeMap::from([
-                ("total".to_owned(), RuntimeValue::from_json_text(text(sum)).unwrap()),
-                ("lines.amount".to_owned(), lines),
-            ]);
-            prop_assert_eq!(expected(&law, &right), None);
-        }
+    #[hegel::test(crate::hegel_cases(256))]
+    fn the_expected_total_is_the_exact_sum_of_the_lines(tc: hegel::TestCase) {
+        let cents = tc.draw(
+            gs::vecs(gs::integers::<u32>().max_value(999_999))
+                .min_size(1)
+                .max_size(7),
+        );
+        let off = tc.draw(crate::ints::<u32>(1, 999));
+        let law = total_matches_lines_law();
+        let text = |cents: u64| format!("{}.{:02}", cents / 100, cents % 100);
+        let sum: u64 = cents.iter().map(|c| u64::from(*c)).sum();
+        let lines = RuntimeValue::from_json_text(format!(
+            "[{}]",
+            cents
+                .iter()
+                .map(|c| text(u64::from(*c)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .unwrap();
+        let wrong = RuntimeValue::from_json_text(text(sum + u64::from(off))).unwrap();
+        let values = BTreeMap::from([
+            ("total".to_owned(), wrong),
+            ("lines.amount".to_owned(), lines.clone()),
+        ]);
+        let (property, value) = expected(&law, &values).unwrap();
+        assert_eq!(property.as_str(), "total");
+        assert_eq!(shown(&value, Some(2)), text(sum));
+        let right = BTreeMap::from([
+            (
+                "total".to_owned(),
+                RuntimeValue::from_json_text(text(sum)).unwrap(),
+            ),
+            ("lines.amount".to_owned(), lines),
+        ]);
+        assert_eq!(expected(&law, &right), None);
+    }
 
-        #[test]
-        fn a_decimal_is_shown_at_its_scale(whole in 0_u64..1_000_000, fraction in 0_u8..100) {
-            prop_assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
-            let text = format!("{whole}.{fraction:02}");
-            prop_assert_eq!(&at_scale(&text, Some(2)), &text);
-            prop_assert_eq!(&at_scale(&text, Some(1)), &text);
-        }
+    #[hegel::test(crate::hegel_cases(256))]
+    fn a_decimal_is_shown_at_its_scale(tc: hegel::TestCase) {
+        let whole = tc.draw(crate::ints::<u64>(0, 999_999));
+        let fraction = tc.draw(crate::ints::<u8>(0, 99));
+        assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
+        let text = format!("{whole}.{fraction:02}");
+        assert_eq!(&at_scale(&text, Some(2)), &text);
+        assert_eq!(&at_scale(&text, Some(1)), &text);
     }
 }

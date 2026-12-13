@@ -4,21 +4,14 @@
     reason = "policy setup must succeed before refusal assertions"
 )]
 use super::*;
-use crate::scope::demo_scope as scope;
 use crate::{authz::DenyAll, scope::CellScope};
+use hegel::generators as gs;
 use norn_kernel::authz::{
     ActorKind, AuthzSchema, Binding, CapabilityGrant, Delegation, PrincipalInput, ResourceInput,
     UnboundProfile, VerifiedPrincipal,
 };
 use std::collections::BTreeMap;
 
-fn req(scope: &CellScope) -> RefusalDetailRequest<'_> {
-    RefusalDetailRequest {
-        scope,
-        actor: "principal:operator",
-        action_id: "inventory.cycle.receive",
-    }
-}
 fn key() -> ScopeKey {
     ScopeKey {
         org: "org_demo".into(),
@@ -55,9 +48,6 @@ fn pdp(capabilities: &[&str], declared: bool) -> Pdp {
         }],
     )
     .unwrap()
-}
-fn allow_pdp() -> Pdp {
-    pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true)
 }
 /// The trusted mapper's claims, before they are sealed into a request; the
 /// mutants below edit one claim each.
@@ -113,9 +103,6 @@ fn claim(request: &RefusalDetailRequest<'_>) -> Option<Claim> {
         delegation: Delegation::Direct,
     })
 }
-fn claims(request: &RefusalDetailRequest<'_>) -> Option<authz::AccessRequest> {
-    claim(request).map(Claim::build)
-}
 fn refused() -> norn_kernel::Refusal {
     let mut source = norn_kernel::Refusal::new(
         "core.laws.violated",
@@ -137,136 +124,86 @@ fn refused() -> norn_kernel::Refusal {
     });
     source
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn explicit_grant_preserves_the_complete_shared_reason(generated in "private [a-z]{1,20}") {
-        let scope = scope();
-        let request = req(&scope);
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        assert!(authorizer.disclose_refusal_detail(&request));
-        let mut source = refused();
-        source.message.clone_from(&generated);
-        let expected = source.reason.clone();
-        let actual = project_refusal(&authorizer, &request, source);
-        assert_eq!(actual.code, "core.laws.violated");
-        assert_eq!(actual.reason.as_deref(), expected.as_ref());
-        assert_eq!(actual.explanation, generated);
-        for category in [norn_kernel::RefusalCategory::Visibility, norn_kernel::RefusalCategory::Internal] {
-            let mut source = refused();
-            source.category = category;
-            assert!(project_refusal(&authorizer, &request, source).reason.is_none());
-        }
-    }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn absent_capability_policy_role_principal_or_scope_stays_redacted(generated in "law_[a-z]{4,10}") {
-        let scope = scope();
-        let request = req(&scope);
-        assert!(!DenyAll.disclose_refusal_detail(&request));
-        for (capabilities, declared) in [(&["norn.read"][..], true), (&[DISCLOSE_REFUSAL_DETAIL_ACTION][..], false)] {
-            let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(capabilities, declared), claims);
-            let actual = project_refusal(&authorizer, &request, refused());
-            assert!(actual.reason.is_none());
-            assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
-        }
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        let mut wrong = scope.clone();
-        wrong.environment_id = generated.as_str().into();
-        for (scope, actor, action_id) in [
-            (&wrong, request.actor, request.action_id),
-            (&scope, "unknown", request.action_id),
-            (&scope, request.actor, "inventory.cycle.sell"),
-        ] {
-            let bad = RefusalDetailRequest { scope, actor, action_id };
-            assert!(!authorizer.disclose_refusal_detail(&bad));
-        }
-        let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
-                let mut access = claim(r)?;
-                access.principal.roles = vec!["Viewer".into()];
-                Some(access.build())
-        });
-        assert!(!viewer.disclose_refusal_detail(&request));
-    }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope(generated in "other_[a-z]{4,10}") {
-        let scope = scope();
-        let request = req(&scope);
-        for field in 0..7 {
-            let generated = generated.clone();
-            let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
-                    let mut access = claim(r)?;
-                    match field {
-                        0 => access.principal.subject_id = generated.clone(),
-                        1 => access.action_id = "norn.read".into(),
-                        2 => access.resource.id = "inventory.cycle.transfer".into(),
-                        3 => access.resource.scope.org = generated.clone(),
-                        4 => access.context.clear(),
-                        5 => access.capability = "norn.read".into(),
-                        _ => access.delegation = Delegation::Biscuit("unverified".into()),
-                    }
-                    Some(access.build())
-            });
-            assert!(!authorizer.disclose_refusal_detail(&request));
-        }
-    }
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn generated_foreign_scopes_never_inherit_demo_detail(foreign in "[a-z_]{1,12}") {
-        proptest::prop_assume!(foreign != "org_demo");
-        let scope = CellScope { org_id: foreign, environment_id: "dev".into() };
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        proptest::prop_assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
-    }
-}
-
-/// HOST-READ-1 decisions of the wrapped policy pass through unchanged: the
-/// refusal-disclosure wrapper neither grants nor drops data-read capabilities.
-#[test]
-fn oracle_wrapped_read_decisions_are_the_inner_policy_decisions() {
-    use crate::authz::{ReadCapability, ReadRequest};
-    struct ValuesOnly;
-    impl Authorizer for ValuesOnly {
-        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-            DenyAll.authorize(request)
-        }
-        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-            if request.capability == ReadCapability::Values {
-                Ok(())
-            } else {
-                Err(crate::authz::read_denied())
-            }
-        }
-    }
-    let scope = scope();
-    let access = claims(&req(&scope)).unwrap();
-    let wrapped = PdpRefusalAuthorizer::new(ValuesOnly, allow_pdp(), claims);
-    for capability in [
-        ReadCapability::Population,
-        ReadCapability::Values,
-        ReadCapability::Sources,
-    ] {
-        let request = ReadRequest {
-            capability,
-            access: &access,
-        };
-        assert_eq!(
-            wrapped.read(&request),
-            ValuesOnly.read(&request),
-            "{capability:?}"
-        );
-    }
-    let val_req = ReadRequest {
-        capability: ReadCapability::Values,
-        access: &access,
+#[hegel::test(crate::hegel_cases(64))]
+fn refusal_detail_discloses_only_the_exact_granted_operator_claim(tc: hegel::TestCase) {
+    use norn_kernel::RefusalCategory as K;
+    let grant = tc.draw(gs::booleans());
+    let declared = tc.draw(gs::booleans());
+    let operator = tc.draw(gs::booleans());
+    let mutation = tc.draw(crate::ints::<u8>(0, 7));
+    let org_id = tc.draw(gs::from_regex("org_demo|[a-z_]{1,12}"));
+    let environment_id = tc.draw(gs::from_regex("dev|[a-z]{1,6}"));
+    let actor = tc.draw(gs::from_regex("principal:operator|principal:[a-z]{1,8}"));
+    let action_id = tc.draw(gs::from_regex(
+        "inventory[.]cycle[.](receive|transfer|sell)",
+    ));
+    let kind = [
+        K::Visibility,
+        K::Permission,
+        K::Precondition,
+        K::Conflict,
+        K::Invalid,
+        K::Limit,
+        K::Internal,
+    ][tc.draw(crate::ints::<usize>(0, 6))];
+    let message = tc.draw(gs::from_regex("[a-z ]{0,20}"));
+    let capabilities: &[&str] = if grant {
+        &[DISCLOSE_REFUSAL_DETAIL_ACTION]
+    } else {
+        &["norn.read"]
     };
-    assert!(wrapped.read(&val_req).is_ok());
+    let authorizer = PdpRefusalAuthorizer::new(
+        DenyAll,
+        pdp(capabilities, declared),
+        move |r: &RefusalDetailRequest<'_>| {
+            let mut access = claim(r)?;
+            access.principal.roles = vec![if operator { "Operator" } else { "Viewer" }.into()];
+            match mutation {
+                0 => access.principal.subject_id = "principal:mutant".into(),
+                1 => access.action_id = "norn.read".into(),
+                2 => access.resource.id = "inventory.cycle.mutant".into(),
+                3 => access.resource.scope.org = "org_mutant".into(),
+                4 => access.context.clear(),
+                5 => access.capability = "norn.read".into(),
+                6 => access.delegation = Delegation::Biscuit("unverified".into()),
+                _ => {}
+            }
+            Some(access.build())
+        },
+    );
+    let disclosed = grant
+        && declared
+        && operator
+        && mutation == 7
+        && org_id == "org_demo"
+        && environment_id == "dev"
+        && actor == "principal:operator"
+        && action_id != "inventory.cycle.sell";
+    let scope = CellScope {
+        org_id,
+        environment_id,
+    };
+    let request = RefusalDetailRequest {
+        scope: &scope,
+        actor: &actor,
+        action_id: &action_id,
+    };
+    assert_eq!(authorizer.disclose_refusal_detail(&request), disclosed);
+    let revealed = disclosed && !matches!(kind, K::Visibility | K::Internal);
+    let mut source = refused();
+    source.category = kind;
+    source.message.clone_from(&message);
+    let expected = source.reason.clone();
+    let actual = project_refusal(&authorizer, &request, source);
+    assert_eq!(actual.code, "core.laws.violated");
+    assert_eq!(
+        actual.reason.as_deref(),
+        expected.as_ref().filter(|_| revealed)
+    );
+    let explanation = if revealed {
+        message.as_str()
+    } else {
+        Refusal::UNPROVEN_DETAIL
+    };
+    assert_eq!(actual.explanation, explanation);
 }

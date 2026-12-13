@@ -2,6 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::expect_used, reason = "read authority conformance fixtures")]
 use ReadCapability::{Population, Sources, Values};
+use hegel::generators as gs;
 use norn_api::{
     authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest},
     host::DevHost,
@@ -35,13 +36,13 @@ fn scope() -> CellScope {
 fn request(scope: &CellScope) -> PdpRequest {
     request_with(Some(scope.authz_key()), scope.authz_key(), "norn.read")
 }
-fn request_with(scope: Option<ScopeKey>, res_scope: ScopeKey, action: &str) -> PdpRequest {
+fn request_with(scope: Option<ScopeKey>, resource_scope: ScopeKey, action: &str) -> PdpRequest {
     let principal =
         VerifiedPrincipal::new("viewer", ActorKind::User, None, vec![], BTreeMap::new());
     let resource = ResourceInput {
         object_type: "example.Record".into(),
         id: "all".into(),
-        scope: res_scope,
+        scope: resource_scope,
         attributes: BTreeMap::new(),
     };
     PdpRequest::new(
@@ -107,76 +108,75 @@ fn policy_host(
     (host(physical.clone()).with_authorizer(policy), calls)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn host_read_authority_default_denial_capabilities_and_physical_scope(generated in "foreign_[a-z]{5}") {
-        let physical = scope();
-        let query = scope_query(&physical.org_id, &physical.environment_id);
-        let access = request(&physical);
-        let mut bytes = Vec::new();
-        for h in [host(physical.clone()), host(physical.clone()).with_authorizer(Metadata)] {
-            for cap in CAPS {
-                let denied = read(&h, &query, &access, cap).expect_err("cap");
-                assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
-                if bytes.is_empty() {
-                    bytes = serde_json::to_vec(&denied).expect("wire");
-                }
-            }
-        }
-        let (h, calls) = policy_host(&physical, [true, false, false]);
-        let matching = physical.authz_key();
-        let mut foreign = matching.clone();
-        foreign.org = generated.as_str().into();
-        let mut unbound = matching.clone();
-        unbound.tenant = Some("unbound".into());
-        for (req_scope, res_scope, action) in [
-            (None, matching.clone(), "norn.read"),
-            (Some(matching.clone()), foreign, "norn.read"),
-            (Some(matching.clone()), unbound, "norn.read"),
-            (Some(matching.clone()), matching, "example.write"),
-        ] {
-            let req = request_with(req_scope, res_scope, action);
-            let denied = read(&h, &query, &req, Population).expect_err("inconsistent");
-            assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
-        let queries = [query, ScopeQuery::default(), scope_query(generated.as_str(), "dev")];
-        for mask in 0_u8..8 {
-            let grants = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
-            let (h, calls) = policy_host(&physical, grants);
-            for (cap, granted) in CAPS.into_iter().zip(grants) {
-                for (i, q) in queries.iter().enumerate() {
-                    let outcome = read(&h, q, &access, cap);
-                    if granted && i == 0 {
-                        assert!(outcome.is_ok(), "{grants:?} {cap:?}");
-                    } else {
-                        let denied = outcome.expect_err("joint gate");
-                        let wire = serde_json::to_vec(&denied).expect("wire");
-                        assert_eq!((denied.status, wire.as_slice()), (403, bytes.as_slice()));
-                    }
-                }
-            }
-            assert_eq!(calls.load(Ordering::SeqCst), 9);
+#[hegel::test(crate::hegel_cases(32))]
+fn host_reads_pass_only_the_joint_gate_and_deny_uniformly(tc: hegel::TestCase) {
+    let grants = [
+        tc.draw(gs::booleans()),
+        tc.draw(gs::booleans()),
+        tc.draw(gs::booleans()),
+    ];
+    let cap = CAPS[tc.draw(crate::ints::<usize>(0, 2))];
+    let query_kind = tc.draw(crate::ints::<u8>(0, 2));
+    let shape = tc.draw(crate::ints::<u8>(0, 4));
+    let physical = scope();
+    let own = scope_query(&physical.org_id, &physical.environment_id);
+    let wire = |r: Refusal| serde_json::to_vec(&r).expect("wire");
+    let default_deny =
+        wire(read(&host(physical.clone()), &own, &request(&physical), cap).expect_err("default"));
+    let metadata = host(physical.clone()).with_authorizer(Metadata);
+    let metadata_deny = read(&metadata, &own, &request(&physical), cap).expect_err("metadata");
+    assert_eq!(wire(metadata_deny), default_deny);
+    let query = match query_kind {
+        0 => own,
+        1 => ScopeQuery::default(),
+        _ => scope_query("foreign", &physical.environment_id),
+    };
+    let matching = physical.authz_key();
+    let (mut subject_scope, mut resource_scope, mut action) =
+        (Some(matching.clone()), matching, "norn.read");
+    match shape {
+        1 => subject_scope = None,
+        2 => resource_scope.org = "foreign".into(),
+        3 => resource_scope.tenant = Some("unbound".into()),
+        4 => action = "example.write",
+        _ => {}
+    }
+    let granted = CAPS.into_iter().zip(grants).any(|(c, g)| c == cap && g);
+    let consistent = shape == 0 || (shape == 4 && cap != Population);
+    let (h, calls) = policy_host(&physical, grants);
+    let outcome = read(
+        &h,
+        &query,
+        &request_with(subject_scope, resource_scope, action),
+        cap,
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    match outcome {
+        Ok(()) => assert!(granted && query_kind == 0 && consistent),
+        Err(denied) => {
+            assert!(!(granted && query_kind == 0 && consistent));
+            assert_eq!(wire(denied), default_deny);
         }
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn denied_read_documents_do_not_reveal_the_physical_scope(
-        org in "[a-z]{1,16}",
-        env in "[a-z]{1,16}",
-    ) {
-        let physical = CellScope { org_id: org, environment_id: env };
-        let access = request(&physical);
-        let base_h = host(scope());
-        let base = read(&base_h, &ScopeQuery::default(), &access, Population).expect_err("deny");
-        let h = host(physical.clone());
-        let query = scope_query(&physical.org_id, &physical.environment_id);
-        let denied = read(&h, &query, &access, Population).expect_err("deny");
-        proptest::prop_assert_eq!(denied.status, base.status);
-        proptest::prop_assert_eq!(serde_json::to_vec(&denied).expect("wire"), serde_json::to_vec(&base).expect("wire"));
-    }
+#[hegel::test(crate::hegel_cases(64))]
+fn denied_read_documents_do_not_reveal_the_physical_scope(tc: hegel::TestCase) {
+    let org = tc.draw(gs::from_regex("[a-z]{1,16}"));
+    let env = tc.draw(gs::from_regex("[a-z]{1,16}"));
+    let physical = CellScope {
+        org_id: org,
+        environment_id: env,
+    };
+    let access = request(&physical);
+    let base_h = host(scope());
+    let base = read(&base_h, &ScopeQuery::default(), &access, Population).expect_err("deny");
+    let h = host(physical.clone());
+    let query = scope_query(&physical.org_id, &physical.environment_id);
+    let denied = read(&h, &query, &access, Population).expect_err("deny");
+    assert_eq!(denied.status, base.status);
+    assert_eq!(
+        serde_json::to_vec(&denied).expect("wire"),
+        serde_json::to_vec(&base).expect("wire")
+    );
 }

@@ -9,6 +9,7 @@
 //! originals: each field must exist upstream with the reader's candidate type,
 //! and may be required only where upstream requires it.
 
+use hegel::generators as gs;
 use norn_formats::SchemaImporter;
 use norn_formats::pack::{Flatten, ProjectionSpec, check_contract, project};
 use norn_formats::xsd::{XsdConfig, XsdFile, XsdReader, repeating_fields};
@@ -85,23 +86,24 @@ fn contract(projection: &Value) -> Value {
     })
 }
 
-proptest::proptest! {
-    #[test]
-    fn contracts_cannot_invent_fields_or_flatten_repeated_rows(
-        field in 0_usize..5, name in "added_[a-z]{1,16}", index in 0_usize..2,
-    ) {
-        let projection = projection();
-        let mut doc = contract(&projection);
-        assert_eq!(check_contract(&doc,&projection),Vec::<String>::new());
-        doc["fields"][field]["name"] = json!(name);
-        assert_ne!(check_contract(&doc,&projection),Vec::<String>::new());
-        let schema = schema();
-        let repeating = repeating_fields(&schema);
-        let invalid = spec(vec![flat(&["Line","ID"],&name)]);
-        assert!(project(&schema,&invalid,&repeating).unwrap_err().contains("step Line can occur more than once"));
-        let mut duplicate = spec(vec![]);
-        let selected = duplicate.select.get(index).unwrap().clone();
-        duplicate.select.push(selected);
-        assert!(project(&schema,&duplicate,&repeating).unwrap_err().contains("more than once"));
-    }
+#[hegel::test(crate::hegel_cases(256))]
+fn contracts_cannot_invent_fields_or_flatten_repeated_rows(tc: hegel::TestCase) {
+    let field = tc.draw(gs::integers::<usize>().max_value(4));
+    let name = tc.draw(gs::from_regex("added_[a-z]{1,16}"));
+    let index = tc.draw(gs::integers::<usize>().max_value(1));
+    let projection = projection();
+    let mut doc = contract(&projection);
+    assert_eq!(check_contract(&doc, &projection), Vec::<String>::new());
+    doc["fields"][field]["name"] = json!(name);
+    assert_ne!(check_contract(&doc, &projection), Vec::<String>::new());
+    let schema = schema();
+    let repeating = repeating_fields(&schema);
+    let invalid = spec(vec![flat(&["Line", "ID"], &name)]);
+    let flattened = project(&schema, &invalid, &repeating).unwrap_err();
+    assert!(flattened.contains("step Line can occur more than once"));
+    let mut duplicate = spec(vec![]);
+    let selected = duplicate.select.get(index).unwrap().clone();
+    duplicate.select.push(selected);
+    let duplicated = project(&schema, &duplicate, &repeating).unwrap_err();
+    assert!(duplicated.contains("more than once"));
 }

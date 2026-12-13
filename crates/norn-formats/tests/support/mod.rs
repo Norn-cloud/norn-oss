@@ -12,7 +12,6 @@
 #![allow(dead_code, reason = "each test crate uses part of the harness")]
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
 use norn_formats::contract::{DropReason, LossReport, sha256_hex, sorted_keys};
@@ -63,51 +62,6 @@ pub(crate) fn synthetic_ledger_config() -> OwlConfig {
         ],
         witnesses: WitnessPolicy::Open,
     }
-}
-
-pub(crate) const UPDATE_ENV: &str = "NORN_FORMATS_UPDATE_GOLDENS";
-
-/// Compare `actual` with the golden at `relative` (or rewrite it under
-/// [`UPDATE_ENV`]).
-pub(crate) fn assert_golden(relative: &str, actual: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
-    if std::env::var_os(UPDATE_ENV).is_some() {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("golden dir");
-        }
-        std::fs::write(&path, actual).expect("write golden");
-        return;
-    }
-    let expected = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        expected == actual,
-        "golden {relative} is stale; rerun with {UPDATE_ENV}=1 and review the diff\n\
-         ----- BEGIN ACTUAL {relative} -----\n{actual}----- END ACTUAL {relative} -----"
-    );
-}
-
-/// The loss report as JSON Lines: one compact, key-sorted entry per line
-/// (diff-friendly goldens).
-pub(crate) fn loss_jsonl(report: &LossReport) -> String {
-    let mut out = String::new();
-    for entry in &report.entries {
-        let value = sorted_keys(serde_json::to_value(entry).expect("entry serializes"));
-        out.push_str(&serde_json::to_string(&value).expect("entry serializes"));
-        out.push('\n');
-    }
-    out
-}
-
-/// The canonical output without its loss report (which has its own golden).
-pub(crate) fn output_without_loss(import: &SchemaImport) -> String {
-    let mut value: serde_json::Value =
-        serde_json::from_str(&import.canonical_json().expect("canonical JSON")).expect("JSON");
-    if let Some(map) = value.as_object_mut() {
-        map.remove("lossReport");
-    }
-    let mut text = serde_json::to_string_pretty(&sorted_keys(value)).expect("JSON");
-    text.push('\n');
-    text
 }
 
 /// Run the conformance checks; returns the first run's output.
