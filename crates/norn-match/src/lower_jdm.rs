@@ -65,7 +65,7 @@ pub enum LowerError {
         /// Column types given.
         columns: usize,
     },
-    /// The input has no field path, so its cells are full expressions.
+    /// The selector is missing or is not a direct field path.
     ExpressionColumn {
         /// The input id.
         input: String,
@@ -120,7 +120,7 @@ impl fmt::Display for LowerError {
                 input,
                 cell,
                 reason,
-            } => write!(f, "row `{row}` input `{input}`: cell `{cell}` {reason}"),
+            } => write!(f, "row `{row}` column `{input}`: cell `{cell}` {reason}"),
             Self::TooManyRows => f.write_str("too many rows"),
         }
     }
@@ -272,6 +272,10 @@ fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
         let range = IntRange { lo: int, hi: int };
         return Some((CoreType::Int(range), Literal::Int(int)));
     }
+    if let Some((text, "")) = quoted(cell) {
+        let max_bytes = u32::try_from(text.len()).ok()?;
+        return Some((CoreType::Text { max_bytes }, Literal::Text(text.to_owned())));
+    }
     if let Some((_, frac)) = cell.split_once('.') {
         let scale = u8::try_from(frac.len()).ok()?;
         to_units_exact(cell, scale)?;
@@ -284,18 +288,26 @@ fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
         };
         return Some((CoreType::Decimal(Box::new(ty)), Literal::Decimal(literal)));
     }
-    let mut texts = strings(cell).ok()?.into_iter();
-    let (Some(text), None) = (texts.next(), texts.next()) else {
-        return None;
-    };
-    let max_bytes = u32::try_from(text.len()).ok()?;
-    Some((CoreType::Text { max_bytes }, Literal::Text(text)))
+    None
+}
+
+/// Only dotted names have a stable field identity in the column type map.
+/// Expressions, shared subjects and callback references require evaluation.
+fn field_segment(segment: &str) -> bool {
+    let mut bytes = segment.bytes();
+    !matches!(
+        segment,
+        "and" | "or" | "in" | "not" | "true" | "false" | "null"
+    ) && bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn input_field<'a>(id: &str, field: Option<&'a str>) -> Result<&'a str, LowerError> {
     field
         .map(str::trim)
-        .filter(|field| !field.is_empty())
+        .filter(|field| field.split('.').all(field_segment))
         .ok_or_else(|| LowerError::ExpressionColumn {
             input: id.to_owned(),
         })
@@ -399,30 +411,25 @@ fn numeric(cell: &str, scale: u8, column: (i128, i128)) -> Result<(i128, i128), 
     Ok((exact, exact))
 }
 
-/// A comma-separated list of `"…"` or `'…'` literals without escapes.
-fn strings(cell: &str) -> Result<BTreeSet<String>, CellReason> {
+/// Read exactly one quoted literal, leaving any list separator to the caller.
+fn quoted(cell: &str) -> Option<(&str, &str)> {
+    let quote = cell.chars().next().filter(|&c| matches!(c, '"' | '\''))?;
+    let (text, rest) = cell.strip_prefix(quote)?.split_once(quote)?;
+    (!text.contains('\\')).then_some((text, rest.trim_start()))
+}
+
+/// Input sets may repeat a member. An output never passes through this set.
+fn strings(mut cell: &str) -> Result<BTreeSet<String>, CellReason> {
     let mut out = BTreeSet::new();
-    let mut chars = cell.chars().peekable();
     loop {
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        let quote = chars
-            .next()
-            .filter(|c| *c == '"' || *c == '\'')
-            .ok_or(CellReason::NotLiteral)?;
-        let mut text = String::new();
-        loop {
-            match chars.next().ok_or(CellReason::NotLiteral)? {
-                '\\' => return Err(CellReason::NotLiteral),
-                c if c == quote => break,
-                c => text.push(c),
-            }
+        let (text, rest) = quoted(cell).ok_or(CellReason::NotLiteral)?;
+        out.insert(text.to_owned());
+        if rest.is_empty() {
+            return Ok(out);
         }
-        out.insert(text);
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        match chars.next() {
-            None => return Ok(out),
-            Some(',') => {}
-            Some(_) => return Err(CellReason::NotLiteral),
-        }
+        cell = rest
+            .strip_prefix(',')
+            .ok_or(CellReason::NotLiteral)?
+            .trim_start();
     }
 }

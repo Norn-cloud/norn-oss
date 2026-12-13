@@ -18,7 +18,7 @@ mod cases {
     use norn_ir::jdm::{
         JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableInput, JdmTableRow,
     };
-    use norn_ir::v2::core::Block;
+    use norn_ir::v2::core::{Block, Literal, Op};
     use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ValueId};
     use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
     use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
@@ -349,11 +349,16 @@ mod cases {
             lo: dec(lo),
             hi: dec(hi),
         };
-        let arms = || {
-            vec![
+        let at_scale = |scale| {
+            let arms = vec![
                 arm(vec![interval("0", "1.00")], false),
                 arm(vec![interval("1.01", "2")], false),
-            ]
+            ];
+            table(
+                HitPolicyV3::First,
+                vec![decimal_column(scale, "0", "2")],
+                arms,
+            )
         };
         let witness = Pat::DecInterval {
             scale: 3,
@@ -364,21 +369,10 @@ mod cases {
             rows: vec![vec![witness]],
         };
         for (scale, expected) in [(2, Exhaustiveness::Exhaustive), (3, missing)] {
-            let tbl = table(
-                HitPolicyV3::First,
-                vec![decimal_column(scale, "0", "2")],
-                arms(),
-            );
-            assert_eq!(
-                analyze_match(&tbl, DEFAULT_BUDGET).unwrap().exhaustiveness,
-                expected
-            );
+            let report = analyze_match(&at_scale(scale), DEFAULT_BUDGET).unwrap();
+            assert_eq!(report.exhaustiveness, expected);
         }
-        let fine = table(
-            HitPolicyV3::First,
-            vec![decimal_column(3, "0", "2")],
-            arms(),
-        );
+        let fine = at_scale(3);
         let compiled = compile_match(&fine, DEFAULT_MAX_NODES).unwrap();
         for (text, expected) in [
             ("1.005", Ok(None)),
@@ -397,22 +391,13 @@ mod cases {
         let lits = |names: &[&str]| Pat::TextIn {
             values: names.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let text = |max_bytes| vec![CoreType::Text { max_bytes }];
-        let open = table(
-            HitPolicyV3::First,
-            text(8),
-            vec![arm(vec![lits(&["", "a", "b"])], false)],
-        );
-        let closed = table(
-            HitPolicyV3::First,
-            text(8),
-            vec![arm(vec![lits(&["a"])], false), arm(vec![Pat::Wild], false)],
-        );
-        let only_empty = table(
-            HitPolicyV3::First,
-            text(0),
-            vec![arm(vec![lits(&[""])], false)],
-        );
+        let text = |max_bytes, pats: Vec<Pat>| {
+            let arms = pats.into_iter().map(|pat| arm(vec![pat], false)).collect();
+            table(HitPolicyV3::First, vec![CoreType::Text { max_bytes }], arms)
+        };
+        let open = text(8, vec![lits(&["", "a", "b"])]);
+        let closed = text(8, vec![lits(&["a"]), Pat::Wild]);
+        let only_empty = text(0, vec![lits(&[""])]);
         let missing = Exhaustiveness::Missing {
             rows: vec![vec![lits(&["c"])]],
         };
@@ -487,20 +472,15 @@ mod cases {
         assert_eq!(report.exhaustiveness, Exhaustiveness::Exhaustive);
         let compiled = compile_match(&guarded, DEFAULT_MAX_NODES).unwrap();
         let mut cursor = MatchCursor::new(&compiled, &[Value::Int(3)]).unwrap();
-        assert_eq!(
-            step_match(&mut cursor, Some(true)),
-            Err(MatchError::GuardProtocol)
-        );
-        assert_eq!(step_match(&mut cursor, None), Ok(EvalStep::Guard(id(0))));
-        assert_eq!(
-            step_match(&mut cursor, None),
-            Err(MatchError::GuardProtocol)
-        );
-        assert_eq!(
-            step_match(&mut cursor, Some(false)),
-            Ok(EvalStep::Selected(id(1)))
-        );
-        assert_eq!(step_match(&mut cursor, None), Ok(EvalStep::Selected(id(1))));
+        for (answer, expected) in [
+            (Some(true), Err(MatchError::GuardProtocol)),
+            (None, Ok(EvalStep::Guard(id(0)))),
+            (None, Err(MatchError::GuardProtocol)),
+            (Some(false), Ok(EvalStep::Selected(id(1)))),
+            (None, Ok(EvalStep::Selected(id(1)))),
+        ] {
+            assert_eq!(step_match(&mut cursor, answer), expected);
+        }
         let only_guarded = table(
             HitPolicyV3::First,
             int_column(),
@@ -690,40 +670,63 @@ mod cases {
         let some = Pat::Some {
             inner: Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 })),
         };
-        let pats: Vec<Vec<Pat>> = lowered
-            .table
-            .arms
-            .iter()
-            .map(|arm| arm.pats.clone())
-            .collect();
+        let arms = &lowered.table.arms;
+        let pats: Vec<_> = arms.iter().map(|arm| arm.pats.clone()).collect();
         assert_eq!(pats, [vec![Pat::None], vec![some]]);
-        let refused = [(
-            JdmHitPolicy::First,
-            "gold",
-            cell_error("gold", CellReason::NotLiteral),
-        )];
-        for (policy, cell, error) in refused {
-            let rows: [&[&str]; 1] = [&["", cell]];
-            let content = jdm_table(policy, &["amount", "tier"], &rows);
-            assert_eq!(lower_decision_table(&content, &columns), Err(error));
+        for (input, cell, reason) in [
+            ("tier", "gold", CellReason::NotLiteral),
+            ("amount", "> x", CellReason::Unrepresentable),
+        ] {
+            let row = if input == "tier" {
+                ["", cell]
+            } else {
+                [cell, ""]
+            };
+            let table = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &[&row]);
+            let error = LowerError::UnsupportedCell {
+                row: "r0".into(),
+                input: input.into(),
+                cell: cell.into(),
+                reason,
+            };
+            assert_eq!(lower_decision_table(&table, &columns), Err(error));
         }
-        let rows: [&[&str]; 1] = [&["> x", ""]];
-        let content = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &rows);
-        let error = LowerError::UnsupportedCell {
-            row: "r0".to_owned(),
-            input: "amount".to_owned(),
-            cell: "> x".to_owned(),
-            reason: CellReason::Unrepresentable,
-        };
-        assert_eq!(lower_decision_table(&content, &columns), Err(error));
     }
 
-    fn cell_error(cell: &str, reason: CellReason) -> LowerError {
-        LowerError::UnsupportedCell {
-            row: "r0".to_owned(),
-            input: "tier".to_owned(),
-            cell: cell.to_owned(),
-            reason,
+    #[test]
+    fn only_direct_paths_and_single_literal_outputs_lower() {
+        let ty = [CoreType::Bool];
+        for field in ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"] {
+            let table = jdm_table(JdmHitPolicy::First, &[field], &[&["true"]]);
+            let error = LowerError::ExpressionColumn {
+                input: field.into(),
+            };
+            assert_eq!(lower_decision_table(&table, &ty), Err(error));
+        }
+        let mut table = jdm_table(JdmHitPolicy::First, &["r.flag"], &[&["true"]]);
+        table.outputs.push(norn_ir::jdm::JdmTableOutput {
+            id: "out".into(),
+            field: "result".into(),
+            name: None,
+            column_type: None,
+        });
+        for (cell, text) in [
+            ("'a.b,c'", Some("a.b,c")),
+            ("'a','a'", None),
+            ("'a','b'", None),
+        ] {
+            table.rules[0]
+                .cells
+                .insert("out".into(), ZenExpression(cell.into()));
+            let lowered = lower_decision_table(&table, &ty);
+            if let Some(value) = text {
+                let table = lowered.unwrap().table;
+                let body = &table.arms.get(id(0)).unwrap().body;
+                let value = Literal::Text(value.into());
+                assert_eq!(body.lets[0].op, Op::Const { value });
+            } else {
+                assert!(matches!(lowered, Err(LowerError::UnsupportedCell { .. })));
+            }
         }
     }
 }
