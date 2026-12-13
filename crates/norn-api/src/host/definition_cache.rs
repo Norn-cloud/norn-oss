@@ -413,13 +413,14 @@ mod tests {
         assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
         let current = host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?;
         let rollback = policy()?.review_bytes(&scope, &cell_id, &current, &original, "restore").map_err(|e| e.message)?;
-        let host = host.with_pack_seal(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes()));
+        let prior = host.pack_seal.replace(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
         host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).map_err(|e| e.message)?;
+        host = host.with_pack_seal(prior);
+        assert_eq!(host.install_definitions(model(&changed)?, def_input(changed, "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
         let host = host.with_pack_seal(policy()?);
         assert_eq!(host.pack_seal_deviations().map_err(|e| e.message)?, Some(vec![]));
         assert_eq!([1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok()), [Some(None), Some(Some(reason.to_owned())), Some(Some("restore".to_owned())), None]);
-        let raw = NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default())?;
-        raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_definition_version" SET "installed_at" = 42 WHERE "version" = 1"#, &[]))?;
+        NativeEngine::open(&dir.path().join("sealed.sqlite"), StoreOptions::default()).and_then(|raw| raw.definition_writes(|| raw.execute(r#"UPDATE "_norn_definition_version" SET "installed_at" = 42 WHERE "version" = 1"#, &[])))?;
         assert!(host.pack_seal_deviations().is_err());
         assert!([1, 2, 3].into_iter().all(|version| host.audit_pack_seal(version).is_err()));
         Ok(())
