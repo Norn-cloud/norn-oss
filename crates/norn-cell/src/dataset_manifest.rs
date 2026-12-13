@@ -728,123 +728,129 @@ mod tests {
         }
     }
 
-    #[test]
-    fn counts_reconcile_rejects_overflow_and_u64_max_saturation() {
-        assert!(counts_reconcile(&sample_manifest()));
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn counts_reconcile_rejects_overflow_and_u64_max_saturation(overflow in 1u64..=u64::MAX) {
+                assert!(counts_reconcile(&sample_manifest()));
 
-        let mut saturation = sample_manifest();
-        saturation.counts.admitted = u64::MAX;
-        saturation.data.rows = u64::MAX;
-        saturation.counts.held_by_rules = 1;
-        saturation.counts.held = BTreeMap::new();
-        saturation.held.rows = 0;
-        saturation.counts.source = u64::MAX;
-        assert!(!counts_reconcile(&saturation));
+                let mut saturation = sample_manifest();
+                saturation.counts.admitted = u64::MAX;
+                saturation.data.rows = u64::MAX;
+                saturation.counts.held_by_rules = overflow;
+                saturation.counts.held = BTreeMap::new();
+                saturation.held.rows = 0;
+                saturation.counts.source = u64::MAX;
+                assert!(!counts_reconcile(&saturation));
 
-        let mut held_overflow = sample_manifest();
-        held_overflow.counts.admitted = 0;
-        held_overflow.data.rows = 0;
-        held_overflow.counts.held =
-            BTreeMap::from([("a".to_owned(), u64::MAX), ("b".to_owned(), 1)]);
-        held_overflow.held.rows = 0;
-        held_overflow.counts.source = 0;
-        assert!(!counts_reconcile(&held_overflow));
+                let mut held_overflow = sample_manifest();
+                held_overflow.counts.admitted = 0;
+                held_overflow.data.rows = 0;
+                held_overflow.counts.held =
+                    BTreeMap::from([("a".to_owned(), u64::MAX), ("b".to_owned(), overflow)]);
+                held_overflow.held.rows = 0;
+                held_overflow.counts.source = 0;
+                assert!(!counts_reconcile(&held_overflow));
 
-        let mut findings_overflow = sample_manifest();
-        findings_overflow.counts.held = BTreeMap::from([("a".to_owned(), u64::MAX)]);
-        findings_overflow.counts.findings = BTreeMap::from([(
-            "r1".to_owned(),
-            RuleCount {
-                label: "r1".to_owned(),
-                rows: 1,
-                holds: true,
-            },
-        )]);
-        findings_overflow.held.rows = 0;
-        findings_overflow.counts.admitted = 0;
-        findings_overflow.data.rows = 0;
-        findings_overflow.counts.source = u64::MAX;
-        assert!(!counts_reconcile(&findings_overflow));
+                let mut findings_overflow = sample_manifest();
+                findings_overflow.counts.held = BTreeMap::from([("a".to_owned(), u64::MAX)]);
+                findings_overflow.counts.findings = BTreeMap::from([(
+                    "r1".to_owned(),
+                    RuleCount {
+                        label: "r1".to_owned(),
+                        rows: overflow,
+                        holds: true,
+                    },
+                )]);
+                findings_overflow.held.rows = 0;
+                findings_overflow.counts.admitted = 0;
+                findings_overflow.data.rows = 0;
+                findings_overflow.counts.source = u64::MAX;
+                assert!(!counts_reconcile(&findings_overflow));
+            }
     }
 
     #[cfg(feature = "native")]
-    #[test]
-    fn dataset_manifest_uses_partial_index_and_live_meta_presence() {
-        let def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "shop.Sale",
-            "properties": [
-                {"id": "amount", "type": {"kind": "integer"}}
-            ]
-        }))
-        .expect("object def");
-        let mut store =
-            HostStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
-                .expect("store");
-        assert!(
-            !store
-                .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
-                .expect("before load")
-        );
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn dataset_manifest_uses_partial_index_and_live_meta_presence(digest in "[0-9a-f]{64}") {
+                let def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
+                    "name": "shop.Sale",
+                    "properties": [
+                        {"id": "amount", "type": {"kind": "integer"}}
+                    ]
+                }))
+                .expect("object def");
+                let mut store =
+                    HostStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
+                        .expect("store");
+                assert!(
+                    !store
+                        .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
+                        .expect("before load")
+                );
 
-        let mut manifest = sample_manifest();
-        manifest.table = store.analytics_table("shop.Sale").expect("table schema");
-        manifest.load = dataset_cache_id(
-            &manifest.table,
-            &manifest.data.sha256,
-            &manifest.held.sha256,
-        );
-        manifest.pins = store
-            .dataset_pins("shop.Sale", &manifest.binding, &manifest.pins.mapping)
-            .expect("dataset pins");
-        manifest.markings = store
-            .dataset_markings("shop.Sale", &manifest.table)
-            .expect("dataset markings");
-        store
-            .commit_dataset_manifest(crate::MAIN_WORLD, "org_demo/dev", 1_000, &manifest, None)
-            .expect("commit dataset manifest");
+                let mut manifest = sample_manifest();manifest.data.sha256=digest;
+                manifest.table = store.analytics_table("shop.Sale").expect("table schema");
+                manifest.load = dataset_cache_id(
+                    &manifest.table,
+                    &manifest.data.sha256,
+                    &manifest.held.sha256,
+                );
+                manifest.pins = store
+                    .dataset_pins("shop.Sale", &manifest.binding, &manifest.pins.mapping)
+                    .expect("dataset pins");
+                manifest.markings = store
+                    .dataset_markings("shop.Sale", &manifest.table)
+                    .expect("dataset markings");
+                store
+                    .commit_dataset_manifest(crate::MAIN_WORLD, "org_demo/dev", 1_000, &manifest, None)
+                    .expect("commit dataset manifest");
 
-        assert!(
-            store
-                .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
-                .expect("after load")
-        );
-        assert!(
-            store
-                .dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
-                .expect("read manifest")
-                .is_some()
-        );
+                assert!(
+                    store
+                        .has_dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
+                        .expect("after load")
+                );
+                assert!(
+                    store
+                        .dataset_manifest(crate::MAIN_WORLD, "shop.Sale")
+                        .expect("read manifest")
+                        .is_some()
+                );
 
-        let rows = store
-            .conn
-            .query(
-                &format!(
-                    "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
-                     WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
-                     AND json_extract(\"event\", '$.objectType') = ?2 \
-                     ORDER BY \"seq\" DESC LIMIT 1"
-                ),
-                params![crate::MAIN_WORLD, "shop.Sale"],
-            )
-            .expect("explain query plan");
-        let plan_text = rows
-            .into_iter()
-            .filter_map(|row| {
-                if let Some(crate::engine::SqlValue::Text(detail)) = row.get(3) {
-                    Some(detail.clone())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            plan_text.contains("_norn_ledger/dataset_manifest"),
-            "expected partial index lookup, got plan: {plan_text}"
-        );
-        assert!(
-            !plan_text.contains("SCAN _norn_ledger"),
-            "manifest lookup must not table-scan _norn_ledger: {plan_text}"
-        );
+                let rows = store
+                    .conn
+                    .query(
+                        &format!(
+                            "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
+                             WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
+                             AND json_extract(\"event\", '$.objectType') = ?2 \
+                             ORDER BY \"seq\" DESC LIMIT 1"
+                        ),
+                        params![crate::MAIN_WORLD, "shop.Sale"],
+                    )
+                    .expect("explain query plan");
+                let plan_text = rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        if let Some(crate::engine::SqlValue::Text(detail)) = row.get(3) {
+                            Some(detail.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                assert!(
+                    plan_text.contains("_norn_ledger/dataset_manifest"),
+                    "expected partial index lookup, got plan: {plan_text}"
+                );
+                assert!(
+                    !plan_text.contains("SCAN _norn_ledger"),
+                    "manifest lookup must not table-scan _norn_ledger: {plan_text}"
+                );
+            }
     }
 }
