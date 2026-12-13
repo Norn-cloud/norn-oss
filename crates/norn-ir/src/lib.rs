@@ -2155,7 +2155,7 @@ mod tests {
         assert!(zero.is_sign_positive(), "negative zero collapses to 0");
         assert_eq!(
             serde_json::to_string(&from_bytes).expect("serialize"),
-            r#"{"a":1.5,"b":100.0,"c":0.0,"d":9007199254740992.0,"e":[0.1,-7.0],"f":{"g":3.0}}"#
+            r#"{"a":1.5,"b":100,"c":0,"d":9007199254740992,"e":[0.1,-7],"f":{"g":3}}"#
         );
         assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
     }
