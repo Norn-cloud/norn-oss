@@ -422,6 +422,7 @@ fn check_admission_contract(
     const TEST: &str = "crates/norn-kernel/tests/stateright_admission.rs";
     let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
         .map_err(|error| format!("{MANIFEST}: {error}"))?;
+    check_retained_claims(root, &manifest, findings)?;
     check_approval_contract(root, &manifest, findings)?;
     check_timer_contract(root, &manifest, modules, findings)?;
     check_federation_contract(root, &manifest, findings)?;
@@ -519,6 +520,96 @@ fn check_contract_pins(
         }
     }
     Ok(())
+}
+
+/// Keep the obligations visible even when only some have production-linked
+/// replacements. Source pins detect edits. Lean replay runs separately.
+fn retained_claims_match(manifest: &serde_json::Value) -> bool {
+    const CLAIMS: &[(&str, &str)] = &[
+        ("kernel-l1/VersionProof.lean", "version_correspondence"),
+        (
+            "hosted-timers-v1/models/HostedTimersProofs.lean",
+            "typeOk_holds wakeCovers_holds expiryRecoverable_holds expiryAtomic_holds timerRunsPinnedRule_holds",
+        ),
+        (
+            "hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+            "dueProgress_holds healthyNotStarved_holds typeOk_holds",
+        ),
+        (
+            "hosted-timers-v1/models/ApprovalFencingProofs.lean",
+            "typeOk_holds noStaleApprovedExecution_holds",
+        ),
+        (
+            "exact-arith-v1/DecimalProof.lean and LedgerProof.lean",
+            "canonical_parts_correct canonical_parts_unique checked_pow10_correct rescale_correct checked_add_correct checked_sub_correct checked_mul_correct",
+        ),
+        (
+            "exact-arith-v1/ScaledProof.lean and QuotientProof.lean",
+            "to_decimal_correct coefficient_correct exact_result_scale_correct rescale_correct exact_compare_correct exact_binary_correct binary_correct divide_correct rounding_site_correct rounded_quotient_correct",
+        ),
+        (
+            "exact-arith-v1/RationalProof.lean",
+            "normalize_correct new_correct checked_add_correct checked_sub_correct checked_mul_correct checked_div_correct checked_neg_correct cmp_correct",
+        ),
+    ];
+    let Some(claims) = manifest
+        .get("retainedLeanClaims")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    claims.len() == CLAIMS.len()
+        && CLAIMS.iter().all(|&(key, expected)| {
+            claims
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| {
+                    let names: BTreeSet<_> = text
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .collect();
+                    expected.split_whitespace().all(|name| names.contains(name))
+                })
+        })
+}
+
+fn check_retained_claims(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    if !retained_claims_match(manifest) {
+        findings.push(violation(VERUS_MANIFEST_GUARD, "verification/kernel-v2/manifest.json: retained Lean theorem inventory changed without a reviewed replacement".to_owned()));
+    }
+    let contract = manifest
+        .get("exactArithmeticCorrespondence")
+        .ok_or_else(|| "missing exact arithmetic correspondence".to_owned())?;
+    check_contract_pins(
+        root,
+        contract,
+        "exact arithmetic",
+        &[
+            "crates/norn-checker/src/exact_rational.rs",
+            "crates/norn-ir/src/quantity_ledger/decimal.rs",
+            "vendor/zen/core/expression/src/scaled.rs",
+            "verification/exact-arith-v1/CoreModels.lean",
+            "verification/exact-arith-v1/Decimal/FunsExternal.lean",
+            "verification/exact-arith-v1/DecimalProof.lean",
+            "verification/exact-arith-v1/DecimalReference.lean",
+            "verification/exact-arith-v1/ExactRational/FunsExternal.lean",
+            "verification/exact-arith-v1/LedgerProof.lean",
+            "verification/exact-arith-v1/LedgerReference.lean",
+            "verification/exact-arith-v1/QuotientProof.lean",
+            "verification/exact-arith-v1/RationalProof.lean",
+            "verification/exact-arith-v1/RationalReference.lean",
+            "verification/exact-arith-v1/RoundingMath.lean",
+            "verification/exact-arith-v1/RoundingReference.lean",
+            "verification/exact-arith-v1/Scaled/FunsExternal.lean",
+            "verification/exact-arith-v1/Scaled/TypesExternal.lean",
+            "verification/exact-arith-v1/ScaledProof.lean",
+            "verification/exact-arith-v1/ScaledReference.lean",
+        ],
+        findings,
+    )
 }
 
 fn check_federation_contract(
@@ -855,20 +946,23 @@ mod tests {
         let cases = include_str!("../tests/fixtures/version-mutations.json");
         for (original, mutation) in serde_json::from_str::<[(&str, &str); 6]>(cases)? {
             let mutant = source.replacen(original, &format!("{mutation} /* {original} */"), 1);
-            let accepted = version_contract_matches(&contract, &modules, &mutant);
-            assert!(!accepted, "{original}");
+            assert!(!version_contract_matches(&contract, &modules, &mutant));
         }
         let text = read(&root.join("verification/kernel-v2/manifest.json"))?;
         let source = read(&root.join("crates/norn-kernel/tests/stateright_approval.rs"))?;
         let mut doc: serde_json::Value = serde_json::from_str(&text)?;
+        assert!(retained_claims_match(&doc));
+        for name in ["canonical_parts_unique", "typeOk_holds", "cmp_correct"] {
+            let changed = serde_json::from_str(&text.replace(name, &format!("stale_{name}")))?;
+            assert!(!retained_claims_match(&changed));
+        }
         let pin = doc.get_mut("approvalFencingCorrespondence").ok_or("pin")?;
         let check = approval_correspondence_matches;
         assert!(check(pin, &source));
         for name in ["AllowSelf", "DropDigest"] {
             assert!(!check(pin, &source.replace(name, "Missing")));
         }
-        *pin.pointer_mut("/correspondence/controls")
-            .ok_or("controls")? = "AllowSelf and DropDigest".into();
+        *pin.pointer_mut("/correspondence/controls").ok_or("pin")? = "AllowSelf DropDigest".into();
         assert!(!check(pin, &source));
         assert!(!check(&serde_json::Value::Null, &source));
         Ok(())
