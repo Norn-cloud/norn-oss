@@ -9,7 +9,7 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use norn_ir::{ConsumptionMode, Lifecycle, ObjectTypeName, PropertyId, TransitionId};
 use norn_mc::{
-    ActionModel, CounterexampleTrace, FairnessMode, FieldDomain, FieldSpec, FieldValue, LawSpec,
+    ActionModel, FairnessMode, FieldDomain, FieldSpec, FieldValue, LawSpec,
     LifecycleModel, McConfig, McModel, McOutcome, McProgram, ObjectTypeModel, Property, Update,
     ViolationKind, Write,
 };
