@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).err().ok_or("replay installed")?.code, "defs.sealed");
         let rollback = policy()?.review_bytes(&scope, &cell_id, &host.active_definitions().map_err(|e| e.message)?.ok_or("missing override")?, &original, "restore").map_err(|e| e.message)?;
         let prior = host.pack_seal.replace(policy()?.with_approval("restore".into(), root.sign(&rollback).to_bytes())).ok_or("missing original approval")?;
-        host.install_definitions(model(&original)?, def_input(original.clone(), "v3", 3), Some(2)).map_err(|e| e.message)?;
+        host.install_definitions_with_backfill(model(&original)?, &def_input(original.clone(), "v3", 3), Some(2), &[]).map_err(|e| e.message)?;
         host = host.with_pack_seal(prior);
         assert_eq!(host.install_definitions(model(&changed)?, def_input(changed, "v4", 4), Some(3)).err().ok_or("approval reused after rollback")?.code, "defs.sealed");
         let host = host.with_pack_seal(policy()?);
