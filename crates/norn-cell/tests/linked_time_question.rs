@@ -169,155 +169,167 @@ fn simple_metric(name: &str, model: &str, link_name: &str) -> MetricDefinition {
     .expect("metric")
 }
 
-#[test]
-fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_bucketed() {
-    let (mut store, plan) = fixture();
-    commit(
-        &mut store,
-        1,
-        vec![
-            event("e1", "2026-07-07T10:00:00Z"),
-            event("e2", "2026-07-15T09:00:00Z"),
-            event("e3", "2026-07-22T00:00:00Z"),
-            entry("x1", 10),
-            entry("x2", 20),
-            entry("x3", 5),
-            entry("x4", 7),
-            entry("x5", 3),
-        ],
-        vec![
-            link("x1", "e1"),
-            link("x2", "e1"),
-            link("x3", "e2"),
-            link("x5", "e3"),
-        ],
-    );
-    let weeks = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(w, t)| ((*w).to_owned(), (*t).to_owned()))
-            .collect()
-    };
-    let expected = weeks(&[
-        ("2026-07-06", "30"),
-        ("2026-07-13", "5"),
-        ("2026-07-20", "3"),
-    ]);
-    assert_eq!(answer(&store, &plan), (expected, 1));
-    commit(
-        &mut store,
-        2,
-        vec![event("e2", "2026-07-08T00:00:00Z")],
-        Vec::new(),
-    );
-    assert_eq!(
-        answer(&store, &plan),
-        (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1)
-    );
-}
-
-#[test]
-fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
-    let (mut store, plan) = fixture();
-    let cut0 = KnowledgeCutoff {
-        frontier: 0,
-        recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK),
-    };
-    let empty_err = store
-        .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut0, |_| Ok(true))
-        .expect_err("refuse on empty");
-    assert!(matches!(
-        empty_err,
-        CellError::ComputeRefused("core.compute.unsupported_engine")
-    ));
-    commit(
-        &mut store,
-        1,
-        vec![event("e1", "2026-07-07T10:00:00Z"), entry("x1", 10)],
-        vec![link("x1", "e1")],
-    );
-    let cut1 = KnowledgeCutoff {
-        frontier: 1,
-        recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK + 1),
-    };
-    let err = store
-        .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut1, |_| Ok(true))
-        .expect_err("refuse on non-empty");
-    assert!(matches!(
-        err,
-        CellError::ComputeRefused("core.compute.unsupported_engine")
-    ));
-}
-
-#[test]
-fn a_linked_time_target_denied_by_row_gate_is_never_bucketed() {
-    let (mut store, plan) = fixture();
-    commit(
-        &mut store,
-        1,
-        vec![
-            event("e-allowed", "2026-07-07T10:00:00Z"),
-            event("e-denied", "2026-07-14T10:00:00Z"),
-            entry("x1", 10),
-            entry("x2", 20),
-        ],
-        vec![link("x1", "e-allowed"), link("x2", "e-denied")],
-    );
-    let result = store
-        .evaluate_question(&plan, query_ctx("linked-row-gate"), |row| {
-            Ok(!(row.object_type == "demo.Event" && row.id == "e-denied"))
-        })
-        .expect("evaluate");
-    assert_eq!((result.rows.len(), result.unlinked), (1, 1));
-    let only = result.rows.values().next().expect("one bucket");
-    assert_eq!(only.bucket, V::from("2026-07-06"));
-    assert_eq!(only.value, Some(Decimal::parse("10").expect("dec")));
-    assert!(only.members.contains_key("x1") && !only.members.contains_key("x2"));
-}
-
-#[test]
-fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
-    let (mut store, plan) = derive_linked(PART_TYPES, Some("unit"));
-    let part_entry = |key: &str, amount: &str, unit: &str| {
-        let vals = BTreeMap::from([
-            ("unit".into(), V::from(unit)),
-            ("amount".into(), dec(amount)),
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_bucketed(event_id in "id-[a-z0-9]{1,20}") {
+        let (mut store, plan) = fixture();
+        commit(
+            &mut store,
+            1,
+            vec![
+                event(event_id.as_str(), "2026-07-07T10:00:00Z"),
+                event("e2", "2026-07-15T09:00:00Z"),
+                event("e3", "2026-07-22T00:00:00Z"),
+                entry("x1", 10),
+                entry("x2", 20),
+                entry("x3", 5),
+                entry("x4", 7),
+                entry("x5", 3),
+            ],
+            vec![
+                link("x1", event_id.as_str()),
+                link("x2", event_id.as_str()),
+                link("x3", "e2"),
+                link("x5", "e3"),
+            ],
+        );
+        let weeks = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(w, t)| ((*w).to_owned(), (*t).to_owned()))
+                .collect()
+        };
+        let expected = weeks(&[
+            ("2026-07-06", "30"),
+            ("2026-07-13", "5"),
+            ("2026-07-20", "3"),
         ]);
-        put("demo.Entry", key, vals)
-    };
-    commit(
-        &mut store,
-        1,
-        vec![
-            event("e-live", "2026-07-07T10:00:00Z"),
-            part_entry("x1", "10", "g"),
-        ],
-        vec![link("x1", "e-live")],
-    );
-    commit(&mut store, 2, vec![part_entry("x1", "10", "kg")], vec![]);
-    let ctx = query_ctx("linked-disagree");
-    let mut disagree_roles = Vec::new();
-    let counts = store
-        .answer_source_disagreements_with_role(&plan, &ctx, (2, None), &mut |row, role| {
-            disagree_roles.push((row.id.clone(), role));
-            Ok(true)
-        })
-        .expect("disagreements");
-    assert!(counts.is_none());
-    assert!(disagree_roles.contains(&("e-live".to_owned(), RowVisibilityRole::LinkedTarget)));
-    let mut eval_roles = Vec::new();
-    let res = store
-        .evaluate_question_with_role(&plan, ctx, |row, role| {
-            eval_roles.push((row.id.clone(), role));
-            Ok(true)
-        })
-        .expect("evaluate");
-    assert_eq!(res.rows.len(), 1);
-    assert!(eval_roles.contains(&("x1".to_owned(), RowVisibilityRole::Grain)));
-    assert!(eval_roles.contains(&("e-live".to_owned(), RowVisibilityRole::LinkedTarget)));
+        assert_eq!(answer(&store, &plan), (expected, 1));
+        commit(
+            &mut store,
+            2,
+            vec![event("e2", "2026-07-08T00:00:00Z")],
+            Vec::new(),
+        );
+        assert_eq!(
+            answer(&store, &plan),
+            (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1)
+        );
+    }
 }
 
-fn self_linked_order_fixture() -> (HostStore, QuestionPlan) {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn a_linked_time_question_at_a_knowledge_cutoff_is_refused(event_id in "id-[a-z0-9]{1,20}") {
+        let (mut store, plan) = fixture();
+        let cut0 = KnowledgeCutoff {
+            frontier: 0,
+            recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK),
+        };
+        let empty_err = store
+            .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut0, |_| Ok(true))
+            .expect_err("refuse on empty");
+        assert!(matches!(
+            empty_err,
+            CellError::ComputeRefused("core.compute.unsupported_engine")
+        ));
+        commit(
+            &mut store,
+            1,
+            vec![event(event_id.as_str(), "2026-07-07T10:00:00Z"), entry("x1", 10)],
+            vec![link("x1", event_id.as_str())],
+        );
+        let cut1 = KnowledgeCutoff {
+            frontier: 1,
+            recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK + 1),
+        };
+        let err = store
+            .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut1, |_| Ok(true))
+            .expect_err("refuse on non-empty");
+        assert!(matches!(
+            err,
+            CellError::ComputeRefused("core.compute.unsupported_engine")
+        ));
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn a_linked_time_target_denied_by_row_gate_is_never_bucketed(event_id in "id-[a-z0-9]{1,20}") {
+        let (mut store, plan) = fixture();
+        commit(
+            &mut store,
+            1,
+            vec![
+                event("e-allowed", "2026-07-07T10:00:00Z"),
+                event(event_id.as_str(), "2026-07-14T10:00:00Z"),
+                entry("x1", 10),
+                entry("x2", 20),
+            ],
+            vec![link("x1", "e-allowed"), link("x2", event_id.as_str())],
+        );
+        let result = store
+            .evaluate_question(&plan, query_ctx("linked-row-gate"), |row| {
+                Ok(!(row.object_type == "demo.Event" && row.id == event_id.as_str()))
+            })
+            .expect("evaluate");
+        assert_eq!((result.rows.len(), result.unlinked), (1, 1));
+        let only = result.rows.values().next().expect("one bucket");
+        assert_eq!(only.bucket, V::from("2026-07-06"));
+        assert_eq!(only.value, Some(Decimal::parse("10").expect("dec")));
+        assert!(only.members.contains_key("x1") && !only.members.contains_key("x2"));
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn answer_source_disagreements_live_linked_time_passes_linked_target_role(event_id in "id-[a-z0-9]{1,20}") {
+        let (mut store, plan) = derive_linked(PART_TYPES, Some("unit"));
+        let part_entry = |key: &str, amount: &str, unit: &str| {
+            let vals = BTreeMap::from([
+                ("unit".into(), V::from(unit)),
+                ("amount".into(), dec(amount)),
+            ]);
+            put("demo.Entry", key, vals)
+        };
+        commit(
+            &mut store,
+            1,
+            vec![
+                event(event_id.as_str(), "2026-07-07T10:00:00Z"),
+                part_entry("x1", "10", "g"),
+            ],
+            vec![link("x1", event_id.as_str())],
+        );
+        commit(&mut store, 2, vec![part_entry("x1", "10", "kg")], vec![]);
+        let ctx = query_ctx("linked-disagree");
+        let mut disagree_roles = Vec::new();
+        let counts = store
+            .answer_source_disagreements_with_role(&plan, &ctx, (2, None), &mut |row, role| {
+                disagree_roles.push((row.id.clone(), role));
+                Ok(true)
+            })
+            .expect("disagreements");
+        assert!(counts.is_none());
+        assert!(disagree_roles.contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget)));
+        let mut eval_roles = Vec::new();
+        let res = store
+            .evaluate_question_with_role(&plan, ctx, |row, role| {
+                eval_roles.push((row.id.clone(), role));
+                Ok(true)
+            })
+            .expect("evaluate");
+        assert_eq!(res.rows.len(), 1);
+        assert!(eval_roles.contains(&("x1".to_owned(), RowVisibilityRole::Grain)));
+        assert!(eval_roles.contains(&(event_id.as_str().to_owned(), RowVisibilityRole::LinkedTarget)));
+    }
+}
+
+fn self_linked_order_fixture(parent: &str) -> (HostStore, QuestionPlan) {
     let order_def: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order type");
     let catalog = ScopedView::uniform(&[envelope(&order_def)], &BTreeSet::new()).into_catalog();
     let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
@@ -338,129 +350,136 @@ fn self_linked_order_fixture() -> (HostStore, QuestionPlan) {
         &mut store,
         1,
         vec![
-            row("parent-1", "2026-07-07T10:00:00Z", "1"),
+            row(parent, "2026-07-07T10:00:00Z", "1"),
             row("parent-2", "2026-07-14T10:00:00Z", "2"),
             row("child-1", "2026-07-07T10:00:00Z", "10"),
             row("child-2", "2026-07-14T10:00:00Z", "20"),
         ],
-        vec![pl("child-1", "parent-1"), pl("child-2", "parent-2")],
+        vec![pl("child-1", parent), pl("child-2", "parent-2")],
     );
     (store, plan)
 }
 
-#[test]
-fn same_type_linked_targets_pass_explicit_linked_target_role() {
-    let (mut store, plan) = self_linked_order_fixture();
-    let ctx = query_ctx("explicit-roles");
-    let tag = |id: &str, role| (id.to_owned(), "demo.Order".to_owned(), role);
-    let mut exact_roles = Vec::new();
-    let exact = store
-        .evaluate_question_with_role(&plan, ctx.clone(), |row, role| {
-            exact_roles.push((row.id.clone(), row.object_type.clone(), role));
-            let hidden = role == RowVisibilityRole::LinkedTarget
-                && (row.id == "parent-1" || row.id == "parent-2");
-            Ok(!hidden)
-        })
-        .expect("exact eval");
-    assert!(exact.rows.is_empty() && exact.unlinked == 4);
-    assert!(exact_roles.contains(&tag("child-1", RowVisibilityRole::Grain)));
-    assert!(exact_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
-    assert!(exact_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
-    let mut ivm_roles = Vec::new();
-    let mut ivm =
-        IncrementalQuestion::rebuild_with_role(&store, &plan, ctx.clone(), |row, role| {
-            ivm_roles.push((row.id.clone(), row.object_type.clone(), role));
-            Ok(true)
-        })
-        .expect("ivm rebuild");
-    assert_eq!(ivm.result().rows.len(), 2);
-    assert!(ivm_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
-    assert!(ivm_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
-    let upd = BTreeMap::from([
-        ("occurred_at".into(), V::from("2026-07-21T10:00:00Z")),
-        ("amount".into(), dec("2")),
-    ]);
-    commit(
-        &mut store,
-        2,
-        vec![put("demo.Order", "parent-2", upd)],
-        vec![],
-    );
-    let mut adv_roles = Vec::new();
-    ivm.advance_with_role(&store, ctx, |row, role| {
-        adv_roles.push((row.id.clone(), row.object_type.clone(), role));
-        Ok(true)
-    })
-    .expect("ivm advance");
-    assert!(adv_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
-}
-
-#[test]
-fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine() {
-    let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
-    let priority: ObjectTypeDef = serde_json::from_str(
-        r#"{"name":"demo.PriorityOrder","extends":"demo.Order","properties":[]}"#,
-    )
-    .expect("priority");
-    let envs = [envelope(&base), envelope(&priority)];
-    let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
-    let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
-    let question: QuestionIR = serde_json::from_str(SELF_QUESTION).expect("question");
-    let findings = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
-        .expect_err("polymorphic linked-time targets must refuse");
-    let has_code = findings
-        .iter()
-        .any(|d| d.code.as_str() == "core.compute.unsupported_engine");
-    assert!(has_code, "{findings:?}");
-}
-
-#[test]
-fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
-    let defs: [ObjectTypeDef; 2] = serde_json::from_str(FILT_TYPES).expect("defs");
-    let envs = [envelope(&defs[0]), envelope(&defs[1])];
-    let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
-    let metric = simple_metric("filtered_entry_amount", "demo.Entry", "event");
-    let question: QuestionIR = serde_json::from_str(FILT_QUESTION).expect("question");
-    let plan =
-        norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
-    let model = Model::from_definitions(&defs, &[]).expect("model");
-    let mut store = HostStore::open_in_memory(model).expect("cell");
-    let filt = |key: &str, status: &str, amt: &str| {
-        let vals = BTreeMap::from([
-            ("status".into(), V::from(status)),
-            ("amount".into(), dec(amt)),
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn same_type_linked_targets_pass_explicit_linked_target_role(parent in "parent-1[a-z]{1,20}") {
+        let (mut store, plan) = self_linked_order_fixture(&parent);
+        let ctx = query_ctx("explicit-roles");
+        let tag = |id: &str, role| (id.to_owned(), "demo.Order".to_owned(), role);
+        let mut exact_roles = Vec::new();
+        let exact = store
+            .evaluate_question_with_role(&plan, ctx.clone(), |row, role| {
+                exact_roles.push((row.id.clone(), row.object_type.clone(), role));
+                let hidden = role == RowVisibilityRole::LinkedTarget
+                    && (row.id == parent.as_str() || row.id == "parent-2");
+                Ok(!hidden)
+            })
+            .expect("exact eval");
+        assert!(exact.rows.is_empty() && exact.unlinked == 4);
+        assert!(exact_roles.contains(&tag("child-1", RowVisibilityRole::Grain)));
+        assert!(exact_roles.contains(&tag(parent.as_str(), RowVisibilityRole::LinkedTarget)));
+        assert!(exact_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
+        let mut ivm_roles = Vec::new();
+        let mut ivm =
+            IncrementalQuestion::rebuild_with_role(&store, &plan, ctx.clone(), |row, role| {
+                ivm_roles.push((row.id.clone(), row.object_type.clone(), role));
+                Ok(true)
+            })
+            .expect("ivm rebuild");
+        assert_eq!(ivm.result().rows.len(), 2);
+        assert!(ivm_roles.contains(&tag(parent.as_str(), RowVisibilityRole::LinkedTarget)));
+        assert!(ivm_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
+        let upd = BTreeMap::from([
+            ("occurred_at".into(), V::from("2026-07-21T10:00:00Z")),
+            ("amount".into(), dec("2")),
         ]);
-        put("demo.Entry", key, vals)
-    };
-    commit(
-        &mut store,
-        1,
-        vec![
-            event("e-allowed", "2026-07-07T10:00:00Z"),
-            event("e-denied", "2026-07-08T10:00:00Z"),
-            filt("x-active", "active", "15"),
-            filt("x-excluded", "archived", "99"),
-        ],
-        vec![
-            link("x-active", "e-allowed"),
-            link("x-excluded", "e-denied"),
-        ],
-    );
-    let mut target_ids = Vec::new();
-    let res = store
-        .evaluate_question_with_role(&plan, query_ctx("grain-filter-before-link"), |row, role| {
-            if role == RowVisibilityRole::LinkedTarget {
-                target_ids.push(row.id.clone());
-                if row.id == "e-denied" {
-                    return Ok(false);
-                }
-            }
+        commit(
+            &mut store,
+            2,
+            vec![put("demo.Order", "parent-2", upd)],
+            vec![],
+        );
+        let mut adv_roles = Vec::new();
+        ivm.advance_with_role(&store, ctx, |row, role| {
+            adv_roles.push((row.id.clone(), row.object_type.clone(), role));
             Ok(true)
         })
-        .expect("evaluate");
-    assert_eq!(target_ids, vec!["e-allowed".to_owned()]);
-    assert_eq!((res.rows.len(), res.unlinked), (1, 0));
-    let only = res.rows.values().next().expect("active bucket");
-    assert_eq!(only.value, Some(Decimal::parse("15").expect("dec")));
-    assert!(only.members.contains_key("x-active"));
+        .expect("ivm advance");
+        assert!(adv_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine(subtype in "demo.Priority[A-Za-z]{1,15}") {
+        let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
+        let priority: ObjectTypeDef = serde_json::from_value(serde_json::json!({"name":subtype,"extends":"demo.Order","properties":[]}))
+        .expect("priority");
+        let envs = [envelope(&base), envelope(&priority)];
+        let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
+        let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
+        let question: QuestionIR = serde_json::from_str(SELF_QUESTION).expect("question");
+        let findings = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
+            .expect_err("polymorphic linked-time targets must refuse");
+        let has_code = findings
+            .iter()
+            .any(|d| d.code.as_str() == "core.compute.unsupported_engine");
+        assert!(has_code, "{findings:?}");
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn grain_filter_excludes_row_before_linked_target_visibility_gate(event_id in "id-[a-z0-9]{1,20}") {
+        let defs: [ObjectTypeDef; 2] = serde_json::from_str(FILT_TYPES).expect("defs");
+        let envs = [envelope(&defs[0]), envelope(&defs[1])];
+        let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
+        let metric = simple_metric("filtered_entry_amount", "demo.Entry", "event");
+        let question: QuestionIR = serde_json::from_str(FILT_QUESTION).expect("question");
+        let plan =
+            norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
+        let model = Model::from_definitions(&defs, &[]).expect("model");
+        let mut store = HostStore::open_in_memory(model).expect("cell");
+        let filt = |key: &str, status: &str, amt: &str| {
+            let vals = BTreeMap::from([
+                ("status".into(), V::from(status)),
+                ("amount".into(), dec(amt)),
+            ]);
+            put("demo.Entry", key, vals)
+        };
+        commit(
+            &mut store,
+            1,
+            vec![
+                event("e-allowed", "2026-07-07T10:00:00Z"),
+                event(event_id.as_str(), "2026-07-08T10:00:00Z"),
+                filt("x-active", "active", "15"),
+                filt("x-excluded", "archived", "99"),
+            ],
+            vec![
+                link("x-active", "e-allowed"),
+                link("x-excluded", event_id.as_str()),
+            ],
+        );
+        let mut target_ids = Vec::new();
+        let res = store
+            .evaluate_question_with_role(&plan, query_ctx("grain-filter-before-link"), |row, role| {
+                if role == RowVisibilityRole::LinkedTarget {
+                    target_ids.push(row.id.clone());
+                    if row.id == event_id.as_str() {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .expect("evaluate");
+        assert_eq!(target_ids, vec!["e-allowed".to_owned()]);
+        assert_eq!((res.rows.len(), res.unlinked), (1, 0));
+        let only = res.rows.values().next().expect("active bucket");
+        assert_eq!(only.value, Some(Decimal::parse("15").expect("dec")));
+        assert!(only.members.contains_key("x-active"));
+    }
 }
