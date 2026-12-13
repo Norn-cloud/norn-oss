@@ -1,8 +1,7 @@
 #![allow(
     clippy::expect_used,
-    clippy::print_stderr,
     missing_docs,
-    reason = "conformance corpus test: fixed vectors, and the tally is printed"
+    reason = "conformance corpus test: fixed vectors"
 )]
 
 //! RFC 8785 (JCS) conformance of `norn_api::jcs` against the reference
@@ -35,26 +34,19 @@ fn oracle_every_reference_vector_canonicalizes_to_its_exact_output() {
         .map(|entry| entry.expect("input entry").file_name())
         .collect::<Vec<_>>();
     names.sort();
-    let mut failures = Vec::new();
-    for name in &names {
+    norn_testkit::finite::check_oracle(&names, |name| {
         let input = std::fs::read_to_string(root.join("input").join(name)).expect("input text");
         let expected = std::fs::read(root.join("output").join(name)).expect("output bytes");
         match canonicalize_text(&input) {
-            Ok(text) if text.as_bytes() == expected => {}
-            Ok(text) => failures.push(format!(
+            Ok(text) if text.as_bytes() == expected => Ok(()),
+            Ok(text) => Err(format!(
                 "{}: got {text:?}, want {:?}",
                 name.to_string_lossy(),
                 String::from_utf8_lossy(&expected)
             )),
-            Err(error) => failures.push(format!("{}: refused: {error}", name.to_string_lossy())),
+            Err(error) => Err(format!("{}: refused: {error}", name.to_string_lossy())),
         }
-    }
-    eprintln!(
-        "RFC 8785: run {}, passed {}, failed {}, skipped 0",
-        names.len(),
-        names.len().saturating_sub(failures.len()),
-        failures.len()
-    );
-    assert_eq!(failures.len(), 0, "JCS failures:\n{}", failures.join("\n"));
+    })
+    .expect("JCS reference vector");
     assert_eq!(names.len(), 6, "the six pinned reference vectors ran");
 }

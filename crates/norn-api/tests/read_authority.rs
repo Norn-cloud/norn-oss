@@ -13,6 +13,7 @@ use norn_kernel::authz::{
     AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -107,10 +108,11 @@ fn policy_host(
     (host(physical.clone()).with_authorizer(policy), calls)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn host_read_authority_default_denial_capabilities_and_physical_scope(generated in "foreign_[a-z]{5}") {
+#[test]
+#[rustfmt::skip]
+fn host_read_authority_default_denial_capabilities_and_physical_scope() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("foreign_[a-z]{5}"));
         let physical = scope();
         let query = scope_query(&physical.org_id, &physical.environment_id);
         let access = request(&physical);
@@ -159,16 +161,15 @@ proptest::proptest! {
             }
             assert_eq!(calls.load(Ordering::SeqCst), 9);
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn denied_read_documents_do_not_reveal_the_physical_scope(
-        org in "[a-z]{1,16}",
-        env in "[a-z]{1,16}",
-    ) {
+#[test]
+#[rustfmt::skip]
+fn denied_read_documents_do_not_reveal_the_physical_scope() {
+    crate::assert_hegel(64, |tc| {
+        let org = tc.draw(gs::from_regex("[a-z]{1,16}"));
+        let env = tc.draw(gs::from_regex("[a-z]{1,16}"));
         let physical = CellScope { org_id: org, environment_id: env };
         let access = request(&physical);
         let base_h = host(scope());
@@ -176,7 +177,7 @@ proptest::proptest! {
         let h = host(physical.clone());
         let query = scope_query(&physical.org_id, &physical.environment_id);
         let denied = read(&h, &query, &access, Population).expect_err("deny");
-        proptest::prop_assert_eq!(denied.status, base.status);
-        proptest::prop_assert_eq!(serde_json::to_vec(&denied).expect("wire"), serde_json::to_vec(&base).expect("wire"));
-    }
+        assert_eq!(denied.status, base.status);
+        assert_eq!(serde_json::to_vec(&denied).expect("wire"), serde_json::to_vec(&base).expect("wire"));
+    });
 }

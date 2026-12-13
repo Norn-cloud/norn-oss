@@ -268,10 +268,12 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn decisions_bind_solely_to_their_decider_law_action(generated in "constitution[.]melt[.][a-z]{5,9}") {
+    #[test]
+    #[rustfmt::skip]
+    fn decisions_bind_solely_to_their_decider_law_action() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("constitution[.]melt[.][a-z]{5,9}"));
             let held = generated.as_str();
             for (call, bound, other, subject) in [
                 (Some(held), held, DECISION_REFUSAL_ACTION, Some("decision/dec_test")),
@@ -300,6 +302,6 @@ mod tests {
                     assert_eq!(reason.subject, subject);
                 }
             }
-        }
+        });
     }
 }

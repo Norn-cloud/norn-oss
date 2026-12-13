@@ -12,6 +12,7 @@
 //! packs and proves the link total.
 
 use super::support;
+use norn_testkit::hegel::generators as gs;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -102,7 +103,7 @@ fn finding<'a>(findings: &'a [AlignmentFinding], name: &str) -> &'a AlignmentFin
 #[test]
 fn oracle_owl_alignment_packs_are_admitted_and_the_link_is_total() {
     let (interfaces, admission) = vocabulary();
-    for precedence in [false, true] {
+    norn_testkit::finite::check_property([false, true], |precedence| {
         let aligned = align(&interfaces, &admission, &table(precedence)).unwrap();
         let mut set = aligned.packs.clone();
         set.push(canon());
@@ -154,13 +155,14 @@ fn oracle_owl_alignment_packs_are_admitted_and_the_link_is_total() {
             precedence,
             "{precedence}"
         );
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-    #[test]
-    fn owl_alignment_held_lineage_is_a_reported_residual(generated in "claim [a-z]{6}") {
+#[test]
+#[rustfmt::skip]
+fn owl_alignment_held_lineage_is_a_reported_residual() {
+    crate::assert_hegel(4, |tc| {
+        let generated = tc.draw(gs::from_regex("claim [a-z]{6}"));
         let (interfaces, admission) = vocabulary();
         let mut alignment = table(true);
         alignment.held.push(OwlHeld { class: format!("{LN}Loan"), note: generated.as_str().into() });
@@ -194,5 +196,5 @@ proptest::proptest! {
             coverage.active_terms,
             "the link is total"
         );
-    }
+    });
 }

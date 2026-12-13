@@ -343,11 +343,13 @@ mod tests {
             .collect()
     }
 
-    proptest::proptest! {
-        /// A property is free text exactly when it has a long value, or when three or more
-        /// counted rows each hold a different value; any shared short value keeps it a category.
-        #[test]
-        fn free_text_is_long_or_one_value_per_row(values in proptest::collection::vec(proptest::option::of("[a-c]{1,2}"), 0..9), long in proptest::bool::ANY) {
+    #[test]
+    #[rustfmt::skip]
+    fn free_text_is_long_or_one_value_per_row() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let values = tc.draw(gs::vecs(gs::optional(gs::from_regex("[a-c]{1,2}"))).max_size(8));
+            let long = tc.draw(gs::booleans());
             let mut rows: Vec<BTreeMap<String, RuntimeValue>> = values.iter().map(|value| row(value.as_deref())).collect();
             if long { rows.push(row(Some(&"x".repeat(MAX_CATEGORY_CHARS + 1)))); }
             let mut facet = FacetCounts::default();
@@ -357,7 +359,7 @@ mod tests {
             let present: Vec<&String> = values.iter().flatten().collect();
             let distinct: BTreeSet<&String> = present.iter().copied().collect();
             let expected = long || (rows.len() >= 3 && present.len() >= 3 && distinct.len() == present.len());
-            proptest::prop_assert_eq!(facet.free_text(), expected);
-        }
+            assert_eq!(facet.free_text(), expected);
+        });
     }
 }

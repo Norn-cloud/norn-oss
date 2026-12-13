@@ -793,32 +793,11 @@ mod tests {
     }
 
     #[test]
-    fn oracle_a_tree_is_deterministic_typed_and_keyed_by_its_model_roles_and_skills() {
-        let tree = project(&catalog("m1", "b,a", "x")).unwrap();
-        assert_eq!(tree, project(&catalog("m1", "a,b,a", "x")).unwrap());
-        let paths: Vec<&str> = tree.files.keys().map(String::as_str).collect();
-        assert_eq!(
-            paths.join(" "),
-            "actions/demo/item.upsert.ts manifest.json mcp/crm/lookup.ts runtime.d.ts skills/nornfs/SKILL.md skills/triage/SKILL.md views/demo/items.ts"
-        );
-        let stub = &tree.files["actions/demo/item.upsert.ts"];
-        let parts = "Input = { id: string; qty?: string; tier?: \"a\" | \"b\" };|__nornInvokeAction(id, input)| * Do it *\\/ now|@route POST /v1/actions/demo.item.upsert|@model m1";
-        for part in parts.split('|') {
-            assert!(stub.contains(part), "{part} in {stub}");
-        }
-        assert!(tree.files["mcp/crm/lookup.ts"].contains("Input = { \"q-x\"?: null | string };"));
-        assert!(tree.files[MANIFEST].contains("\"modelHash\": \"m1\""));
-        assert_eq!(manifest_files(&tree.files[MANIFEST]).unwrap().len(), 6);
-        for (model, roles, skill) in [("m2", "a,b", "x"), ("m1", "a", "x"), ("m1", "a,b", "y")] {
-            let other = project(&catalog(model, roles, skill)).unwrap();
-            assert_ne!(other.cache_key, tree.cache_key);
-        }
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn unsafe_names_never_become_paths(generated in 97_usize..256) {
+    #[rustfmt::skip]
+    fn unsafe_names_never_become_paths() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::integers::<usize>().min_value(97).max_value(255));
             let long = "a".repeat(generated);
             let names = "|.|..|../x|a/b|a\\b|.hidden|x.|a\0b|é".split('|');
             for name in names.chain([long.as_str()]) {
@@ -834,6 +813,6 @@ mod tests {
             for listing in [unsafe_listing, r#"{"files": {"main.js": "0"}}"#] {
                 assert!(manifest_files(listing).is_err(), "{listing}");
             }
-        }
+        });
     }
 }

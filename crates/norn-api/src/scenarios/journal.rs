@@ -230,10 +230,12 @@ impl<E: SqlEngine> ScenarioJournal<E> {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn a_failed_delete_can_retry_after_reopening_the_journal(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn a_failed_delete_can_retry_after_reopening_the_journal() {
+    use norn_testkit::hegel::generators as gs;
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Result<()> {
             use crate::scenarios::ScenarioVisibility;
             use norn_cell::{LedgerHead, StoreOptions, engine::NativeEngine};
@@ -276,5 +278,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

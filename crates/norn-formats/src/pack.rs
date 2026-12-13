@@ -516,9 +516,12 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
 }
 
 #[cfg(test)]
-proptest::proptest! {
-    #[test]
-    fn identifiers_remain_unique(names in proptest::collection::vec(".{0,8}",1..30)) {
+#[test]
+#[rustfmt::skip]
+fn identifiers_remain_unique() {
+    use norn_testkit::hegel::generators as gs;
+    crate::assert_hegel(256, |tc| {
+        let names = tc.draw(gs::vecs(gs::from_regex(".{0,8}")).min_size(1).max_size(29));
         let mut taken = std::collections::BTreeSet::new();
         for name in names.iter().chain(&names) {
             let id = unique(&identifier(local(name)),&mut taken);
@@ -526,5 +529,5 @@ proptest::proptest! {
             assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c=='_'));
         }
         assert_eq!(taken.len(),names.len().saturating_mul(2));
-    }
+    });
 }

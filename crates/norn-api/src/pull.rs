@@ -921,7 +921,6 @@ pub(crate) fn tally_outcome(
 )]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn keyset_profile(size: u32) -> PullProfile {
         serde_json::from_str(
@@ -960,10 +959,12 @@ mod tests {
         serde_json::json!({ "data": page }).to_string().into_bytes()
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn managed_and_linked_paging_stay_on_the_bound_resource(generated in 1_u32..10000) {
+    #[test]
+    #[rustfmt::skip]
+    fn managed_and_linked_paging_stay_on_the_bound_resource() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::integers::<u32>().min_value(1).max_value(9999));
             let kinds = [
                 serde_json::json!({"kind": "offset", "pageSize": 2, "limitParam": "n", "offsetParam": "at"}),
                 serde_json::json!({"kind": "page", "pageSize": 2, "pageParam": "p", "pageSizeParam": "n"}),
@@ -999,25 +1000,21 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 
-    proptest! {
-        /// PULL-WATERMARK-1: whatever the rows, page size and one row moved
-        /// to a newer version between pages, a keyset pull reads every
-        /// row's final version exactly as a full scan would, and the next
-        /// pull from its watermark reads nothing.
-        #[test]
-        fn keyset_pull_never_skips_a_row_that_moves(
-            versions in prop::collection::vec(0u32..20, 1..30),
-            size in 1u32..6,
-            moved in any::<prop::sample::Index>(),
-            after_page in 0usize..4,
-        ) {
+    #[test]
+    #[rustfmt::skip]
+    fn keyset_pull_never_skips_a_row_that_moves() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let versions = tc.draw(gs::vecs(gs::integers::<u32>().max_value(19)).min_size(1).max_size(29));
+            let size = tc.draw(gs::integers::<u32>().min_value(1).max_value(5));
+            let after_page = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
             let profile = keyset_profile(size);
             let mut rows: Vec<(String, u64)> = versions.iter().enumerate()
                 .map(|(i, v)| (format!("{v:03}"), u64::try_from(i).expect("id") + 1)).collect();
-            let moved = moved.index(rows.len());
+            let moved = tc.draw(gs::integers::<usize>().max_value(rows.len().saturating_sub(1)));
             let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
             let mut seen = std::collections::BTreeSet::new();
             let mut page = 0;
@@ -1033,11 +1030,11 @@ mod tests {
                 page += 1;
             }
             for (version, id) in &rows {
-                prop_assert!(seen.contains(&(version.clone(), id.to_string())), "missed {id}@{version}");
+                assert!(seen.contains(&(version.clone(), id.to_string())), "missed {id}@{version}");
             }
             let mut again = Pull::new(profile, pull.watermarks().clone(), Limits::default());
             let request = again.next_request().expect("request");
-            prop_assert!(again.accept(200, &serve(&rows, &request)).expect("page").rows.is_empty());
-        }
+            assert!(again.accept(200, &serve(&rows, &request)).expect("page").rows.is_empty());
+        });
     }
 }

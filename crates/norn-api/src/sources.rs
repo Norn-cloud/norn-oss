@@ -1287,10 +1287,12 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn a_cell_keeps_only_its_own_connections_and_their_secrets(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn a_cell_keeps_only_its_own_connections_and_their_secrets() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), String> {
                 let one = |id: &str, org: &str, environment: &str, refs: &[&str]| {
                     serde_json::json!({"id": id, "system": "erpnext", "label": id, "connector": "c",
@@ -1336,9 +1338,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn a_connector_resolves_only_secrets_its_connection_binds(generated in "law_[a-z]{4,10}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn a_connector_resolves_only_secrets_its_connection_binds() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), String> {
                 let secrets = BTreeMap::from([
                         ("NORN_SECRET_SHOP_TOKEN".to_owned(), "mine".to_owned()),
@@ -1371,9 +1379,15 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
-        #[test]
-        fn client_credentials_post_the_form_to_the_connection_and_need_their_secret(generated in "[a-z]{1,10}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn client_credentials_post_the_form_to_the_connection_and_need_their_secret() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("[a-z]{1,10}"));
             let payload = serde_json::json!({"auth": {"kind": "oauth2", "authId": "shop", "authorizationUrl": "/admin/oauth/authorize",
                             "tokenUrl": "/admin/oauth/access_token", "scopes": ["read_products"], "clientSecretRef": "shopify_dev_client"}});
             let secrets = BTreeMap::from([("NORN_SECRET_SHOPIFY_DEV_CLIENT".to_owned(), format!("id 1:s&{generated}"))]);
@@ -1390,6 +1404,6 @@ mod tests {
             let none = serde_json::json!({"auth": {"kind": "none"}});
             let got = auth::client_credentials(&none, &secrets, &config());
             assert_eq!(got, Ok(None));
-        }
+        });
     }
 }

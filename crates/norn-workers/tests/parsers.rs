@@ -1,4 +1,5 @@
 use lopdf::{Document, Object, Stream, dictionary};
+use norn_testkit::hegel::generators as gs;
 use norn_workers::{
     EvidenceProvenance, LossKind,
     media::{
@@ -15,10 +16,11 @@ use norn_workers::{
 };
 use serde_json::json;
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
 #[test]
-fn delimited_loss(n in 1u16..9999) {
+#[rustfmt::skip]
+fn delimited_loss() {
+    assert_hegel(16, |tc| {
+        let n = tc.draw(gs::integers::<u16>().min_value(1).max_value(9998));
     let source = format!("name;amount;note\nمورد;١٢٣;   \nreturn{n};۴\n");
     let input = source.as_bytes();
     let result = table::csv(input, TextEncoding::Detect, Delimiter::Detect).expect("CSV");
@@ -35,10 +37,14 @@ fn delimited_loss(n in 1u16..9999) {
         result.losses.first().map(|loss| loss.kind),
         Some(LossKind::RaggedRow)
     );
+    });
 }
 
 #[test]
-fn html_filters_executable_and_hidden_elements(secret in "[a-z]{1,48}") {
+#[rustfmt::skip]
+fn html_filters_executable_and_hidden_elements() {
+    assert_hegel(16, |tc| {
+        let secret = tc.draw(gs::from_regex("[a-z]{1,48}"));
     let source = format!("<h1>Title</h1><p>Hello <em>world</em> <a href='javascript:x'>link</a></p><script>{secret}</script><span hidden>{secret}</span>");
     let parsed = html::parse(source.as_bytes(), TextEncoding::Utf8).expect("HTML");
     assert_eq!(parsed.value, "# Title\n\nHello *world* link");
@@ -50,10 +56,14 @@ fn html_filters_executable_and_hidden_elements(secret in "[a-z]{1,48}") {
             .iter()
             .any(|loss| loss.kind == LossKind::UnsupportedContent)
     );
+    });
 }
 
 #[test]
-fn mime_attachment_hashes_decoded_bytes(payload in proptest::collection::vec(proptest::arbitrary::any::<u8>(),1..48)) {
+#[rustfmt::skip]
+fn mime_attachment_hashes_decoded_bytes() {
+    assert_hegel(16, |tc| {
+        let payload = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(1).max_size(47));
     use base64::Engine as _;
     let raw = concat!(
         "From: alice@example.test\r\nSubject: Evidence\r\nMIME-Version: 1.0\r\n",
@@ -68,10 +78,14 @@ fn mime_attachment_hashes_decoded_bytes(payload in proptest::collection::vec(pro
     let attachment = parsed.value.attachments.first().expect("attachment");
     assert_eq!(attachment.name, "data.bin");
     assert_eq!(attachment.evidence, EvidenceProvenance::of(&payload));
+    });
 }
 
 #[test]
-fn office_extracts_ordered_blocks_and_attachment_evidence(bytes in proptest::collection::vec(proptest::arbitrary::any::<u8>(),1..128)) {
+#[rustfmt::skip]
+fn office_extracts_ordered_blocks_and_attachment_evidence() {
+    assert_hegel(16, |tc| {
+        let bytes = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(1).max_size(127));
     let members = [
         Member { name: "word/document.xml".into(), bytes: br#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Opening &amp; closing</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#.to_vec() },
         Member { name: "word/media/image.png".into(), bytes: bytes.clone() },
@@ -90,10 +104,14 @@ fn office_extracts_ordered_blocks_and_attachment_evidence(bytes in proptest::col
         result.value.attachments.first().expect("media").evidence,
         EvidenceProvenance::of(&bytes)
     );
+    });
 }
 
 #[test]
-fn pdf_routes_text_and_visual_pages_and_preserves_selection_order(order in proptest::collection::vec(1u32..=2,1..7)) {
+#[rustfmt::skip]
+fn pdf_routes_text_and_visual_pages_and_preserves_selection_order() {
+    assert_hegel(16, |tc| {
+        let order = tc.draw(gs::vecs(gs::integers::<u32>().min_value(1).max_value(2)).min_size(1).max_size(6));
     let bytes = fixture_pdf(false);
     let parsed = pdf::parse(&bytes).expect("PDF");
     let [first, second] = parsed.value.as_slice() else {
@@ -122,10 +140,14 @@ fn pdf_routes_text_and_visual_pages_and_preserves_selection_order(order in propt
         pdf::parse(&joined.bytes).expect("joined pages").value.len(),
         order.len().saturating_add(2)
     );
+    });
 }
 
 #[test]
-fn openapi_retains_unmodeled_constraints(name in "[A-Z][a-z]{1,20}") {
+#[rustfmt::skip]
+fn openapi_retains_unmodeled_constraints() {
+    assert_hegel(16, |tc| {
+        let name = tc.draw(gs::from_regex("[A-Z][a-z]{1,20}"));
     use norn_workers::parsers::schema::{self, SchemaFormat};
     let spec = br"openapi: 3.1.0
 info: { title: Example, version: '1' }
@@ -140,10 +162,14 @@ components: { schemas: { Input: { not: { type: 'null' } } } }
             .pointer(&format!("/components/schemas/{name}/not/type")),
         Some(&json!("null"))
     );
+    });
 }
 
 #[test]
-fn spreadsheet_rejects_sparse_coordinates_before_expansion(row in 6102u32..100_000) {
+#[rustfmt::skip]
+fn spreadsheet_rejects_sparse_coordinates_before_expansion() {
+    assert_hegel(16, |tc| {
+        let row = tc.draw(gs::integers::<u32>().min_value(6102).max_value(99_999));
     let mut workbook = rust_xlsxwriter::Workbook::new();
     let sheet = workbook.add_worksheet();
     sheet.write_string(0, 0, "start").expect("first cell");
@@ -155,7 +181,7 @@ fn spreadsheet_rejects_sparse_coordinates_before_expansion(row in 6102u32..100_0
         table::spreadsheet(&bytes),
         Err(norn_workers::WorkerError::Limit("table cells"))
     ));
-}
+    });
 }
 #[expect(clippy::expect_used, reason = "PDF fixture serialization must succeed")]
 fn fixture_pdf(layered: bool) -> Vec<u8> {
@@ -192,4 +218,14 @@ fn fixture_pdf(layered: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     document.save_to(&mut bytes).expect("PDF fixture");
     bytes
+}
+
+fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled);
+    Hegel::new(property)
+        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
+        .run();
 }

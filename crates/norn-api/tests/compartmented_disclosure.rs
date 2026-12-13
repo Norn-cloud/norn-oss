@@ -8,6 +8,7 @@
 )]
 mod tests {
 
+    use norn_testkit::hegel::generators as gs;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -710,10 +711,11 @@ mod tests {
         );
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference(generated in "deny-[a-z]{4,8}") {
+    #[test]
+    #[rustfmt::skip]
+    fn compartmented_four_principal_matrix_enforces_need_to_know_and_noninterference() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("deny-[a-z]{4,8}"));
             let fixture = load_pack_fixture();
             let (_dir, path, model) = open_cell_and_model(&fixture);
             let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
@@ -745,7 +747,7 @@ mod tests {
                     ("principal_ab".into(), "D1".into(), "joint_brief".into()),
                 ]
             );
-        }
+        });
     }
 
     fn assert_dispatch_reveal_conjunction(
@@ -855,10 +857,11 @@ mod tests {
         assert_eq!(cell.owner().read().dump().expect("dump after"), before);
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal(generated in "DISP-[A-Z]{4,8}") {
+    #[test]
+    #[rustfmt::skip]
+    fn compartmented_action_references_enforce_positive_witness_marked_influence_and_atomic_refusal() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("DISP-[A-Z]{4,8}"));
             let fixture = load_pack_fixture();
             let (_dir, path, model) = open_cell_and_model(&fixture);
             let policy = CompartmentedPolicy { pdp: Arc::clone(&fixture.pdp) };
@@ -899,6 +902,6 @@ mod tests {
             }
             let host = open_pack_host(&path, &model, policy);
             assert_dispatch_reveal_conjunction(&host, &path, &model);
-        }
+        });
     }
 }

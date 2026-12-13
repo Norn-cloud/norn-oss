@@ -52,7 +52,7 @@ zip = { version = "9.9", default-features = false, features = ["deflate"] }
 lopdf = { version = "0.48", default-features = false, features = ["wasm_js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-proptest = "1.11.0"
+norn-testkit = { path = "../norn-testkit" }
 
 [lints]
 workspace = true

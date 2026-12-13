@@ -1,3 +1,4 @@
+use norn_testkit::hegel::generators as gs;
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat as Codec, Rgb, RgbImage};
@@ -12,10 +13,12 @@ use norn_workers::{
     parsers::table::Delimiter,
 };
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
 #[test]
-fn deterministic_image_resize_crop_and_metadata_strip(pixel in proptest::arbitrary::any::<[u8;3]>(), size in 1u32..9) {
+#[rustfmt::skip]
+fn deterministic_image_resize_crop_and_metadata_strip() {
+    assert_hegel(16, |tc| {
+        let pixel: [u8; 3] = tc.draw(gs::arrays(gs::integers::<u8>()));
+        let size = tc.draw(gs::integers::<u32>().min_value(1).max_value(8));
     let image = RgbImage::from_pixel(8, 4, Rgb(pixel));
     let mut original = Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(image)
@@ -35,10 +38,15 @@ fn deterministic_image_resize_crop_and_metadata_strip(pixel in proptest::arbitra
         assert_eq!((decoded.width(), decoded.height()), (expected,2));
         assert!(decoded.to_rgb8().pixels().all(|p| p.0 == pixel));
     }
+    });
 }
 
 #[test]
-fn archive_and_tabular_formats_roundtrip(bytes in proptest::collection::vec(proptest::arbitrary::any::<u8>(),1..256), n in 1u16..9999) {
+#[rustfmt::skip]
+fn archive_and_tabular_formats_roundtrip() {
+    assert_hegel(16, |tc| {
+        let bytes = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(1).max_size(255));
+        let n = tc.draw(gs::integers::<u16>().min_value(1).max_value(9998));
     let members = [Member {
         name: "evidence/row.json".into(),
         bytes,
@@ -73,10 +81,14 @@ fn archive_and_tabular_formats_roundtrip(bytes in proptest::collection::vec(prop
         let decoded = table::read(&converted.bytes, format).expect("read exported table");
         assert_eq!(decoded.value, input.value);
     }
+    });
 }
 
 #[test]
-fn signed_pcm_normalization_preserves_channel_and_frame_counts(samples in proptest::arbitrary::any::<[i16;4]>()) {
+#[rustfmt::skip]
+fn signed_pcm_normalization_preserves_channel_and_frame_counts() {
+    assert_hegel(16, |tc| {
+        let samples: [i16; 4] = tc.draw(gs::arrays(gs::integers::<i16>()));
     let mut wav = b"RIFF".to_vec();
     wav.extend(44_u32.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
@@ -110,5 +122,15 @@ fn signed_pcm_normalization_preserves_channel_and_frame_counts(samples in propte
         ),
         (1, 16_000, 8, 500)
     );
+    });
 }
+
+fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled);
+    Hegel::new(property)
+        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
+        .run();
 }

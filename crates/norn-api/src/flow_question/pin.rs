@@ -1069,10 +1069,12 @@ mod tests {
         .unwrap();
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn connection_connectors_reads_mapping_id_and_connector_id_and_fails_closed_on_truncation(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn connection_connectors_reads_mapping_id_and_connector_id_and_fails_closed_on_truncation() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let mut cell = open_connection_cell();
             let pin = |id: &str, mapping: &str, connector: Option<&str>| ConnectionBindingPin {
                 connection_id: id.into(),
@@ -1101,6 +1103,6 @@ mod tests {
             let err = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 1)
                 .expect_err("truncated connection scan must fail closed");
             assert_eq!(err.code, question_step_codes::PIN_UNAVAILABLE);
-        }
+        });
     }
 }

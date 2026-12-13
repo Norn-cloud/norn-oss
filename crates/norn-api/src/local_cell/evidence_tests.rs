@@ -4,11 +4,13 @@ use crate::{clock::ManualClock, source_acl::SourceAclMirror};
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
 use norn_checker::completeness::compare;
 use norn_ir::completeness::{Grade::*, Origin::Synthetic, Reason::*, Verdict::*};
+use norn_testkit::hegel::generators as gs;
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn original_versions_and_independent_decisions(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn original_versions_and_independent_decisions() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?;
             let spec = include_str!("../../../../fixtures/completeness/patch.json");
@@ -103,12 +105,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn commerce_history(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn commerce_history() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             use crate::local_cell::ScenarioCell;
             let reserve = include_str!("../../../../fixtures/completeness/owned-lines.json");
@@ -211,7 +214,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn compare_history(run: &Evidence<'_>, twice: bool) -> TestResult {
     let get = |op, key| run.original(op, key).ok_or("receipt");

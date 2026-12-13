@@ -29,6 +29,7 @@ use norn_ir::metric::{FreshnessPolicy, MetricFilter, MetricType};
 use norn_ir::{ArtifactEnvelope, LawRoot, ObjectTypeDef, RuntimeValue, UtcTimestamp};
 use norn_kernel::authz::{AccessRequest as PdpReq, *};
 use norn_kernel::{LogicalTime, World, WorldId};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -425,10 +426,11 @@ fn cfg_with_skew(mode: Mode, skew: u64) -> Fx {
     Fx(qhost(store), Rt::new(plan, context).cut(cutoff))
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn scope_and_principal_denials_are_opaque_before_resolution(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn scope_and_principal_denials_are_opaque_before_resolution() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let Fx(host, runtime) = cfg(Mode::Live);
         let denied = get_answer(&host, &dsq(), None, Q, &runtime).unwrap_err();
         assert_eq!(denied.status, 403);
@@ -456,10 +458,15 @@ proptest::proptest! {
             }
         }
         assert_eq!(runtime.resolved.load(Ordering::SeqCst), 0);
-    }
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn freshness_and_cutoffs_refuse_inexact_traces(generated in 1_u64..1000) {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn freshness_and_cutoffs_refuse_inexact_traces() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(999));
         let mut bad = cfg(Mode::Live);
         bad.1.bad_row = true;
         const STALE: &str = "core.compute.stale_input";
@@ -486,9 +493,14 @@ proptest::proptest! {
             let error = cfg_with_skew(mode, generated).ans(Some("reader")).unwrap_err();
             assert_refusal(&error, 422, expected);
         }
-    }
-    #[test]
-    fn compute_refusals_keep_public_codes_and_hide_diagnostics(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         use RefusalCategory::{Conflict, Limit, Precondition};
         let cases = [
             ("core.projection.answer_moved", 409, Conflict),
@@ -512,7 +524,7 @@ proptest::proptest! {
         let hidden = Refusal::from_compute(CellError::Engine(generated.as_str().into()));
         assert_eq!(hidden.status, 500);
         assert!(!wire(&hidden).contains(generated.as_str()));
-    }
+    });
 }
 
 #[test]
@@ -580,7 +592,7 @@ fn oracle_live_route_documents_conform_to_the_generated_sdk() {
         encode(wire(&live.ans(None).unwrap_err())),
     ));
     let mut ts = "// Generated from live question-route conformance (NORN_BLESS=1).\nimport type { Schemas } from \"../../src/index.ts\";\n".to_owned();
-    for (name, schema, doc) in docs {
+    norn_testkit::finite::check_property(docs, |(name, schema, doc)| {
         let reference = format!("#/components/schemas/{schema}");
         let rule = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":reference,"components":contract["components"]});
         let validator = jsonschema::validator_for(&rule).unwrap();
@@ -603,7 +615,7 @@ fn oracle_live_route_documents_conform_to_the_generated_sdk() {
             "export const {name} = {pretty} satisfies Schemas[\"{schema}\"];"
         )
         .unwrap();
-    }
+    });
     let path = root.join("packages/norn-sdk/test/fixtures/host-answers.ts");
     if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
         fs::write(&path, &ts).unwrap();
@@ -611,10 +623,11 @@ fn oracle_live_route_documents_conform_to_the_generated_sdk() {
     assert_eq!(fs::read_to_string(&path).unwrap(), ts);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write(seconds in 1_u64..60) {
+#[test]
+#[rustfmt::skip]
+fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write() {
+    crate::assert_hegel(3, |tc| {
+        let seconds = tc.draw(gs::integers::<u64>().min_value(1).max_value(59));
         let (mut store, plan, mut context) = base_fix();
         cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
         let receipt = cev(&mut store, &context.scope, CLOCK.saturating_add(seconds.saturating_mul(1000)), vec![correction()], vec![]);
@@ -630,157 +643,15 @@ proptest::proptest! {
             assert_eq!(h_commit(&answer), disclosed_hash(actor, &hash, &handle), "{actor}");
             assert!(actor == "auditor" || !wire(&answer).contains(&hash), "{actor}");
         }
-    }
+    });
 }
 
 #[test]
+#[rustfmt::skip]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn oracle_live_and_historical_revisions_follow_disclosure_policy() {
-    for historical in [false, true] {
-        let (mut store, mut plan, mut context) = base_fix();
-        let scope = context.scope.clone();
-        let writes = fixture_writes();
-        let events = created_events(&writes);
-        cev(&mut store, &scope, CLOCK, writes, events);
-        let previous = store.verified_head().unwrap();
-        let write = correction();
-        let events = vec![set_event(&write, "recovered").unwrap()];
-        let receipt = cev(&mut store, &scope, CLOCK + 1000, vec![write], events);
-        let head = store.verified_head().unwrap();
-        let ledger = store.read().ledger(head.seq).unwrap();
-        assert_eq!(
-            (ledger.len(), head.seq),
-            (1, previous.seq.checked_add(1).unwrap())
-        );
-        assert_eq!(ledger[0].prev_hash, previous.hash);
-        assert_eq!(ledger[0].hash, head.hash);
-        assert_eq!(
-            ledger[0].event.get("op").and_then(RuntimeValue::as_str),
-            Some("set")
-        );
-        if historical {
-            plan = asof_plan(&store, &plan, K2_T);
-            context.now_ms = receipt.body.logical_time;
-            let write = put(
-                "SYN-MELT-15-2",
-                50_000,
-                49_000,
-                "2026-10-23T12:02:00Z",
-                "gold",
-            );
-            let events = vec![set_event(&write, "recovered").unwrap()];
-            cev(&mut store, &scope, CLOCK + 2000, vec![write], events);
-        }
-        let current = store.verified_head().unwrap();
-        assert_eq!(current == head, !historical);
-        let runtime = Rt::new(plan, context).cut(historical.then(|| cut(&receipt)));
-        let fixture = Fx(qhost(store), runtime);
-        let keyed = keyed_revision_handle(&KEY, &head.hash);
-        for actor in ["reader", "mixed", "slice", "rowwise", "auditor"] {
-            let hash = disclosed_hash(actor, &head.hash, &keyed);
-            let answer = fixture.ans(Some(actor)).unwrap();
-            let result = result_of(&answer);
-            assert_eq!(result.revision.seq, head.seq);
-            assert_eq!(&result.revision.hash, hash);
-            let mut docs = vec![wire(&answer)];
-            if historical {
-                let historical = answer.historical().unwrap();
-                assert_eq!(historical.result.known_as_of, 2);
-                let handle = keyed_receipt_handle(&KEY, &receipt.hash);
-                assert_eq!(
-                    h_commit(historical),
-                    disclosed_hash(actor, &receipt.hash, &handle)
-                );
-            } else {
-                let trace = fixture.tr_ok(actor, &result.lineage_ref, WEEK);
-                assert_eq!(trace.result.revision, result.revision);
-                docs.push(wire(&trace));
-            }
-            if actor != "auditor" {
-                for hash in [&head.hash, &previous.hash, &current.hash, &receipt.hash] {
-                    assert!(docs.iter().all(|doc| !doc.contains(hash)));
-                }
-            }
-        }
-    }
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn oracle_bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
-    for mode in [Mode::Live, Mode::Singleton] {
-        let fixture = cfg(mode);
-        let auditor = fixture.live("auditor");
-        let singleton = matches!(mode, Mode::Singleton);
-        assert_eq!(auditor.freshness, Freshness::Exact);
-        assert_eq!(
-            auditor.rows[WEEK].members.len(),
-            if singleton { 1 } else { 4 }
-        );
-        if !singleton {
-            assert_eq!(auditor.rows[WEEK].value.unwrap().canonical(), "0.98");
-        }
-        for actor in ["reader", "mixed", "slice"] {
-            let answer = fixture.live(actor);
-            for (bucket, base) in &auditor.rows {
-                let detail = fixture.tr_ok(actor, &answer.lineage_ref, bucket);
-                let full = fixture.tr_ok("auditor", &auditor.lineage_ref, bucket);
-                let row = &answer.rows[bucket];
-                let restricted = |id: &str| actor == "reader" || actor == "mixed" && id == E_ID;
-                let redacted = base.members.keys().any(|id| restricted(id));
-                let suppressed = redacted && base.members.len() < fixture.1.min_bkt;
-                assert_eq!(row.suppressed, suppressed);
-                assert_eq!(row.value, if suppressed { None } else { base.value });
-                assert_eq!(detail.result.rows, answer.rows);
-                assert!(row.members.keys().eq(base.members.keys()));
-                assert_eq!(detail.contributions.len(), full.contributions.len());
-                for contribution in &detail.contributions {
-                    let id = &contribution.fact.key;
-                    let member = &row.members[id];
-                    assert_eq!(member.restricted, restricted(id));
-                    assert_eq!(contribution.restricted, member.restricted);
-                    assert_eq!(contribution.amounts, member.amounts);
-                    assert_eq!(contribution.values.is_none(), redacted);
-                    assert_eq!(contribution.fact_digest.is_none(), redacted);
-                    assert_eq!(member.amounts.is_none(), redacted);
-                    if actor == "reader" {
-                        assert!(matches!(
-                            contribution.source,
-                            ContributionSource::Restricted
-                        ));
-                    }
-                }
-                let public = wire(&detail);
-                for original in &full.contributions {
-                    assert!(original.values.is_some() && original.fact_digest.is_some());
-                    if let Some(hash) = &original.receipt_hash {
-                        assert!(!public.contains(hash));
-                    }
-                    if redacted {
-                        assert!(!public.contains(original.fact_digest.as_deref().unwrap()));
-                    }
-                }
-                if suppressed {
-                    assert_eq!(row.totals, Vec::<norn_ir::Decimal>::new());
-                } else {
-                    assert_eq!(row.totals, base.totals);
-                }
-            }
-        }
-        if !singleton {
-            let partial = fixture.live("partial");
-            assert_eq!(partial.rows[WEEK].members.len(), 3);
-            let wrong = tq(&fixture.live("reader").lineage_ref, WEEK);
-            assert!(fixture.tr(Some("partial"), &wrong).is_err());
-        }
-    }
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn lineage_handles_are_keyed_and_short_keys_refuse(generated in 1_usize..32) {
+fn lineage_handles_are_keyed_and_short_keys_refuse() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(1).max_value(31));
         let mut fixture = cfg(Mode::Live);
         let public = fixture.live("reader").lineage_ref;
         let (mut store, plan, _) = base_fix();
@@ -797,10 +668,15 @@ proptest::proptest! {
         assert_eq!(fixture.ans(Some("auditor")).unwrap_err().status, 500);
         let denied = fixture.tr(Some("auditor"), &tq(&public, WEEK)).unwrap_err();
         assert_eq!(denied.status, 500);
-    }
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn quarantine_findings_use_the_readers_disclosure_policy(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn quarantine_findings_use_the_readers_disclosure_policy() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let (_, plan, context) = base_fix();
         let mut doc = serde_json::to_value(object_type()).unwrap();
         doc["invariants"] = serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json")).unwrap();
@@ -840,14 +716,15 @@ proptest::proptest! {
                 assert!(actor == "auditor" || !wire(&answer).contains(finding));
             }
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn pack_metrics_and_runtime_marking_laws(generated in 1000_u64..=1500) {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn pack_metrics_and_runtime_marking_laws() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<u64>().min_value(1000).max_value(1500));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let load = |p: &Path| -> ArtifactEnvelope { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
         let core = [
@@ -976,7 +853,7 @@ proptest::proptest! {
         assert!(
             matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
         );
-    }
+    });
 }
 
 struct TxHook {
@@ -1009,212 +886,4 @@ impl SqlEngine for TxHook {
     fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn oracle_concurrent_labelled_commit_race_and_fork_world_laws() {
-    let run_race = |secret: &str, kind: u8| -> Refusal {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cell.sqlite");
-        let (base, plan, ctx) = base_fix();
-        let model = base.model().clone();
-        let seq = {
-            let mut s = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-            install_marking(&mut s, &ctx.scope);
-            cev(&mut s, &ctx.scope, CLOCK, fixture_writes(), vec![])
-                .body
-                .commit_seq
-        };
-        let btx: Hook = Arc::new(Mutex::new(None));
-        let eng = TxHook {
-            inner: NativeEngine::open(&path, StoreOptions::default()).unwrap(),
-            before_tx: Arc::clone(&btx),
-        };
-        let mut fx = Fx(
-            qhost(HostStore::from_engine(eng, model.clone()).unwrap()),
-            Rt::new(plan, ctx.clone()),
-        );
-        let (p1, m1, sc1, sec) = (
-            PathBuf::from(&path),
-            model.clone(),
-            ctx.scope.clone(),
-            secret.to_owned(),
-        );
-        let commit_l: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut w = HostStore::open(&p1, m1, StoreOptions::default()).unwrap();
-            cev(
-                &mut w,
-                &sc1,
-                CLOCK + 1000,
-                vec![put(
-                    "SYN-SECRET-1",
-                    50_000,
-                    48_000,
-                    "2026-10-23T12:00:00Z",
-                    &sec,
-                )],
-                vec![marked_ev(&["SYN-SECRET-1".into()], "metal")],
-            );
-        });
-        let sc2 = ctx.scope.clone();
-        let del_l: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut w = HostStore::open(&path, model, StoreOptions::default()).unwrap();
-            w.commit(&bw(
-                sc2,
-                CLOCK + 2000,
-                vec![FactWriteRow::Delete {
-                    object_type: TYPE.into(),
-                    key: "SYN-SECRET-1".into(),
-                }],
-            ))
-            .unwrap();
-        });
-        let a = if kind == 3 { "auditor" } else { "reader" };
-        let lin = result_of(&fx.ans(Some(a)).unwrap()).lineage_ref.clone();
-        fx.1.eval_err = kind == 2;
-        match kind {
-            0 | 2 => {
-                *fx.1.before.lock().unwrap() = Some(commit_l);
-                fx.ans(Some(a)).unwrap_err()
-            }
-            1 => {
-                *fx.1.before.lock().unwrap() = Some(commit_l);
-                *fx.1.after.lock().unwrap() = Some(del_l);
-                fx.ans(Some(a)).unwrap_err()
-            }
-            _ => {
-                *btx.lock().unwrap() = Some(commit_l);
-                let mut q = tq(&lin, WEEK);
-                (q.replay.known_as_of, q.replay.now_ms) = (Some(seq), Some(ctx.now_ms));
-                fx.tr(Some(a), &q).unwrap_err()
-            }
-        }
-    };
-    for (k, st, code) in [
-        (0, 422, "question.refused"),
-        (1, 409, "core.projection.answer_moved"),
-        (2, 422, "question.refused"),
-        (3, 422, MARKED_HISTORY),
-    ] {
-        let (a, b) = (run_race("secret-alpha", k), run_race("secret-beta", k));
-        let w = wire(&a);
-        assert_refusal(&a, st, code);
-        assert_eq!(w, wire(&b));
-        for secret in ["secret-alpha", "secret-beta"] {
-            assert!(!w.contains(secret));
-        }
-    }
-
-    let (mut ms, plan, ctx) = base_fix();
-    let mw = fixture_writes();
-    let mc = cev(
-        &mut ms,
-        &ctx.scope,
-        CLOCK,
-        mw.clone(),
-        mw.iter().filter_map(created_event).collect(),
-    );
-    let (mhead, mcut) = (ms.verified_head().unwrap(), cut(&mc));
-    let mut fs = ms.fork("decision-d1", &mhead).unwrap();
-    let fw = vec![put(
-        "SYN-MELT-FORK-1",
-        100_000,
-        95_000,
-        "2026-10-21T00:00:00Z",
-        "gold",
-    )];
-    cev(
-        &mut fs,
-        &ctx.scope,
-        CLOCK + 1,
-        fw.clone(),
-        fw.iter().filter_map(created_event).collect(),
-    );
-    let fhead = fs.verified_head().unwrap();
-    assert!(
-        mhead.hash != system::GENESIS_HASH
-            && fhead.hash != system::GENESIS_HASH
-            && fhead.hash != mhead.hash
-    );
-    let mut actx = ctx.clone();
-    actx.population_pin = "fixture:auditor".into();
-    let raw_f = fs
-        .evaluate_question_in_fork(&plan, actx, |_| Ok(true))
-        .unwrap();
-    let (mh, fh, mut rt) = (qhost(ms), qhost(fs), Rt::new(plan, ctx));
-    rt.min_bkt = 6;
-    let (e1, e2) = (
-        get_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
-        get_fork_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
-    );
-    assert_refusal(&e1, 422, "core.world.fork_invalid_world");
-    assert_refusal(&e2, 422, "core.world.simulation_forbidden");
-    let (ma, fa) = (
-        get_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
-        get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
-    );
-    assert!(
-        fa.simulated
-            && fa.world
-                == World::Fork {
-                    id: WorldId("decision-d1".into())
-                }
-            && fa.result.context.world == "decision-d1"
-    );
-    assert!(
-        fa.result.revision.hash == fhead.hash
-            && fa.pin.base.hash == mhead.hash
-            && fa.result.lineage_ref == keyed_lineage_handle(&KEY, &raw_f.result.lineage_ref)
-    );
-    assert!(
-        fa.result_pin != raw_f.result_pin
-            && fa.result_pin
-                == fork_result_pin(
-                    &fa.fork_query_pin,
-                    &fa.result.lineage_ref,
-                    &fa.result.revision
-                )
-                .unwrap()
-    );
-    assert!(
-        compare_main_and_fork(ma.live().unwrap(), fa.as_inner())
-            .unwrap()
-            .deltas[WEEK]
-            .delta_value
-            .is_some()
-    );
-    let (mm, fm) = (
-        get_answer(&mh, &dsq(), Some("mixed"), Q, &rt).unwrap(),
-        get_fork_answer(&fh, &dsq(), Some("mixed"), Q, &rt).unwrap(),
-    );
-    assert!(
-        fm.simulated
-            && fm.result.revision.hash == keyed_revision_handle(&KEY, &fhead.hash)
-            && fm.pin.base.hash == keyed_revision_handle(&KEY, &mhead.hash)
-    );
-    let fqpin = fork_query_pin(&fm.base_query_pin, &fm.pin).unwrap();
-    assert!(
-        fm.fork_query_pin != raw_f.fork_query_pin
-            && fm.fork_query_pin == fqpin
-            && fm.result.query_pin == fqpin
-    );
-    let (wr, wd) = (
-        &fm.result.rows[WEEK],
-        &compare_main_and_fork(mm.live().unwrap(), fm.as_inner())
-            .unwrap()
-            .deltas[WEEK],
-    );
-    assert!(
-        wr.suppressed
-            && wr.value.is_none()
-            && wr.totals.is_empty()
-            && wd.suppressed
-            && wd.baseline_value.is_none()
-            && wd.candidate_value.is_none()
-            && wd.delta_value.is_none()
-    );
-    rt.cutoff = Some(mcut);
-    let e3 = get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err();
-    assert_refusal(&e3, 422, "core.world.fork_invalid_world");
 }

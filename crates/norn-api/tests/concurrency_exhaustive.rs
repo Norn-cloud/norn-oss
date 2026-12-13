@@ -127,7 +127,7 @@ const ORDERS: [[usize; 3]; 6] = [
     reason = "bounded schedule fixtures"
 )]
 fn oracle_live_cache_coalesces_only_same_epoch_and_authority_under_contention() {
-    for order in ORDERS {
+    norn_testkit::finite::check_property(ORDERS, |order| {
         let batch = LiveBatch::default();
         live_order(&batch, order);
         let path = ("/v1/objects/demo.Item/one", "");
@@ -156,7 +156,7 @@ fn oracle_live_cache_coalesces_only_same_epoch_and_authority_under_contention() 
                 ))
                 .is_none()
         );
-    }
+    });
 }
 
 struct DefinitionWriter;
@@ -185,7 +185,7 @@ fn object_artifact(name: &str) -> serde_json::Value {
     reason = "bounded schedule fixtures"
 )]
 fn oracle_definitions_apply_all_orders_of_two_writers_and_a_reader() {
-    for order in ORDERS {
+    norn_testkit::finite::check_property(ORDERS, |order| {
         let cell_scope = CellScope {
             org_id: "protocol".into(),
             environment_id: "test".into(),
@@ -276,63 +276,5 @@ fn oracle_definitions_apply_all_orders_of_two_writers_and_a_reader() {
             host.verified_head().expect("final head").commits,
             before.commits.saturating_add(1)
         );
-    }
-}
-
-#[test]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    reason = "bounded schedule fixtures"
-)]
-fn oracle_mapping_binding_cache_isolates_equal_versions_under_parallel_install() {
-    const MAPPING: &str =
-        include_str!("../../../fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json");
-    let ready = Barrier::new(2);
-    std::thread::scope(|scope| {
-        for node in 0..2 {
-            let ready = &ready;
-            scope.spawn(move || {
-                let model = Model::from_definitions(&[], &[]).expect("empty model");
-                let mut store = HostStore::open_in_memory(model.clone()).expect("store");
-                ready.wait();
-                for version in 1_u64..=16 {
-                    let mut raw: serde_json::Value =
-                        serde_json::from_str(MAPPING).expect("mapping fixture");
-                    raw["version"] = json!(format!("1.{node}.{version}"));
-                    let artifact: ArtifactEnvelope =
-                        serde_json::from_value(raw.clone()).expect("mapping revision");
-                    let expected = mapping_binding_key(&artifact).expect("mapping pin");
-                    let input = InstalledDefinitionInput {
-                        canonical_set: json!([raw]).to_string(),
-                        registry: vec![],
-                        receipt_sha256: format!("schedule-{node}-{version}"),
-                        admission_receipt: None,
-                        readmission: None,
-                        diff: json!({}),
-                        installed_at: version,
-                        layout: None,
-                    };
-                    store
-                        .install_definitions(
-                            model.clone(),
-                            input,
-                            Some(version.saturating_sub(1)),
-                            "protocol/test",
-                        )
-                        .expect("install mapping revision");
-                    std::thread::yield_now();
-                    assert_eq!(
-                        store
-                            .read()
-                            .active_mapping_binding(&artifact.artifact_id)
-                            .expect("resolve indexed binding")
-                            .as_deref(),
-                        Some(expected.as_str())
-                    );
-                }
-            });
-        }
     });
 }

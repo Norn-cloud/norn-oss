@@ -1568,7 +1568,6 @@ fn failing_sources<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn law(expression: &str) -> LawIR {
         serde_json::from_value(serde_json::json!({
@@ -1587,14 +1586,13 @@ mod tests {
         .unwrap()
     }
 
-    proptest! {
-        /// A total held to the sum of its lines is fixed to that exact sum,
-        /// at the property's scale; a total that already matches offers nothing.
-        #[test]
-        fn the_expected_total_is_the_exact_sum_of_the_lines(
-            cents in proptest::collection::vec(0_u32..1_000_000, 1..8),
-            off in 1_u32..1000,
-        ) {
+    #[test]
+    #[rustfmt::skip]
+    fn the_expected_total_is_the_exact_sum_of_the_lines() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let cents = tc.draw(gs::vecs(gs::integers::<u32>().max_value(999_999)).min_size(1).max_size(7));
+            let off = tc.draw(gs::integers::<u32>().min_value(1).max_value(999));
             let law = law("self.total == sum(map(self.lines, #.amount))");
             let text = |cents: u64| format!("{}.{:02}", cents / 100, cents % 100);
             let sum: u64 = cents.iter().map(|c| u64::from(*c)).sum();
@@ -1608,21 +1606,27 @@ mod tests {
                 ("lines.amount".to_owned(), lines.clone()),
             ]);
             let (property, value) = expected(&law, &values).unwrap();
-            prop_assert_eq!(property.as_str(), "total");
-            prop_assert_eq!(shown(&value, Some(2)), text(sum));
+            assert_eq!(property.as_str(), "total");
+            assert_eq!(shown(&value, Some(2)), text(sum));
             let right = BTreeMap::from([
                 ("total".to_owned(), RuntimeValue::from_json_text(text(sum)).unwrap()),
                 ("lines.amount".to_owned(), lines),
             ]);
-            prop_assert_eq!(expected(&law, &right), None);
-        }
+            assert_eq!(expected(&law, &right), None);
+        });
+    }
 
-        #[test]
-        fn a_decimal_is_shown_at_its_scale(whole in 0_u64..1_000_000, fraction in 0_u8..100) {
-            prop_assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
+    #[test]
+    #[rustfmt::skip]
+    fn a_decimal_is_shown_at_its_scale() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let whole = tc.draw(gs::integers::<u64>().min_value(0).max_value(999_999));
+            let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
+            assert_eq!(at_scale(&whole.to_string(), Some(2)), format!("{whole}.00"));
             let text = format!("{whole}.{fraction:02}");
-            prop_assert_eq!(&at_scale(&text, Some(2)), &text);
-            prop_assert_eq!(&at_scale(&text, Some(1)), &text);
-        }
+            assert_eq!(&at_scale(&text, Some(2)), &text);
+            assert_eq!(&at_scale(&text, Some(1)), &text);
+        });
     }
 }

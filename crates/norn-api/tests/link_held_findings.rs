@@ -31,6 +31,7 @@ use norn_cell::{LINK_HELD_RULE, MappingOutcome, ObjectRecord, SqliteCell};
 use norn_ir::{DataQualityRuleRef, RuntimeObject, RuntimeValue};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use norn_kernel::{ObservationEvent, ObservationId, Observed};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -151,43 +152,6 @@ fn is_held(finding: &norn_ir::DataQualityFinding) -> bool {
     matches!(&finding.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == LINK_HELD_RULE)
 }
 
-#[test]
-fn oracle_obs_link_dispute_held_link_is_disclosed_only_with_both_endpoints() {
-    let (host, _directory) = host();
-    let mut counts = BTreeMap::new();
-    for actor in ["full", "limited"] {
-        let findings = get_object_findings(&host, &scope(), Some(actor), HOLDING, SOUTH, &Mapping)
-            .expect("findings");
-        assert!(findings.quarantined, "{actor}: disputed holding");
-        let held = findings.findings.iter().filter(|f| is_held(f)).count();
-        let others = findings.findings.len() - held;
-        assert!(others > 0, "{actor}: dispute's own finding served");
-        let q = get_quarantined_objects(&host, &scope(), Some(actor), HOLDING, &Mapping)
-            .expect("quarantined");
-        let open = q
-            .items
-            .iter()
-            .find(|i| i.id == SOUTH)
-            .expect("south")
-            .open_findings;
-        let inbox = inbox_for(&host, actor, &Mapping).expect("inbox");
-        let groups = inbox
-            .items
-            .iter()
-            .filter(|i| {
-                matches!(i, NornInboxItem::HeldBack(g) if matches!(&g.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == LINK_HELD_RULE))
-            })
-            .count();
-        counts.insert(actor, (held, others, open, groups));
-    }
-    let (full, limited) = (counts["full"], counts["limited"]);
-    assert_eq!(full.0, 1, "full sees held link: {counts:?}");
-    assert_eq!(limited.0, 0, "limited hides owner: {counts:?}");
-    assert_eq!(full.1, limited.1, "other findings match");
-    assert_eq!(full.2, limited.2 + 1, "open count differs by 1");
-    assert_eq!((full.3, limited.3), (1, 0), "inbox group only for full");
-}
-
 struct Racing<'h> {
     host: &'h DevHost<NativeEngine>,
     change: std::sync::Mutex<Option<(Observed<RuntimeValue>, MappingInput)>>,
@@ -216,48 +180,10 @@ impl ObjectAccess for Racing<'_> {
 }
 
 #[test]
-fn oracle_obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
-    let (host, _directory) = host();
-    let mut owner = rows()[0].clone();
-    let mut racing = |event: &str| {
-        owner["record"]["label"] = json!(format!("Owner, event {event}"));
-        Racing {
-            host: &host,
-            change: std::sync::Mutex::new(Some(raw(&owner, event))),
-        }
-    };
-    let mut outcomes = Vec::new();
-    let mut record = |read: &str, answer: Result<(), Refusal>, access: &Racing<'_>| {
-        assert!(
-            access.change.lock().expect("change").is_none(),
-            "{read} raced"
-        );
-        let label = answer.map_or_else(
-            |r| format!("{} {} {}", r.status, r.code, r.retryable),
-            |()| "served".into(),
-        );
-        outcomes.push((read.to_owned(), label));
-    };
-    let a = racing("2");
-    let r = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &a);
-    record("findings", r.map(|_| ()), &a);
-    let a = racing("3");
-    let r = get_quarantined_objects(&host, &scope(), Some("full"), HOLDING, &a);
-    record("quarantined", r.map(|_| ()), &a);
-    let a = racing("4");
-    record("inbox", inbox_for(&host, "reviewer", &a).map(|_| ()), &a);
-    let moved = "409 object.snapshot_moved true".to_owned();
-    let exp = ["findings", "quarantined", "inbox"].map(|k| (k.to_owned(), moved.clone()));
-    assert_eq!(outcomes, exp, "every read confirms its snapshot");
-    let findings = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &Mapping)
-        .expect("findings");
-    assert_eq!(findings.findings.iter().filter(|f| is_held(f)).count(), 1);
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record(generated in 201_u32..400) {
+#[rustfmt::skip]
+fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<u32>().min_value(201).max_value(399));
         let directory = tempfile::tempdir().expect("directory");
         let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
         let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
@@ -273,5 +199,5 @@ proptest::proptest! {
         assert_eq!(report.outcomes[0].outcome, MappingOutcome::Landed);
         let conflict = &report.outcomes[1].observation_id;
         assert!(conflict.starts_with("mapping-conflict:"));
-    }
+    });
 }

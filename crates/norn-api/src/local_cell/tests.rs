@@ -14,6 +14,7 @@ use norn_ir::access::{
 };
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionAuthzRequest, ActionDenial, CellHost as _, FactKey};
+use norn_testkit::hegel::generators as gs;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,10 +95,11 @@ fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
         all_of,
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn independently_open_handles_refresh_newly_governed_action(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn independently_open_handles_refresh_newly_governed_action() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("shared.sqlite");
@@ -148,12 +150,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing(generated in "core[.]spoof[a-z]{4}[.]entity") {
+#[test]
+#[rustfmt::skip]
+fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("core[.]spoof[a-z]{4}[.]entity"));
         let check = || -> TestResult {
             let mut reserved = sample_entity_json();
             (reserved["artifactId"], reserved["namespace"]) = (json!(generated.as_str()), json!("core"));
@@ -168,12 +171,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let raw = serde_json::to_string(&role_read_documents("store_manager")?)?;
             let docs = raw.replace("demo.Item", "hr.CashTillShift").replace("priority", "expected");
@@ -202,7 +206,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 /// A seed upsert, an inspect action reading `demo.Item` by key slice or by
 /// aggregate, and a read policy: managers read only `priority == 5` rows,
@@ -230,10 +234,11 @@ fn inspect_documents(aggregate: bool) -> TestResult<Vec<Value>> {
     let auditor = read_rule("auditor.full", &["auditor"], None);
     Ok(vec![e, seed, ins, item_policy(vec![manager, auditor])?])
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn action_slice_and_aggregate_reads_require_the_declared_read_grant(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn action_slice_and_aggregate_reads_require_the_declared_read_grant() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             for agg in [false, true] {
                 let cell = open_cell(&inspect_documents(agg)?)?;
@@ -266,7 +271,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn install_under_fenced_commit(
     first: &LocalCell,
@@ -303,10 +308,11 @@ fn advance_to_floor(
     cell.advance_to(now);
     Ok(())
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn independently_open_handles_refresh_revoked_and_new_read_grants(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn independently_open_handles_refresh_revoked_and_new_read_grants() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("shared.sqlite");
@@ -347,12 +353,17 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
+}
 
-    #[test]
-    fn read_before_loading_requires_an_independent_grant(actor_id in "user_[a-z]{3,8}", role in "runner_[a-z]{3,8}") {
-        assert_action_reads(&actor_id, &role).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-    }
+#[test]
+#[rustfmt::skip]
+fn read_before_loading_requires_an_independent_grant() {
+    crate::assert_hegel(6, |tc| {
+        let actor_id = tc.draw(gs::from_regex("user_[a-z]{3,8}"));
+        let role = tc.draw(gs::from_regex("runner_[a-z]{3,8}"));
+        assert_action_reads(&actor_id, &role).expect("property");
+    });
 }
 
 fn assert_action_reads(actor_id: &str, role: &str) -> TestResult {
@@ -565,10 +576,11 @@ fn lineage_documents(case: &str, explicit: bool) -> TestResult<Vec<Value>> {
     docs.push(item_policy(rules)?);
     Ok(docs)
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn local_action_link_and_patch_lineage(generated in "first[a-z]{4}@example[.]test") {
+#[test]
+#[rustfmt::skip]
+fn local_action_link_and_patch_lineage() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("first[a-z]{4}@example[.]test"));
         let check = || -> TestResult {
             use norn_cell::engine::{NativeEngine, SqlEngine as _};
             let mut public = Vec::new();
@@ -626,7 +638,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -> TestResult {
     let held = cell.host.cell().map_err(rerr)?;
@@ -658,10 +670,11 @@ fn subtype(upsert: &Value) -> (Value, Value) {
     sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
     (sp, sp_up)
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn subtype_rows_obey_every_declared_read_policy_in_their_lineage(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check =
         || -> TestResult {
             let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
@@ -706,12 +719,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let (item, upsert) = item_with_field("flag", "boolean", "boolean")?;
             let mut cnt = upsert.clone();
@@ -747,16 +761,17 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn role_read_documents(role: &str) -> TestResult<Vec<Value>> {
     let pol = item_policy(vec![read_rule("role", &[role], None)])?;
     Ok(vec![sample_entity_json(), sample_action_json(None), pol])
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn action_authority_and_commit_fence_share_one_definitions_version(generated in "race[a-z]{4,8}") {
+#[test]
+#[rustfmt::skip]
+fn action_authority_and_commit_fence_share_one_definitions_version() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("race[a-z]{4,8}"));
         let check = || -> TestResult {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("raced.sqlite");
@@ -791,7 +806,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
     let canonical = json!({"action":action,"decider":{"roles":["admin"]},"question":"Approve this synthetic call?","risk":"high"}).to_string();
@@ -818,10 +833,11 @@ fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
     held.install_retained_definition(model, &input, Some(active.version), &change)?;
     Ok(())
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn unrelated_install_keeps_an_unpinned_parked_call_identity(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn unrelated_install_keeps_an_unpinned_parked_call_identity() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let mut other = sample_action_json(None);
             (other["artifactId"], other["payload"]["actionId"]) =
@@ -843,7 +859,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 /// The catalog exposed for the same governed call a picker can park.
 fn assert_pick_catalog(cell: &LocalCell, picker: &LocalActor) -> TestResult {
@@ -868,10 +884,11 @@ fn assert_pick_catalog(cell: &LocalCell, picker: &LocalActor) -> TestResult {
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn a_gated_v2_call_parks_then_commits_once_on_approval(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn a_gated_v2_call_parks_then_commits_once_on_approval() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let cell = open_cell(&serde_json::from_str::<Vec<_>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?)?;
             let (bin, mut commit, values) = (FactKey::new("stock.Bin", "b1"), norn_kernel::CellCommit::empty(), serde_json::from_value(json!({"on_hand":10,"reserved":2,"blocked":false}))?);
@@ -894,12 +911,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(2))]
-    #[test]
-    fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap(generated in 0_usize..128) {
+#[test]
+#[rustfmt::skip]
+fn app_packs_above_the_request_bound_install_through_a_stage_within_its_cap() {
+    crate::assert_hegel(2, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(0).max_value(127));
         let check = || -> TestResult {
             let (docs, mut versions) = (serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?, Vec::new());
             for (pad, refused) in [(generated, ""), (crate::provision::MAX_PROVISION_BYTES, ""), (crate::definition_staging::MAX_STAGE_TOTAL_BYTES, "stage.bundle_too_large")] {
@@ -909,7 +927,7 @@ proptest::proptest! {
             assert!(matches!(versions.as_slice(), [Some(fast), Some(staged)] if fast == staged && *fast > 1), "{versions:?}"); Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 const RECEIPT_MANIFEST: &str =
     "sha256:5f1c0a54b8f0e5d6a1d3c2b4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f80910";
@@ -982,10 +1000,11 @@ fn install_without_function_commands(path: &std::path::Path, set: &[Box<RawValue
     let _inst = held.install_definitions(legacy, input, Some(active.version))?;
     Ok(())
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_receipt(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_receipt() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             use norn_cell::engine::NativeEngine;
             use norn_cell::function_receipt::{FUNCTION_COMMAND_TYPE, FUNCTION_PAYLOAD_TYPE};
@@ -1043,7 +1062,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 fn envelopes_of(path: &std::path::Path) -> Result<Vec<norn_ir::ArtifactEnvelope>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -1134,7 +1153,7 @@ fn oracle_only_sets_that_accept_function_receipts_change_their_served_model() ->
         "registry/packs/rea/artifacts",
         "tools/norn-ts/fixtures/definitions/pack.ir.json",
     ];
-    for (name, arts) in &rows {
+    norn_testkit::finite::check_oracle(&rows, |(name, arts)| -> TestResult {
         let now = cur.get(name).ok_or("current row")?;
         if changed.contains(&name.as_str()) {
             let v = arts.as_ref().map_err(String::clone)?;
@@ -1143,7 +1162,7 @@ fn oracle_only_sets_that_accept_function_receipts_change_their_served_model() ->
                 Ok(k) => assert_eq!(*now, plain(&k)?, "{name}"),
                 Err(_) => assert!(now.get("error").is_some(), "{name}"),
             }
-            continue;
+            return Ok(());
         }
         let then = golden.get(name).ok_or_else(|| format!("{name} missing"))?;
         let rec = then.get("model").and_then(serde_json::Value::as_str);
@@ -1153,7 +1172,7 @@ fn oracle_only_sets_that_accept_function_receipts_change_their_served_model() ->
             .is_ok_and(|s| s.iter().any(|e| e.kind() == norn_ir::ArtifactKind::Mapping));
         let (Some(rec), true, Ok(v)) = (rec, acc || map, arts) else {
             assert_eq!(now, then, "{name}");
-            continue;
+            return Ok(());
         };
         let served = ks::serving_model(v)?;
         let srv = aa::Serving::of(&served);
@@ -1168,15 +1187,17 @@ fn oracle_only_sets_that_accept_function_receipts_change_their_served_model() ->
             format!("{name}: {error}; pre-receipt ACTIONS baseline: {legacy:?}")
         })?;
         assert_eq!(mh(&installed), *then, "{name}");
-    }
+        Ok(())
+    })?;
     assert!(receipt_rows.contains(&"crates/norn-api/tests/function_receipt_set.json"));
     assert!(golden.keys().all(|name| cur.contains_key(name)));
     Ok(())
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn policy_enforces_resource_type_and_scope_dimensions_fail_closed(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             let who = actor("u1", &["editor"]);
             let role = read_rule("editor", &["editor"], None).all_of;
@@ -1218,12 +1239,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices(generated in "555-1[0-9]{3}") {
+#[test]
+#[rustfmt::skip]
+fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("555-1[0-9]{3}"));
         let check = || -> TestResult {
             let raw = include_str!("../../tests/fixtures/wave2_hub_ifc.json");
             let (cell, sq) = (open_cell(&serde_json::from_str::<Vec<_>>(raw)?)?, scope_query());
@@ -1277,7 +1299,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 #[cfg(kernel_trace)]
 #[path = "../../../../verification/kernel-v2/drivers/visibility.rs"]
@@ -1300,10 +1322,11 @@ fn reveal_documents() -> TestResult<Vec<Value>> {
     )?);
     Ok(docs)
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             use crate::object_links as ol;
             let docs = reveal_documents()?;
@@ -1373,7 +1396,7 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 #[rustfmt::skip]
 #[test]
@@ -1427,7 +1450,7 @@ fn oracle_access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
     let omap: BTreeMap<String, String> = [("orgId", "org_other"), ("environmentId", "dev")].map(|(k, v)| (k.into(), v.into())).into();
     let req = |pr: &VP, s: &SK, op: &str, attributes, u| AR::new(pr, Some(s.clone()), op, op, RI { object_type: "demo.Item".into(), id: "i1".into(), scope: home.clone(), attributes }, BTreeMap::new(), Bi::Unbound(u));
     let (mut sa, mut sd, mut ra, mut rd) = (false, false, false, false);
-    for role in ["member", "auditor", "viewer", "cleared"] {
+    norn_testkit::finite::check_property(["member", "auditor", "viewer", "cleared"], |role| {
         let (who, pr) = (actor("u1", &[role]), VP::new("u1", AK::User, None, vec![role.into()], BTreeMap::new()));
         for (rsk, rmap) in [(&home, demo_scope_map()), (&other, omap.clone())] {
             for (p, t, a) in [(5_i64, "gold", true), (4, "gold", true), (5, "silver", true), (5, "gold", false), (-1, "ok", false), (-1, "blocked", false)] {
@@ -1446,15 +1469,16 @@ fn oracle_access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
             assert_eq!(loc, ced, "role={role} m={m}");
             (ra, rd) = (ra || loc, rd || !loc);
         }
-    }
+    });
     assert!(sa && sd && ra && rd);
     Ok(())
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
             for (include_secret, expect_blind_ok) in [(false, true), (true, false)] {
                 let (insp_props, insp_req) = if include_secret { (r#"{"id":{"type":"string"},"status":{"type":"string"},"secret":{"type":"string"}}"#, r#"["id","status","secret"]"#) } else { (r#"{"id":{"type":"string"},"status":{"type":"string"}}"#, r#"["id","status"]"#) };
@@ -1489,9 +1513,14 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn reference_eligibility_and_read_decisions(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn reference_eligibility_and_read_decisions() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> TestResult {
             #[derive(serde::Deserialize)]
             struct Case {
@@ -1543,5 +1572,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

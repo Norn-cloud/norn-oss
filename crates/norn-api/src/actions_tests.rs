@@ -11,6 +11,7 @@ use crate::test_disclosure::Disclosure;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, CheckpointKey, HostStore, Model, ScrubStatus, StoreOptions};
 use norn_kernel::*;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -185,11 +186,12 @@ fn twins(w: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, a, b)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    #[allow(clippy::many_single_char_names, reason = "Paired cell fixtures")]
-    fn tamper_triggers_and_install_invalidation(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::many_single_char_names, reason = "Paired cell fixtures")]
+fn tamper_triggers_and_install_invalidation() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let (t1, t2) = (t_ms(1_700_000_000_000), t_ms(1_700_000_000_001));
         let warm_b = mb("melt-1", "12", "10", generated.as_str());
         let next_b = mb("melt-2", "12", "10", "two");
@@ -272,7 +274,7 @@ proptest::proptest! {
         let b3 = mb("melt-3", "12", "10", "three");
         let ok = call_at(&ih, &pin(2), Some(OP), MA, &b3, t3).unwrap();
         assert_eq!(ok.outcome, ACO::Committed);
-    }
+    });
 }
 
 type Tmp = tempfile::TempDir;
@@ -366,10 +368,11 @@ fn run_until_fenced<E: SqlEngine>(h: &DevHost<E>, now: LogicalTime) -> bool {
         assert!(w.next.is_some());
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race(generated in "retry-[a-z]{4,12}") {
+#[test]
+#[rustfmt::skip]
+fn open_checkpoint_refusals_scrub_fenced_timers_retry_and_sibling_race() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("retry-[a-z]{4,12}"));
         use crate::timers as tm;
         use ScrubStatus::Verifying as Ver;
         let c1: fn() -> CellError = || CellError::Verifying("idempotency");
@@ -447,12 +450,13 @@ proptest::proptest! {
         let replayed = op(&rhost, OE, &rb).unwrap();
         assert!(fresh.outcome == ACO::Committed && fresh.version == s4.4.version);
         assert!(replayed.outcome == ACO::Replayed && replayed.version == s4.4.version);
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches(generated in 1001_u16..=9000) {
+#[test]
+#[rustfmt::skip]
+fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<u16>().min_value(1001).max_value(9000));
         use crate::cell_definitions::plan_definitions as plan_d;
         use crate::definition_routes::{AdmitDefinitionRequest, DefinitionKinds, admit_definition};
         use norn_cell::retained::*;
@@ -529,10 +533,15 @@ proptest::proptest! {
             .replace("2000", &generated.to_string());
         assert_eq!(op(&ch, act, b_sm).unwrap().outcome, ACO::Committed);
         assert_eq!(op(&ch, act, b_lg).unwrap_err().status, 400);
-    }
-    #[test]
-    #[allow(clippy::many_single_char_names, reason = "Table coordinates")]
-    fn receipts_denials_refusals_body_decoding_and_internal_names(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::many_single_char_names, reason = "Table coordinates")]
+fn receipts_denials_refusals_body_decoding_and_internal_names() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let c1 = (OP, "melt-1", "12", "10", generated.as_str(), "2", false);
         let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
         for (actor, id, inp, out, key, loss, whole) in [c1, c2] {
@@ -597,7 +606,7 @@ proptest::proptest! {
         drop(c);
         let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
         assert_eq!(ok.outcome, ACO::Committed);
-    }
+    });
 }
 
 fn ro_obj(h: &Host, ty: &str, id: &str) -> norn_cell::ObjectRecord {

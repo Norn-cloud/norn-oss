@@ -221,10 +221,12 @@ mod tests {
         Ok(host.with_authorizer(Readers))
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn optimize_route_shares_an_immutable_base_in_the_authorized_scope(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn optimize_route_shares_an_immutable_base_in_the_authorized_scope() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 fn code<T>(r: Result<T, Refusal>) -> Option<u16> {
                     r.err().map(|e| e.status)
@@ -263,6 +265,6 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+        });
     }
 }

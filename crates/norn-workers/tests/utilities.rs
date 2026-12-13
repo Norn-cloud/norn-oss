@@ -1,3 +1,4 @@
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeSet;
 
 use ed25519_dalek::SigningKey;
@@ -15,10 +16,12 @@ use norn_workers::{
     },
 };
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
 #[test]
-fn pii_join_keys_ignore_display_separators_and_arabic_digits(key in proptest::arbitrary::any::<[u8;32]>(), suffix in "[a-z]{1,16}") {
+#[rustfmt::skip]
+fn pii_join_keys_ignore_display_separators_and_arabic_digits() {
+    assert_hegel(16, |tc| {
+        let key: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,16}"));
     let input = "a@b.test +1-212-555-0101, 4111 1111 1111 1111, GB82 WEST 1234 5698 7654 32. SSN: 123-45-6789";
     let tokenized = pii::scrub(input, Treatment::Tokenize(&key)).expect("tokenization");
     let repeated = pii::scrub(input, Treatment::Tokenize(&key)).expect("same key");
@@ -57,10 +60,15 @@ fn pii_join_keys_ignore_display_separators_and_arabic_digits(key in proptest::ar
     assert!(!tokenized.text.contains("4111 1111 1111 1111"));
     let raw = format!("{suffix} 4111 1111 1111 1111 5555 5555 5555 4444");
     assert_eq!(pii::scrub(&raw, Treatment::Redact).expect("redaction").text,format!("{suffix} [Pan] [Pan]"));
+    });
 }
 
 #[test]
-fn solve_exact_groups_and_subset_amounts(target in 0u32..32, scale in 1u32..100) {
+#[rustfmt::skip]
+fn solve_exact_groups_and_subset_amounts() {
+    assert_hegel(16, |tc| {
+        let target = tc.draw(gs::integers::<u32>().min_value(0).max_value(31));
+        let scale = tc.draw(gs::integers::<u32>().min_value(1).max_value(99));
     let line = |id: &str, amount:u32| Line {
         id: id.into(),
         amount: amount.saturating_mul(scale),
@@ -95,10 +103,15 @@ fn solve_exact_groups_and_subset_amounts(target in 0u32..32, scale in 1u32..100)
     let subset = reconcile::subset_sum(&amounts, target).expect("subset");
     assert_eq!(subset.amount, u64::from(total));
     assert_eq!(subset.residual, u64::from(target.saturating_sub(total)));
+    });
 }
 
 #[test]
-fn pack_is_reproducible_and_rejects_modified_members(seed in proptest::arbitrary::any::<[u8;32]>(), byte in proptest::arbitrary::any::<u8>()) {
+#[rustfmt::skip]
+fn pack_is_reproducible_and_rejects_modified_members() {
+    assert_hegel(16, |tc| {
+        let seed: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
+        let byte = tc.draw(gs::integers::<u8>());
     let key = SigningKey::from_bytes(&seed);
     let verifying_key = key.verifying_key();
     let members = [("z.txt", b"one"), ("a.txt", b"two")].map(|(name, bytes)| Member {
@@ -126,10 +139,15 @@ fn pack_is_reproducible_and_rejects_modified_members(seed in proptest::arbitrary
     let unsigned = evidence::pack(&members, Signing::Unsigned).expect("unsigned ZIP");
     assert!(evidence::verify(&unsigned.bytes, Verification::Unsigned).is_ok());
     assert!(evidence::verify(&unsigned.bytes, Verification::Ed25519(&verifying_key)).is_err());
+    });
 }
 
 #[test]
-fn bilingual_rank_vat_date_and_qr(n in 1i64..10000, day in 1i8..28) {
+#[rustfmt::skip]
+fn bilingual_rank_vat_date_and_qr() {
+    assert_hegel(16, |tc| {
+        let n = tc.draw(gs::integers::<i64>().min_value(1).max_value(9999));
+        let day = tc.draw(gs::integers::<i8>().min_value(1).max_value(27));
     let entities = [
         ("1", "المورد ١٢ / Blue Parts"),
         ("2", "Blue Cars"),
@@ -186,10 +204,14 @@ fn bilingual_rank_vat_date_and_qr(n in 1i64..10000, day in 1i8..28) {
             .bytes
             .starts_with(b"<?xml")
     );
+    });
 }
 
 #[test]
-fn report_escapes_text_and_marks_arabic_as_rtl(tag in "[a-z]{1,12}") {
+#[rustfmt::skip]
+fn report_escapes_text_and_marks_arabic_as_rtl() {
+    assert_hegel(16, |tc| {
+        let tag = tc.draw(gs::from_regex("[a-z]{1,12}"));
     let bilingual = |en: &str, ar: &str| Bilingual {
         en: en.into(),
         ar: ar.into(),
@@ -205,5 +227,15 @@ fn report_escapes_text_and_marks_arabic_as_rtl(tag in "[a-z]{1,12}") {
     let html = String::from_utf8(output.bytes).expect("UTF-8");
     assert!(html.contains(&format!("&lt;{tag}&gt;")));
     assert!(html.contains("lang=\"ar\" dir=\"rtl\">فاتورة"));
+    });
 }
+
+fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled);
+    Hegel::new(property)
+        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
+        .run();
 }

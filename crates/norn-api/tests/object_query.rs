@@ -29,6 +29,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{BindingIndexSpec, CellError, FactWriteRow, HostStore, ObjectRecord, StoreOptions};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::authz::AccessRequest as PdpRequest;
+use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -256,17 +257,19 @@ fn oracle_withheld_values_never_change_a_population_only_response() {
         (Some("5000"), None),
         (Some("60"), Some("silver")),
     ]));
-    for params in grid_queries() {
+    norn_testkit::finite::check_property(grid_queries(), |params| {
         let one = serde_json::to_string(&pages(&low, "pop", &params)).unwrap();
         let other = serde_json::to_string(&pages(&high, "pop", &params)).unwrap();
         assert_eq!(one, other, "{params:?}");
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn grid_filters_values_sort_and_cursors_follow_disclosure(secret in 1_u32..100_000, probe in 1_u32..100_000) {
+#[test]
+#[rustfmt::skip]
+fn grid_filters_values_sort_and_cursors_follow_disclosure() {
+    crate::assert_hegel(6, |tc| {
+        let secret = tc.draw(gs::integers::<u32>().min_value(1).max_value(99_999));
+        let probe = tc.draw(gs::integers::<u32>().min_value(1).max_value(99_999));
         let generated = secret.to_string();
         let fallback = probe.to_string();
         let (host, dir) = host_of(&writes([(Some(generated.as_str()), Some("gold")), (Some("8"), None)]));
@@ -351,9 +354,14 @@ proptest::proptest! {
             assert_eq!((moved.status, moved.code.as_str(), moved.retryable), (409, "object.snapshot_moved", true));
         }
         assert_eq!(ids(&pages(&host, "full", &sorted)).len(), 9);
-    }
-    #[test]
-    fn an_invalid_query_lists_every_violation(generated in "unknown[a-z]{3,8}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn an_invalid_query_lists_every_violation() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("unknown[a-z]{3,8}"));
         let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
         let bad = filter(&json!([
                     {"property":"ghost","op":"eq","value":generated.as_str()},
@@ -388,9 +396,14 @@ proptest::proptest! {
             assert_eq!(refused.diagnostics[0].code, "query.limit_invalid", "{limit}");
         }
         assert!(query(&host, "full", &params(Some("200"), None, None)).is_ok());
-    }
-    #[test]
-    fn the_collection_gate_comes_first(generated in "demo[.]Ghost[a-z]{4}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn the_collection_gate_comes_first() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("demo[.]Ghost[a-z]{4}"));
         let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
         let at = scope();
         let query = ObjectQueryParams::default();
@@ -398,13 +411,14 @@ proptest::proptest! {
             let refused = get_object_query(&host, &at, actor, ty, &query, &Mapping).unwrap_err();
             assert_eq!(refused.status, status);
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound(generated in "[1-9][0-9]{0,4}") {
+#[test]
+#[rustfmt::skip]
+fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("[1-9][0-9]{0,4}"));
         const BOUND: usize = 100;
         let mut rows = writes([(Some(generated.as_str()), Some("gold")), (Some("8"), None)]);
         rows.extend((0..BOUND + 50).map(|index| row(&format!("H-{index:05}"), Some("1"), Some("gold"))));
@@ -418,13 +432,14 @@ proptest::proptest! {
         assert_eq!((total.count, total.approximate), (8, false));
         let refused = within("full").unwrap_err();
         assert_eq!((refused.status, refused.code.as_str()), (413, "object.scan_bound_exceeded"));
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn long_ids_page_through_plain_and_sorted(generated in 950_usize..=1000) {
+#[test]
+#[rustfmt::skip]
+fn long_ids_page_through_plain_and_sorted() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(950).max_value(1000));
         let long = format!("L-{}", "\"\\é".repeat(generated));
         let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
         rows.push(row(&long, Some("300"), Some("gold")));
@@ -437,7 +452,7 @@ proptest::proptest! {
             let cursors = all.iter().filter_map(|page| page.next.as_ref());
             assert!(cursors.map(String::len).all(|len| len <= MAX_CURSOR_BYTES));
         }
-    }
+    });
 }
 
 /// Commits once, through a second connection, the first time a row is
@@ -469,10 +484,11 @@ fn write_elsewhere(path: &std::path::Path, write: FactWriteRow) {
     store.commit(&batch).unwrap();
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn a_withheld_object_read_detects_a_commit_during_authorization(generated in "[1-9][0-9]{0,4}") {
+#[test]
+#[rustfmt::skip]
+fn a_withheld_object_read_detects_a_commit_during_authorization() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("[1-9][0-9]{0,4}"));
         let (host, dir) = host_of(&writes([(Some(generated.as_str()), Some("gold")), (Some("8"), None)]));
         let commits = CommitsOnRowAccess {
             path: dir.path().join("cell.sqlite"),
@@ -480,11 +496,11 @@ proptest::proptest! {
         };
         let moved = get_queried_object(&host, &scope(), Some("pop"), TYPE, WITHHELD[0], &commits).unwrap_err();
         assert_eq!((moved.status, moved.code.as_str(), moved.retryable), (409, "object.snapshot_moved", true));
-    }
+    });
 }
 
 #[test]
-fn oracle_one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
+fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     const BOUND: usize = 255;
     let rows = (0..257)
         .map(|index| row(&format!("R-{index:05}"), Some("1"), Some("gold")))
@@ -505,20 +521,26 @@ fn oracle_one_denied_row_before_the_batch_cutoff_does_not_change_visible_summari
         wire[0].as_object_mut().unwrap().remove("next");
         wire
     };
-    let before = response();
-    assert_eq!(
-        before[0]["total"],
-        json!({"count": 256, "approximate": true})
-    );
     let cell = dir.path().join("cell.sqlite");
-    write_elsewhere(&cell, row("H-before-cutoff", Some("999"), Some("silver")));
-    assert_eq!(before, response());
+    crate::assert_hegel(3, |tc| {
+        let key = tc.draw(gs::from_regex("H-[a-z]{4,12}"));
+        let input = tc.draw(gs::integers::<u32>().min_value(1).max_value(99_999));
+        let metal = tc.draw(gs::sampled_from(vec!["gold", "silver"]));
+        let before = response();
+        assert_eq!(
+            before[0]["total"],
+            json!({"count": 256, "approximate": true})
+        );
+        write_elsewhere(&cell, row(&key, Some(&input.to_string()), Some(metal)));
+        assert_eq!(before, response());
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn selective_grid_and_inbox_reads_use_bounded_sql_batches(generated in "b[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn selective_grid_and_inbox_reads_use_bounded_sql_batches() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("b[a-z]{4,10}"));
         let calls = Arc::new(AtomicUsize::new(0));
         let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
         rows.extend((0..10_010).map(|index| row(&format!("Z-{index:05}"), Some("1"), Some(generated.as_str()))));
@@ -554,5 +576,5 @@ proptest::proptest! {
         assert_eq!(inbox.items.as_slice(), []);
         assert!(inbox.sections[0].approximate);
         assert!(calls.load(Ordering::Relaxed) < 1_000);
-    }
+    });
 }

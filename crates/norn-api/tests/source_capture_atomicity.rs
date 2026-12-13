@@ -10,6 +10,7 @@
 mod tests {
     use super::super::cursor_fault::{FaultableHost, TempDb, faultable_host};
     use super::super::rest::{self, admit_and_model, artifacts, cell_scope, secrets};
+    use norn_testkit::hegel::generators as gs;
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::atomic::Ordering;
@@ -215,8 +216,10 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn empty_terminal_page_advances_cursor_atomically() {
-        proptest::proptest!(proptest::test_runner::Config::with_cases(4), |(generated in "law_[a-z]{4,10}")| {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let connector = rest::artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json").unwrap();
             let mut doc = serde_json::to_value(connector).unwrap();
             let mut profile = profile_of("erpnext");
@@ -289,10 +292,11 @@ mod tests {
         });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn mid_page_framing_failure_rolls_back_and_quarantined_rows_capture_with_cursor(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn mid_page_framing_failure_rolls_back_and_quarantined_rows_capture_with_cursor() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let host = native(&[], None);
             let dataset = "product.product";
             let (rows, wm) = sealed_page_for("odoo", dataset, T0);
@@ -305,9 +309,14 @@ mod tests {
             let captured = host.ingest_source_page(&[bad], &advance).unwrap();
             assert!(matches!(&captured[0].outcome, MappingOutcome::Quarantined(reasons) if !reasons.is_empty()));
             assert!(cursors(&host, ODOO).contains_key(dataset));
-        }
-        #[test]
-        fn expired_lease_racing_a_newer_sync_is_fenced_and_does_not_clobber_connection(generated in 1_u64..1001) {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn expired_lease_racing_a_newer_sync_is_fenced_and_does_not_clobber_connection() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(1000));
             let host = native(&[], None);
             let mut stale = rest_sources(ERPNEXT_CONFIG);
             claim(&mut stale, ERP, T0);
@@ -330,12 +339,14 @@ mod tests {
             assert!(!release(&host, ERP, &old));
             assert_eq!(connection(&host, ERP, "status").as_str(), Some("ok"));
             assert_eq!(connection(&host, ERP, "watermark"), watermark);
-        }
+        });
     }
 
     #[test]
+    #[rustfmt::skip]
     fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows() {
-        proptest::proptest!(proptest::test_runner::Config::with_cases(4), |(generated in 10_u64..=100)| {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(10).max_value(100));
             let artifacts = rest_artifacts(&[]);
             let profile = profile_of("erpnext");
             for after in [false, true] {
@@ -449,10 +460,11 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn cursor_replay_matrix_preserves_observations_and_fences_conflicting_pages(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn cursor_replay_matrix_preserves_observations_and_fences_conflicting_pages() {
+        crate::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let (original, watermark) = sealed_page_for("erpnext", PARTY, T0);
             let cursor = watermark.cursor_json().unwrap();
             assert!(original.len() > 100, "need split multi-run page");
@@ -504,7 +516,7 @@ mod tests {
                 }
                 assert_eq!(cursors(&host, ERP)[PARTY].cursor_json, cursor);
             }
-        }
+        });
     }
 
     fn seal_holding_rows(mutate: impl FnOnce(&mut Vec<Value>)) -> (Vec<SealedRow>, Watermark) {
@@ -516,10 +528,11 @@ mod tests {
         })
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-        fn dispute_fallback_retains_row_on_error_and_checks_fresh_lease_clock(generated in 1_u64..1000) {
+    #[test]
+    #[rustfmt::skip]
+    fn dispute_fallback_retains_row_on_error_and_checks_fresh_lease_clock() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(999));
             let started = T0.saturating_add(generated);
             let (host, cursor_fault, ledger_fault) = open_faultable_host(&rest_artifacts(&[]), None);
             let (rows, wm) = seal_holding_rows(|items| items[1]["name"] = json!("WLB-cafe\u{0301}"));
@@ -547,13 +560,14 @@ mod tests {
                 assert_eq!(cursors.is_empty(), !complete);
                 assert_eq!(cursors.contains_key(HOLDING), complete);
             }
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn stale_mapping_revision_fences_reset_bind_and_seed(generated in "erpnext[.]rest[.]mapping@0[.]0[.]0#stale[a-z]{4}") {
+    #[test]
+    #[rustfmt::skip]
+    fn stale_mapping_revision_fences_reset_bind_and_seed() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("erpnext[.]rest[.]mapping@0[.]0[.]0#stale[a-z]{4}"));
             let host = native(&[], None);
             let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
             let stale = (MAPPING, generated.as_str());
@@ -569,7 +583,7 @@ mod tests {
             }
             assert!(host.source_mapping_binding(ERP).unwrap().is_none());
             assert!(cursors(&host, ERP).is_empty());
-        }
+        });
     }
 
     fn legacy_seed() -> BTreeMap<String, String> {
@@ -579,10 +593,11 @@ mod tests {
         )])
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-        fn bind_source_mapping_rolls_back_binding_on_seed_cursor_fault(generated in 1_u64..1000) {
+    #[test]
+    #[rustfmt::skip]
+    fn bind_source_mapping_rolls_back_binding_on_seed_cursor_fault() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(999));
             let started = T0.saturating_add(generated);
             let (host, fault, _) = open_faultable_host(&rest_artifacts(&[]), None);
             let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
@@ -596,9 +611,14 @@ mod tests {
             bind().unwrap();
             assert_eq!(host.source_mapping_binding(ERP).unwrap(), Some(active));
             assert!(cursors(&host, ERP).contains_key(PARTY));
-        }
-        #[test]
-        fn report_write_fault_with_report_pack_installed_fails_finish(generated in 1_u64..1000) {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn report_write_fault_with_report_pack_installed_fails_finish() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(999));
             let started = T0.saturating_add(generated);
             let (host, _, fault) = open_faultable_host(&rest_artifacts(&[]), None);
             let profile = profile_of("erpnext");
@@ -614,9 +634,14 @@ mod tests {
             });
             assert_eq!(summary.outcome,"failed");
             assert!(summary.error.is_some());
-        }
-        #[test]
-        fn preflight_auth_failure_requires_lease_and_cannot_clobber_active_worker(generated in 1_u64..1000) {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn preflight_auth_failure_requires_lease_and_cannot_clobber_active_worker() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::integers::<u64>().min_value(1).max_value(999));
             let started = T0.saturating_add(generated);
             let host = native(&[], None);
             let mut a = rest_sources(ERPNEXT_CONFIG);
@@ -627,7 +652,7 @@ mod tests {
             claim(&mut b, ERP, started);
             failure(&done(b.step(&host, ERP, None, started)), "source.lease_fenced");
             assert_eq!(connection(&host, ERP, "status").as_str(), Some("syncing"));
-        }
+        });
     }
 
     fn without_reference(row: &SealedRow, field: &str, event: &str) -> SealedRow {
@@ -661,10 +686,11 @@ mod tests {
         true
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn sibling_connections_sharing_mapping_isolate_quarantine_attribution(generated in "erpnext[.]b[a-z]{4}") {
+    #[test]
+    #[rustfmt::skip]
+    fn sibling_connections_sharing_mapping_isolate_quarantine_attribution() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("erpnext[.]b[a-z]{4}"));
             let host = native(&[], None);
             let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
             let bad = without_reference(&rows[0], "custom_norn_ref", "quarantine-conn-a-1");
@@ -681,6 +707,6 @@ mod tests {
                 claim(&mut sources, id, now);
                 assert_eq!(sync(&host, id, &mut sources, now, false).outcome, outcome);
             }
-        }
+        });
     }
 }

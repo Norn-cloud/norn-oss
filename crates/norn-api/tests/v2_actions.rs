@@ -16,6 +16,7 @@ use norn_kernel::{ActionAuthzRequest as Act, ActionDenial, ActionReadAuthzReques
 use norn_kernel::{ActionCall, ActionReadTypeAuthzRequest as ReadType};
 use norn_kernel::{CellHost, DecisionTurn, FactEvent, FactKey, LogicalTime};
 use norn_kernel::{Prepared, TypeCatalog, World};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 use super::action_cell::admitted_store;
@@ -65,10 +66,11 @@ fn stock(docs: &[Value], bins: &[(&str, i64, i64)]) -> Result<(V2Policy, norn_ce
     Ok((V2Policy::from_artifacts(&artifacts)?, store.model().clone(), StockCell::new(store, SCOPE, |_| JsonObject::new())?))
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn link_only_commit_checks_the_pending_peer_and_coverage(generated in "pick-[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn link_only_commit_checks_the_pending_peer_and_coverage() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("pick-[a-z]{4,10}"));
         let check = || -> Checked {
             let (ext, now) = ("norn.v2/1.0.0", 1_800_000_000_000_u64);
             let mut docs: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
@@ -118,9 +120,14 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn an_approval_binds_the_exact_v2_commit_and_commits_it_once(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Checked {
             let documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
             let action: ActionRoot = serde_json::from_value(documents.get(1).ok_or("action")?["payload"].clone())?;
@@ -144,10 +151,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    #[allow(clippy::indexing_slicing, reason = "static stock.json fixture mutation")]
-    fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "static stock.json fixture mutation")]
+fn blind_write_escaping_declared_output_refuses_ifc_before_out_of_range_oracle() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Checked {
             let ext = "norn.v2/1.0.0";
             let mut documents: Vec<Value> = serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/v2/stock.json"))?;
@@ -180,10 +192,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    #[allow(clippy::indexing_slicing, reason = "table-driven v2 naming-series assertions")]
-    fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "table-driven v2 naming-series assertions")]
+fn v2_naming_series_allocates_monotonically_and_rolls_back_on_refusal() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Checked {
             let ext = "norn.v2/1.0.0";
             let (amt_ty, num_ty) = (json!({"kind": "int", "lo": 0, "hi": 1_000_000}), json!({"kind": "text", "maxBytes": 64}));
@@ -233,15 +250,16 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 
 #[cfg(feature = "datafusion")]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    #[allow(clippy::indexing_slicing, reason = "table-driven view declassify assertions")]
-    fn view_declassify_clearance_enforces_ifc_and_cache_isolation(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "table-driven view declassify assertions")]
+fn view_declassify_clearance_enforces_ifc_and_cache_isolation() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Checked {
             struct ViewPolicy;
             impl Authorizer for ViewPolicy {
@@ -290,5 +308,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

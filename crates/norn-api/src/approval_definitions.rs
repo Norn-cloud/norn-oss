@@ -357,10 +357,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn a_clock_deriving_action_cannot_be_gated(generated in "test[.]payout[.]a[a-z]{4,8}") {
+    #[test]
+    #[rustfmt::skip]
+    fn a_clock_deriving_action_cannot_be_gated() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("test[.]payout[.]a[a-z]{4,8}"));
             let id = generated.as_str();
             let payload = json!({"action":id, "decider":{"roles":["admin"]},
                             "question":"Approve payout?", "risk":"high"});
@@ -369,6 +371,6 @@ mod tests {
             assert_eq!(found.len(), 1, "{found:?}");
             assert_eq!(found[0].code, codes::INVALID);
             assert!(found[0].message.contains("clock"), "{found:?}");
-        }
+        });
     }
 }

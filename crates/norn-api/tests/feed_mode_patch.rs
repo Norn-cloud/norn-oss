@@ -9,6 +9,7 @@
 )]
 mod tests {
 
+    use norn_testkit::hegel::generators as gs;
     use std::{collections::BTreeMap, sync::OnceLock};
 
     use super::super::hosted_read::Mapping;
@@ -32,7 +33,6 @@ mod tests {
         FeedDeclaration, FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object,
     };
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
-    use proptest::prelude::{Just, Strategy as _};
     use serde_json::{Value, json};
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
@@ -289,24 +289,30 @@ mod tests {
 
     #[test]
     fn holding_patch_sequences_preserve_omitted_values_and_links() {
-        assert_holding_patch_sequence(&[
-            HoldingPatch::Quantity(125_000),
-            HoldingPatch::ClearValuationAndOwner,
-        ]);
-        let patches = proptest::prop_oneof![
-            (1_i64..200_000).prop_map(HoldingPatch::Quantity),
-            Just(HoldingPatch::ClearValuationAndOwner),
-        ];
-        let config = proptest::test_runner::Config::with_cases(12);
-        proptest::proptest!(config, |(program in proptest::collection::vec(patches, 1..=6))| {
+        crate::assert_hegel(12, |tc| {
+            let patch = norn_testkit::hegel::one_of![
+                gs::integers::<i64>()
+                    .min_value(1)
+                    .max_value(199_999)
+                    .map(HoldingPatch::Quantity),
+                gs::just(HoldingPatch::ClearValuationAndOwner),
+            ];
+            let program = tc.draw(norn_testkit::hegel::one_of![
+                gs::just(vec![
+                    HoldingPatch::Quantity(125_000),
+                    HoldingPatch::ClearValuationAndOwner
+                ]),
+                gs::vecs(patch).min_size(1).max_size(6),
+            ]);
             assert_holding_patch_sequence(&program);
         });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn patch_creating_incomplete_brand_new_object_quarantines(generated in 1_u32..10000) {
+    #[test]
+    #[rustfmt::skip]
+    fn patch_creating_incomplete_brand_new_object_quarantines() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::integers::<u32>().min_value(1).max_value(9999));
             let host = open_host(&erpnext_artifacts());
             let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
             let mut incomplete: Value = serde_json::from_str(
@@ -316,9 +322,14 @@ mod tests {
             incomplete["quantity"] = json!(generated);
             let outcome = ingest_patch_row(&host, &patch_profile, &incomplete, T0.saturating_add(3));
             assert!(matches!(outcome, MappingOutcome::Quarantined(_)), "{outcome:?}");
-        }
-        #[test]
-        fn patch_omitting_an_expression_input_fails_closed(generated in "[A-Z]{3,6}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn patch_omitting_an_expression_input_fails_closed() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("[A-Z]{3,6}"));
             let patch_arts = erpnext_patch_artifacts();
             let repinned =
             patch_arts.iter().find(|a| a.artifact_id == "erpnext.rest.mapping").expect("repinned mapping").clone();
@@ -359,9 +370,14 @@ mod tests {
                 let ts = norn_ir::provenance::UtcTimestamp(RECORDED_AT.into());
                 assert!(compiled.apply(&[doc], &ts).is_err(), "only {supplied} must refuse");
             }
-        }
-        #[test]
-        fn uint64_version_100_patch_supersedes_version_99_link_claim_and_clears_link(generated in "demo/holding/link-[a-z]{4}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn uint64_version_100_patch_supersedes_version_99_link_claim_and_clears_link() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("demo/holding/link-[a-z]{4}"));
             let host = open_host(&erpnext_patch_artifacts());
             seed_full_erpnext_snapshot(&host);
             let (mut uint_full, mut uint_patch) = (
@@ -378,9 +394,14 @@ mod tests {
             assert_eq!(ingest_tick(&host, &uint_patch, &v100, 2), MappingOutcome::Landed);
             let owners = holding_links(&host, key, "owner");
             assert!(owners.is_empty(), "uint64 100 clear must supersede 99: {owners:?}");
-        }
-        #[test]
-        fn mapping_declared_feed_binds_pull_and_refuses_unbound_or_contradictory_delivery(generated in "demo/holding/decl-[a-z]{4}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn mapping_declared_feed_binds_pull_and_refuses_unbound_or_contradictory_delivery() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("demo/holding/decl-[a-z]{4}"));
             let mut artifacts = erpnext_patch_artifacts();
             let map = artifacts.iter_mut().find(|a| a.artifact_id == "erpnext.rest.mapping").expect("map");
             let decl_json = json!({"feeds": {WLB: {"mode": "patch", "versionKind": "uint64"}}});
@@ -415,13 +436,14 @@ mod tests {
             let v100 = json!({"name": "WLB-DECL-1", "seq": 100, "custom_norn_ref": key, "owner_ref": null});
             assert_eq!(ingest_tick(&host, &bound, &v100, 3), MappingOutcome::Landed);
             assert_eq!(holding_links(&host, key, "owner"), Vec::<String>::new());
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-        fn keyset_decimal_id_survives_watermark_and_next_request(generated in "9007199254741[0-9]{3}") {
+    #[test]
+    #[rustfmt::skip]
+    fn keyset_decimal_id_survives_watermark_and_next_request() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::from_regex("9007199254741[0-9]{3}"));
             let mut exact_profile = holding_profile(FeedMode::Patch, VersionKind::Uint64);
             exact_profile.feeds[0].paging = Paging::Keyset { size: 1 };
             exact_profile.feeds[0].request.method = Method::Post;
@@ -442,13 +464,14 @@ mod tests {
                 .expect("9007199254740992.2 advances");
             exact.confirm(&p2.advance);
             assert_eq!(exact.watermarks()[WLB].id, RuntimeValue::from_json_text(format!("{generated}.2")).expect("exact"));
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn differing_feed_mode_on_same_source_event_raises_conflict(generated in "demo/holding/mode-[a-z]{4}") {
+    #[test]
+    #[rustfmt::skip]
+    fn differing_feed_mode_on_same_source_event_raises_conflict() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("demo/holding/mode-[a-z]{4}"));
             let host = open_host(&erpnext_artifacts());
             seed_full_erpnext_snapshot(&host);
             let full = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
@@ -467,9 +490,14 @@ mod tests {
             assert_eq!(replay[0].outcome, MappingOutcome::AlreadyLanded);
             let second = ingest_patch_row(&host, &patch, &row, T0.saturating_add(2));
             assert!(matches!(second, MappingOutcome::Quarantined(_)), "{second:?}");
-        }
-        #[test]
-        fn uint64_equivalent_version_replay_is_idempotent_and_conflict_quarantines(generated in "demo/holding/ver-[a-z]{4}") {
+        });
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn uint64_equivalent_version_replay_is_idempotent_and_conflict_quarantines() {
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("demo/holding/ver-[a-z]{4}"));
             let host = open_host(&erpnext_artifacts());
             seed_full_erpnext_snapshot(&host);
             let mut profile = holding_profile(FeedMode::FullSnapshot, VersionKind::Uint64);
@@ -490,7 +518,7 @@ mod tests {
             row_099["quantity"] = json!(99.0);
             let clash = ingest_patch_row(&host, &profile, &row_099, T0.saturating_add(4));
             assert!(matches!(clash, MappingOutcome::Quarantined(_)), "{clash:?}");
-        }
+        });
     }
 
     fn erpnext_with_sources_raw_json(connector_raw: &str) -> (Vec<String>, Vec<String>) {
@@ -565,10 +593,11 @@ mod tests {
         );
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(4))]
-        #[test]
-        fn installed_connector_preserves_exact_decimal_initial_id_in_first_request(generated in "9007199254741[0-9]{3}") {
+    #[test]
+    #[rustfmt::skip]
+    fn installed_connector_preserves_exact_decimal_initial_id_in_first_request() {
+        crate::assert_hegel(4, |tc| {
+            let generated = tc.draw(gs::from_regex("9007199254741[0-9]{3}"));
             let base_conn =
             std::fs::read_to_string(root().join("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json"))
                 .expect("connector json");
@@ -607,6 +636,6 @@ mod tests {
             let host = install_admitted(admitted_v2, &scope);
             host.install_artifacts(&[], T0).expect("admit_over re-install must preserve idDecimal");
             assert_first_pull_url_contains(&host, &scope, &format!("{generated}.1"));
-        }
+        });
     }
 }

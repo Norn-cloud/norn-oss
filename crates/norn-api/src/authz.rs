@@ -562,10 +562,12 @@ impl Authorizer for DenyAll {
 mod tests {
     use super::*;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn host_read_grant_does_not_supply_kernel_action_or_disclosure_grants(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn host_read_grant_does_not_supply_kernel_action_or_disclosure_grants() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             struct ReadMetadata;
             impl Authorizer for ReadMetadata {
                 fn authorize(&self, _request: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -661,7 +663,7 @@ mod tests {
                 let kernel = KernelAuthorizer(policy, &cell_scope, None);
                 assert_eq!(kernel.can_inspect_naming_series(&inspect), granted);
             }
-        }
+        });
     }
     #[test]
     fn oracle_result_authority_matrix_requires_policy_scope_and_identity() {
@@ -701,36 +703,39 @@ mod tests {
         let custom = ScopedResultAuthorizer::boxed(scope, Box::new(AllowWorker));
         let policies: [&dyn ResultAuthorizer; 2] = [&hosted, custom.as_ref()];
         let manifest = Digest(format!("sha256:{}", "a".repeat(64)));
-        for tenant in [scope, "org_other/dev", "org_demo/other"] {
-            for id in ["svc.worker", "svc.other", "", "   "] {
-                let authority = Authority {
-                    kind: AuthorityKind::Service,
-                    id: id.into(),
-                };
-                for command in ["cmd-1", "", "   "] {
-                    let request = ResultAuthzRequest {
-                        tenant,
-                        authority: &authority,
-                        command,
-                        manifest: &manifest,
-                        destination: None,
-                        now: LogicalTime::from_millis(1_000),
+        norn_testkit::finite::check_property(
+            [scope, "org_other/dev", "org_demo/other"],
+            |tenant| {
+                for id in ["svc.worker", "svc.other", "", "   "] {
+                    let authority = Authority {
+                        kind: AuthorityKind::Service,
+                        id: id.into(),
                     };
-                    let refusal = || {
-                        Err(ResultDenial {
-                            reason: codes::AUTHZ_DENIED.into(),
-                        })
-                    };
-                    let allowed = tenant == scope && id == "svc.worker" && command == "cmd-1";
-                    assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
-                    for policy in policies {
-                        assert_eq!(
-                            policy.authorize(&request),
-                            if allowed { Ok(()) } else { refusal() }
-                        );
+                    for command in ["cmd-1", "", "   "] {
+                        let request = ResultAuthzRequest {
+                            tenant,
+                            authority: &authority,
+                            command,
+                            manifest: &manifest,
+                            destination: None,
+                            now: LogicalTime::from_millis(1_000),
+                        };
+                        let refusal = || {
+                            Err(ResultDenial {
+                                reason: codes::AUTHZ_DENIED.into(),
+                            })
+                        };
+                        let allowed = tenant == scope && id == "svc.worker" && command == "cmd-1";
+                        assert_eq!(ResultAuthorizer::authorize(&denied, &request), refusal());
+                        for policy in policies {
+                            assert_eq!(
+                                policy.authorize(&request),
+                                if allowed { Ok(()) } else { refusal() }
+                            );
+                        }
                     }
                 }
-            }
-        }
+            },
+        );
     }
 }

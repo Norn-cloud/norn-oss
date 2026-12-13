@@ -13,6 +13,7 @@ use norn_formats::SchemaImporter;
 use norn_formats::pack::{Flatten, ProjectionSpec, check_contract, project};
 use norn_formats::xsd::{XsdConfig, XsdFile, XsdReader, repeating_fields};
 use norn_ir::OntologySource;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 
 const PATH: &str = "https://example.test/synthetic-invoice/1.0/invoice-shaped.xsd";
@@ -85,11 +86,13 @@ fn contract(projection: &Value) -> Value {
     })
 }
 
-proptest::proptest! {
-    #[test]
-    fn contracts_cannot_invent_fields_or_flatten_repeated_rows(
-        field in 0_usize..5, name in "added_[a-z]{1,16}", index in 0_usize..2,
-    ) {
+#[test]
+#[rustfmt::skip]
+fn contracts_cannot_invent_fields_or_flatten_repeated_rows() {
+    crate::assert_hegel(256, |tc| {
+        let field = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
+        let name = tc.draw(gs::from_regex("added_[a-z]{1,16}"));
+        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(1));
         let projection = projection();
         let mut doc = contract(&projection);
         assert_eq!(check_contract(&doc,&projection),Vec::<String>::new());
@@ -103,5 +106,5 @@ proptest::proptest! {
         let selected = duplicate.select.get(index).unwrap().clone();
         duplicate.select.push(selected);
         assert!(project(&schema,&duplicate,&repeating).unwrap_err().contains("more than once"));
-    }
+    });
 }

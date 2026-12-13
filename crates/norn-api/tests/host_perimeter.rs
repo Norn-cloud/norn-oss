@@ -4,20 +4,25 @@ use norn_api::{
     refusal::{Refusal, RefusalCategory},
     scope::CellScope,
 };
+use norn_testkit::hegel::generators as gs;
 
-proptest::proptest! {
-    #[test]
-    fn scope_keys_are_injective(org in "[a-z%/]{1,20}", env in "[a-z%/]{1,20}") {
+#[test]
+#[rustfmt::skip]
+fn scope_keys_are_injective() {
+    crate::assert_hegel(256, |tc| {
+        let org = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
+        let env = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
         let key = CellScope { org_id: org.clone(), environment_id: env.clone() }.key();
         let escape = |s: &str| s.replace('%', "%25").replace('/', "%2F");
         assert_eq!(key, format!("{}/{}", escape(&org), escape(&env)));
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn host_refusal_preserves_status_category_and_conceals_opaque_detail(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn host_refusal_preserves_status_category_and_conceals_opaque_detail() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
             use RefusalCategory as C;
             for (status, category) in [
@@ -47,15 +52,15 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
 
-proptest::proptest! {
-    #[test]
-    fn scope_refusal_payload_is_independent_of_physical_scope(
-        org in "[a-z]{8,24}",
-        env in "[a-z]{8,24}",
-    ) {
+#[test]
+#[rustfmt::skip]
+fn scope_refusal_payload_is_independent_of_physical_scope() {
+    crate::assert_hegel(256, |tc| {
+        let org = tc.draw(gs::from_regex("[a-z]{8,24}"));
+        let env = tc.draw(gs::from_regex("[a-z]{8,24}"));
         let secret = CellScope {
             org_id: format!("private-org-{org}"),
             environment_id: format!("private-env-{env}"),
@@ -63,11 +68,16 @@ proptest::proptest! {
         let other = CellScope { org_id: "different-org".into(), environment_id: "different-env".into() };
         for (o, e) in [(None, None), (Some(""), Some("requested-env")), (Some("requested-org"), Some("requested-env"))] {
             let (l, r) = (secret.admit(o, e).unwrap_err(), other.admit(o, e).unwrap_err());
-            proptest::prop_assert_eq!(serde_json::to_value(l).unwrap(), serde_json::to_value(r).unwrap());
+            assert_eq!(serde_json::to_value(l).unwrap(), serde_json::to_value(r).unwrap());
         }
-    }
-    #[test]
-    fn unauthorized_reason_projection_is_independent_of_secret(secret in "(?s:.{0,256})") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn unauthorized_reason_projection_is_independent_of_secret() {
+    crate::assert_hegel(256, |tc| {
+        let secret = tc.draw(gs::from_regex("(?s:.{0,256})"));
         use norn_kernel::RefusalCategory as K;
         for category in [K::Visibility, K::Permission, K::Precondition, K::Conflict, K::Invalid, K::Limit, K::Internal] {
             let make = |value: &str| {
@@ -84,7 +94,7 @@ proptest::proptest! {
                 }
                 Refusal::from_kernel(src, false)
             };
-            proptest::prop_assert_eq!(make(&secret), make("different-secret"));
+            assert_eq!(make(&secret), make("different-secret"));
         }
-    }
+    });
 }

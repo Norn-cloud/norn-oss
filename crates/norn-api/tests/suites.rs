@@ -37,6 +37,17 @@ macro_rules! forward_engine_metadata {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled);
+    Hegel::new(property)
+        .settings(settings.suppress_health_check([HealthCheck::TooSlow]))
+        .run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "support/action_cell.rs"]
 mod action_cell;
 #[path = "support/cell_fixture.rs"]

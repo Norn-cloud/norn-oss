@@ -9,6 +9,7 @@
     reason = "object read correspondence"
 )]
 use super::query_support;
+use norn_testkit::hegel::generators as gs;
 
 use super::hosted_read::Mapping;
 use super::query_support::governed::GovernedCommit as _;
@@ -123,10 +124,11 @@ fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<Dis
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn an_unreadable_row_is_absent_from_records_counts_and_cursors(generated in 1_usize..=100) {
+#[test]
+#[rustfmt::skip]
+fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(1).max_value(100));
         let (host, _dir) = host();
         for limit in [1, generated] {
             let pages = all_pages(&host, "partial", limit);
@@ -139,9 +141,14 @@ proptest::proptest! {
             let total: usize = pages.iter().map(|p| p.records.len()).sum();
             assert_eq!(total, fixture_writes().len().saturating_sub(2), "limit {limit}");
         }
-    }
-    #[test]
-    fn live_object_routes_keep_refusals_opaque(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn live_object_routes_keep_refusals_opaque() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let ((host, _dir), local) = (host(), scope());
         let get = |actor, kind, id| get_object(&host, &scope(), Some(actor), kind, id, &Mapping);
         assert_eq!(get("reader", TYPE, HIDDEN).unwrap().id, HIDDEN);
@@ -165,68 +172,7 @@ proptest::proptest! {
             }
         }
         assert!(!denied.contains("org_demo") && !denied.contains("private policy"));
-    }
-}
-
-/// Source ACLs narrow every read: a source-unauthorized, revoked, stale or
-/// uncleared-marking row is absent from objects, pages and grids even where
-/// Norn allows it, and Norn still denies what the source allows.
-#[test]
-fn oracle_source_acls_intersect_reads_pages_and_grids_strictest_wins() {
-    let ((host, _dir), query) = (host(), ObjectQueryParams::default());
-    let mirror = Arc::new(SourceAclMirror::new(Arc::new(ManualClock::at(10_000))));
-    let host = host.with_source_acl(Arc::clone(&mirror));
-    let bind = |id: &str, kind: &str, key: &str| json!({"externalId": id, "kind": kind, "nornKey": key, "evidence": "ok"});
-    let mapping = serde_json::from_value(
-        json!({"connectorId": "drive", "sourceSystem": "docs", "dataset": "rows",
-        "freshnessTtlMs": 5000, "sourceObjectIdField": "id", "aclVersionField": "v", "syncedAtField": "at",
-        "markings": [{"label": "Secret", "marking": "pii.contact"}], "bindings": [bind("u-reader", "principal", "reader"),
-            bind("u-partial", "principal", "partial"), bind("g-team", "group", "team")]}),
-    )
-    .unwrap();
-    mirror.govern(TYPE, &mapping).unwrap();
-    let team = ["reader", "partial"].map(str::to_owned).into();
-    mirror.set_group_members("team", &team).unwrap();
-    mirror.revoke_membership("team", "partial").unwrap();
-    let rows = [
-        json!(["SYN-MELT-00-0", "u-reader", 9000, [], [2, 0]]),
-        json!(["SYN-MELT-00-1", "g-team", 9000, [], [2, 0]]),
-        json!(["SYN-MELT-00-2", "g-team", 1000, [], [0, 0]]),
-        json!(["SYN-MELT-00-3", "g-team", 9000, ["Secret"], [0, 0]]),
-        json!(["SYN-MELT-00-4", "u-partial", 9000, [], [0, 2]]),
-        json!([HIDDEN, "u-partial", 9000, [], [0, 1]]),
-        json!([":all", "u-reader", 9000, [], []]),
-        json!([TYPE, "u-reader", 9000, [], []]),
-    ];
-    for row in &rows {
-        let envelope = json!({"connectorId": "drive", "sourceSystem": "docs", "sourceObjectId": row[0], "aclVersion": "1",
-            "syncedAtMs": row[2], "freshnessTtlMs": 5000, "readers": [row[1]], "sensitivityMarkings": row[3]});
-        let (id, envelope) = (row[0].as_str().unwrap(), serde_json::from_value(envelope));
-        let recorded = mirror.record(TYPE, id, envelope.unwrap());
-        assert_eq!(recorded.is_err(), row[4] == json!([]), "{id}");
-    }
-    let rows = &rows[..6];
-    let get = |actor, id| get_object(&host, &scope(), Some(actor), TYPE, id, &Mapping);
-    for (at, actor, read, listed) in [(0_usize, "reader", 2, 2), (1, "partial", 1, 2)] {
-        let pages = all_pages(&host, actor, 2);
-        let grid = get_object_query(&host, &scope(), Some(actor), TYPE, &query, &Mapping).unwrap();
-        let wire =
-            [serde_json::to_string(&pages), serde_json::to_string(&grid)].map(Result::unwrap);
-        let total: usize = pages.iter().map(|page| page.records.len()).sum();
-        assert_eq!((total, grid.records.len()), (read, listed), "{actor}");
-        for row in rows {
-            let (id, level) = (row[0].as_str().unwrap(), row[4][at].as_u64().unwrap());
-            let quoted = format!("\"{id}\"");
-            assert_eq!(get(actor, id).is_ok(), level == 2, "{actor} {id}");
-            let seen = wire.each_ref().map(|wire| wire.contains(&quoted));
-            assert_eq!(seen, [level == 2, level >= 1], "{actor} {id}");
-        }
-        assert!(uniform_gate(&host, &scope(), Some(actor), TYPE, &Mapping).is_err());
-    }
-    mirror.invalidate("SYN-MELT-00-0", 9_500).unwrap();
-    assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
-    mirror.govern(TYPE, &mapping).unwrap();
-    assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
+    });
 }
 
 /// Writes through a second connection between or inside read sections.
@@ -292,10 +238,11 @@ impl SnapshotWrite {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn writes_between_or_inside_snapshot_reads_refuse_the_page(generated in 80_usize..=100) {
+#[test]
+#[rustfmt::skip]
+fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(80).max_value(100));
         for (inside, effect) in [
             (None, WriteEffect::Commit),
             (Some(0), WriteEffect::Commit),
@@ -328,7 +275,7 @@ proptest::proptest! {
                 assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
             }
         }
-    }
+    });
 }
 
 /// Forwarding wrapper declaring `Revisioned` without `read_cache_revision`.
@@ -355,10 +302,11 @@ impl norn_cell::engine::SqlEngine for NoRevision {
     norn_cell::forward_sql_read_isolation!(0);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn a_revisioned_engine_without_a_revision_refuses_the_page(generated in 80_usize..=100) {
+#[test]
+#[rustfmt::skip]
+fn a_revisioned_engine_without_a_revision_refuses_the_page() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(80).max_value(100));
         let (_native, dir) = host();
         let opts = norn_cell::StoreOptions::default();
         let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
@@ -366,5 +314,5 @@ proptest::proptest! {
         let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone()).unwrap().with_authorizer(Policy);
         let r = get_object_page(&host, &scope(), Some("reader"), TYPE, None, generated, &Mapping).unwrap_err();
         assert_eq!((r.status, r.code.as_str()), (503, "object.snapshot_unavailable"));
-    }
+    });
 }

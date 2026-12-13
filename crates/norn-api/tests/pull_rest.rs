@@ -29,6 +29,7 @@ use norn_cell::analytics::{
     EngineCapabilities, LandRequest, LandResponse, StoreRequest, dataset_cache_id,
 };
 use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_testkit::hegel::generators as gs;
 
 use norn_cell::{HostStore, InstalledDefinitionInput, Model};
 
@@ -155,11 +156,12 @@ pub(super) fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(error.0, code);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn connector_packs_preserve_record_identity_and_cursor_progress(generated in "ch_[0-9]{6}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn connector_packs_preserve_record_identity_and_cursor_progress() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("ch_[0-9]{6}"));
         use norn_api::pull::{Limits, Pull, PullError, observation};
         let profile = |path: &str| {
             let bytes = std::fs::read(root().join(path)).unwrap();
@@ -223,10 +225,15 @@ proptest::proptest! {
             assert_eq!(r("id"), Some(row.source_id.as_str()));
             assert_eq!(r("row_key"), Some("dup"));
         }
-    }
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn sync_records_manual_and_scheduled_principals_with_resume_and_failure(generated in "user:owner[a-z]{4}@demo") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("user:owner[a-z]{4}@demo"));
         const ERP: &str = "erpnext.rest";
         const ODOO: &str = "odoo.rest";
         let owner = generated.as_str();
@@ -286,14 +293,15 @@ proptest::proptest! {
         assert!(!failing.running(ODOO));
         let connection = record(&host, "source.Connection", ODOO);
         assert_eq!(txt(&connection, "status"), Some("failed"));
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn sync_pacing_and_claims_fence_live_leases(generated in "user:b[a-z]{4}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn sync_pacing_and_claims_fence_live_leases() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("user:b[a-z]{4}"));
         const ODOO: &str = "odoo.rest";
         const ERP: &str = "erpnext.rest";
         let host = host();
@@ -329,10 +337,15 @@ proptest::proptest! {
                 assert!(sources.running(ODOO));
             }
         }
-    }
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn scope_isolation_config_validation_page_size_and_restored_schedule_laws(generated in "law_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let theirs = |o: &CellScope, refs: &[&str]| -> String {
             let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
             let mut entry = c[0].clone();
@@ -459,7 +472,7 @@ proptest::proptest! {
                 s.next_due(now) == Some(exp) && (!rec_run || s.due(now).is_none()) && s.due(exp).as_deref() == Some(id)
             );
         }
-    }
+    });
 }
 
 struct UploadsOnly;
@@ -666,11 +679,12 @@ fn dataset_upload(id: &str, uri: String, sha256: String, size: u64) -> KeptUploa
     }
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn dataset_manifest_pin_race_forged_and_authz_laws(generated in "f[0-9a-f]{63}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn dataset_manifest_pin_race_forged_and_authz_laws() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("f[0-9a-f]{63}"));
         let (dataset_host, eng) = (items_rev_host(), ThreeAndOne::default());
         let raw = MockUploads::one().record("u1").unwrap();
         let source = dataset_upload("u1", raw.uri, raw.sha256, 31_000_000);
@@ -816,7 +830,7 @@ proptest::proptest! {
             && *ups.signed.lock().unwrap() == 0
             && fe_eng.landed.lock().unwrap().is_empty()
         );
-    }
+    });
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
@@ -867,19 +881,25 @@ fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
         LoadStep::Load("u1", None),
         LoadStep::Load("u2", Some("load-1")),
     );
-    assert_load_seq(&[k1, k1, LoadStep::Edit, k1, conf, un, un]);
     let k2 = LoadStep::Load("u2", Some("load-2"));
-    let steps = proptest::sample::select(vec![k1, conf, k2, un, LoadStep::Edit]);
-    proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(prog in proptest::collection::vec(steps, 1..=8))| {
+    let steps = vec![k1, conf, k2, un, LoadStep::Edit];
+    crate::assert_hegel(12, |tc| {
+        let prog = tc.draw(norn_testkit::hegel::one_of![
+            gs::just(vec![k1, k1, LoadStep::Edit, k1, conf, un, un]),
+            gs::vecs(gs::sampled_from(steps.clone()))
+                .min_size(1)
+                .max_size(8),
+        ]);
         assert_load_seq(&prog);
     });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-    fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows(generated in "user:a[a-z]{4}") {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("user:a[a-z]{4}"));
         const ID: &str = "odoo.rest";
         let good = host();
         let mut catalog = arts();
@@ -950,5 +970,5 @@ proptest::proptest! {
         assert_eq!(txt(&connection, "status"), Some("ok"));
         let watermark: Value = serde_json::from_str(txt(&connection, "watermark").unwrap()).unwrap();
         assert_eq!(watermark[dataset], captured["cursor"]);
-    }
+    });
 }

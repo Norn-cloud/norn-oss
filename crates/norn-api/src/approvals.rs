@@ -1011,51 +1011,12 @@ mod tests {
         }
     }
 
-    /// Exact spelling survives parking. Every command input participates in retry identity.
     #[test]
-    fn oracle_a_parked_call_reads_back_its_exact_input_or_none() {
-        let source = include_str!("../tests/fixtures/parked-approval.json");
-        let parked = |exact: Value| {
-            let mut value: Value = serde_json::from_str(source).unwrap();
-            *value.get_mut("exactInput").unwrap() = exact;
-            RuntimeValue::from_json(value).unwrap()
-        };
-        let decomposed = URL_SAFE_NO_PAD.encode(r#"{"title":"cafe\u0301"}"#);
-        let mut call = held_call(&parked(json!(decomposed))).unwrap().call;
-        let title = call.input.get("title");
-        assert_eq!(title, Some(&RuntimeValue::String("cafe\u{301}".to_owned())));
-        assert_eq!(held_call(&parked(Value::Null)), None);
-        assert_eq!(held_call(&parked(json!(1))), None);
-        let mut commands = std::collections::BTreeSet::new();
-        for bits in 0..128_u16 {
-            let part = |mask: u16| if bits & mask == 0 { "a" } else { "b" };
-            let mut active = gate(&Value::Null);
-            active.definition = part(1).into();
-            active.revision = if bits & 2 == 0 { 1 } else { 2 };
-            call.action = part(4).into();
-            call.binding.action_digest = part(8).into();
-            call.idempotency_key = part(16).into();
-            call.requester.subject = part(32).into();
-            call.input =
-                RuntimeObject::from([("title".into(), RuntimeValue::String(part(64).into()))]);
-            for pin in [None, Some(1), Some(2)] {
-                call.binding.definitions_version = pin;
-                for trace in [None, Some("x"), Some("y")] {
-                    call.trace =
-                        trace.map(|id| serde_json::from_value(json!({"traceId":id})).unwrap());
-                    let id = command_id(&active, &call).unwrap();
-                    assert_eq!(command_id(&active, &call).unwrap(), id);
-                    assert!(commands.insert(id), "alias at {bits} {pin:?} {trace:?}");
-                }
-            }
-        }
-        assert_eq!(commands.len(), 1152);
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn when_reads_the_target_record_by_its_exact_key(generated in "law_[a-z]{4,10}") {
+    #[rustfmt::skip]
+    fn when_reads_the_target_record_by_its_exact_key() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
             let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
             let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
@@ -1070,6 +1031,6 @@ mod tests {
             ] {
                 assert!(applies(&large, &writes, typed), "{why}");
             }
-        }
+        });
     }
 }

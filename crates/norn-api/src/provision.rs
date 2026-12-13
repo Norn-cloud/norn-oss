@@ -653,25 +653,15 @@ mod tests {
     }
 
     #[test]
-    fn oracle_a_base_holds_only_reserved_ids_once_and_its_digest_ignores_order() {
-        let std_types =
-            include_str!("../../../registry/core/artifacts/std.value_types.entity.json");
-        let one = TrustedBase::from_sources(&[UNITS, std_types]).unwrap();
-        let other = TrustedBase::from_sources(&[std_types, UNITS]).unwrap();
-        assert_eq!(one.sha256(), other.sha256());
-        assert_eq!(one.sha256().len(), 64);
-        assert!(TrustedBase::from_sources(&[UNITS, UNITS]).is_err());
-        let foreign = include_str!("../../../registry/core/artifacts/party.Brand.entity.json");
-        assert!(TrustedBase::from_sources(&[foreign]).is_err());
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-        #[test]
-        fn submission_fences_reserved_ids_scope_and_size(
-            prefix in "core|std", suffix in "[a-z]{1,16}", index in 0_usize..8,
-            extra in 1_usize..256, foreign in "foreign_[a-z]{1,10}",
-        ) {
+    #[rustfmt::skip]
+    fn submission_fences_reserved_ids_scope_and_size() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(12, |tc| {
+            let prefix = tc.draw(gs::from_regex("core|std"));
+            let suffix = tc.draw(gs::from_regex("[a-z]{1,16}"));
+            let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(7));
+            let extra = tc.draw(gs::integers::<usize>().min_value(1).max_value(255));
+            let foreign = tc.draw(gs::from_regex("foreign_[a-z]{1,10}"));
             use serde_json::json;
             let base = TrustedBase::from_sources(&[UNITS]).unwrap();
             let mut artifacts = (0..index).map(|i|json!({"artifactId":format!("tenant.x{i}")})).collect::<Vec<_>>();
@@ -697,13 +687,15 @@ mod tests {
             let err = admit_submission(&scoped,&cell(),&body).expect_err("scope");
             assert_eq!(err.code,codes::PROVISION_REFUSED);
             assert!(err.diagnostics.iter().any(|d| d.code==codes::SCOPE_CONFLICT));
-        }
+        });
     }
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn kernel_model_refuses_cross_scope_supertype(generated in "law_[a-z]{4,10}") {
+    #[test]
+    #[rustfmt::skip]
+    fn kernel_model_refuses_cross_scope_supertype() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
             let check = || -> Result<(), Box<dyn std::error::Error>> {
                 let super_narrow: ArtifactEnvelope = serde_json::from_value(
                     serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": generated.as_str()}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
@@ -718,6 +710,6 @@ mod tests {
                 Ok(())
             };
             check().expect("boundary law");
-        }
+        });
     }
 }

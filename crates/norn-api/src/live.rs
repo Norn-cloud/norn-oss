@@ -466,10 +466,12 @@ pub fn expired(authorization: Option<&str>, now: u64) -> bool {
 }
 
 #[cfg(test)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn evaluation_requires_equivalent_authority_and_a_live_token(generated in "other_[a-z]{4}/test") {
+#[test]
+#[rustfmt::skip]
+fn evaluation_requires_equivalent_authority_and_a_live_token() {
+    use norn_testkit::hegel::generators as gs;
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("other_[a-z]{4}/test"));
         let count = std::cell::Cell::new(0_u32);
         let batch = LiveBatch::default();
         let path = ("/v1/objects/plant.Sensor/s1", "");
@@ -502,5 +504,5 @@ proptest::proptest! {
         let verified = (!expired(Some("Bearer e30.eyJleHAiOjF9.sig"), 1000)).then(context);
         assert!(batch.read(verified, 4, path, evaluate).is_none());
         assert_eq!(count.get(), 5);
-    }
+    });
 }

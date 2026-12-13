@@ -834,10 +834,12 @@ fn minimize_subsequence<T: Copy>(
 }
 
 #[cfg(test)]
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn exploration_uses_admitted_programs(generated in "state[a-z]{2,6}' or true") {
+#[test]
+#[rustfmt::skip]
+fn exploration_uses_admitted_programs() {
+    use norn_testkit::hegel::generators as gs;
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("state[a-z]{2,6}' or true"));
         let check = || -> Result<(), String> {
             let state = generated.as_str();
             let p = outside_state("status".into(), state.into()).map_err(|e| format!("{e:?}"))?;
@@ -863,5 +865,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

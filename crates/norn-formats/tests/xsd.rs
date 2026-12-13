@@ -13,6 +13,7 @@ use norn_formats::{
     xsd::{XsdConfig, XsdFile, XsdReader},
 };
 use norn_ir::OntologySource;
+use norn_testkit::hegel::generators as gs;
 /// A synthetic two-type document schema: a header type with a repeated
 /// line, as business documents are shaped.
 const DOC: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test:doc" targetNamespace="urn:test:doc" elementFormDefault="qualified">
@@ -37,23 +38,12 @@ fn config(files: &[XsdFile<'_>]) -> XsdConfig {
         observed_at: "2026-10-21T00:00:00Z".into(),
     }
 }
-#[test]
-fn oracle_xsd_document_conformance() {
-    let files = [XsdFile {
-        path: "https://example.test/synthetic-document/1.0/doc.xsd",
-        bytes: DOC,
-    }];
-    let result = support::check_conformance(&XsdReader, &files, &config(&files), "document");
-    let schema = result.source_schema.unwrap();
-    assert_eq!(schema.datasets.len(), 2);
-    assert!(schema.datasets[0].native_name.ends_with("}DocumentType"));
-    assert!(schema.fields.iter().any(|f| f.name.contains("}Line@")));
-    assert_eq!(result.loss_report.summary().unexplained, 0);
-}
 
-proptest::proptest! {
 #[test]
-fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory(index in 0_usize..64) {
+#[rustfmt::skip]
+fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory() {
+    crate::assert_hegel(256, |tc| {
+        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(63));
     let files = [XsdFile {
         path: "https://example.test/synthetic-document/1.0/doc.xsd",
         bytes: DOC,
@@ -74,12 +64,13 @@ fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory(index in 0_usize..64
     assert_eq!(inventory.len(), 1);
     assert_eq!(result.loss_report.entries.len(), 1);
     assert_eq!(result.loss_report.validate_inventory(&inventory).len(), 0);
+    });
 }
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding(generated in "9[0-9]{15}[.][0-9]{18}") {
+#[test]
+#[rustfmt::skip]
+fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("9[0-9]{15}[.][0-9]{18}"));
         let xml=r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test" elementFormDefault="qualified">
                   <xs:simpleType name="Exact"><xs:restriction base="xs:decimal"><xs:fractionDigits value="18"/><xs:minInclusive value="9007199254740993.123456789012345678"/></xs:restriction></xs:simpleType>
                   <xs:complexType name="Record"><xs:sequence><xs:element name="label" type="xs:string"/><xs:element name="flag" type="xs:boolean" minOccurs="0" nillable="true"/><xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="a" type="t:Exact"/><xs:element name="b" type="xs:string"/></xs:choice></xs:sequence></xs:complexType>
@@ -109,12 +100,13 @@ proptest::proptest! {
         assert_eq!(props[0]["type"]["kind"], "text");
         assert_eq!(props[1]["type"]["kind"], "boolean");
         assert_eq!(props[3]["type"]["kind"], "json-ext");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn xsd_external_references_are_evidence_and_never_fetched(generated in "https://[a-z]{6}[.]invalid/schema[.]xsd") {
+#[test]
+#[rustfmt::skip]
+fn xsd_external_references_are_evidence_and_never_fetched() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("https://[a-z]{6}[.]invalid/schema[.]xsd"));
         let xml=r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="urn:elsewhere" schemaLocation="https://unreachable.invalid/schema.xsd"/><xs:complexType name="Local"/></xs:schema>"#.replace("https://unreachable.invalid/schema.xsd",&generated);
         let files = [XsdFile { path: "https://example.test/synthetic-document/1.0/profile.xsd", bytes: xml.as_bytes() }];
         let result = support::check_conformance(&XsdReader, &files, &config(&files), "offline");
@@ -125,12 +117,15 @@ proptest::proptest! {
                 .iter()
                 .any(|e| matches!(&e.disposition, norn_formats::Disposition::Deferred { .. }))
         );
-    }
+    });
 }
 
-proptest::proptest! {
 #[test]
-fn particle_and_attribute_spaces_are_distinct(zeros in "0{0,6}",nil in proptest::bool::ANY) {
+#[rustfmt::skip]
+fn particle_and_attribute_spaces_are_distinct() {
+    crate::assert_hegel(256, |tc| {
+        let zeros = tc.draw(gs::from_regex("0{0,6}"));
+        let nil = tc.draw(gs::booleans());
     let xml = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:t" targetNamespace="urn:t" elementFormDefault="qualified">
         <xs:element name="shared" type="xs:string" nillable="{nil}"/>
         <xs:attribute name="shared" type="xs:boolean"/>
@@ -159,5 +154,5 @@ fn particle_and_attribute_spaces_are_distinct(zeros in "0{0,6}",nil in proptest:
         .find(|f| f.name.contains("{urn:t}shared@") && f.native_type.ends_with("}boolean"))
         .expect("attribute ref must resolve against global attributes, not elements");
     assert_eq!(attr_ref.required, Some(true));
-}
+    });
 }

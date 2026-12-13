@@ -76,7 +76,6 @@ norn-testkit = { path = "../norn-testkit" }
 [dev-dependencies]
 tempfile = "3.27.0"
 jsonschema = { version = "=0.47.0", default-features = false }
-proptest = "1.11.0"
 
 [lints]
 workspace = true

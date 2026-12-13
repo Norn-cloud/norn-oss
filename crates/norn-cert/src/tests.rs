@@ -1,6 +1,5 @@
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
-
-use proptest::prelude::*;
 
 use crate::proof_log::{ManifestFinding, ProofManifestEntry, TrustedBaseLog, source_sha256};
 use crate::{
@@ -250,16 +249,20 @@ fn budgets_and_kinds_fail_closed() {
     }
 }
 
-proptest! {
-    #[test]
-    fn mutated_multiplier_is_rejected(index in 0_usize..3, numerator in 0_u32..50, denominator in 1_u32..50) {
+#[test]
+#[rustfmt::skip]
+fn mutated_multiplier_is_rejected() {
+    crate::assert_hegel(256, |tc| {
+        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
+        let numerator = tc.draw(gs::integers::<u32>().min_value(0).max_value(49));
+        let denominator = tc.draw(gs::integers::<u32>().min_value(1).max_value(49));
         let mut multipliers = ["1/2".to_owned(), "1".to_owned(), "1/2".to_owned()];
         let text = if denominator == 1 { numerator.to_string() } else { format!("{numerator}/{denominator}") };
-        prop_assume!(text != multipliers[index]);
+        tc.assume(text != multipliers[index]);
         multipliers[index] = text;
         let refs: Vec<&str> = multipliers.iter().map(String::as_str).collect();
-        prop_assert!(check(&linear_goal(2), &refs).is_err());
-    }
+        assert!(check(&linear_goal(2), &refs).is_err());
+    });
 }
 
 #[test]

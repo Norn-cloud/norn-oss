@@ -24,7 +24,7 @@ use norn_api::scope::ScopeQuery;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{FactWriteRow, HostStore};
 use norn_ir::RuntimeValue as V;
-use proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,21 +102,20 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
         .with_authorizer(grants)
 }
 
-fn rows() -> impl Strategy<Value = Vec<(bool, bool)>> {
-    proptest::collection::vec((any::<bool>(), any::<bool>()), 0..9)
+fn rows() -> impl gs::Generator<Vec<(bool, bool)>> {
+    gs::vecs(norn_testkit::hegel::tuples!(gs::booleans(), gs::booleans())).max_size(8)
 }
 
-proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(96))]
-    #[test]
-    fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(
-        a in rows(),
-        b in rows(),
-        listable in (any::<bool>(), any::<bool>()),
-        bound in 1_usize..10,
-        anonymous in any::<bool>(),
-        foreign in any::<bool>(),
-    ) {
+#[test]
+#[rustfmt::skip]
+fn a_count_is_the_lists_total_and_an_unlistable_type_has_none() {
+    crate::assert_hegel(96, |tc| {
+        let a = tc.draw(rows());
+        let b = tc.draw(rows());
+        let listable = tc.draw(norn_testkit::hegel::tuples!(gs::booleans(), gs::booleans()));
+        let bound = tc.draw(gs::integers::<usize>().min_value(1).max_value(9));
+        let anonymous = tc.draw(gs::booleans());
+        let foreign = tc.draw(gs::booleans());
         let mut grants = Grants::default();
         let mut stored = Vec::new();
         let mut visible = BTreeMap::from([(TYPE, 0_u64), (OTHER, 0_u64)]);
@@ -149,14 +148,14 @@ proptest! {
                 let seen = visible[ty];
                 NornQueryTotal { count: seen.min(limit), approximate: seen > limit }
             });
-            prop_assert_eq!(counts.get(ty).copied(), expected, "{}", ty);
+            assert_eq!(counts.get(ty).copied(), expected, "{}", ty);
             let listed = get_object_query(&cell, &scope, actor, ty, &ObjectQueryParams::default(), &Mapping);
             match expected {
-                None => prop_assert!(listed.is_err()),
-                Some(t) if !t.approximate => prop_assert_eq!(listed.unwrap().total, Some(t)),
-                Some(_) => prop_assert_eq!(listed.unwrap().total.map(|t| t.count), Some(visible[ty])),
+                None => assert!(listed.is_err()),
+                Some(t) if !t.approximate => assert_eq!(listed.unwrap().total, Some(t)),
+                Some(_) => assert_eq!(listed.unwrap().total.map(|t| t.count), Some(visible[ty])),
             }
         }
-        prop_assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
-    }
+        assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
+    });
 }

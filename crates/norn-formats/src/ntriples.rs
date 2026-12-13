@@ -177,11 +177,12 @@ fn validate_absolute_iri(iri: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    proptest::proptest! {
-        #[test]
-        fn printed_statements_round_trip_as_a_set(
-            values in proptest::collection::vec((r#"[a-zé0-9 \n\t\r"\\]{0,24}"#,0_u8..4),1..16),
-        ) {
+    #[test]
+    #[rustfmt::skip]
+    fn printed_statements_round_trip_as_a_set() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let values = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(gs::from_regex(r#"[a-zé0-9 \n\t\r"\\]{0,24}"#), gs::integers::<u8>().max_value(3))).min_size(1).max_size(15));
             let mut triples = Vec::new();
             let mut doc = String::new();
             for (value,kind) in values {
@@ -198,6 +199,6 @@ mod tests {
             triples.sort();
             triples.dedup();
             assert_eq!(parse(doc.as_bytes()),Ok(triples));
-        }
+        });
     }
 }

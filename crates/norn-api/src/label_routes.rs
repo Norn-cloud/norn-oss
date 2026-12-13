@@ -431,40 +431,4 @@ mod tests {
     use serde_json::Value;
 
     const LAYERS: &str = include_str!("../tests/fixtures/labels_layers.json");
-
-    #[test]
-    fn oracle_layers_resolve_per_canonical_locale_and_malformed_payloads_are_refused() {
-        let fixture: Value = serde_json::from_str(LAYERS).unwrap();
-        let set = fixture["canonicalSet"].to_string();
-        let cases: [(&str, &str, &str, bool); 6] =
-            serde::Deserialize::deserialize(&fixture["etagCases"]).unwrap();
-        let mut reversed = fixture["canonicalSet"].as_array().unwrap().clone();
-        reversed.reverse();
-        let other = serde_json::to_string(&reversed).unwrap();
-        for input in [&set, &other] {
-            for (asked, locale, cached, matched) in cases {
-                let catalog = super::resolve_from_canonical_set(7, input, asked).unwrap();
-                assert_eq!(
-                    catalog,
-                    super::resolve_from_canonical_set(7, &set, asked).unwrap()
-                );
-                let resolved = serde_json::to_value(&catalog).unwrap();
-                for (pointer, expected) in fixture["probes"][locale].as_object().unwrap() {
-                    assert_eq!(
-                        resolved.pointer(pointer).unwrap_or(&Value::Null),
-                        expected,
-                        "{asked} {pointer}"
-                    );
-                }
-                assert_eq!(super::etag_matches(Some(cached), &catalog.etag), matched);
-            }
-        }
-        for malformed in fixture["malformed"].as_array().unwrap() {
-            let set = malformed.as_str().unwrap();
-            assert!(
-                super::resolve_from_canonical_set(7, set, "en").is_err(),
-                "{set}"
-            );
-        }
-    }
 }

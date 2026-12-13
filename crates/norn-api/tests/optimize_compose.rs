@@ -1,5 +1,6 @@
 //! Integration tests for `norn_api::optimize_routes` and `norn_api::compose_routes`.
 
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
@@ -36,10 +37,11 @@ fn ref_pair<T>(res: Result<T, Refusal>) -> Option<(u16, String)> {
     res.err().map(|e| (e.status, e.code))
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn optimize_service_solves_milp_accepts_derived_economics_and_fails_closed(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn optimize_service_solves_milp_accepts_derived_economics_and_fails_closed() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
             let (host, scope) = demo_host()?;
             let milp: OptimizeRequest = serde_json::from_str(
@@ -69,9 +71,14 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
-    #[test]
-    fn compose_service_enforces_authz_semantics_and_feature_gate(generated in "a[0-9a-f]{63}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn compose_service_enforces_authz_semantics_and_feature_gate() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("a[0-9a-f]{63}"));
         let check = || -> Result<(), Box<dyn std::error::Error>> {
             let (host, scope) = demo_host()?;
             let (h_a, h_b) = (generated, "bb".repeat(32));
@@ -115,5 +122,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

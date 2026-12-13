@@ -157,13 +157,17 @@ mod tests {
             .map(|span| span.pointer.as_str())
     }
 
-    proptest::proptest! {
-        #[test]
-        fn only_reserved_paths_refuse_without_echoing_input(
-            top in proptest::bool::ANY, nested in proptest::bool::ANY,
-            inspect in proptest::bool::ANY, trailing in proptest::bool::ANY,
-            secret in "private_[a-z]{12}", array in proptest::bool::ANY,
-        ) {
+    #[test]
+    #[rustfmt::skip]
+    fn only_reserved_paths_refuse_without_echoing_input() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let top = tc.draw(gs::booleans());
+            let nested = tc.draw(gs::booleans());
+            let inspect = tc.draw(gs::booleans());
+            let trailing = tc.draw(gs::booleans());
+            let secret = tc.draw(gs::from_regex("private_[a-z]{12}"));
+            let array = tc.draw(gs::booleans());
             use serde_json::json;
             let mut input = json!({"loan":{"principal":secret}});
             if nested { input["principal"] = json!({"actor":secret}); }
@@ -178,6 +182,6 @@ mod tests {
                 assert_eq!((err.status,err.code.as_str(),pointer(&err)), (400,codes::INVALID_REQUEST,expected));
                 assert!(!serde_json::to_string(&err).expect("wire").contains(&secret));
             }
-        }
+        });
     }
 }

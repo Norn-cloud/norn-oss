@@ -7,6 +7,7 @@
 )]
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
+use norn_testkit::hegel::generators as gs;
 use serde_json::json;
 
 const ISSUER: &str = "https://studio.example.com";
@@ -58,7 +59,7 @@ fn resolve(token: &str) -> Result<Principal, Refusal> {
 
 #[test]
 fn oracle_signed_tokens_match_the_role_and_accountability_model() {
-    for kind in ["user", "service"] {
+    norn_testkit::finite::check_property(["user", "service"], |kind| {
         for role in ["member", "viewer", "owner", "admin", "unknown"] {
             for method in ["password", "magic_link", "oauth", "api_key"] {
                 for person in [
@@ -106,15 +107,16 @@ fn oracle_signed_tokens_match_the_role_and_accountability_model() {
                 }
             }
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-    #[test]
-    fn tampered_claims_and_signatures_are_indistinguishable(
-        other in "foreign_[a-z]{1,14}", seed in 2_u8..=255, drift in 120_u64..3600,
-    ) {
+#[test]
+#[rustfmt::skip]
+fn tampered_claims_and_signatures_are_indistinguishable() {
+    crate::assert_hegel(24, |tc| {
+        let other = tc.draw(gs::from_regex("foreign_[a-z]{1,14}"));
+        let seed = tc.draw(gs::integers::<u8>().min_value(2).max_value(255));
+        let drift = tc.draw(gs::integers::<u64>().min_value(120).max_value(3599));
         let admin = claims("user","admin","password");
         let valid = token(&admin);
         let signed = |seed,kid: &str| sign(&key(seed),&json!({"alg":"EdDSA","kid":kid}),&admin);
@@ -147,13 +149,18 @@ proptest::proptest! {
         for keys in [rsa,json!({})] {
             assert!(TokenVerifier::from_jwks(ISSUER,"norn-host",&keys.to_string(),&STUDIO_ROLES).is_err());
         }
-    }
+    });
+}
 
-    #[test]
-    fn claim_limits_and_reserved_names_are_enforced(
-        count in 0..=MAX_DOMAIN_ROLES+1, length in 1..=MAX_DOMAIN_ROLE_LEN+1,
-        attrs in 0..=MAX_PRINCIPAL_ATTRIBUTES+1, name in "app_[a-z]{1,12}", level in 0_i64..100,
-    ) {
+#[test]
+#[rustfmt::skip]
+fn claim_limits_and_reserved_names_are_enforced() {
+    crate::assert_hegel(24, |tc| {
+        let count = tc.draw(gs::integers::<usize>().max_value(MAX_DOMAIN_ROLES + 1));
+        let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(MAX_DOMAIN_ROLE_LEN + 1));
+        let attrs = tc.draw(gs::integers::<usize>().max_value(MAX_PRINCIPAL_ATTRIBUTES + 1));
+        let name = tc.draw(gs::from_regex("app_[a-z]{1,12}"));
+        let level = tc.draw(gs::integers::<i64>().min_value(0).max_value(99));
         let member = |roles:serde_json::Value,attributes:serde_json::Value| {
             let mut body = claims("user","member","password");
             body["norn"]["domainRoles"] = roles;
@@ -192,5 +199,5 @@ proptest::proptest! {
             body["norn"]["domainRoles"]=json!([name,escalated]);
             assert_eq!(custom.principal(&token(&body),&cell(),NOW).unwrap_err().code,codes::AUTHZ_DENIED);
         }
-    }
+    });
 }

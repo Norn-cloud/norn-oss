@@ -5,6 +5,7 @@ use crate::authz::{AccessRequest, Authorizer, DenyAll, Operation};
 use crate::{host::reopen_model, scope::CellScope};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use norn_cell::{HostStore, StoreOptions, engine::NativeEngine};
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 type R<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const OW: &str = "owner@demo";
@@ -88,10 +89,11 @@ impl Client<'_> {
         Ok(id)
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn multipart_over_cap_reopen_admit_and_atomic_install(generated in 24000_usize..=32000) {
+#[test]
+#[rustfmt::skip]
+fn multipart_over_cap_reopen_admit_and_atomic_install() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(24_000).max_value(32_000));
         let check = || -> R {
             let (dir, body) = (tempfile::tempdir()?, bdl(1, 32));
             assert!(body.len() > MAX_STAGE_PART_BYTES);
@@ -122,12 +124,13 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn fail_closed_refusals_expiry_caps_and_concurrent_change(generated in 61000_u64..90000) {
+#[test]
+#[rustfmt::skip]
+fn fail_closed_refusals_expiry_caps_and_concurrent_change() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<u64>().min_value(61_000).max_value(89_999));
         let check = || -> R {
             let host = mk(melt_store(DERIVES_LOSS, prepare_action_model))?;
             let (cl, b1) = (Client(&host), bdl(1, 2));
@@ -188,5 +191,5 @@ proptest::proptest! {
             Ok(())
         };
         check().expect("boundary law");
-    }
+    });
 }

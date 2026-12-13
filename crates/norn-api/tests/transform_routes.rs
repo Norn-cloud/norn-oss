@@ -21,6 +21,7 @@ use norn_api::transform_routes::{
     get_transform_rows, refresh_transform,
 };
 use norn_cell::engine::NativeEngine;
+use norn_testkit::hegel::generators as gs;
 
 use super::governed::GovernedCommit as _;
 use norn_cell::{CommitBatch, FactWriteRow, HostStore, LinkChange, StoreOptions};
@@ -187,10 +188,11 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     )
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn lineage_at_a_recreated_sibling_is_the_uniform_404(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let (host, directory) = host();
         drop(host);
         let path = directory.path().join("cell.sqlite");
@@ -225,7 +227,7 @@ proptest::proptest! {
                 );
             }
         }
-    }
+    });
 }
 
 fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
@@ -240,10 +242,11 @@ fn full_lineage(host: &DevHost<NativeEngine>, row: &str) -> DisclosedTransformLi
         .expect("lineage")
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn rows_page_with_lineage_under_the_installed_plan(generated in "0:nope[a-z]{8}") {
+#[test]
+#[rustfmt::skip]
+fn rows_page_with_lineage_under_the_installed_plan() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("0:nope[a-z]{8}"));
         let (host, _directory) = host();
         let rows = |limit, after| {
             get_transform_rows(&host, &scope(), Some("full"), TRANSFORM, &params(limit, after), &Mapping, NOW)
@@ -277,9 +280,14 @@ proptest::proptest! {
         assert_eq!(ops.last(), Some(&"aggregate"));
         assert_eq!(plan.output, "by_region");
         assert_eq!(plan.inputs.len(), 2);
-    }
-    #[test]
-    fn sql_compiles_against_the_installed_definitions_and_never_runs(generated in "metric_[a-z]{4,10}") {
+    });
+}
+
+#[test]
+#[rustfmt::skip]
+fn sql_compiles_against_the_installed_definitions_and_never_runs() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("metric_[a-z]{4,10}"));
         use norn_api::transform_routes::{CompileTransformRequest, compile_transform};
         let (host, _directory) = host();
         let compile = |sql: &str| {
@@ -308,13 +316,14 @@ proptest::proptest! {
         assert!(!refused.admitted);
         assert_eq!(refused.diagnostics[0].code, "derived.validation.sql_unsupported");
         assert!(refused.artifact.is_none());
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    fn transform_capability_matrix_covers_read_and_refresh(generated in "shop[.]absent_[a-z]{5}") {
+#[test]
+#[rustfmt::skip]
+fn transform_capability_matrix_covers_read_and_refresh() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::from_regex("shop[.]absent_[a-z]{5}"));
         let (host, _directory) = host();
         let p = params(None, None);
         let rows = |actor, id| get_transform_rows(&host, &scope(), actor, id, &p, &Mapping, NOW);
@@ -373,7 +382,7 @@ proptest::proptest! {
         }
         let refused = refresh(Some("full"), TRANSFORM).expect_err("live-only transform");
         assert_refused(&refused, 400, "request.invalid");
-    }
+    });
 }
 
 fn dynamic_marking_definitions(filtered_id: &str) -> Vec<Value> {
@@ -414,10 +423,11 @@ fn host_with_dynamic_region_marking(
     (host.with_pseudonym_secret(Some(secret)), directory)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters(generated in 1_u8..10) {
+#[test]
+#[rustfmt::skip]
+fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<u8>().min_value(1).max_value(9));
         const FILTERED: &str = "shop.filtered_by_region";
         let secret = [9_u8; 32];
         let (host, _directory) = host_with_dynamic_region_marking(FILTERED, &secret);
@@ -433,7 +443,7 @@ proptest::proptest! {
             .expect_err("dynamic filter on marked column must refuse");
         assert_refused(&refused, 422, "privacy.marked_column");
         assert!(refused.diagnostics.iter().any(|d| d.code == "question.validation.marked_field"), "{refused:?}");
-    }
+    });
 }
 
 fn remove_north_customer(writer: &mut HostStore<NativeEngine>) {
@@ -495,10 +505,11 @@ fn stale_materialization_fixture(
     (host, writer, directory)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors(generated in 2000_u64..=2200) {
+#[test]
+#[rustfmt::skip]
+fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::integers::<u64>().min_value(2000).max_value(2200));
         for events in [&[][..], &["note.one", "note.two", "note.three", "note.four"][..]] {
             let (host, mut writer, _directory) = stale_materialization_fixture(events);
             let read = |actor, limit, after| {
@@ -529,5 +540,5 @@ proptest::proptest! {
             let all = exact.rows.iter().all(|r| r.values.contains_key("region"));
             assert!(all, "{:?}", exact.rows);
         }
-    }
+    });
 }

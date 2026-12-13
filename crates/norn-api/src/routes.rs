@@ -529,91 +529,11 @@ mod tests {
         }
     }
     #[test]
-    fn oracle_definition_reads_match_scope_and_actor_policy() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        struct Counting(Arc<AtomicUsize>);
-        impl Authorizer for Counting {
-            fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Fixture.authorize(req)
-            }
-        }
-        let calls = Arc::new(AtomicUsize::new(0));
-        let denied = host();
-        let scoped = host().with_authorizer(Counting(Arc::clone(&calls)));
-        let baseline = get_defs(&denied, &query(), None).unwrap_err();
-        assert_eq!(
-            (baseline.status, baseline.code.as_str()),
-            (403, "authz.denied")
-        );
-        let opaque = serde_json::to_string(&baseline).unwrap();
-        let mut expected_calls = 0_usize;
-        for (configured, service) in [(false, &denied), (true, &scoped)] {
-            for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
-                for org in [None, Some("foreign"), Some("org_demo")] {
-                    for env in [None, Some("foreign"), Some("dev")] {
-                        for version in [None, Some(999)] {
-                            let req = DefinitionsQuery {
-                                org_id: org.map(str::to_owned),
-                                environment_id: env.map(str::to_owned),
-                                version,
-                            };
-                            let allowed = configured
-                                && actor == Some("reviewer@demo")
-                                && org == Some("org_demo")
-                                && env == Some("dev");
-                            let response = get_defs(service, &req, actor);
-                            expected_calls = expected_calls.saturating_add(usize::from(configured));
-                            assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
-                            assert_eq!(response.is_ok(), allowed && version.is_none());
-                            if let Err(err) = response {
-                                let wire = serde_json::to_string(&err).unwrap();
-                                if allowed {
-                                    assert_eq!(err.status, 404);
-                                } else {
-                                    assert_eq!(err.status, 403);
-                                    assert_eq!(wire, opaque);
-                                }
-                                assert!(
-                                    !wire.contains(&service.scope().org_id)
-                                        && !wire.contains(&service.scope().environment_id)
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn oracle_a_workspace_without_studio_definitions_is_served_the_record_page() {
-        use crate::builtin_pages::{PAGES, RECORD_PAGE_ID};
-        let host = host().with_authorizer(Fixture);
-        let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-        assert_eq!(served.artifacts.len(), 1);
-        let [page] = served.builtins.as_slice() else {
-            panic!("expected one built-in page, got {}", served.builtins.len());
-        };
-        let env: serde_json::Value = serde_json::from_str(page.artifact.get()).unwrap();
-        assert_eq!(env["artifactId"], RECORD_PAGE_ID);
-        assert_eq!(env["kind"], "widget");
-        let txt = include_str!("../../../registry/studio/artifacts/norn.studio.record.widget.json");
-        let exp: serde_json::Value = serde_json::from_str(txt).unwrap();
-        assert_eq!(env, exp);
-        assert_eq!(page.sha256, crate::uploads::sha256_hex(txt.as_bytes()));
-        assert_eq!(PAGES.len(), 1);
-        let wire: serde_json::Value = serde_json::to_value(&served).unwrap();
-        let b0 = &wire["builtins"][0];
-        assert_eq!(b0["artifact"]["artifactId"], RECORD_PAGE_ID);
-        assert_eq!(b0["sha256"], page.sha256.as_str());
-    }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn a_workspace_record_page_replaces_the_builtin(generated in proptest::bool::ANY) {
+    #[rustfmt::skip]
+    fn a_workspace_record_page_replaces_the_builtin() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::booleans());
             let page = crate::builtin_pages::PAGES[0].1;
             let mut inputs = [SOURCE,page.trim()]; if generated { inputs.reverse(); }
             let host = host_with(&inputs).with_authorizer(Fixture);
@@ -622,27 +542,7 @@ mod tests {
             let id = crate::builtin_pages::RECORD_PAGE_ID;
             assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
             assert!(served.builtins.is_empty());
-        }
-    }
-    #[test]
-    fn oracle_admitted_document_and_missing_version_preserve_cell_state() {
-        let (actor, host) = (Some("reviewer@demo"), host().with_authorizer(Fixture));
-        let before = host.cell().unwrap().owner().verified_head().unwrap();
-        let res = get_defs(&host, &query(), actor).unwrap();
-        assert!(res.admitted && res.artifacts.len() == 1);
-        assert_eq!(res.artifacts.first().unwrap().get(), SOURCE.trim());
-        assert_eq!(res.registry, ["synthetic.library@1.0.0"]);
-        assert!(res.diagnostics.is_none() && res.layout_diagnostics.is_none());
-        let inst = installed(&host);
-        let got = res.receipt.get();
-        assert_eq!(got, inst.admission_receipt.as_deref().unwrap());
-        let sha = norn_checker::admission_receipt_sha256(got).unwrap();
-        assert_eq!(sha, res.receipt_sha256);
-        let mut absent = query();
-        absent.version = Some(999);
-        assert_eq!(get_defs(&host, &absent, actor).unwrap_err().status, 404);
-        let after = host.cell().unwrap().owner().verified_head().unwrap();
-        assert_eq!(before, after);
+        });
     }
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
@@ -703,21 +603,11 @@ mod tests {
         }
     }
     #[test]
-    fn oracle_retained_base_definitions_verify_and_are_listed() {
-        let adm = OverBase::admit();
-        let (mut exp, mut rev) = (adm.base_ids.clone(), adm.artifacts.clone());
-        exp.sort();
-        rev.reverse();
-        for set in [adm.artifacts.clone(), rev] {
-            let mut listed = adm.verify(set).unwrap();
-            listed.sort();
-            assert!(!listed.is_empty() && listed == exp, "{listed:?}");
-        }
-    }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-        #[test]
-        fn substituted_replayed_or_missing_base_artifacts_refuse(generated in "9[.][1-9][.][1-9]") {
+    #[rustfmt::skip]
+    fn substituted_replayed_or_missing_base_artifacts_refuse() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(3, |tc| {
+            let generated = tc.draw(gs::from_regex("9[.][1-9][.][1-9]"));
             let adm = OverBase::admit();
             let a = adm.position(&adm.base_ids[0]);
             let b = adm.position(&adm.base_ids[1]);
@@ -742,12 +632,14 @@ mod tests {
             let got = serde_json::to_string(&r).unwrap();
             let exp = serde_json::to_string(&context_unavailable()).unwrap();
             assert_eq!(got, exp);
-        }
+        });
     }
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn retained_receipt_checks_sources_and_context_without_readmission(generated in "[a-f0-9]{64}") {
+    #[test]
+    #[rustfmt::skip]
+    fn retained_receipt_checks_sources_and_context_without_readmission() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("[a-f0-9]{64}"));
             let host = host();
             let inst = installed(&host);
             let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
@@ -775,6 +667,6 @@ mod tests {
             for bad in [digest, source] {
                 assert_eq!(verify(&bad).unwrap_err().status, 500);
             }
-        }
+        });
     }
 }

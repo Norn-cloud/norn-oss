@@ -588,10 +588,12 @@ mod tests {
     use super::{WebFetchPolicy, html_to_text, receipt};
     use serde_json::json;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-        #[test]
-        fn the_policy_fails_closed_and_pages_become_untrusted_text(generated in "https://docs[.]example[.]com[.][a-z]{5}[.]com/") {
+    #[test]
+    #[rustfmt::skip]
+    fn the_policy_fails_closed_and_pages_become_untrusted_text() {
+        use norn_testkit::hegel::generators as gs;
+        crate::assert_hegel(6, |tc| {
+            let generated = tc.draw(gs::from_regex("https://docs[.]example[.]com[.][a-z]{5}[.]com/"));
             let policy = WebFetchPolicy::new(["docs.example.com", "*.example.org"]).expect("policy");
             let refused = |url: &str| policy.admit(url).err().map(|e| format!("{e:?}"));
             for (url, want) in [
@@ -628,6 +630,6 @@ mod tests {
             let unknown = tool_result(&json!(1), None).to_string();
             let fetched = tool_result(&json!(1), Some(&Ok(got))).to_string();
             assert!(unknown.contains("-32602") && fetched.contains("\"untrusted\""));
-        }
+        });
     }
 }

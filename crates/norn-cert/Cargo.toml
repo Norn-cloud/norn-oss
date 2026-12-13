@@ -16,7 +16,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 sha2 = "0.10.9"
 
 [dev-dependencies]
-proptest = "1.11.0"
+norn-testkit = { path = "../norn-testkit" }
 
 [lints]
 workspace = true

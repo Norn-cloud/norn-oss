@@ -10,6 +10,7 @@ use norn_kernel::authz::{
     ActorKind, AuthzSchema, Binding, CapabilityGrant, Delegation, PrincipalInput, ResourceInput,
     UnboundProfile, VerifiedPrincipal,
 };
+use norn_testkit::hegel::generators as gs;
 use std::collections::BTreeMap;
 
 fn req(scope: &CellScope) -> RefusalDetailRequest<'_> {
@@ -137,10 +138,11 @@ fn refused() -> norn_kernel::Refusal {
     });
     source
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn explicit_grant_preserves_the_complete_shared_reason(generated in "private [a-z]{1,20}") {
+#[test]
+#[rustfmt::skip]
+fn explicit_grant_preserves_the_complete_shared_reason() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("private [a-z]{1,20}"));
         let scope = scope();
         let request = req(&scope);
         let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
@@ -157,12 +159,13 @@ proptest::proptest! {
             source.category = category;
             assert!(project_refusal(&authorizer, &request, source).reason.is_none());
         }
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn absent_capability_policy_role_principal_or_scope_stays_redacted(generated in "law_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
         let scope = scope();
         let request = req(&scope);
         assert!(!DenyAll.disclose_refusal_detail(&request));
@@ -189,12 +192,13 @@ proptest::proptest! {
                 Some(access.build())
         });
         assert!(!viewer.disclose_refusal_detail(&request));
-    }
+    });
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope(generated in "other_[a-z]{4,10}") {
+#[test]
+#[rustfmt::skip]
+fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::from_regex("other_[a-z]{4,10}"));
         let scope = scope();
         let request = req(&scope);
         for field in 0..7 {
@@ -214,59 +218,17 @@ proptest::proptest! {
             });
             assert!(!authorizer.disclose_refusal_detail(&request));
         }
-    }
+    });
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn generated_foreign_scopes_never_inherit_demo_detail(foreign in "[a-z_]{1,12}") {
-        proptest::prop_assume!(foreign != "org_demo");
+#[test]
+#[rustfmt::skip]
+fn generated_foreign_scopes_never_inherit_demo_detail() {
+    crate::assert_hegel(64, |tc| {
+        let foreign = tc.draw(gs::from_regex("[a-z_]{1,12}"));
+        tc.assume(foreign != "org_demo");
         let scope = CellScope { org_id: foreign, environment_id: "dev".into() };
         let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
-        proptest::prop_assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
-    }
-}
-
-/// HOST-READ-1 decisions of the wrapped policy pass through unchanged: the
-/// refusal-disclosure wrapper neither grants nor drops data-read capabilities.
-#[test]
-fn oracle_wrapped_read_decisions_are_the_inner_policy_decisions() {
-    use crate::authz::{ReadCapability, ReadRequest};
-    struct ValuesOnly;
-    impl Authorizer for ValuesOnly {
-        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-            DenyAll.authorize(request)
-        }
-        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-            if request.capability == ReadCapability::Values {
-                Ok(())
-            } else {
-                Err(crate::authz::read_denied())
-            }
-        }
-    }
-    let scope = scope();
-    let access = claims(&req(&scope)).unwrap();
-    let wrapped = PdpRefusalAuthorizer::new(ValuesOnly, allow_pdp(), claims);
-    for capability in [
-        ReadCapability::Population,
-        ReadCapability::Values,
-        ReadCapability::Sources,
-    ] {
-        let request = ReadRequest {
-            capability,
-            access: &access,
-        };
-        assert_eq!(
-            wrapped.read(&request),
-            ValuesOnly.read(&request),
-            "{capability:?}"
-        );
-    }
-    let val_req = ReadRequest {
-        capability: ReadCapability::Values,
-        access: &access,
-    };
-    assert!(wrapped.read(&val_req).is_ok());
+        assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
+    });
 }

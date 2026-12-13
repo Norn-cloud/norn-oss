@@ -14,6 +14,7 @@
 //! lowering rule and every deferral reason.
 
 use super::support;
+use norn_testkit::hegel::generators as gs;
 
 use std::collections::BTreeMap;
 
@@ -41,27 +42,22 @@ fn interfaces(import: &norn_formats::SchemaImport) -> BTreeMap<String, Value> {
 }
 
 #[test]
-fn oracle_owl_ledger_conformance_and_goldens() {
-    let import = support::check_conformance(&OwlReader, graph(), &config(), "ledger");
-    support::assert_golden(
-        "tests/goldens/owl/ledger.output.json",
-        &support::output_without_loss(&import),
-    );
-    support::assert_golden(
-        "tests/goldens/owl/ledger.loss.jsonl",
-        &support::loss_jsonl(&import.loss_report),
-    );
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn owl_closed_witness_policy_requires_the_ledger_witnesses(generated in proptest::bool::ANY) {
+#[rustfmt::skip]
+fn owl_closed_witness_policy_requires_the_ledger_witnesses() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::booleans());
         let mut config = config();
         if generated {
             config.witnesses = WitnessPolicy::Closed;
         }
-        let import = OwlReader.import(graph(), &config);
+        let import = if generated {
+            OwlReader.import(graph(), &config)
+        } else {
+            let import = support::check_conformance(&OwlReader, graph(), &config, "ledger");
+            support::assert_golden("tests/goldens/owl/ledger.output.json", &support::output_without_loss(&import));
+            support::assert_golden("tests/goldens/owl/ledger.loss.jsonl", &support::loss_jsonl(&import.loss_report));
+            import
+        };
         let interfaces = interfaces(&import);
         let member = |class: &str, id: &str| {
             interfaces[class]["links"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap().clone()
@@ -75,12 +71,14 @@ proptest::proptest! {
             }
         );
         assert_eq!(member("ex.agr.Contract", "has_party")["cardinality"]["required"] == true, generated);
-    }
+    });
 }
 
-proptest::proptest! {
 #[test]
-fn owl_unpinned_graph_fails_closed_with_complete_inventory(index in 0_usize..64) {
+#[rustfmt::skip]
+fn owl_unpinned_graph_fails_closed_with_complete_inventory() {
+    crate::assert_hegel(256, |tc| {
+        let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(63));
     let mut config = config();
     let digest = &mut config.graph_sha256;
     let replacement = if digest.as_bytes()[index]==b'0' { "1" } else { "0" };
@@ -101,12 +99,13 @@ fn owl_unpinned_graph_fails_closed_with_complete_inventory(index in 0_usize..64)
         0
     );
     assert_eq!(import.loss_report.summary().unexplained, 0);
+    });
 }
-
-}
-proptest::proptest! {
 #[test]
-fn owl_malformed_graph_is_refused(relative in "[a-z]{1,32}") {
+#[rustfmt::skip]
+fn owl_malformed_graph_is_refused() {
+    crate::assert_hegel(256, |tc| {
+        let relative = tc.draw(gs::from_regex("[a-z]{1,32}"));
     let text = format!("<https://example.org/onto/Parties/A> <{relative}> <https://e.x/o> .\n");
     let bytes = text.as_bytes();
     let mut config = config();
@@ -124,7 +123,7 @@ fn owl_malformed_graph_is_refused(relative in "[a-z]{1,32}") {
         .find(|d| d.code == "format.owl.invalid")
         .unwrap();
     assert!(error.message.contains("not absolute"), "{}", error.message);
-}
+    });
 }
 
 /// A small ratio ontology for the restriction rules: two
@@ -248,10 +247,11 @@ const LTV_PRINCIPAL: &str =
     "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:Principal))";
 const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesFrom(ex-rt:hasArgument ex-rt:AppraisedValue))";
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
-    #[test]
-    fn owl_closed_witness_policy_requires_existence_only(generated in proptest::bool::ANY) {
+#[test]
+#[rustfmt::skip]
+fn owl_closed_witness_policy_requires_existence_only() {
+    crate::assert_hegel(6, |tc| {
+        let generated = tc.draw(gs::booleans());
         let import = ratios(if generated { WitnessPolicy::Closed } else { WitnessPolicy::Open });
         let interfaces = interfaces(&import);
         let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument").unwrap();
@@ -267,7 +267,7 @@ proptest::proptest! {
         }
         let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
         assert_eq!(owns["cardinality"]["to"], "many");
-    }
+    });
 }
 
 fn property<'a>(
@@ -282,10 +282,11 @@ fn property<'a>(
         .find(|property| property["id"] == id)
 }
 
-proptest::proptest! {
-#![proptest_config(proptest::test_runner::Config::with_cases(4))]
 #[test]
-fn owl_dag_blank_node_blowup_is_refused_within_budget(depth in 24_u32..30) {
+#[rustfmt::skip]
+fn owl_dag_blank_node_blowup_is_refused_within_budget() {
+    crate::assert_hegel(4, |tc| {
+        let depth = tc.draw(gs::integers::<u32>().min_value(24).max_value(29));
     use std::fmt::Write as _;
 
     let mut nt = String::from(
@@ -318,5 +319,5 @@ fn owl_dag_blank_node_blowup_is_refused_within_budget(depth in 24_u32..30) {
         "{:?}",
         import.diagnostics
     );
-}
+    });
 }

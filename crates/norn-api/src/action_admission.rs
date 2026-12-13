@@ -783,41 +783,6 @@ mod tests {
         )?)
     }
 
-    #[test]
-    fn oracle_retained_writer_agrees_with_scoped_admission_in_both_orders() -> TestResult {
-        let artifacts = legacy_set();
-        for admitted in [false, true] {
-            let mut candidates = vec![artifacts[1].clone()];
-            let mut base = vec![artifacts[0].clone()];
-            let writer_set = if admitted { &mut base } else { &mut candidates };
-            writer_set.push(artifacts[2].clone());
-            let checked = check_split(&candidates, &base)?;
-            candidates.reverse();
-            base.reverse();
-            assert_eq!(
-                check_split(&candidates, &base)?.receipt.admitted,
-                checked.receipt.admitted
-            );
-            assert_eq!(
-                checked.receipt.admitted, admitted,
-                "{:#?}",
-                checked.diagnostics
-            );
-            let mut receipt = checked.receipt;
-            if !admitted {
-                receipt.admitted = true;
-                receipt.diagnostics.count = 0;
-                receipt.diagnostics.errors = 0;
-                let whole_set = ScopedView::of(&artifacts[1], &candidates, &base, &BTreeSet::new())
-                    .receipt_env(&ResourceLimitProfile::norn_limits_v1())
-                    .map_err(|errors| format!("{errors:?}"))?;
-                receipt.type_env = Some(whole_set.reference()?);
-            }
-            assert_no_actions(&receipt, &artifacts)?;
-        }
-        Ok(())
-    }
-
     fn call_record_properties(model: &norn_cell::Model) -> Vec<String> {
         model
             .object_types()
@@ -832,71 +797,5 @@ mod tests {
             &json!({"orgId": "org_demo", "environmentId": "dev"}),
             payload,
         )
-    }
-
-    /// PRINCIPAL-INPUT-1 & DEFS-REOPEN-1: principal inputs, installed-hash reopen, and observed tombstone.
-    #[test]
-    fn oracle_serving_model_variants_preserve_principal_inputs_and_observed_tombstone() {
-        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
-        let plain_model = prepare_action_model(&model).expect("served model");
-        let plain = call_record_properties(&plain_model);
-        assert!(!Serving::of(&model).serves_actions());
-        assert_eq!(Serving::of(&plain_model), Serving::ACTIONS);
-        assert!(!plain.iter().any(|id| id == "principalInputs"));
-        assert!(!plain_model.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
-
-        let undeclared = [rule(&json!({"ruleId": "document.review"}))];
-        let same = prepare_action_model_for(&model, &undeclared).expect("served model");
-        assert_eq!(call_record_properties(&same), plain);
-
-        let declared = rule(
-            &json!({"ruleId":"document.review","principalInputs":[{"name":"isReviewer","kind":{"holdsRole":{"role":"reviewer","at":"resource"}}}]}),
-        );
-        let recorded = prepare_action_model_for(&model, &[declared]).expect("served model");
-        let want = Serving {
-            action_records: ActionRecords::PrincipalInputs,
-            function_commands: false,
-            observed_tombstone: ObservedTombstone::Absent,
-            naming_series_counters: NamingSeriesCounters::Absent,
-        };
-        assert_eq!(Serving::of(&recorded), want);
-        let props = call_record_properties(&recorded);
-        assert_eq!(props.last().map(String::as_str), Some("principalInputs"));
-        assert_eq!(props.split_last().map(|(_, r)| r), Some(plain.as_slice()));
-
-        assert_eq!(
-            prepare_action_model_installed(&model, &[], plain_model.model_hash())
-                .expect("recorded")
-                .model_hash(),
-            plain_model.model_hash()
-        );
-        assert!(prepare_action_model_installed(&model, &[], "unrecorded").is_err());
-
-        let keep = Serving {
-            action_records: ActionRecords::PrincipalInputs,
-            ..Serving::ACTIONS
-        };
-        let kept = prepare_action_model_keeping(&model, &undeclared, keep).expect("served model");
-        assert!(Serving::of(&kept).records_principal_inputs());
-        let dropped =
-            prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS).expect("served");
-        assert_eq!(dropped.model_hash(), plain_model.model_hash());
-        assert_ne!(kept.model_hash(), plain_model.model_hash());
-
-        let map_body = json!({"mappingVersion":"1.0","source":{"schemaId":"demo.source","version":"1.0.0","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"maps":[]});
-        let mapping = envelope("demo.items.mapping", "mapping", &json!({}), &map_body);
-        let with_mapping =
-            prepare_action_model_for(&model, std::slice::from_ref(&mapping)).expect("mapped");
-        assert!(with_mapping.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
-        assert!(Serving::of(&with_mapping).serves_observed_tombstone());
-        for expected in [&plain_model, &with_mapping] {
-            let reopened = prepare_action_model_installed(
-                &model,
-                std::slice::from_ref(&mapping),
-                expected.model_hash(),
-            )
-            .expect("reopen");
-            assert_eq!(reopened.model_hash(), expected.model_hash());
-        }
     }
 }

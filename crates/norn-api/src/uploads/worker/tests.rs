@@ -1,13 +1,15 @@
+use norn_testkit::hegel::generators as gs;
 use std::io::{self, Cursor};
 
 use super::{Format, normalize, spool};
 use crate::uploads::{ColumnKind, MAX_OBJECT_BYTES, sha256_hex};
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
-    #[test]
-    #[allow(clippy::indexing_slicing, reason = "the fixture has two columns")]
-    fn normalizes_large_csv_and_non_csv_with_nulls(generated in 2700_usize..3000) {
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::indexing_slicing, reason = "the fixture has two columns")]
+fn normalizes_large_csv_and_non_csv_with_nulls() {
+    crate::assert_hegel(3, |tc| {
+        let generated = tc.draw(gs::integers::<usize>().min_value(2700).max_value(2999));
         let mut large = b" id ,units\n\" A \",\"  \"\n".to_vec();
         let row = format!("{},12\n", "x".repeat(8192));
         large.extend_from_slice(row.repeat(generated).as_bytes());
@@ -34,5 +36,5 @@ proptest::proptest! {
                 io::copy(&mut data, &mut parquet).unwrap();
             }
         }
-    }
+    });
 }
