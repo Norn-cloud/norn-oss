@@ -17,13 +17,12 @@ fn original_versions_and_independent_decisions() -> TestResult {
         let mut pins: RunPolicy = serde_json::from_str(spec)?;
         pins.run_ref = name.into();
         pins.assertion.deadline_commit = head.checked_add(4 + u64::from(twice)).ok_or("end")?;
-        let who = &actor("reader", &["admin", "member"]);
+        let [who, peer] = &["reader", "other"].map(|id| actor(id, &["admin", "member"]));
         let start = |a: &LocalActor| cell.evidence(&scope_query(), a, &pins);
         for role in ["member", "admin"] {
             assert!(start(&actor("reader", &[role])).is_none());
         }
-        let run = start(who).ok_or("run")?;
-        let wrong = start(&actor("other", &["admin", "member"])).ok_or("other")?;
+        let (run, wrong) = (start(who).ok_or("run")?, start(peer).ok_or("other")?);
         assert_eq!(run.scope_ref(), wrong.scope_ref());
         assert_ne!(run.run_ref(), wrong.run_ref());
         let mut empty = pins.clone();
@@ -49,6 +48,7 @@ fn original_versions_and_independent_decisions() -> TestResult {
         }
         assert!(run.original("demo.link", "seed").is_none());
         let read = run.read_ref("demo.Item", "person").ok_or("read")?;
+        assert_ne!(read, wrong.read_ref("demo.Item", "person").ok_or("peer")?);
         assert!(run.read_ref("demo.Item", "missing").is_none());
         assert_ne!(original.commit_ref, read);
         let empty_batch = || unobserved.original_batch(&[]).ok_or("empty");
@@ -57,14 +57,12 @@ fn original_versions_and_independent_decisions() -> TestResult {
         call_in(cell, who, "demo.seed", "second", other).map_err(rerr)?;
         let child = json!({"item_id":"child","active":true,"parent_id":"person"});
         invoke("link", child)?;
-        let linked = run.original("demo.link", "link").ok_or("link")?;
-        assert_eq!((linked.links.len(), linked.facts.len()), (1, 1));
-        if twice {
-            let first = json!({"item_id":"person","active":true});
-            call_in(cell, who, "demo.patch", "first", first).map_err(rerr)?;
-        }
-        for _ in 0..2 {
-            invoke("patch", json!({"item_id":"person","active":false}))?;
+        let link = run.original("demo.link", "link").ok_or("link")?;
+        assert_eq!((link.links.len(), link.facts.len()), (1, 1));
+        let writes = [("first", true), ("patch", false), ("patch", false)];
+        for (key, active) in writes.into_iter().skip(usize::from(!twice)) {
+            let patch = json!({"item_id":"person","active":active});
+            call_in(cell, who, "demo.patch", key, patch).map_err(rerr)?;
         }
         seed()?;
         assert_eq!(run.original("demo.seed", "seed").as_ref(), Some(&original));
@@ -83,9 +81,8 @@ fn original_versions_and_independent_decisions() -> TestResult {
         let sql = "DELETE FROM _norn_fact_values WHERE object_type='demo.Item' AND version=1";
         db.execute(sql, &[])?;
         assert!(run.original("demo.seed", "seed").is_none());
-        let gap = linked.commit_seq;
-        let sql = format!("DELETE FROM _norn_receipt WHERE commit_seq = {gap}");
-        db.execute(&sql, &[])?;
+        let sql = "DELETE FROM _norn_receipt WHERE commit_seq=";
+        db.execute(&format!("{sql}{}", link.commit_seq), &[])?;
         assert!(empty_batch()?.window.is_none());
 
         let mut denied_cell = open_scoped_file(&path.with_extension("acl"), &docs)?;
@@ -105,6 +102,9 @@ fn original_versions_and_independent_decisions() -> TestResult {
 }
 #[test]
 fn commerce_history() -> TestResult {
+    assert_commerce("human").and_then(|()| assert_commerce("agent"))
+}
+fn assert_commerce(principal: &str) -> TestResult {
     use crate::local_cell::ScenarioCell;
     let reserve = include_str!("../../../../fixtures/completeness/owned-lines.json");
     let pay = include_str!("../../../../fixtures/completeness/commerce-settlement.json");
@@ -127,8 +127,8 @@ fn commerce_history() -> TestResult {
     let docs = raw_docs(&docs)?;
     let cell = ScenarioCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs(&docs))
         .map_err(rerr)?;
+    let who = actor(principal, &["admin", "member"]);
     for (mut pins, unit, n) in stages {
-        let who = actor("reader", &["admin", "member"]);
         let ((head, _), _) = cell.prepare_read().map_err(rerr)?;
         pins.assertion.deadline_commit = head.checked_add(2).ok_or("deadline")?;
         let service = actor("settlement-service", &["admin", "member"]);
@@ -138,7 +138,7 @@ fn commerce_history() -> TestResult {
         foreign.org_id = Some("foreign".into());
         let outside = cell.evidence_with_witness(&foreign, &who, &pins, peer);
         assert!(outside.is_none());
-        assert!(start(&actor("reader", &["member"]), peer).is_none());
+        assert!(start(&actor(principal, &["member"]), peer).is_none());
         if let Some(signer) = peer {
             let restricted = actor(&signer.user_id, &["member"]);
             assert!(start(signer, peer).is_none());
