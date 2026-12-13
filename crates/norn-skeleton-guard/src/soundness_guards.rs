@@ -591,6 +591,12 @@ fn check_retained_claims(
         contract,
         "exact arithmetic",
         &[
+            "crates/norn-checker/src/entity_instance.rs",
+            "crates/norn-core/src/num.rs",
+            "crates/norn-expr/src/convert.rs",
+            "crates/norn-ir/src/rounding.rs",
+            "crates/norn-ir/src/runtime.rs",
+            "crates/norn-ir/tests/golden/runtime-decimals.json",
             "crates/norn-checker/src/exact_rational.rs",
             "crates/norn-ir/src/quantity_ledger/decimal.rs",
             "vendor/zen/core/expression/src/scaled.rs",

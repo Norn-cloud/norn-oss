@@ -223,8 +223,14 @@
     }
   },
   "exactArithmeticCorrespondence": {
-    "scope": "Source drift detection only. Replay extraction and Lean before accepting a new implementation or reference model.",
+    "scope": "Source drift detection only. The retained scaled proofs cover the original arithmetic model. Shared Core rounding and decimal materialization have distinct source and fixture pins and still need implementation correspondence. Replay extraction and Lean before accepting a new implementation or reference model.",
     "sha256": {
+      "crates/norn-checker/src/entity_instance.rs": "97b661a44f97eb130e8422284650f84af7be6e8c1d4698992137938e3b648a31",
+      "crates/norn-core/src/num.rs": "11bbb5920c7da77502913ad69efc44cd17d344441ef8781268dca5804f72f7a5",
+      "crates/norn-expr/src/convert.rs": "8078c02f9ea2bba7b3fa60f3cf75c6a568ae534916426309644d82dca3ae138b",
+      "crates/norn-ir/src/rounding.rs": "182b3bf1b069b06dbfc77cbc7f9d106ab4aa3da07f6d14d214b4f11fda949037",
+      "crates/norn-ir/src/runtime.rs": "cccb6dceedb9bcdc343b82a572a649d40ae31cffe3071c3257723ae60489933a",
+      "crates/norn-ir/tests/golden/runtime-decimals.json": "d2c00559c1658176104d5d50a20272560ebd1a0dd6ec95ff1c5e3c7037fbc5da",
       "crates/norn-checker/src/exact_rational.rs": "da56bc6c6852abd76078e21e81a6955152b516a937c6027efe5a72554c63b3c7",
       "crates/norn-ir/src/quantity_ledger/decimal.rs": "8af4dfab03dfae87f26afb422853a6c48e4f2223e79852b5c50a5ad8284e10df",
       "vendor/zen/core/expression/src/scaled.rs": "759cec8c3bc836ec26e1ee91d5cd48897e5942d156f0f130ec58cdcc5a097a2e",
