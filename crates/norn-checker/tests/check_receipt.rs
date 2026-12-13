@@ -139,6 +139,7 @@ proptest::proptest! {
 
     #[test]
     fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift(
+        historical in 3u16..=5,
         profile in 100u16..1000,
         description in "[a-z]{1,32}",
         turn in 0usize..4,
@@ -155,7 +156,7 @@ proptest::proptest! {
 
         let mut tampered: Value = serde_json::from_str(&stored).expect("receipt JSON");
         tampered["checker"]["version"] = json!("0.1.0");
-        tampered["exprProfile"] = json!(format!("norn-zen/{profile}"));
+        tampered["exprProfile"] = json!(format!("norn-zen/{historical}"));
         let tampered = compact_value(&tampered);
         assert!(matches!(
             verify_admission_receipt(&tampered, &sha256, &stored_envelopes, &[], &limits),
