@@ -109,9 +109,9 @@ pub fn lower_requirement(
     lower_deontic_law(&requirement.norm)
 }
 
-/// Select a candidate for L1's `norn.theorem-input/0.1` closed fragment.
+/// Select a candidate for L1's `norn.theorem-input/0.2` closed fragment.
 /// This does not produce a theorem input: L1 must still bind the hashed state
-/// model, validate/typecheck ZEN, bind sources and authorities, and hash `LawIR`.
+/// model, check Core premises, bind sources and authorities, and hash `LawIR`.
 /// An accepted candidate carries no proof status or evidence label.
 ///
 /// # Errors
@@ -393,6 +393,22 @@ pub fn check_defeasible_requirement(
     check(requirement, env, true).map_err(DefeasibleWithinRefusal::Requirement)
 }
 
+/// Only exact domains may justify totality. In particular a generic number
+/// cannot be assumed integral, and an integer cannot be narrowed by a read.
+fn cancel_read_covers(ty: &norn_ir::v2::ty::CoreType, input: &norn_expr::Type) -> bool {
+    use norn_expr::Type;
+    use norn_ir::v2::ty::CoreType;
+    match (ty, input) {
+        (CoreType::Bool, Type::Bool)
+        | (CoreType::Date, Type::Date)
+        | (CoreType::Duration, Type::Duration) => true,
+        (CoreType::Int(range), Type::Integer) => range.lo == i64::MIN && range.hi == i64::MAX,
+        (CoreType::Enum { values }, Type::Enum { values: actual }) => values.iter().eq(actual),
+        (CoreType::Option { inner }, Type::Optional(field)) => cancel_read_covers(inner, field),
+        _ => false,
+    }
+}
+
 fn check(
     requirement: &norn_ir::deontic::StructuredRequirement,
     env: &norn_expr::ZenTypeEnv,
@@ -475,12 +491,22 @@ fn check(
     if !declared.is_empty() && matches!(law.response, LawResponse::Invariant { .. }) {
         return Err(R::ExceptionResponse);
     }
-    let cancel = within.and_then(|(w, _millis)| w.cancel.as_ref());
+    if let Some(cancel) = within.and_then(|(w, _millis)| w.cancel.as_ref()) {
+        let admitted = crate::lifecycle_guard::admit(cancel).map_err(|_error| R::PredicateType)?;
+        let input = env.record(norn_expr::env::INPUT_RECORD);
+        for (path, ty) in admitted.read_types() {
+            if !input
+                .and_then(|record| record.fields.get(path.property.as_str()))
+                .is_some_and(|field| cancel_read_covers(ty, &field.ty))
+            {
+                return Err(R::PredicateType);
+            }
+        }
+    }
     for predicate in law
         .condition
         .iter()
         .chain(response)
-        .chain(cancel)
         .chain(declared.iter().map(|e| &e.condition))
     {
         let expression = Expression::compile(&predicate.0).map_err(|_error| R::PredicateType)?;

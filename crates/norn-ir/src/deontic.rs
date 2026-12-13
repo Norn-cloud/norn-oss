@@ -1,5 +1,5 @@
 //! Structured normative declarations. Data only; these are not authorization grants.
-use crate::{IrVersion01, LawIR, ZenExpression};
+use crate::{IrVersion01, LawIR, v2::core::CoreProgram};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -107,9 +107,15 @@ pub struct WithinTiming {
     pub trigger: String,
     /// What a trigger does while an activation is already open.
     pub retrigger: RetriggerPolicy,
-    /// Optional committed-state predicate that closes an open activation unpaid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel: Option<ZenExpression>,
+    /// A total Boolean program over the committed input snapshot bound as `self`.
+    /// When true it closes an open activation unpaid.
+    #[serde(
+        default,
+        deserialize_with = "crate::members::present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "CoreProgram")]
+    pub cancel: Option<CoreProgram>,
     /// Principal or role answerable for discharge; grants no authority.
     pub accountable: String,
     /// Business calendar for the deadline. No calendar is admitted yet: refuses.
