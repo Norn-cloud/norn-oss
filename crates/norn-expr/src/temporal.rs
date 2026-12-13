@@ -656,10 +656,7 @@ fn timestamp_shape(value: &str) -> Result<(), TemporalError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DstPolicy, TemporalError, TzdbBundle, naming_series_date_at, resolve_local_timestamp,
-        validate_timezone_in,
-    };
+    use super::{DstPolicy, TemporalError, resolve_local_timestamp};
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {

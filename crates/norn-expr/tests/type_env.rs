@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use super::support::{Model, name};
+use super::support::Model;
 use norn_expr::{EnvError, EnvOptions, FieldSource, TYPE_ENV_VERSION, Type, ZenTypeEnv};
 
 #[test]
