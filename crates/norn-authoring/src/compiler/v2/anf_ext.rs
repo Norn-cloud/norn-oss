@@ -15,12 +15,12 @@ use norn_ir::v2::ty::CoreType;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::types::rounding;
 use super::{Core, Env, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::lambda::step;
 use crate::compiler::v2::syntax::Scope;
+use crate::compiler::v2::types::rounding;
 
 const MAX_WIDENINGS: usize = 4;
 

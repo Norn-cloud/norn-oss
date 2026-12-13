@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::LinkId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, FootprintMap, Op, ReadPath, ReadSource};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{TableId, ValueId};
 
 use crate::tally;
 
@@ -277,52 +277,63 @@ impl Deps<'_> {
                 let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
                 (union(&cond_fp, &both), traps)
             }
-            Op::Match { table, scrutinees } => {
-                let scrut = self.all(scrutinees);
-                let mut out = scrut.clone();
-                let mut traps: Option<Footprint> = None;
-                let program = self.program;
-                if let Some(table) = program.tables.get(*table) {
-                    let mut guard_prefix = Footprint::default();
-                    for arm in table.arms.iter() {
-                        if let Some(guard) = &arm.guard {
-                            let (guard_fp, guard_traps) = self.block(guard);
-                            out = union(&out, &guard_fp);
-                            traps =
-                                opt_union(traps, guard_traps.map(|fp| union(&guard_prefix, &fp)));
-                            guard_prefix = union(&guard_prefix, &guard_fp);
-                        }
-                        let (body_fp, body_traps) = self.block(&arm.body);
-                        out = union(&out, &body_fp);
-                        traps = opt_union(traps, body_traps.map(|fp| union(&guard_prefix, &fp)));
-                    }
-                }
-                (out, traps.map(|fp| union(&scrut, &fp)))
-            }
+            Op::Match { table, scrutinees } => self.matching(*table, scrutinees),
             Op::Fold {
                 list,
                 init,
                 acc,
                 elem,
                 step,
-            } => {
-                let items = self.get(*list);
-                let mut state = union(&items, &self.get(*init));
-                let mut traps: Option<Footprint> = None;
-                loop {
-                    self.by_value.insert(*acc, state.clone());
-                    self.by_value.insert(*elem, items.clone());
-                    let (step_fp, step_traps) = self.block(step);
-                    let next_traps =
-                        opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));
-                    let next = union(&state, &step_fp);
-                    if next == state && next_traps == traps {
-                        break (state, traps);
-                    }
-                    state = next;
-                    traps = next_traps;
+            } => self.fold((*list, *init), (*acc, *elem), step),
+        }
+    }
+
+    fn matching(
+        &mut self,
+        table: TableId,
+        scrutinees: &[ValueId],
+    ) -> (Footprint, Option<Footprint>) {
+        let scrut = self.all(scrutinees);
+        let mut out = scrut.clone();
+        let mut traps: Option<Footprint> = None;
+        let program = self.program;
+        if let Some(table) = program.tables.get(table) {
+            let mut guard_prefix = Footprint::default();
+            for arm in table.arms.iter() {
+                if let Some(guard) = &arm.guard {
+                    let (guard_fp, guard_traps) = self.block(guard);
+                    out = union(&out, &guard_fp);
+                    traps = opt_union(traps, guard_traps.map(|fp| union(&guard_prefix, &fp)));
+                    guard_prefix = union(&guard_prefix, &guard_fp);
                 }
+                let (body_fp, body_traps) = self.block(&arm.body);
+                out = union(&out, &body_fp);
+                traps = opt_union(traps, body_traps.map(|fp| union(&guard_prefix, &fp)));
             }
+        }
+        (out, traps.map(|fp| union(&scrut, &fp)))
+    }
+
+    fn fold(
+        &mut self,
+        (list, init): (ValueId, ValueId),
+        (acc, elem): (ValueId, ValueId),
+        step: &Block,
+    ) -> (Footprint, Option<Footprint>) {
+        let items = self.get(list);
+        let mut state = union(&items, &self.get(init));
+        let mut traps: Option<Footprint> = None;
+        loop {
+            self.by_value.insert(acc, state.clone());
+            self.by_value.insert(elem, items.clone());
+            let (step_fp, step_traps) = self.block(step);
+            let next_traps = opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));
+            let next = union(&state, &step_fp);
+            if next == state && next_traps == traps {
+                break (state, traps);
+            }
+            state = next;
+            traps = next_traps;
         }
     }
 }

@@ -190,7 +190,11 @@ fn renamed(program: &CoreProgram) -> CoreProgram {
     serde_json::from_str(&text).expect("renamed program")
 }
 fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
-    checks.iter().find(|check| check.member == member).map(codes).unwrap_or_default()
+    checks
+        .iter()
+        .find(|check| check.member == member)
+        .map(codes)
+        .unwrap_or_default()
 }
 
 proptest! {

@@ -4,6 +4,7 @@
     clippy::indexing_slicing,
     reason = "bounded test fixtures"
 )]
+use super::explicit::expr::{self as explicit_expr, Type as ExprType, Val as ExprVal};
 use norn_core::{
     AdmittedCore, CoreEnv, Dec, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
@@ -13,7 +14,6 @@ use norn_ir::v2::ty::{CoreType, IntRange};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use super::explicit::expr::{self as explicit_expr, Type as ExprType, Val as ExprVal};
 const WIDE2: &str = "792281625142643375935439503.35";
 fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("typed test fixture")

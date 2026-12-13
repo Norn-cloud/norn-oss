@@ -15,8 +15,7 @@ use serde_json::{Map, Value};
 use super::value_schema::{ValueSchema, assignable};
 
 pub(crate) use super::expr_render::{
-    ScaledProfile, action_stamp_core_program, assert_expression_budget, core_program_to_json,
-    lower_core_if_chain_json, lower_core_if_chain_scaled_json, lower_expr_to_core,
+    ScaledProfile, assert_expression_budget, lower_core_if_chain_scaled_json, lower_expr_to_core,
     lower_expr_to_core_bool_json, lower_expr_to_core_bool_scaled_json, lower_expr_to_core_json,
     lower_expr_to_core_scaled_json, narrow_subject_schema, parsed_temporal,
     value_schema_to_core_type, zen_key,

@@ -1,7 +1,7 @@
 //! Builtin call lowering, operand alignment, literal retyping, and type joins
 //! split out of [`super`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, SECONDS_BETWEEN_SCALE, UnOp};
 use norn_ir::v2::idx::ValueId;

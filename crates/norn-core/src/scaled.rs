@@ -2,7 +2,7 @@
 //! over [`Dec`] for declared numeric profiles.
 //!
 //! Ported from `vendor/zen/core/expression/src/scaled.rs` (part of the
-//! vendored GoRules ZEN profile, MIT-licensed, Copyright 2023 GoRules.io;
+//! vendored `GoRules` ZEN profile, MIT-licensed, Copyright 2023 GoRules.io;
 //! see `vendor/zen/LICENSE` and `NOTICE`), preserving the exact ten
 //! scaled-arithmetic claims over Ring-0 [`Dec`] values without altering
 //! ordinary Core arithmetic, delegating rounding-site and exact result-scale
@@ -301,20 +301,17 @@ pub fn rescale(value: Dec, scale: u8, rounding: Rounding) -> Result<Dec, ScaledR
         return Err(ScaledRefusal::OutsideDeclaredScale);
     }
     let (mantissa, norm_scale) = normalize_parts(value.mantissa(), value.scale());
-    let scaled_coeff = match scale.checked_sub(norm_scale) {
-        Some(up) => {
-            let factor = pow10(up).ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
-            mantissa
-                .checked_mul(factor)
-                .ok_or(ScaledRefusal::ScaledCoefficientOverflow)?
-        }
-        None => {
-            let drop = norm_scale
-                .checked_sub(scale)
-                .ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
-            let divisor = pow10(drop).ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
-            rounded_quotient(rounding, mantissa, divisor)?
-        }
+    let scaled_coeff = if let Some(up) = scale.checked_sub(norm_scale) {
+        let factor = pow10(up).ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
+        mantissa
+            .checked_mul(factor)
+            .ok_or(ScaledRefusal::ScaledCoefficientOverflow)?
+    } else {
+        let drop = norm_scale
+            .checked_sub(scale)
+            .ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
+        let divisor = pow10(drop).ok_or(ScaledRefusal::ScaledCoefficientOverflow)?;
+        rounded_quotient(rounding, mantissa, divisor)?
     };
     to_decimal(scaled_coeff, scale)
 }

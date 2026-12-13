@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, Param, ReadPath, UnOp};
-use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::idx::{IdxVec, ParamId, ValueId};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
 use norn_ir::{DecimalLiteral, LinkId, PropertyId, Rounding, UnitRef, UnitSystem, ValueLimits};
 use serde_json::Value;
@@ -744,20 +744,6 @@ pub(crate) fn lower_expr_to_core_bool_scaled_json(
     }
     let program = lowerer.finish(result);
     core_program_to_json(&program, at)
-}
-
-/// Lowers an ordered chain of `(Option<condition>, value)` rows into one
-/// nested-`Op::If` [`CoreProgram`] (used by exact numeric `expressionNode`s).
-///
-/// # Errors
-///
-/// Returns [`CompileError`] if any row fails lowering or branch types disagree.
-pub(crate) fn lower_core_if_chain_json(
-    rows: &[(Option<Expr>, Expr)],
-    scope: &Scope,
-    at: P<Node>,
-) -> Result<Value, CompileError> {
-    lower_core_if_chain_scaled_json(rows, scope, None, at)
 }
 
 /// Lowers an ordered chain of `(Option<condition>, value)` rows under an optional

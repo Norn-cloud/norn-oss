@@ -20,7 +20,7 @@ use super::def_helpers::{
 };
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
-    diagnostic_for_node, exact_number, is_string_literal_like,
+    exact_number, is_string_literal_like,
 };
 use super::value_schema::{BudgetExceeded, ExpansionBudget};
 

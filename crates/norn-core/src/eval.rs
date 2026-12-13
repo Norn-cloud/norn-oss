@@ -496,6 +496,53 @@ impl<'a> Machine<'a> {
                 scale,
                 rounding,
             } => self.scaled_binary(at, *fun, (*lhs, *rhs), (*scale, *rounding)),
+            Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. } => self.temporal(binding),
+            Op::StartsWith { text, prefix } => {
+                ops::eval_starts_with((self.get(*text)?, self.get(*prefix)?)).map_err(lift)
+            }
+            Op::Take { text, count } => ops::eval_take(self.get(*text)?, *count).map_err(lift),
+            Op::Tokens {
+                text,
+                max_count,
+                max_bytes,
+            } => tokens::evaluate(self.get(*text)?, (*max_count, *max_bytes), &binding.ty)
+                .map_err(lift),
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let taken = *self.get(*cond)? == Value::Bool(true);
+                self.block(if taken { then } else { otherwise })
+            }
+            Op::Match { table, scrutinees } => self.matching(at, *table, scrutinees),
+            Op::Fold {
+                list,
+                init,
+                acc,
+                elem,
+                step,
+            } => self.fold(binding, (*list, *init), (*acc, *elem), step),
+            Op::Unwrap { value } => self.unwrap_value(at, *value),
+            Op::Record { .. } => self.structure(binding),
+            Op::List { items } => self.list(binding, items),
+            Op::ListConcat { lhs, rhs } => self.list_concat(binding, *lhs, *rhs),
+            Op::Tally { .. } | Op::Field { .. } => self.structure(binding),
+            Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
+            Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
+        }
+    }
+
+    fn temporal(&self, binding: &Let) -> Result<Value, Stop> {
+        let at = binding.id;
+        let lift = |error: Fault| fault(at, error);
+        match &binding.op {
             Op::DateAddMonths { date, months, mode } => {
                 let (Value::Date(date), Value::Int(months)) =
                     (self.get(*date)?, self.get(*months)?)
@@ -518,16 +565,6 @@ impl<'a> Machine<'a> {
                 self.get(*b_end)?,
             ))
             .map_err(lift),
-            Op::StartsWith { text, prefix } => {
-                ops::eval_starts_with((self.get(*text)?, self.get(*prefix)?)).map_err(lift)
-            }
-            Op::Take { text, count } => ops::eval_take(self.get(*text)?, *count).map_err(lift),
-            Op::Tokens {
-                text,
-                max_count,
-                max_bytes,
-            } => tokens::evaluate(self.get(*text)?, (*max_count, *max_bytes), &binding.ty)
-                .map_err(lift),
             Op::DaysBetween { from, to } => {
                 ops::eval_days_between((self.get(*from)?, self.get(*to)?)).map_err(lift)
             }
@@ -549,23 +586,36 @@ impl<'a> Machine<'a> {
                 self.tzdb,
             )
             .map_err(lift),
-            Op::If {
-                cond,
-                then,
-                otherwise,
-            } => {
-                let taken = *self.get(*cond)? == Value::Bool(true);
-                self.block(if taken { then } else { otherwise })
-            }
-            Op::Match { table, scrutinees } => self.matching(at, *table, scrutinees),
-            Op::Fold {
-                list,
-                init,
-                acc,
-                elem,
-                step,
-            } => self.fold(binding, (*list, *init), (*acc, *elem), step),
-            Op::Unwrap { value } => self.unwrap_value(at, *value),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::ScaledBinary { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tally { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => Err(Stop::Internal("temporal op")),
+        }
+    }
+
+    fn structure(&self, binding: &Let) -> Result<Value, Stop> {
+        let at = binding.id;
+        let lift = |error: Fault| fault(at, error);
+        match &binding.op {
             Op::Record { fields } => {
                 let mut out = BTreeMap::new();
                 for (name, id) in fields {
@@ -573,8 +623,6 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Value::Record(out))
             }
-            Op::List { items } => self.list(binding, items),
-            Op::ListConcat { lhs, rhs } => self.list_concat(binding, *lhs, *rhs),
             Op::Tally {
                 list,
                 filter,
@@ -595,8 +643,33 @@ impl<'a> Machine<'a> {
                 };
                 fields.get(field).cloned().ok_or(Stop::Internal("field"))
             }
-            Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.get(*value).cloned(),
-            Op::ReadSetting { key, as_of } => self.setting(binding, key, *as_of),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::ScaledBinary { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => Err(Stop::Internal("structural op")),
         }
     }
 

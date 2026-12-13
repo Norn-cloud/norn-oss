@@ -1,18 +1,13 @@
 //! `Norn.*` intrinsic calls, `unsafeZen` escapes, and array/string method-call
 //! lowering split out of [`super::flow_syntax_expr`].
 
-use std::collections::HashSet;
-
-use serde_json::Value;
 use tsrs_ast::{Kind, Node};
 use tsrs_checker::{Checker, is_tuple_type_exported};
 use tsrs_core::P;
 
-use crate::checker::resolve::list_nodes;
-
 use super::expr::{BinaryOp, BinderId, CallFn, ClosureFn, Expr};
 use super::flow_syntax::{DecisionHooks, Env, SyntaxCompiler};
-use super::types::{CompileError, diagnostic_for_node};
+use super::types::CompileError;
 use super::value_schema::ExpansionBudget;
 
 struct CallSpec<'a> {
