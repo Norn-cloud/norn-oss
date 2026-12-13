@@ -631,73 +631,53 @@ fn organizations_are_isolated_while_environments_share_principals() {
     assert_eq!(declined, wrong(&mut cell_a, None));
 }
 
-fn fault_sweep(kinds: &[K], first: &[u32], later: &[u32]) -> (u32, u32, Vec<String>) {
-    let dir = tempfile::tempdir().unwrap();
-    let (sc, ow, bd) = (scope("org_a", "prod"), ua("owner"), sub(&[]));
-    let mut plans: Vec<(K, u32, &[u32])> = Vec::new();
-    for k in [K::Crash, K::Io] {
-        if kinds.contains(&k) {
-            plans.extend([(k, 0, first), (k, 1, later)]);
+fn fault_plan(
+    env: (&Path, &CellScope, &str, &str),
+    id: usize,
+    (kind, tx, stmts): (K, u32, &[u32]),
+) -> (u32, u32) {
+    let ((dir, sc, ow, bd), mut vac, mut whole, mut past, mut seq) = (env, 0u32, 0u32, false, 0u64);
+    for &st in stmts {
+        if past && st != u32::MAX {
+            continue;
         }
-    }
-    let cp = [u32::MAX];
-    if kinds.contains(&K::Commit) {
-        plans.extend([(K::Commit, 0, &cp[..]), (K::Commit, 1, &cp[..])]);
-    }
-    let (mut vac, mut whole, mut unex, mut seq) = (0u32, 0u32, Vec::new(), 0u64);
-    for (kind, tx, stmts) in plans {
-        let mut past = false;
-        for &st in stmts {
-            if past && st != u32::MAX {
-                continue;
-            }
-            seq += 1;
-            let p = dir.path().join(format!("f-{seq}.sqlite"));
-            let sw = FaultSwitch::default();
-            let mut c = open_f(&p, &sc, &sw).unwrap();
-            sw.arm(EngineFault {
-                kind,
-                transaction: tx,
-                at_statement: st,
-            });
-            let resp = c.prov(Some(&ow), &bd);
-            let hit = sw.disarm();
-            drop(c);
-            let mut c = open_f(&p, &sc, &sw).unwrap();
-            if hit {
-                let w = c.t.is_provisioned();
-                let ret = c.prov(Some(&ow), &bd);
-                assert!(
-                    resp.status >= 400 && json_of(&resp)["code"].is_string() && ret.status == 200
-                );
-                assert_eq!(
-                    json_of(&ret)["outcome"],
-                    if w { "replayed" } else { "provisioned" }
-                );
-                if w {
-                    whole += 1;
-                } else {
-                    vac += 1;
-                }
-                past = false;
-            } else {
-                assert!(resp.status == 200 && c.t.is_provisioned());
-                past = true;
-            }
-            assert_eq!(c.defs(Some(&ow), NOW).status, 200);
-            drop(c);
-            for x in ["", "-wal", "-shm", "-journal"] {
-                let file = format!("{}{x}", p.display());
-                if let Err(error) = fs::remove_file(&file) {
-                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{file}");
-                }
+        seq += 1;
+        let (p, sw) = (
+            dir.join(format!("f-{id}-{seq}.sqlite")),
+            FaultSwitch::default(),
+        );
+        let mut c = open_f(&p, sc, &sw).unwrap();
+        sw.arm(EngineFault {
+            kind,
+            transaction: tx,
+            at_statement: st,
+        });
+        let (resp, hit) = (c.prov(Some(ow), bd), sw.disarm());
+        drop(c);
+        let mut c = open_f(&p, sc, &sw).unwrap();
+        if hit {
+            let (w, ret) = (c.t.is_provisioned(), c.prov(Some(ow), bd));
+            assert!(resp.status >= 400 && json_of(&resp)["code"].is_string() && ret.status == 200);
+            assert_eq!(
+                json_of(&ret)["outcome"],
+                if w { "replayed" } else { "provisioned" }
+            );
+            *(if w { &mut whole } else { &mut vac }) += 1;
+            past = false;
+        } else {
+            assert!(resp.status == 200 && c.t.is_provisioned());
+            past = true;
+        }
+        assert_eq!(c.defs(Some(ow), NOW).status, 200);
+        drop(c);
+        for x in ["", "-wal", "-shm", "-journal"] {
+            let file = format!("{}{x}", p.display());
+            if let Err(error) = fs::remove_file(&file) {
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{file}");
             }
         }
-        if !past && stmts.len() > 1 {
-            unex.push(format!("{kind:?} tx {tx}"));
-        }
     }
-    (vac, whole, unex)
+    (vac, whole)
 }
 
 #[test]
@@ -706,7 +686,28 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
         .chain((1..60).map(|k| k * 211))
         .chain([u32::MAX])
         .collect();
-    let (vac, whole, _) = fault_sweep(&[K::Crash, K::Io, K::Commit], &first, &[0, 1, u32::MAX]);
+    let dir = tempfile::tempdir().unwrap();
+    let (sc, ow, bd) = (scope("org_a", "prod"), ua("owner"), sub(&[]));
+    let (later, commit) = ([0, 1, u32::MAX], [u32::MAX]);
+    let plans = [
+        (K::Crash, 0, first.as_slice()),
+        (K::Crash, 1, &later[..]),
+        (K::Io, 0, first.as_slice()),
+        (K::Io, 1, &later[..]),
+        (K::Commit, 0, &commit[..]),
+        (K::Commit, 1, &commit[..]),
+    ];
+    let env = (dir.path(), &sc, ow.as_str(), bd.as_str());
+    let (vac, whole) = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(plans.len());
+        for (id, plan) in plans.into_iter().enumerate() {
+            handles.push(s.spawn(move || fault_plan(env, id, plan)));
+        }
+        handles.into_iter().fold((0u32, 0u32), |(vac, whole), h| {
+            let (v, w) = h.join().unwrap();
+            (vac + v, whole + w)
+        })
+    });
     assert!(vac >= 16, "vac={vac} whole={whole}");
 }
 
