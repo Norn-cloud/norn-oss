@@ -285,9 +285,9 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
     Ok(Report {
         ok: units.len() == keyed.len()
             && units.iter().all(|unit| {
-            matches!(unit.outcome, Outcome::Cached | Outcome::Proved)
-                || (options.mode == Mode::PrintKey && unit.outcome == Outcome::Missing)
-        }),
+                matches!(unit.outcome, Outcome::Cached | Outcome::Proved)
+                    || (options.mode == Mode::PrintKey && unit.outcome == Outcome::Missing)
+            }),
         key,
         elapsed_ms: started.elapsed().as_millis(),
         units,

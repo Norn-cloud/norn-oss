@@ -244,8 +244,9 @@ fn proof_passed(result: &str) -> bool {
 }
 
 fn proved(stdout: &str, model: &str, obligations: u64) -> bool {
-    let values: Result<Vec<serde_json::Value>, _> =
-        serde_json::Deserializer::from_str(stdout).into_iter().collect();
+    let values: Result<Vec<serde_json::Value>, _> = serde_json::Deserializer::from_str(stdout)
+        .into_iter()
+        .collect();
     let Ok(values) = values else {
         return false;
     };
@@ -269,47 +270,46 @@ fn proved(stdout: &str, model: &str, obligations: u64) -> bool {
         && field("passed").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
 pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Execution {
     let spock = resolved.binary.to_string_lossy().into_owned();
     let node = resolved.node.as_deref().unwrap_or(Path::new("node"));
     let (program, args): (&Path, Vec<String>) = match &unit.check {
-        Check::Verus { module, flags, .. } => (
-            &resolved.binary,
-            flags
-                .iter()
-                .map(|flag| (*flag).to_owned())
-                .chain([module.clone()])
-                .collect(),
-        ),
+        Check::Verus { module, flags, .. } => {
+            let mut args = owned(flags);
+            args.push(module.clone());
+            (resolved.binary.as_path(), args)
+        }
         Check::SpockTraces { .. } => (
             node,
-            [
+            owned(&[
                 "formal/spock/validate_traces.mjs",
                 "--self-test",
                 "--require-spock",
                 "--spock",
-                &spock,
-            ]
-            .map(str::to_owned)
-            .to_vec(),
+                spock.as_str(),
+            ]),
         ),
-        Check::SpockProve { spec, model, .. } => (
-            &resolved.binary,
-            [
-                "prove",
-                &format!("{TRACES}/{spec}.spock"),
-                "--model",
-                model,
-                "--ignore-expect",
-                "--json",
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-        ),
-        Check::SpockScript { script, .. } => (
-            node,
-            vec![format!("{KERNEL}/{script}.mjs"), spock.clone()],
-        ),
+        Check::SpockProve { spec, model, .. } => {
+            let spec = format!("{TRACES}/{spec}.spock");
+            (
+                resolved.binary.as_path(),
+                owned(&[
+                    "prove",
+                    spec.as_str(),
+                    "--model",
+                    *model,
+                    "--ignore-expect",
+                    "--json",
+                ]),
+            )
+        }
+        Check::SpockScript { script, .. } => {
+            (node, vec![format!("{KERNEL}/{script}.mjs"), spock.clone()])
+        }
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = match capture(program, &args, root) {
@@ -327,7 +327,10 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let failure = if !output.status.success() {
-        Some(format!("{name} failed with {} for {}", output.status, unit.id))
+        Some(format!(
+            "{name} failed with {} for {}",
+            output.status, unit.id
+        ))
     } else {
         match &unit.check {
             Check::Verus { module, .. } => (!proof_passed(&text))
