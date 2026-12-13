@@ -139,6 +139,14 @@ fn step_schema() -> Value {
     })
 }
 
+pub(crate) fn predicate_schema() -> Value {
+    json!({
+        "type":"object","description":"Total Boolean Core program over direct self snapshot reads.",
+        "required":["params","body"], "additionalProperties":false,
+        "properties":{"params":{"type":"array","maxItems":0},"tables":{"type":"array"},"body":{"type":"object","required":["lets","result"]}}
+    })
+}
+
 fn target_schema() -> Value {
     json!({
         "type": "object",
@@ -177,10 +185,10 @@ fn target_schema() -> Value {
                 "title": "check_invariant",
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["kind", "expr"],
+                "required": ["kind", "program"],
                 "properties": {
                     "kind": { "const": "check_invariant" },
-                    "expr": { "type": "string", "description": "Candidate invariant expression evaluated against committed rows." },
+                    "program": predicate_schema(),
                     "objectType": { "type": "string", "description": "Optional qualified object type filter." }
                 }
             },
@@ -250,7 +258,7 @@ pub(crate) fn tools() -> Result<Vec<McpTool>, String> {
             "refusalCode":{"type":"string"},"actionId":{"type":"string"},
             "creatorActionId":{"type":"string"},"approverActionId":{"type":"string"},
             "deadlineMs":{"type":"integer","minimum":1},
-            "expr":{"type":"string"},"objectType":{"type":"string"}
+            "program":predicate_schema(),"objectType":{"type":"string"}
         }), &["sessionId","mode"][..], false, None),
     ].into_iter().map(|(name,description,properties,required,read_only,defs)| {
         let mut input_schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});

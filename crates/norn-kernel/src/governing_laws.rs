@@ -888,20 +888,21 @@ pub fn evaluate_linked_with_audit(
     eval::evaluate_linked_with_audit(catalog, key, values, links, remaining)
 }
 
-/// Evaluate a bounded candidate predicate over an exploration row bound as `self`.
-pub fn evaluate_candidate_predicate(text: &str, values: &JsonObject) -> Result<bool, String> {
-    let context = Value::object([(
-        "self",
-        expr_object(values).map_err(|error| error.to_string())?,
-    )]);
-    let expression = norn_expr::Expression::compile(text).map_err(|error| error.to_string())?;
-    let result = TurnFuel::default()
-        .spend(|budget| expression.evaluate_metered(&context, budget))
-        .result
-        .map_err(|error| error.to_string())?;
-    if let Value::Bool(value) = result.value() {
-        Ok(*value)
-    } else {
-        Err("candidate predicate must return a boolean".to_owned())
+/// A total, Boolean Core predicate over direct snapshot reads of `self`.
+/// Admission is independent of row count and shared by every replay attempt.
+pub struct CandidatePredicate(norn_core::AdmittedCore);
+
+impl CandidatePredicate {
+    /// # Errors
+    /// Rejects non-Boolean, partial, parameterized or non-local programs.
+    pub fn admit(program: &norn_ir::v2::core::CoreProgram) -> Result<Self, String> {
+        norn_checker::lifecycle_guard::admit(program).map(Self)
+    }
+
+    /// # Errors
+    /// Rejects missing or ill-typed reads and evaluation faults.
+    pub fn holds(&self, values: &norn_ir::RuntimeObject) -> Result<bool, String> {
+        let mut work = self.0.budget();
+        norn_checker::lifecycle_guard::evaluate_admitted_runtime_row(&self.0, values, &mut work)
     }
 }

@@ -1055,17 +1055,13 @@ mod tests {
                 key: FactKey::new("source.Connection", id),
                 expected,
                 mutation: FactMutation::Put {
-                    values: BTreeMap::from([
-                        ("id".to_owned(), RuntimeValue::String(id.to_owned())),
-                        (
-                            "mapping_id".to_owned(),
-                            RuntimeValue::String(mapping_id.to_owned()),
-                        ),
-                        (
-                            "connector_id".to_owned(),
-                            RuntimeValue::String(connector_id.to_owned()),
-                        ),
-                    ]),
+                    values: [
+                        ("id", id),
+                        ("mapping_id", mapping_id),
+                        ("connector_id", connector_id),
+                    ]
+                    .map(|(key, value)| (key.to_owned(), RuntimeValue::String(value.to_owned())))
+                    .into(),
                 },
             }],
             ..CellCommit::empty()
@@ -1076,86 +1072,43 @@ mod tests {
     #[test]
     fn connection_connectors_reads_mapping_id_and_connector_id_and_fails_closed_on_truncation() {
         let mut cell = open_connection_cell();
-        put_connection(
-            &mut cell,
-            "conn-1",
-            "erpnext.rest.mapping",
-            "erpnext.bound.connector",
-            1_000,
-        );
-        put_connection(
-            &mut cell,
-            "conn-2",
-            "other.mapping",
-            "other.connector",
-            2_000,
-        );
-
+        let pin = |id: &str, mapping: &str, connector: Option<&str>| ConnectionBindingPin {
+            connection_id: id.into(),
+            mapping_id: mapping.into(),
+            connector_id: connector.map(str::to_owned),
+        };
+        let mapping = "erpnext.rest.mapping";
+        let bound = "erpnext.bound.connector";
+        let other = "other.connector";
+        put_connection(&mut cell, "conn-1", mapping, bound, 1_000);
+        put_connection(&mut cell, "conn-2", "other.mapping", other, 2_000);
         let empty_configured = BTreeSet::new();
         let bindings =
             effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
                 .unwrap();
-        assert_eq!(
-            bindings,
-            BTreeSet::from([
-                ConnectionBindingPin {
-                    connection_id: "conn-1".to_owned(),
-                    mapping_id: "erpnext.rest.mapping".to_owned(),
-                    connector_id: Some("erpnext.bound.connector".to_owned()),
-                },
-                ConnectionBindingPin {
-                    connection_id: "conn-2".to_owned(),
-                    mapping_id: "other.mapping".to_owned(),
-                    connector_id: Some("other.connector".to_owned()),
-                },
-            ])
-        );
+        let expected = [
+            pin("conn-1", mapping, Some(bound)),
+            pin("conn-2", "other.mapping", Some(other)),
+        ];
+        assert_eq!(bindings, BTreeSet::from(expected));
         assert_eq!(
             capture_run_start_bindings(&cell.owner().read(), &empty_configured).unwrap(),
             Some(bindings.clone())
         );
 
-        put_connection(
-            &mut cell,
-            "conn-1b",
-            "erpnext.rest.mapping",
-            "erpnext.bound.connector",
-            3_000,
-        );
+        put_connection(&mut cell, "conn-1b", mapping, bound, 3_000);
         let with_second =
             effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 10)
                 .unwrap();
         assert_ne!(with_second, bindings);
-        assert!(with_second.contains(&ConnectionBindingPin {
-            connection_id: "conn-1b".to_owned(),
-            mapping_id: "erpnext.rest.mapping".to_owned(),
-            connector_id: Some("erpnext.bound.connector".to_owned()),
-        }));
+        assert!(with_second.contains(&pin("conn-1b", mapping, Some(bound))));
 
-        let configured = BTreeSet::from([
-            ConnectionBindingPin {
-                connection_id: "cfg-only".to_owned(),
-                mapping_id: "erpnext.rest.mapping".to_owned(),
-                connector_id: Some("erpnext.cfg.connector".to_owned()),
-            },
-            ConnectionBindingPin {
-                connection_id: "conn-1".to_owned(),
-                mapping_id: "override.mapping".to_owned(),
-                connector_id: None,
-            },
-        ]);
+        let cfg = pin("cfg-only", mapping, Some("erpnext.cfg.connector"));
+        let configured = BTreeSet::from([cfg.clone(), pin("conn-1", "override.mapping", None)]);
         let with_configured =
             effective_connection_bindings_within(&cell.owner().read(), &configured, 10).unwrap();
-        assert!(with_configured.contains(&ConnectionBindingPin {
-            connection_id: "cfg-only".to_owned(),
-            mapping_id: "erpnext.rest.mapping".to_owned(),
-            connector_id: Some("erpnext.cfg.connector".to_owned()),
-        }));
-        assert!(with_configured.contains(&ConnectionBindingPin {
-            connection_id: "conn-1".to_owned(),
-            mapping_id: "override.mapping".to_owned(),
-            connector_id: Some("erpnext.bound.connector".to_owned()),
-        }));
+        assert!(with_configured.contains(&cfg));
+        assert!(with_configured.contains(&pin("conn-1", "override.mapping", Some(bound))));
 
         let err = effective_connection_bindings_within(&cell.owner().read(), &empty_configured, 1)
             .expect_err("truncated connection scan must fail closed");

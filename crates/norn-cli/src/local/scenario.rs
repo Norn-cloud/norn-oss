@@ -219,7 +219,7 @@ pub(super) enum ScenarioStep {
     /// Reviewed quarantine assertion as the step's actor, never a business write.
     AssertQuarantine(Box<AssertQuarantineStep>),
     AssertInvariant {
-        expr: String,
+        program: Box<norn_ir::v2::core::CoreProgram>,
         object_type: Option<String>,
         holds: bool,
     },
@@ -671,12 +671,12 @@ fn execute_step(
         } => Ok(run_observation_step(cell, observed, mapping, *replayed)),
         ScenarioStep::AssertQuarantine(s) => Ok(run_assert_quarantine_step(cell, scenario, s)),
         ScenarioStep::AssertInvariant {
-            expr,
+            program,
             object_type,
             holds,
         } => {
             let actual = cell
-                .explore_invariant_holds(expr, object_type.as_deref())
+                .explore_invariant_holds(program, object_type.as_deref())
                 .map_err(|refusal| super::format_refusal(&refusal))?;
             Ok(if actual == *holds {
                 Ok(())

@@ -253,9 +253,13 @@ pub(super) fn parse_step(
             })
         }
         "assert_invariant" => {
-            reject_unknown_keys(obj, &["op", "expr", "type", "holds"], ctx)?;
+            reject_unknown_keys(obj, &["op", "program", "type", "holds"], ctx)?;
             Ok(ScenarioStep::AssertInvariant {
-                expr: req_string(obj, "expr", ctx)?,
+                program: norn_ir::runtime::decode(
+                    obj.get("program")
+                        .ok_or_else(|| format!("{ctx}: program is required"))?,
+                )
+                .map_err(|error| format!("{ctx}: invalid invariant program: {error}"))?,
                 object_type: opt_string(obj, "type", ctx)?,
                 holds: opt_bool(obj, "holds", ctx)?
                     .ok_or_else(|| format!("{ctx}: holds is required"))?,

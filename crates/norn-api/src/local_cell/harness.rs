@@ -701,10 +701,10 @@ impl ScenarioCell {
     /// Evaluate a bounded candidate predicate over all matching committed rows.
     pub fn explore_invariant_holds(
         &self,
-        expr: &str,
+        program: &norn_ir::v2::core::CoreProgram,
         object_type: Option<&str>,
     ) -> Result<bool, Refusal> {
-        crate::explore::invariant_holds(&self.explore_snapshot()?, expr, object_type)
+        crate::explore::invariant_holds(&self.explore_snapshot()?, program, object_type)
     }
 }
 

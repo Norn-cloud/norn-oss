@@ -43,7 +43,7 @@ impl ExploreExportMode {
 #[derive(Debug, Args, Default)]
 pub(crate) struct ExploreArgs {
     /// Run bounded deterministic exploration (`coverage`, `sod:<create>:<approve>`,
-    /// `race:<actA>:<actB>[:<type>]`, `sla:<type>[:<ms>]`, `invariant:[<type>::]<expr>`,
+    /// `race:<actA>:<actB>[:<type>]`, `sla:<type>[:<ms>]`, `invariant:[<type>::]<CoreProgram JSON>`,
     /// `state:<type>:<state>`, `action:<id>[:<role>]`, or a JSON target object).
     #[arg(long, value_name = "TARGET")]
     pub(crate) explore: Option<String>,
@@ -335,7 +335,7 @@ fn parse_explore_target(raw: &str) -> Result<(Value, Value, bool), String> {
     let Some((prefix, rest)) = trimmed.split_once(':') else {
         return Err(format!(
             "invalid --explore target `{raw}`; use coverage, sod:<create>:<approve>, \
-             race:<actA>:<actB>[:<type>], sla:<type>[:<ms>], invariant:[<type>::]<expr>, \
+             race:<actA>:<actB>[:<type>], sla:<type>[:<ms>], invariant:[<type>::]<CoreProgram JSON>, \
              state:<type>:<state>, action:<id>[:<role>], or a JSON target object"
         ));
     };
@@ -369,12 +369,22 @@ fn parse_explore_target(raw: &str) -> Result<(Value, Value, bool), String> {
             }
             None => json!({"kind": "sla_dead_end", "objectType": rest}),
         },
-        "invariant" => match rest.rsplit_once("::") {
-            Some((kind, expr)) => {
-                json!({"kind": "check_invariant", "objectType": kind, "expr": expr})
+        "invariant" => {
+            let (kind, source) = if rest.trim_start().starts_with('{') {
+                (None, rest)
+            } else {
+                let (kind, source) = rest
+                    .split_once("::")
+                    .ok_or("invariant requires a Core program JSON object")?;
+                (Some(kind), source)
+            };
+            let program: norn_ir::v2::core::CoreProgram = serde_json::from_str(source)
+                .map_err(|error| format!("invalid invariant Core program: {error}"))?;
+            match kind {
+                Some(name) => json!({"kind":"check_invariant","objectType":name,"program":program}),
+                None => json!({"kind":"check_invariant","program":program}),
             }
-            None => json!({"kind": "check_invariant", "expr": rest}),
-        },
+        }
         "state" => {
             let (kind, state) = rest
                 .split_once(':')
@@ -416,7 +426,7 @@ fn preserve_for_target(target: &Value) -> (Value, bool) {
         "check_invariant" => (
             json!({
                 "preserve": "invariant_violated",
-                "expr": target.get("expr"),
+                "program": target.get("program"),
                 "objectType": target.get("objectType"),
             }),
             true,
