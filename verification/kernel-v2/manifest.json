@@ -190,7 +190,7 @@
     }
   },
   "federationCorrespondence": {
-    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. The hosted dispatch pin covers the cursor and timeout implementation. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
+    "scope": "The signed host and the native actor replay two reservations against ten fixed observations. A second history at the same event position must refuse the first reservation checkpoint when the amount differs. A separate paged replay interrupts sender acknowledgement, restarts, advances local time and retries the signed response. Hosted pins cover both tenant delivery routes, expiry scheduling, the configured mount, alarm dispatch, cursor and timeout handling, and acknowledgement on the cell thread. The Spock transfer model checks one transfer and the SQLite exporter compares three terminal outcomes. The Quint model has a distinct finite domain. The native protocol exporter, its worker and reactivity modules, the trace schema and all four seeded models are pinned alongside the replay harness. Shared source pins record the reviewed revisions without implying a proof of the transport or refinement of the host.",
     "sha256": {
       "crates/norn-kernel/src/cell_commitment.rs": "a9ef1d8174b55fcbabd04aa6f1f97bfc8e9a01b7cc96e238c6e203c82fc3b172",
       "crates/norn-kernel/src/escrow.rs": "b987986b1266e58c3d0cd44bf98c4da3771b4edc6dd34af1a17f0f6051bb1163",
@@ -199,6 +199,11 @@
       "crates/norn-cell/src/federation/decision.rs": "560f93d10b0b45b573fa5e5d4ff139e5eaf4d6594dfafcecb2b73deafdc6f77f",
       "crates/norn-cell/src/federation/storage.rs": "c44d5fecf3eaf564b4a93970ffdc784fa4d2a73e48c84877ea10186e8cced0b2",
       "crates/norn-cell-do/src/federation.rs": "fc1682982959143fa6b7c706a961e05fd0b5a2e5f6291dd770385b27b6fbd7c3",
+      "crates/norn-cell-do/src/tenant.rs": "e4c0d057def576b972e4360bbe102196b926a28eacd5396ae71f8a2fa041ff17",
+      "crates/norn-cell-do/src/tenant/dispatch.rs": "c9db00a1be511cf77893dede5d24836d62b7c9e77a11f5c72840074d468b10d6",
+      "crates/norn-cell-rivet/src/actor.rs": "6737716267fafeaa7d2adff81151ca054defb2a35fe35b64f338a2ff6b666ec1",
+      "crates/norn-cell-rivet/src/core.rs": "6c905ee5125831c8b2ccf208cfdf3a139b2c91b84ef220489ce57c4a036717b9",
+      "crates/norn-cell-rivet/src/config.rs": "a7cb0ae9235ed4b4d26c859ebf68a18d0e72153ebf650596ba300107958780cb",
       "crates/norn-cell-rivet/src/actor/federation.rs": "c28fd513467e2b90661cc14c9863b8332c7d4879d581c07696a7c1833a63df8e",
       "crates/norn-cell-do/tests/federation.rs": "4c782680319f6b33536fe76d8cce470ed77769751dec1919c692204241ae87ce",
       "crates/norn-cell-do/tests/fixtures/federation.json": "6750195d275a066fbd26e41bd9dc96183866009cc0675ee29d341bafb1c07d71",
