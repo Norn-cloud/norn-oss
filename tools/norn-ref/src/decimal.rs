@@ -463,9 +463,6 @@ mod tests {
 
     #[test]
     fn scaled_rounded_quotient_covers_small_domain_and_i128_min() {
-        type QuotientExpectation = std::result::Result<i128, &'static str>;
-        type QuotientCase = (i128, i128, [QuotientExpectation; 5]);
-
         for rounding in ALL_ROUNDINGS {
             for n in i8::MIN..=i8::MAX {
                 let n = i128::from(n);
@@ -514,52 +511,30 @@ mod tests {
                 }
             }
         }
-        let (half, min_div_3) = (1_i128 << 126, i128::MIN / 3);
-        let cases: [QuotientCase; 7] = [
-            (
-                -half,
-                i128::MIN,
-                [Err("rounding-required"), Ok(0), Ok(0), Ok(1), Ok(0)],
-            ),
-            (
-                half,
-                i128::MIN,
-                [Err("rounding-required"), Ok(0), Ok(0), Ok(-1), Ok(-1)],
-            ),
-            (
-                1,
-                i128::MIN,
-                [Err("rounding-required"), Ok(0), Ok(0), Ok(0), Ok(-1)],
-            ),
-            (
-                i128::MIN + 1,
-                i128::MIN,
-                [Err("rounding-required"), Ok(0), Ok(1), Ok(1), Ok(0)],
-            ),
-            (
-                i128::MAX,
-                i128::MIN,
-                [Err("rounding-required"), Ok(0), Ok(-1), Ok(-1), Ok(-1)],
-            ),
-            (i128::MIN, i128::MIN, [Ok(1), Ok(1), Ok(1), Ok(1), Ok(1)]),
-            (
-                i128::MIN,
-                3,
-                [
-                    Err("rounding-required"),
-                    Ok(min_div_3),
-                    Ok(min_div_3 - 1),
-                    Ok(min_div_3 - 1),
-                    Ok(min_div_3 - 1),
-                ],
-            ),
-        ];
-        for (n, d, wants) in cases {
-            for (rounding, want) in ALL_ROUNDINGS.into_iter().zip(wants) {
-                let got = rounded_quotient(rounding, n, d);
-                match want {
-                    Ok(v) => assert_eq!(got.unwrap(), v, "{rounding:?} {n}/{d}"),
-                    Err(code) => assert_eq!(got.unwrap_err().code(), code, "{rounding:?} {n}/{d}"),
+        let half = 1_i128 << 126;
+        for n in [i128::MIN, i128::MIN + 1, -half, -1, 0, 1, half, i128::MAX] {
+            for d in [i128::MIN, 3] {
+                let q = n / d;
+                let r = (n % d).unsigned_abs();
+                let step = n.signum() * d.signum();
+                for mode in ALL_ROUNDINGS {
+                    let got = rounded_quotient(mode, n, d);
+                    let expected = match mode {
+                        Rounding::Refuse if r != 0 => {
+                            assert_eq!(got.unwrap_err().code(), "rounding-required");
+                            continue;
+                        }
+                        Rounding::Floor if step < 0 && r != 0 => q - 1,
+                        Rounding::HalfEven | Rounding::HalfAwayFromZero
+                            if r * 2 > d.unsigned_abs()
+                                || r * 2 == d.unsigned_abs()
+                                    && (mode == Rounding::HalfAwayFromZero || q % 2 != 0) =>
+                        {
+                            q + step
+                        }
+                        _ => q,
+                    };
+                    assert_eq!(got.unwrap(), expected);
                 }
             }
         }

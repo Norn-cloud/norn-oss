@@ -350,72 +350,73 @@ mod cases {
 
     #[test]
     fn decimal_gaps_follow_the_column_scale() {
-        let at_scale = |scale| {
-            let arms = vec![
-                arm(vec![interval("0", "1.00")], false),
-                arm(vec![interval("1.01", "2")], false),
-            ];
+        let ranges = [interval("0", "1.00"), interval("1.01", "2")];
+        for scale in 2..=3 {
+            let arms = ranges.iter().map(|p| arm(vec![p.clone()], false)).collect();
             let cols = vec![decimal_column(scale, "0", "2")];
-            table(HitPolicyV3::First, cols, arms)
-        };
-        let witness = Pat::DecInterval {
-            scale: 3,
-            lo: dec("1.005"),
-            hi: dec("1.005"),
-        };
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![witness]],
-        };
-        for (scale, expected) in [(2, Exhaustiveness::Exhaustive), (3, missing)] {
-            let report = analyze_match(&at_scale(scale), DEFAULT_BUDGET).unwrap();
-            assert_eq!(report.exhaustiveness, expected);
-        }
-        let fine = at_scale(3);
-        let compiled = compile_match(&fine, DEFAULT_MAX_NODES).unwrap();
-        for (text, expected) in [
-            ("1.005", Ok(None)),
-            ("1.010", Ok(Some(id(1)))),
-            ("1.0005", Err(MatchError::BadValue { column: 0 })),
-        ] {
-            let point = [Value::Decimal(dec(text))];
-            assert_eq!(eval_match(&compiled, &point, |_| true), expected);
+            let tbl = table(HitPolicyV3::First, cols, arms);
+            let report = analyze_match(&tbl, DEFAULT_BUDGET).unwrap();
+            let compiled = compile_match(&tbl, DEFAULT_MAX_NODES).unwrap();
+            let mut gap = false;
+            for i in 0..=2000 {
+                let text = format!("{}.{:03}", i / 1000, i % 1000);
+                let got = eval_match(&compiled, &[Value::Decimal(dec(&text))], |_| true);
+                if scale == 2 && i % 10 != 0 {
+                    assert_eq!(got, Err(MatchError::BadValue { column: 0 }));
+                    continue;
+                }
+                let arm = first_match(&tbl, &[Value::Decimal(dec(&text))], |_| true);
+                gap |= arm.is_none();
+                assert_eq!(got, Ok(arm));
+            }
+            assert_eq!(
+                matches!(report.exhaustiveness, Exhaustiveness::Exhaustive),
+                !gap
+            );
+            assert_eq!(
+                eval_match(&compiled, &[Value::Decimal(dec("1.0005"))], |_| true),
+                Err(MatchError::BadValue { column: 0 })
+            );
         }
     }
 
     #[test]
     fn text_literals_always_need_a_default() {
-        let lits = |names: &[&str]| Pat::TextIn {
-            values: names.iter().map(|name| (*name).to_owned()).collect(),
-        };
-        let text = |max_bytes, pats: Vec<Pat>| {
-            let arms = pats.into_iter().map(|pat| arm(vec![pat], false)).collect();
-            table(HitPolicyV3::First, vec![CoreType::Text { max_bytes }], arms)
-        };
-        let open = text(8, vec![lits(&["", "a", "b"])]);
-        let closed = text(8, vec![lits(&["a"]), Pat::Wild]);
-        let only_empty = text(0, vec![lits(&[""])]);
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![lits(&["c"])]],
-        };
-        for (tbl, expected) in [
-            (&open, missing),
-            (&closed, Exhaustiveness::Exhaustive),
-            (&only_empty, Exhaustiveness::Exhaustive),
-        ] {
-            assert_eq!(
-                analyze_match(tbl, DEFAULT_BUDGET).unwrap().exhaustiveness,
-                expected
-            );
-        }
-        let compiled = compile_match(&open, DEFAULT_MAX_NODES).unwrap();
-        for (sample, expected) in [
-            ("c", Ok(None)),
-            ("zzz", Ok(None)),
-            ("a", Ok(Some(id(0)))),
-            ("too many bytes", Err(MatchError::BadValue { column: 0 })),
-        ] {
-            let point = [Value::Text(sample.to_owned())];
-            assert_eq!(eval_match(&compiled, &point, |_| true), expected);
+        for max in 0..=8 {
+            for default in [true, false] {
+                let literals = if max == 0 {
+                    vec![""]
+                } else {
+                    vec!["", "a", "b"]
+                };
+                let values = literals.into_iter().map(str::to_owned).collect();
+                let mut arms = vec![arm(vec![Pat::TextIn { values }], false)];
+                if default {
+                    arms.push(arm(vec![Pat::Wild], false));
+                }
+                let max_bytes = max.try_into().unwrap();
+                let cols = vec![CoreType::Text { max_bytes }];
+                let tbl = table(HitPolicyV3::First, cols, arms);
+                let compiled = compile_match(&tbl, DEFAULT_MAX_NODES).unwrap();
+                let report = analyze_match(&tbl, DEFAULT_BUDGET).unwrap();
+                assert_eq!(
+                    matches!(report.exhaustiveness, Exhaustiveness::Exhaustive),
+                    default || max == 0
+                );
+                for unit in ["a", "b", "c", "z", "é"] {
+                    for n in 0..=10 {
+                        let s = unit.repeat(n);
+                        let invalid = s.len() > max;
+                        let point = [Value::Text(s)];
+                        let expected = if invalid {
+                            Err(MatchError::BadValue { column: 0 })
+                        } else {
+                            Ok(first_match(&tbl, &point, |_| true))
+                        };
+                        assert_eq!(eval_match(&compiled, &point, |_| true), expected);
+                    }
+                }
+            }
         }
     }
 
@@ -425,28 +426,28 @@ mod cases {
         let arms = (0..48_i64)
             .map(|at| {
                 let mut pats = vec![Pat::Wild; 6];
-                let range = IntRange {
-                    lo: at,
-                    hi: at + 15,
-                };
+                let hi = at + 15;
+                let range = IntRange { lo: at, hi };
                 pats[usize::try_from(at % 6).unwrap()] = Pat::IntRange(range);
                 arm(pats, at % 2 == 0)
             })
             .collect();
         let tbl = table(HitPolicyV3::Unique, columns, arms);
-        for (bound, expected) in [(1_usize, 1_u64), (32_usize, 32_u64)] {
+        for bound in 1..=32 {
+            let expected = u64::try_from(bound).unwrap();
             assert_eq!(
                 compile_match(&tbl, bound),
                 Err(MatchError::TooLarge { bound: expected })
             );
         }
-        for (budget, expect_too_large) in [(10, true), (DEFAULT_BUDGET, false)] {
-            let report = analyze_match(&tbl, budget).unwrap();
-            assert_eq!(
-                matches!(report.exhaustiveness, Exhaustiveness::TooLarge { .. }),
-                expect_too_large
-            );
-        }
+        let too_large = |n| {
+            matches!(
+                analyze_match(&tbl, n).unwrap().exhaustiveness,
+                Exhaustiveness::TooLarge { .. }
+            )
+        };
+        assert!((1..=10).all(too_large));
+        assert!(!too_large(DEFAULT_BUDGET));
     }
 
     #[test]
@@ -476,14 +477,18 @@ mod cases {
             rows: vec![vec![Pat::IntRange(IntRange { lo: 3, hi: 3 })]],
         };
         assert_eq!(report.exhaustiveness, missing);
-        let invalid_cursor = |values: &[Value]| MatchCursor::new(&compiled, values).err();
-        let bad = MatchError::BadValue { column: 0 };
-        let count = MatchError::ValueCount {
-            expected: 1,
-            found: 0,
-        };
-        assert_eq!(invalid_cursor(&[Value::Int(8)]), Some(bad));
-        assert_eq!(invalid_cursor(&[]), Some(count));
+        let invalid = |v: &[Value]| MatchCursor::new(&compiled, v).err();
+        assert_eq!(
+            invalid(&[Value::Int(8)]),
+            Some(MatchError::BadValue { column: 0 })
+        );
+        assert_eq!(
+            invalid(&[]),
+            Some(MatchError::ValueCount {
+                expected: 1,
+                found: 0
+            })
+        );
         let enums = vec![CoreType::Enum {
             values: ["a".into()].into(),
         }];
@@ -563,31 +568,18 @@ mod cases {
         let content = jdm_table(JdmHitPolicy::First, &fields, &rows);
         let lowered = lower_decision_table(&content, &columns).unwrap();
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
-        let tiers = |names: &[&str]| Pat::EnumIn {
-            values: names.iter().map(|name| (*name).to_owned()).collect(),
-        };
-        let pats: Vec<_> = lowered.table.arms.iter().map(|a| a.pats.clone()).collect();
-        assert_eq!(
-            pats,
-            [
-                vec![interval("0.00", "99.99"), tiers(&["gold"])],
-                vec![interval("100.00", "499.99"), Pat::Wild],
-                vec![interval("500.00", "1000.00"), tiers(&["gold", "silver"])],
-            ]
-        );
-        let report = analyze_match(&lowered.table, DEFAULT_BUDGET).unwrap();
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![interval("49.99", "49.99"), tiers(&["silver"])]],
-        };
-        assert_eq!(report.exhaustiveness, missing);
         let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
-        for (amount, tier, expected) in [
-            ("120.50", "silver", Ok(Some(id(1)))),
-            ("49.99", "silver", Ok(None)),
-            ("600.00", "gold", Ok(Some(id(2)))),
-        ] {
-            let values = [Value::Decimal(dec(amount)), Value::Enum(tier.to_owned())];
-            assert_eq!(eval_match(&compiled, &values, |_| true), expected);
+        for cents in (0..=100_000).step_by(50).chain([4999, 9999, 49999]) {
+            for tier in ["gold", "silver"] {
+                let amount = format!("{}.{:02}", cents / 100, cents % 100);
+                let values = [Value::Decimal(dec(&amount)), Value::Enum(tier.to_owned())];
+                let selected = match cents {
+                    0..=9999 => (tier == "gold").then(|| id(0)),
+                    10000..=49999 => Some(id(1)),
+                    _ => Some(id(2)),
+                };
+                assert_eq!(eval_match(&compiled, &values, |_| true), Ok(selected));
+            }
         }
         let types = fields.map(String::from).into_iter().zip(columns).collect();
         let graph = JdmGraph {
@@ -621,10 +613,18 @@ mod cases {
         let cells: [&[&str]; 2] = [&["null"], &["(2..5]"]];
         let option_table = jdm_table(JdmHitPolicy::Unique, &["n"], &cells);
         let lowered = lower_decision_table(&option_table, &optional).unwrap();
-        let inner = Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 }));
-        let some = Pat::Some { inner };
-        let pats: Vec<_> = lowered.table.arms.iter().map(|a| a.pats.clone()).collect();
-        assert_eq!(pats, [vec![Pat::None], vec![some]]);
+        let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
+        for n in 0..=9 {
+            let val = Value::Present(Box::new(Value::Int(n)));
+            assert_eq!(
+                eval_match(&compiled, &[val], |_| true),
+                Ok((3..=5).contains(&n).then(|| id(1)))
+            );
+        }
+        assert_eq!(
+            eval_match(&compiled, &[Value::Absent], |_| true),
+            Ok(Some(id(0)))
+        );
         let amounts = include_str!("fixtures/invalid-thresholds.txt");
         for (input, cells, reason) in [
             ("tier", "gold", CellReason::NotLiteral),

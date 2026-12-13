@@ -160,53 +160,31 @@ fn binary(lhs: CoreType, rhs: CoreType, out: CoreType, fun: BinOp) -> AdmittedCo
 #[test]
 fn checked_arithmetic_traps_where_the_analysis_says() {
     let wide = int(i64::MIN, i64::MAX);
-    let max = Value::Int(i64::MAX);
-    let cases = [
-        (
-            int(0, 10),
-            int(0, 10),
-            BinOp::Add,
-            Value::Int(3),
-            Value::Int(4),
-            None,
-        ),
-        (
-            wide.clone(),
-            int(1, 1),
-            BinOp::Add,
-            max.clone(),
-            Value::Int(1),
-            Some(TrapKind::Overflow),
-        ),
-        (
-            wide.clone(),
-            int(2, 2),
-            BinOp::Mul,
-            max,
-            Value::Int(2),
-            Some(TrapKind::Overflow),
-        ),
-        (
-            int(-5, 5),
-            int(-5, 5),
-            BinOp::Mul,
-            Value::Int(5),
-            Value::Int(-5),
-            None,
-        ),
-    ];
-    for (a, b, fun, x, y, trap) in cases {
-        let core = binary(a, b, wide.clone(), fun);
-        assert_eq!(
-            kinds(&core).contains(&TrapKind::Overflow),
-            trap.is_some(),
-            "{fun:?}"
-        );
-        let exit = run(&core, vec![x, y]);
-        assert_eq!(
-            matches!(exit, EvalExit::Trap(site) if Some(site.kind) == trap),
-            trap.is_some()
-        );
+    for fun in [BinOp::Add, BinOp::Mul] {
+        for (lo, hi) in [(-5, 5), (0, 10), (i64::MIN, i64::MAX)] {
+            let core = binary(int(lo, hi), int(lo, hi), wide.clone(), fun);
+            let domain = [lo, hi, 0, 1, 2, 3, 4];
+            let mut overflow = false;
+            for x in domain {
+                for y in domain {
+                    let expected = if fun == BinOp::Add {
+                        x.checked_add(y)
+                    } else {
+                        x.checked_mul(y)
+                    };
+                    let exit = run(&core, vec![Value::Int(x), Value::Int(y)]);
+                    if let Some(value) = expected {
+                        assert_eq!(exit, EvalExit::Value(Value::Int(value)));
+                    } else {
+                        overflow = true;
+                        assert!(
+                            matches!(exit,EvalExit::Trap(site) if site.kind==TrapKind::Overflow)
+                        );
+                    }
+                }
+            }
+            assert_eq!(kinds(&core).contains(&TrapKind::Overflow), overflow);
+        }
     }
     let big = dec(
         0,
@@ -257,28 +235,35 @@ fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
     let exit = run(&core, vec![Value::Int(1), Value::Int(0)]);
     assert!(matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::DivByZero));
 
-    let rows = [
-        (5, 2, Rounding::HalfEven, Some(2)),
-        (7, 2, Rounding::HalfEven, Some(4)),
-        (5, 2, Rounding::HalfAwayFromZero, Some(3)),
-        (-5, 2, Rounding::Floor, Some(-3)),
-        (-5, 2, Rounding::TowardZero, Some(-2)),
-        (5, 2, Rounding::Refuse, None),
-        (6, 2, Rounding::Refuse, Some(3)),
-    ];
-    for (n, d, rounding, want) in rows {
-        let core = division(int(-9, 9), int(2, 2), wide.clone(), rounding, 0);
+    for rounding in [
+        Rounding::HalfEven,
+        Rounding::HalfAwayFromZero,
+        Rounding::Floor,
+        Rounding::TowardZero,
+        Rounding::Refuse,
+    ] {
+        let core = division(int(-99, 99), int(2, 2), wide.clone(), rounding, 0);
         assert!(!kinds(&core).contains(&TrapKind::DivByZero));
         assert_eq!(
             kinds(&core).contains(&TrapKind::RoundingRequired),
             rounding == Rounding::Refuse
         );
-        let exit = run(&core, vec![Value::Int(n), Value::Int(d)]);
-        match want {
-            Some(q) => assert_eq!(exit, EvalExit::Value(Value::Int(q)), "{n}/{d} {rounding:?}"),
-            None => assert!(
-                matches!(exit, EvalExit::Trap(site) if site.kind == TrapKind::RoundingRequired)
-            ),
+        for n in -99_i64..=99 {
+            let exit = run(&core, vec![Value::Int(n), Value::Int(2)]);
+            let q = n / 2;
+            let expected = match rounding {
+                Rounding::Refuse if n % 2 != 0 => {
+                    assert!(
+                        matches!(exit,EvalExit::Trap(site) if site.kind==TrapKind::RoundingRequired)
+                    );
+                    continue;
+                }
+                Rounding::Floor => n.div_euclid(2),
+                Rounding::HalfAwayFromZero => q + n % 2,
+                Rounding::HalfEven if q % 2 != 0 => q + n % 2,
+                _ => q,
+            };
+            assert_eq!(exit, EvalExit::Value(Value::Int(expected)));
         }
     }
     let third = dec(2, "-100.00", "100.00", None);
@@ -382,9 +367,15 @@ fn is_some_guards_narrow_options() {
         )
         .unwrap()
     };
-    for (guard, expect_total) in [(true, true), (false, false)] {
+    for guard in [true, false] {
         let core = unwrap(guard);
-        if expect_total {
+        for n in 0..=9 {
+            assert_eq!(
+                run(&core, vec![Value::Some(Box::new(Value::Int(n)))]),
+                EvalExit::Value(Value::Int(n))
+            );
+        }
+        if guard {
             assert_eq!(core.totality(), Totality::Total);
             assert_eq!(
                 run(&core, vec![Value::None]),

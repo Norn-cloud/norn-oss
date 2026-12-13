@@ -79,18 +79,22 @@ mod tests {
 
     #[test]
     fn civil_calendar_roundtrip_and_boundaries() {
-        let cases = [
-            (1970_i64, 1_u32, 1_u32, 0_i64),
-            (1969, 12, 31, -1),
-            (1970, 1, 2, 1),
-            (2024, 2, 29, 19_782),
-            (2000, 2, 29, 11_016),
-            (0, 1, 1, -719_528),
-            (9999, 12, 31, 2_932_896),
-        ];
-        for (year, month, day, expected_days) in cases {
-            assert_eq!(days_from_civil(year, month, day), Some(expected_days));
-            assert_eq!(civil_from_days(expected_days), Some((year, month, day)));
+        let mut expected = -719_528_i64;
+        for year in 0..=9999 {
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            for month in 1..=12 {
+                let days = match month {
+                    2 if leap => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                for day in 1..=days {
+                    assert_eq!(days_from_civil(year, month, day), Some(expected));
+                    assert_eq!(civil_from_days(expected), Some((year, month, day)));
+                    expected = expected.saturating_add(1);
+                }
+            }
         }
         assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
         assert_eq!(days_from_civil(i64::MAX, 12, 31), None);

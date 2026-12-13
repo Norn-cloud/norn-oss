@@ -344,11 +344,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     use norn_ir::MarkingId;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::{NornAuthz, SourceAclAccess as A, SourceAclDecision as D, SourceAclDirectory};
 
-    type Case = (Value, Value, String, usize, u64, Option<String>);
+    use super::SourceAclDenyReason as R;
 
     #[test]
     fn strictest_wins_intersection_fails_closed_on_unknown_stale_and_revoked_acls() {
@@ -357,54 +357,79 @@ mod tests {
             "freshnessTtlMs": 500, "sourceObjectIdField": "id", "aclVersionField": "v", "syncedAtField": "at",
             "markings": [{"label": "Public", "marking": "pii.contact"}],
             "bindings": [bind("u-alice", "principal", "alice"), bind("u-bob", "principal", "bob"), bind("g-eng", "group", "eng")]});
-        let cases: Vec<Case> = serde_json::from_value(json!([
-            [{}, {}, "bob", 2, 1200, null],
-            [{}, {}, "bob", 1, 1200, "NotGranted"],
-            [{}, {}, "alice", 0, 1200, "NotGranted"],
-            [{"owners": ["u-carol"]}, {}, "alice", 1, 1200, "UnmappedSubject"],
-            [{"readers": ["Everyone"]}, {}, "bob", 2, 1200, "Malformed"],
-            [{"groups": ["u-bob"]}, {}, "bob", 2, 1200, "UnmappedSubject"],
-            [{"readers": [], "writers": []}, {}, "bob", 2, 1200, "MissingAcl"],
-            [{"sensitivityMarkings": ["secret"]}, {}, "bob", 2, 1200, "UnmappedLabel"],
-            [{"connectorId": "chat"}, {}, "bob", 2, 1200, "ConnectorMismatch"],
-            [{}, {}, "bob", 2, 1501, "Stale"],
-            [{}, {}, "bob", 2, 999, "Malformed"],
-            [{}, {"invalidate": 1100}, "bob", 2, 1200, "Revoked"],
-            [{}, {"revoke": "bob"}, "bob", 2, 1200, "NotGranted"],
-            [{}, {"revoke": "alice"}, "alice", 1, 1200, "OutsideGroups"]
-        ]))
-        .expect("cases");
+        let mapping = serde_json::from_value(mapping).expect("mapping");
         let marking = BTreeSet::from([MarkingId("pii.contact".to_owned())]);
-        for (patch, op, who, access, now, deny) in cases {
-            let mapping = serde_json::from_value(mapping.clone()).expect("mapping");
+        for mask in 0..256_u16 {
+            let flag = |bit: u16| mask & bit != 0;
             let mut directory = SourceAclDirectory::from_mapping(&mapping).expect("admitted");
             directory.set_group_members("eng", ["alice", "bob"].map(str::to_owned).into());
-            if let Some(at) = op.get("invalidate").and_then(Value::as_u64) {
-                directory.invalidate("doc-1", at);
+            if flag(1) {
+                directory.invalidate("doc-1", 1000);
             }
-            if let Some(member) = op.get("revoke").and_then(Value::as_str) {
-                assert!(directory.revoke_membership("eng", member));
+            let mut envelope = json!({"connectorId": if flag(2) {"chat"} else {"drive"}, "sourceSystem":"docs","sourceObjectId":"doc-1","aclVersion":"7","syncedAtMs":1000,"freshnessTtlMs":900,
+"readers":["g-eng"],"writers":["u-alice"],"groups":["g-eng"],"sensitivityMarkings":["Public"]});
+            if flag(4) {
+                envelope["owners"] = json!(["u-carol"]);
             }
-            let mut envelope = json!({"connectorId": "drive", "sourceSystem": "docs", "sourceObjectId": "doc-1",
-                "aclVersion": "7", "syncedAtMs": 1000, "freshnessTtlMs": 900, "readers": ["g-eng"],
-                "writers": ["u-alice"], "groups": ["g-eng"], "sensitivityMarkings": ["Public"]});
-            let fields = envelope.as_object_mut().expect("object");
-            fields.extend(patch.as_object().cloned().unwrap_or_default());
+            if flag(8) {
+                envelope["readers"] = json!(["Everyone"]);
+            }
+            if flag(16) {
+                envelope["groups"] = json!(["u-bob"]);
+            }
+            if flag(32) {
+                envelope["sensitivityMarkings"] = json!(["secret"]);
+            }
+            if flag(64) {
+                for key in ["owners", "readers", "writers"] {
+                    envelope[key] = json!([]);
+                }
+            }
             let envelope = serde_json::from_value(envelope).expect("envelope");
-            let access = [A::Own, A::Write, A::Read][access];
-            let decision = directory.decide(&envelope, &who, access, now);
-            let reason = match &decision {
-                D::Allow { required_markings } => (required_markings != &marking).then(String::new),
-                D::Deny(reason) => Some(format!("{reason:?}")),
-            };
-            assert_eq!(reason, deny);
-            for norn in [NornAuthz::Allow, NornAuthz::Deny] {
-                for cleared in [BTreeSet::new(), marking.clone()] {
-                    let expect = deny.is_none() && norn == NornAuthz::Allow && cleared == marking;
-                    assert_eq!(
-                        super::effective_access(&decision, norn, &cleared).is_allow(),
-                        expect
-                    );
+            for who in ["alice", "bob"] {
+                if flag(128) {
+                    assert!(directory.revoke_membership("eng", who));
+                }
+                for now in [999, 1000, 1200, 1500, 1501] {
+                    for access in [A::Own, A::Write, A::Read] {
+                        let granted = matches!(access, A::Read) && !flag(128)
+                            || who == "alice" && !matches!(access, A::Own);
+                        let denial = [
+                            (flag(2), R::ConnectorMismatch),
+                            (now < 1000, R::Malformed),
+                            (flag(1), R::Revoked),
+                            (now > 1500, R::Stale),
+                            (flag(64), R::MissingAcl),
+                            (flag(4), R::UnmappedSubject),
+                            (flag(8), R::Malformed),
+                            (flag(16), R::UnmappedSubject),
+                            (flag(32), R::UnmappedLabel),
+                            (!granted, R::NotGranted),
+                            (flag(128), R::OutsideGroups),
+                        ]
+                        .into_iter()
+                        .find_map(|(fails, reason)| fails.then_some(reason));
+                        let decision = directory.decide(&envelope, who, access, now);
+                        assert_eq!(
+                            decision,
+                            denial.map_or_else(
+                                || D::Allow {
+                                    required_markings: marking.clone()
+                                },
+                                D::Deny
+                            )
+                        );
+                        for norn in [NornAuthz::Allow, NornAuthz::Deny] {
+                            for cleared in [BTreeSet::new(), marking.clone()] {
+                                assert_eq!(
+                                    super::effective_access(&decision, norn, &cleared).is_allow(),
+                                    denial.is_none()
+                                        && norn == NornAuthz::Allow
+                                        && cleared == marking
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

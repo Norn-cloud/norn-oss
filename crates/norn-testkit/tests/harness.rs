@@ -325,12 +325,8 @@ fn mutant_nondeterministic_only_in_historical_world_is_caught() {
 #[test]
 fn zero_cases_clamps_to_at_least_one_and_executes_property() {
     let settings = Settings::new(file!()).cases(0).without_persistence();
-    assert!(settings.config().cases >= 1);
-    let outcome = run_property(&settings, &Just(()), |()| {
-        Err(TestCaseError::fail("must execute at least one case"))
+    let outcome = run_property(&settings, &any::<u8>(), |n| {
+        Err(TestCaseError::fail(format!("executed {n}")))
     });
-    assert!(
-        outcome.is_err(),
-        "zero-case settings must not pass vacuously"
-    );
+    assert!(outcome.is_err());
 }

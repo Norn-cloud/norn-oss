@@ -2324,85 +2324,67 @@ mod tests {
 
     #[test]
     fn norn1_rejects_duplicate_keys_and_non_finite_numbers() {
-        assert!(matches!(
-            parse(br#"{"a":1,"a":2}"#),
-            Err(CanonicalJsonError::DuplicateKey { .. })
-        ));
-        assert!(matches!(
-            parse(b"NaN"),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-        assert!(matches!(
-            parse(b"-NaN"),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-        assert!(matches!(
-            serialize(&JsonValue::Number("Infinity".to_owned())),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-    }
-
-    #[test]
-    fn norn1_rejects_nfc_key_collisions() {
-        let result = parse("{\"é\":1,\"e\\u0301\":2}");
-        assert!(matches!(
-            result,
-            Err(CanonicalJsonError::DuplicateKey { .. })
-        ));
+        for i in 0..=64 {
+            for key in ["é", "e\\u0301"] {
+                let input = format!(r#"{{"{i}é":1,"{i}{key}":2}}"#);
+                assert!(matches!(
+                    parse(input),
+                    Err(CanonicalJsonError::DuplicateKey { .. })
+                ));
+            }
+        }
+        for sign in ["", "-"] {
+            for token in ["NaN", "Infinity"] {
+                let text = format!("{sign}{token}");
+                assert!(matches!(
+                    parse(&text),
+                    Err(CanonicalJsonError::NonFiniteNumber { .. })
+                ));
+                assert!(matches!(
+                    serialize(&JsonValue::Number(text)),
+                    Err(CanonicalJsonError::NonFiniteNumber { .. })
+                ));
+            }
+        }
     }
 
     #[test]
     fn norn1_bounds_parse_and_serialize_nesting() {
-        let at_limit = nested_array_json(MAX_JSON_NESTING_DEPTH);
-        assert!(parse(at_limit).is_ok());
-
-        let over_limit = nested_array_json(MAX_JSON_NESTING_DEPTH.saturating_add(1));
-        assert!(matches!(
-            parse(over_limit),
-            Err(CanonicalJsonError::NestingTooDeep { depth, limit, .. })
-                if depth == MAX_JSON_NESTING_DEPTH.saturating_add(1)
-                    && limit == MAX_JSON_NESTING_DEPTH
-        ));
-
-        let at_limit = nested_array_value(MAX_JSON_NESTING_DEPTH);
-        assert!(serialize(&at_limit).is_ok());
-
-        let over_limit = nested_array_value(MAX_JSON_NESTING_DEPTH.saturating_add(1));
-        assert!(matches!(
-            serialize(&over_limit),
-            Err(CanonicalJsonError::NestingTooDeep { depth, limit, .. })
-                if depth == MAX_JSON_NESTING_DEPTH.saturating_add(1)
-                    && limit == MAX_JSON_NESTING_DEPTH
-        ));
+        for depth in 1..=MAX_JSON_NESTING_DEPTH + 2 {
+            let input = nested_array_json(depth);
+            let output = serialize(&nested_array_value(depth));
+            let parsed = parse(&input);
+            if depth <= MAX_JSON_NESTING_DEPTH {
+                assert_eq!(output.expect("encoded"), input.as_bytes());
+                assert_eq!(parsed.expect("decoded"), nested_array_value(depth));
+            } else {
+                for error in [output.expect_err("deep"), parsed.expect_err("deep")] {
+                    assert!(
+                        matches!(error,CanonicalJsonError::NestingTooDeep{depth,limit,..} if depth==MAX_JSON_NESTING_DEPTH+1 && limit==MAX_JSON_NESTING_DEPTH)
+                    );
+                }
+            }
+        }
     }
-
-    #[test]
-    fn norn1_rejects_unbounded_decimal_expansion() {
-        let input = format!("1e{MAX_CANONICAL_NUMBER_BYTES}");
-        assert!(matches!(
-            parse(input),
-            Err(CanonicalJsonError::NumberTooLarge { .. })
-        ));
-    }
-
     #[test]
     fn norn1_rejects_cumulative_decimal_expansion_amplification() {
-        let item = format!("1e{}", MAX_CANONICAL_NUMBER_BYTES.saturating_sub(1));
-        let count = MAX_DOCUMENT_NUMBER_BYTES
-            .div_euclid(MAX_CANONICAL_NUMBER_BYTES)
-            .saturating_add(1);
-        let mut input = String::from("[");
-        for index in 0..count {
-            if index > 0 {
-                input.push(',');
+        for width in MAX_CANONICAL_NUMBER_BYTES - 1..=MAX_CANONICAL_NUMBER_BYTES + 1 {
+            for count in [1, 4, 5] {
+                let number = format!("1e{}", width.saturating_sub(1));
+                let input = format!("[{}]", vec![number; count].join(","));
+                let parsed = parse(input);
+                if width > MAX_CANONICAL_NUMBER_BYTES
+                    || width.saturating_mul(count) > MAX_DOCUMENT_NUMBER_BYTES
+                {
+                    assert!(matches!(
+                        parsed,
+                        Err(CanonicalJsonError::NumberTooLarge { .. })
+                    ));
+                } else {
+                    assert!(parsed.is_ok());
+                }
             }
-            input.push_str(&item);
         }
-        input.push(']');
-        assert!(matches!(
-            parse(input),
-            Err(CanonicalJsonError::NumberTooLarge { .. })
-        ));
     }
 }
 

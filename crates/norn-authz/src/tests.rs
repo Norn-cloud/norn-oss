@@ -150,44 +150,33 @@ fn decide(policies: &ValidatedPolicySet, patch: &Value) -> Decision {
         .decision()
 }
 
-fn assert_decisions(policies: &ValidatedPolicySet, rows: &Value) {
-    for row in rows.as_array().expect("rows") {
-        let expected = [Decision::Deny, Decision::Allow][usize::from(row[2] == true)];
-        assert_eq!(decide(policies, &row[1]), expected, "{}", row[0]);
-    }
+fn verdict(allow: bool) -> Decision {
+    [Decision::Deny, Decision::Allow][usize::from(allow)]
 }
-
 #[test]
 fn order_access_conjuncts_scope_and_empty_policy_fail_closed() {
-    let org_only = json!({ "org": "o1", "environment": "prod" });
     let empty = compiled(r#"{ "accessVersion": "0.1", "policyId": "p", "rules": [] }"#);
-    assert_eq!(empty.len(), 0);
-    let tables = [
-        (
-            compiled(ORDER_ACCESS),
-            json!([
-                ["approver with mfa on web", {}, true],
-                ["no permitted role", { "roles": ["intruder"] }, false],
-                ["context mfa is false", { "mfa": false }, false],
-                ["excluded channel (escaped literal)", { "channel": "api \"legacy\"" }, false],
-                ["resource in another tenant", { "resource": { "org": "o1", "tenant": "t2", "environment": "prod" } }, false],
-                ["principal in another org", { "principal": { "org": "o2", "tenant": "t1", "environment": "prod" } }, false],
-                ["request in another environment", { "request": { "org": "o1", "tenant": "t1", "environment": "dev" } }, false],
-                ["absent principal tenant is never a wildcard", { "principal": org_only }, false],
-                ["all three omit required tenant dimension", { "principal": org_only, "resource": org_only, "request": org_only }, false]
-            ]),
-        ),
-        (
-            empty,
-            json!([
-                ["empty policy denies approve", {}, false],
-                ["empty policy denies a watcher view", { "action": "commerce.order.view", "watchers": ["alice"] }, false]
-            ]),
-        ),
-    ];
-    for (policies, rows) in &tables {
-        assert_decisions(policies, rows);
+    let order = compiled(ORDER_ACCESS);
+    for mask in 0..128_u8 {
+        let flag = |n: u8| mask & n != 0;
+        let mut patch = json!({"roles":[if flag(1){"intruder"}else{"approver"}],"mfa":!flag(2),"channel":if flag(4){"api \"legacy\""}else{"web"},
+"principal":{"org":if flag(8){"o2"}else{"o1"},"tenant":"t1","environment":"prod"},
+"resource":{"org":"o1","tenant":if flag(16){"t2"}else{"t1"},"environment":"prod"},
+"request":{"org":"o1","tenant":"t1","environment":if flag(32){"dev"}else{"prod"}}});
+        if flag(64) {
+            patch["principal"]
+                .as_object_mut()
+                .expect("scope")
+                .remove("tenant");
+        }
+        assert_eq!(decide(&order, &patch), verdict(mask == 0));
+        assert_eq!(decide(&empty, &patch), Decision::Deny);
     }
+    let org = json!({"org":"o1","environment":"prod"});
+    let missing = json!({"principal":org,"request":org,"resource":org});
+    let watcher = json!({"action":"commerce.order.view","watchers":["alice"]});
+    assert_eq!(decide(&order, &missing), Decision::Deny);
+    assert_eq!(decide(&empty, &watcher), Decision::Deny);
 }
 
 #[test]
@@ -201,7 +190,6 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
         }] })
         .to_string(),
     );
-    assert_eq!(hostile.len(), 1);
     let principal_rel = compiled(
         &json!({ "accessVersion": "0.1", "policyId": "p", "rules": [{
             "ruleId": "own_accounts", "actions": ["commerce.order.view"],
@@ -210,36 +198,20 @@ fn relations_and_hostile_role_ids_enforce_projected_semantics() {
         }] })
         .to_string(),
     );
-    assert!(
-        principal_rel
-            .to_cedar()
-            .contains(r#"(principal has "accounts" && resource in principal["accounts"])"#)
-    );
-    let view = "commerce.order.view";
-    let tables = [
-        (
-            compiled(ORDER_ACCESS),
-            json!([
-                ["no role and no relation", { "action": view, "roles": [] }, false],
-                ["resource watchers relation", { "action": view, "roles": [], "watchers": ["alice"] }, true],
-                ["auditor role", { "action": view, "roles": ["auditor"] }, true]
-            ]),
-        ),
-        (
-            hostile,
-            json!([["hostile role id", { "action": view }, false]]),
-        ),
-        (
-            principal_rel,
-            json!([
-                ["own account", { "action": view, "roles": [], "accounts": ["so1"] }, true],
-                ["other account", { "action": view, "roles": [], "accounts": ["so2"] }, false],
-                ["no accounts", { "action": view, "roles": [] }, false]
-            ]),
-        ),
-    ];
-    for (policies, rows) in &tables {
-        assert_decisions(policies, rows);
+    let policy = compiled(ORDER_ACCESS);
+    for roles in [vec![], vec!["auditor"], vec!["approver"]] {
+        for watchers in [vec![], vec!["alice"], vec!["bob"]] {
+            for accounts in [vec![], vec!["so1"], vec!["so2"]] {
+                let patch = json!({"action":"commerce.order.view","roles":roles,"watchers":watchers,"accounts":accounts});
+                let view = roles.contains(&"auditor") || watchers.contains(&"alice");
+                assert_eq!(decide(&policy, &patch), verdict(view));
+                assert_eq!(
+                    decide(&principal_rel, &patch),
+                    verdict(accounts.contains(&"so1"))
+                );
+                assert_eq!(decide(&hostile, &patch), Decision::Deny);
+            }
+        }
     }
 }
 

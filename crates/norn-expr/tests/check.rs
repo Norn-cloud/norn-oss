@@ -207,12 +207,26 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
     let de = env_s("a:dec2 b:dec2");
     let s1 = "input.a / input.b";
     let s2 = "round(input.a / input.b, 2, 'half_even')";
-    for (s, ty, okd) in [(s1, &d2, &["2"][..]), (s2, &nm, &["2", "3"][..])] {
-        let (e, ck) = (c(s), c(s).check_typed(&de, ty).expect(s));
-        for d in ["0", "2", "3"] {
-            let x = input([("a", num("1")), ("b", num(d))]);
-            let a = e.evaluate_typed_metered(&x, b, &de, ty);
-            assert!(a.result.is_ok() == okd.contains(&d) && a.units_used <= ck.cost().units());
+    for (s, ty) in [(s1, &d2), (s2, &nm)] {
+        let e = c(s);
+        let ck = e.check_typed(&de, ty).expect(s);
+        for n in -12_i64..=12 {
+            for d in 0..=8 {
+                let x = input([("a", num(&n.to_string())), ("b", num(&d.to_string()))]);
+                let a = e.evaluate_typed_metered(&x, b, &de, ty);
+                assert!(a.units_used <= ck.cost().units());
+                if d == 0 || s == s1 && n * 100 % d != 0 {
+                    assert!(a.result.is_err());
+                    continue;
+                }
+                let q = n * 100 / d;
+                let r = (n * 100 % d).abs();
+                let up = r * 2 > d || r * 2 == d && q % 2 != 0;
+                let cents = q + if up { n.signum() } else { 0 };
+                let sign = if cents < 0 { "-" } else { "" };
+                let expected = format!("{sign}{}.{:02}", cents.abs() / 100, cents.abs() % 100);
+                assert_eq!(a.result.expect("division").into_value(), num(&expected));
+            }
         }
     }
     let ce = env_s("flag:bool low:dec2 high:dec2");

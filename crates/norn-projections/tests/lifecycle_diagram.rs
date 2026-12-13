@@ -18,21 +18,15 @@ fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
         "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
     }))
     .expect("decodes");
-    let diagram = norn_projections::lifecycle_diagram(
-        "acme.Order\n---\nmalicious: true",
-        &["open", "open", "closed"],
-        &lifecycle,
-    );
-    assert_eq!(diagram.mermaid.matches("state \"open\"").count(), 1);
-    assert!(
-        !diagram
-            .mermaid
-            .split("---")
-            .nth(1)
-            .expect("fm")
-            .trim()
-            .contains('\n')
-    );
+    for count in 1..=16 {
+        let mut states = vec!["open"; count];
+        states.push("closed");
+        let title = format!("acme.Order{}---\nmalicious: true", "\n".repeat(count));
+        let diagram = norn_projections::lifecycle_diagram(&title, &states, &lifecycle);
+        assert_eq!(diagram.mermaid.matches("state \"open\"").count(), 1);
+        let header = diagram.mermaid.split("---").nth(1).expect("fm");
+        assert!(!header.trim().contains('\n'));
+    }
 }
 fn wire(value: serde_json::Value) -> JsonValue {
     serde_json::from_value(value).expect("goal JSON")

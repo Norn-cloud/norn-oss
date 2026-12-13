@@ -16,33 +16,44 @@ fn exact_integer_wire_has_one_encoding_per_value() {
             &program(&[constant(0, &int(), "int", value)], 0),
         )
     };
-    for raw in [
-        json!(9007199254740991_i64),
-        json!("-9007199254740992"),
-        json!(i64::MIN.to_string()),
-        json!(i64::MAX.to_string()),
-    ] {
-        assert_eq!(run(raw.clone()).unwrap()["value"], raw);
+    for n in (9007199254740980_i64..=9007199254741000)
+        .flat_map(|x| [x, -x])
+        .chain([i64::MIN, i64::MAX, 0, 1])
+    {
+        let numeric = n.unsigned_abs() < (1 << 53);
+        for (raw, valid) in [
+            (json!(n), numeric),
+            (json!(n.to_string()), !numeric),
+            (
+                json!(format!(
+                    "{}0{}",
+                    if n < 0 { "-" } else { "" },
+                    n.unsigned_abs()
+                )),
+                false,
+            ),
+        ] {
+            let result = run(raw.clone());
+            if valid {
+                assert_eq!(result.unwrap()["value"], raw);
+            } else {
+                assert_eq!(result.unwrap_err().code(), "invalid-ir");
+            }
+        }
     }
-    for raw in [
-        json!("1"),
-        json!(9007199254740992_i64),
-        json!("-09007199254740992"),
-        json!("9223372036854775808"),
-    ] {
-        assert_eq!(run(raw).unwrap_err().code(), "invalid-ir");
+    for n in [i128::from(i64::MAX) + 1, i128::from(i64::MIN) - 1] {
+        assert_eq!(run(json!(n.to_string())).unwrap_err().code(), "invalid-ir");
     }
 }
 
 #[test]
 fn collection_constructors_and_inputs_obey_the_same_item_limits() {
     let row = json!({"kind":"record","members":{"qty":int()}});
-    for (max, count, accepted) in [
-        (0, 0, true),
-        (1, 2, false),
-        (20_000, 10_000, true),
-        (20_000, 10_001, false),
-    ] {
+    for (max, count) in (0..=4)
+        .flat_map(|m| (0..=5).map(move |n| (m, n)))
+        .chain([(20000, 10000), (20000, 10001)])
+    {
+        let accepted = count <= max.min(10000);
         let list = json!({"kind":"list","maxLen":max,"elem":row});
         let rows = vec![json!({"qty":7}); count];
         let constructed = program(

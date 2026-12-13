@@ -39,41 +39,28 @@ fn fixture(path: &str) -> Value {
         .join(path);
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
-#[derive(Debug)]
-struct HostDown;
-impl std::fmt::Display for HostDown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("disk /var/lib/cell/tenant-42.sqlite is corrupt")
-    }
-}
-impl std::error::Error for HostDown {}
 #[test]
 fn internal_refusals_never_carry_details() {
-    for refusal in [
-        DecisionRefusal::Host(HostDown).refusal(),
-        CommitError::Host(HostDown).refusal(),
-        ActionRefusal::Decision(DecisionRefusal::Host(HostDown)).refusal(),
-    ] {
-        assert_eq!(refusal.category, RefusalCategory::Internal);
-        assert_eq!(refusal.message, INTERNAL_MESSAGE);
-        assert!(refusal.reason.is_none());
-        assert!(!refusal.message.contains("tenant-42"));
+    for length in 0..=128 {
+        let detail = format!("tenant-42/{}", "λ".repeat(length));
+        let host = CommitError::Host(detail.as_str());
+        let expected = host.refusal();
+        let step = StepError::Rejected(host);
+        let shell = AuthorizedRejection::Shell(step);
+        assert_eq!(shell.category(), RefusalCategory::Internal);
+        assert_eq!(shell.code(), expected.code);
+        assert_eq!(shell.refusal(), expected);
+        for refusal in [
+            DecisionRefusal::Host(detail.as_str()).refusal(),
+            expected,
+            ActionRefusal::Decision(DecisionRefusal::Host(detail.as_str())).refusal(),
+        ] {
+            assert_eq!(refusal.category, RefusalCategory::Internal);
+            assert_eq!(refusal.message, INTERNAL_MESSAGE);
+            assert!(refusal.reason.is_none());
+            assert!(!refusal.message.contains("tenant-42"));
+        }
     }
-}
-#[test]
-fn nested_wrappers_preserve_internal_redaction() {
-    let host = CommitError::Host("private tenant database path");
-    let expected = host.refusal();
-    assert!(expected.reason.is_none());
-    let step = StepError::Rejected(host);
-    assert!(step.refusal().reason.is_none());
-    assert_eq!(step.refusal(), expected);
-    assert_eq!(step.refusal().message, INTERNAL_MESSAGE);
-    let shell = AuthorizedRejection::Shell(step);
-    assert_eq!(shell.refusal(), expected);
-    assert!(shell.refusal().reason.is_none());
-    assert_eq!(shell.category(), RefusalCategory::Internal);
-    assert_eq!(shell.code(), expected.code);
 }
 struct Policy(Option<ActionDenial>);
 impl ActionAuthorizer for Policy {

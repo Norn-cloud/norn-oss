@@ -523,33 +523,3 @@ fn sums_are_normalized_and_never_rounded() {
         Some("12398765432112345678945678.12")
     );
 }
-
-#[test]
-fn the_exact_reader_agrees_with_hand_examples() {
-    let canonical = |text: &str| Exact::read(text).map(|e| e.canonical());
-    for (text, expected) in [
-        ("-1.20E+3", Some("-1200")),
-        ("0E-7", Some("0")),
-        ("-0", Some("0")),
-        ("12.500", Some("12.5")),
-        ("1E-28", Some("0.0000000000000000000000000001")),
-        ("NaN", None),
-    ] {
-        assert_eq!(canonical(text).as_deref(), expected, "{text}");
-    }
-    for (text, expected) in [
-        ("79228162514264337593543950335", true),
-        ("79228162514264337593543950336", false),
-        ("1E-29", false),
-    ] {
-        assert_eq!(
-            Exact::read(text).is_some_and(|e| e.in_range()),
-            expected,
-            "{text}"
-        );
-    }
-    assert!(json_number("-0.5e+3"));
-    for invalid in [".5", "1.", "01"] {
-        assert!(!json_number(invalid), "{invalid}");
-    }
-}

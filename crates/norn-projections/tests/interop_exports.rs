@@ -74,26 +74,31 @@ fn interop_exports_openlineage_run_events_validate() {
 #[test]
 fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
     use norn_projections::InteropError as IE;
-    for (id, err) in [
-        ("", IE::EmptyCellId),
-        (" \t ", IE::WhitespaceCellId),
-        ("tenant\u{7}cell", IE::ControlCharacterInCellId),
-        ("tenant cell", IE::WhitespaceCellId),
-    ] {
-        assert_eq!(ExportScope::new(id), Err(err));
+    for id in (0..=u8::MAX)
+        .map(|c| format!("tenant{}cell", char::from(c)))
+        .chain([String::new()])
+    {
+        let expected = if id.is_empty() {
+            Some(IE::EmptyCellId)
+        } else if id.contains(char::is_whitespace) {
+            Some(IE::WhitespaceCellId)
+        } else if id.contains(char::is_control) {
+            Some(IE::ControlCharacterInCellId)
+        } else {
+            None
+        };
+        assert_eq!(ExportScope::new(&id).err(), expected);
     }
 }
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
-    let sc = |id: &str| ExportScope::new(id).expect(id);
-    assert_ne!(
-        sc("tenant/a").resource_id("b:c").expect("a"),
-        sc("tenant/a:b").resource_id("c").expect("b")
-    );
-    assert_ne!(
-        sc("caf\u{e9}").resource_id("commit:main/3").expect("c"),
-        sc("cafe\u{301}").resource_id("commit:main/3").expect("d")
-    );
+    let mut seen = std::collections::BTreeSet::new();
+    for tenant in ["tenant/a", "tenant/a:b", "café", "cafe\u{301}"] {
+        let scope = ExportScope::new(tenant).expect("scope");
+        for key in ["b:c", "c", "commit:main/3"] {
+            assert!(seen.insert(scope.resource_id(key).expect("id")));
+        }
+    }
 }
 fn prov_schema() -> Value {
     let mut schema: Value =
