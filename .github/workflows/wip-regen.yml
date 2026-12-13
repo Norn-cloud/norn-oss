@@ -1,0 +1,315 @@
+name: wip-regen
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/typed-core-fixtures]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Build the native norn CLI and the norn-ir suites
+        run: |
+          set -euo pipefail
+          cargo metadata --format-version 1 > /dev/null
+          cargo build --keep-going -p norn-cli --bin norn
+          cargo test --keep-going -p norn-ir --test suites --no-run
+      - name: Install generator dependencies
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Regenerate fixtures
+        id: fixtures
+        continue-on-error: true
+        run: NORN_BIN="$PWD/target/debug/norn" bun scripts/dev/refresh-core-fixtures.ts
+      - name: Regenerate norn-ir payload schemas in canonical pretty layout
+        id: schemas
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 cargo test -p norn-ir --test suites -- --exact \
+            typed_payload_roots_schema::payload_root_schemas_are_checked_in_and_current \
+            mapping_ir::mapping_ir_schema_is_checked_in_and_current > "$RUNNER_TEMP/schemas.log" 2>&1 || { tail -c 20000 "$RUNNER_TEMP/schemas.log"; exit 1; }
+          python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+
+          class Num(str):
+              pass
+
+          def esc(text):
+              out = []
+              for ch in text:
+                  if ch in '"\\':
+                      out.append("\\" + ch)
+                  elif ch in "\b\f\n\r\t":
+                      out.append({"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
+                  elif ord(ch) < 0x20:
+                      out.append("\\u%04x" % ord(ch))
+                  else:
+                      out.append(ch)
+              return '"' + "".join(out) + '"'
+
+          def pretty(value, depth=0):
+              pad, inner = "  " * depth, "  " * (depth + 1)
+              if isinstance(value, dict):
+                  if not value:
+                      return "{}"
+                  body = ",\n".join(f"{inner}{esc(k)}: {pretty(value[k], depth + 1)}" for k in sorted(value))
+                  return "{\n" + body + "\n" + pad + "}"
+              if isinstance(value, list):
+                  if not value:
+                      return "[]"
+                  return "[\n" + ",\n".join(inner + pretty(v, depth + 1) for v in value) + "\n" + pad + "]"
+              if isinstance(value, Num):
+                  return str(value)
+              if isinstance(value, str):
+                  return esc(value)
+              return {True: "true", False: "false", None: "null"}[value]
+
+          load = lambda text: json.loads(text, parse_int=Num, parse_float=Num, parse_constant=Num)
+          schema = Path("crates/norn-ir/schema")
+          for path in sorted(schema.glob("*.json")):
+              if path.name == "source_schema_ir.schema.json":
+                  continue
+              path.write_text(pretty(load(path.read_text())) + "\n")
+          envelope = (schema / "artifact_envelope.schema.json").read_text()
+          Path("sdks/openapi/norn-ir.schemas.json").write_text(envelope)
+          PY
+          target/debug/norn openapi > "$RUNNER_TEMP/norn-api.openapi.json"
+          python3 -I - "$RUNNER_TEMP/norn-api.openapi.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          committed = Path("sdks/openapi/norn-api.openapi.json")
+          fresh = Path(sys.argv[1]).read_text()
+          if json.loads(fresh) != json.loads(committed.read_text()):
+              committed.write_text(fresh)
+              print("openapi changed")
+          else:
+              print("openapi unchanged")
+          PY
+      - name: Record law pin transitions and update pins through the law-pins test
+        id: pins
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/regen"
+          manifest="$RUNNER_TEMP/regen/law-pin-transitions.json"
+          python3 -I - "$manifest" <<'PY'
+          import hashlib, json, os, sys
+          req = "lawVersion id subject scope modality response".split()
+          tag = b"norn.canonical.json/norn1\0"
+          def walk(v, ptr, rel, out):
+              if isinstance(v, dict):
+                  if all(k in v for k in req):
+                      out[f"{rel}#{ptr}"] = v
+                  for k, c in v.items():
+                      walk(c, ptr + "/" + k.replace("~", "~0").replace("/", "~1"), rel, out)
+              elif isinstance(v, list):
+                  for i, c in enumerate(v):
+                      walk(c, f"{ptr}/{i}", rel, out)
+          laws = {}
+          for top in ("registry", "fixtures"):
+              for d, _, fs in os.walk(top):
+                  for f in fs:
+                      if f.endswith(".json"):
+                          p = os.path.join(d, f)
+                          try:
+                              v = json.load(open(p, encoding="utf-8"))
+                          except ValueError:
+                              continue
+                          walk(v, "", p, laws)
+          canon = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+          actual = {k: "sha256:" + hashlib.sha256(tag + canon(v).encode()).hexdigest() for k, v in laws.items()}
+          golden = json.load(open("crates/norn-ir/tests/golden/law-pins.json"))
+          assert set(actual) == set(golden), sorted(set(actual) ^ set(golden))
+          rows = [{"path": k.split("#", 1)[0], "pointer": k.split("#", 1)[1], "old": golden[k], "new": actual[k]} for k in sorted(golden) if golden[k] != actual[k]]
+          json.dump(rows, open(sys.argv[1], "w"), indent=2)
+          print(len(rows), "law pin transitions")
+          PY
+          NORN_LAW_PIN_TRANSITIONS="$manifest" cargo test -p norn-ir --test suites -- --exact \
+            law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin 2>&1 | tail -c 20000
+      - name: Collect changed files
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/regen"
+          mkdir -p "$out"
+          { git diff --name-only; git ls-files --others --exclude-standard -- registry fixtures crates sdks; } | sort -u > "$out/changed.txt"
+          git diff --stat > "$out/diffstat.txt"
+          tar -cf "$out/regenerated.tar" -T "$out/changed.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: regenerated
+          path: ${{ runner.temp }}/regen
+          if-no-files-found: error
+          retention-days: 3
+      - name: Typecheck the generator
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        working-directory: tools/norn-ts
+        run: ./node_modules/.bin/tsrs -p ../../tsconfig.fixtures.json --noEmit
+      - name: Fail when a regeneration step failed
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURES: ${{ steps.fixtures.outcome }}
+          SCHEMAS: ${{ steps.schemas.outcome }}
+          PINS: ${{ steps.pins.outcome }}
+        run: |
+          echo "fixtures=$FIXTURES schemas=$SCHEMAS pins=$PINS"
+          [[ $FIXTURES == success && $SCHEMAS == success && $PINS == success ]]
+  gates:
+    name: build, clippy, doc, fmt, norn-gate and spock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read # Check out the pushed commit with its history.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      NORN_CI_SCOPE: full
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,cargo-deny@0.22.2,wasm-bindgen@0.2.129,uv@0.13.10,mold@3.0.0
+          fallback: none
+      - name: Install checksum-pinned Moon
+        run: |
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Refresh Cargo.lock
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gates"
+          cargo metadata --format-version 1 > /dev/null
+          (cd crates/norn-skeleton-guard && cargo metadata --format-version 1 > /dev/null)
+          git diff --stat -- Cargo.lock crates/norn-skeleton-guard/Cargo.lock
+          git diff -- Cargo.lock crates/norn-skeleton-guard/Cargo.lock > "$RUNNER_TEMP/gates/cargo-lock.diff"
+          cp Cargo.lock "$RUNNER_TEMP/gates/Cargo.lock"
+      - name: fmt
+        id: fmt
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          (cd crates/norn-skeleton-guard && cargo fmt --all -- --check)
+      - name: clippy native
+        id: clippy
+        continue-on-error: true
+        env:
+          CARGO_TARGET_DIR: target/ci-clippy
+        run: bash scripts/ci/task-env.sh clippy native --locked --keep-going --workspace --all-targets
+      - name: clippy wasm32
+        id: clippy-wasm
+        continue-on-error: true
+        env:
+          CARGO_TARGET_DIR: target/wasm/clippy
+        run: |
+          set -euo pipefail
+          status=0
+          bash scripts/ci/task-env.sh clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown || status=1
+          bash scripts/ci/task-env.sh clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown || status=1
+          exit "$status"
+      - name: doc
+        id: doc
+        continue-on-error: true
+        env:
+          CARGO_TARGET_DIR: target/ci-doc
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --keep-going --workspace --no-deps
+      - name: spock replay
+        id: spock
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+          node formal/spock/validate_traces.mjs --self-test --require-spock --spock "$dir/spock"
+          echo 'z3-solver==4.15.4.0 --hash=sha256:7e103a6f203f505b8b8b8e5c931cc407c95b61556512d4921c1ddc0b3f41b08e' |
+            python3 -m pip install --no-deps --only-binary=:all: --require-hashes --target "$dir/solver" -r /dev/stdin
+          export PATH="$dir/solver/bin:$PATH"
+          prove_protocol() {
+            local spec="$1" model="$2" obligations="$3"
+            "$dir/spock" prove "${4:-formal/spock}/$spec.spock" --model "$model" --ignore-expect --json |
+              jq -es --arg model "$model" --argjson count "$obligations" '
+                length == 1 and (.[0] | .model == $model and .outcome.kind == "proved"
+                  and .obligations == $count and .proved == .obligations and .failed == 0
+                  and .unknown == 0 and .unchecked == [] and .passed == true)'
+          }
+          prove_protocol commitment transfer 51
+          prove_protocol reconciliation reconcile 12
+          prove_protocol handoff handoff 18
+          prove_protocol quantity-ledger quantity 36 verification/kernel-v2/models
+          prove_protocol approval approval 22 verification/kernel-v2/models
+          prove_protocol visibility visibility 22 verification/kernel-v2/models
+          prove_protocol timers timers 32 verification/kernel-v2/models
+          prove_protocol overlay overlay 12 verification/kernel-v2/models
+          prove_protocol outbox outbox 10 verification/kernel-v2/models
+          node verification/kernel-v2/quantity.mjs "$dir/spock"
+          node verification/kernel-v2/admission.mjs "$dir/spock"
+          node verification/kernel-v2/projection.mjs "$dir/spock"
+      - name: core task group with norn-gate
+        id: core
+        continue-on-error: true
+        run: bash scripts/ci/moon-group.sh core --summary detailed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gates
+          path: ${{ runner.temp }}/gates
+          if-no-files-found: error
+          retention-days: 3
+      - name: Fail when a gate failed
+        if: ${{ !cancelled() }}
+        env:
+          FMT: ${{ steps.fmt.outcome }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          CLIPPY_WASM: ${{ steps.clippy-wasm.outcome }}
+          DOC: ${{ steps.doc.outcome }}
+          SPOCK: ${{ steps.spock.outcome }}
+          CORE: ${{ steps.core.outcome }}
+        run: |
+          echo "fmt=$FMT clippy=$CLIPPY clippy-wasm=$CLIPPY_WASM doc=$DOC spock=$SPOCK core=$CORE"
+          [[ $FMT == success && $CLIPPY == success && $CLIPPY_WASM == success && $DOC == success && $SPOCK == success && $CORE == success ]]
