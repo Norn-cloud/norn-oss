@@ -1249,7 +1249,7 @@ mod tests {
         );
         let base_bundle: MappingBundle =
             norn_ir::runtime::decode(&base_obs.input).expect("decode base");
-        let subject = base_bundle.records.first().expect("mapped record");
+        assert!(!base_bundle.records.is_empty(), "{:?}",base_bundle.diagnostics); let subject = base_bundle.records.first().expect("mapped record");
         let subject_type = subject.object_type.as_str().to_owned();
         let subject_key = subject.key.clone();
         let root = store

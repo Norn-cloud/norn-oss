@@ -860,6 +860,7 @@ fn admit_candidate(
         &ResourceLimitProfile::norn_limits_v1(),
     )
     .map_err(|_error| ChallengeError::NotAdmitted)?;
+    eprintln!("Candidate diagnostics {:?}",checked.diagnostics);
     if !checked.receipt.admitted
         || checked
             .diagnostics
