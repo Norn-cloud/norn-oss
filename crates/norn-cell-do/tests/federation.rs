@@ -1,6 +1,7 @@
 //! Sampled native and signed replay. See the fixture for assumptions and accounting.
 use super::hosted::{request, scope};
 use ed25519_dalek::SigningKey;
+use norn_cell::engine::SqlEngine;
 use norn_cell::engine::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine};
 use norn_cell::federation::{
     AuthorityBoundary as Boundary, AuthorityKind::Store, CellCommand as Cmd, FederationError as Fe,
@@ -30,6 +31,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     use StoreSource::{Current, Restore};
     let (dir, faults) = (tempfile::tempdir()?, FaultSwitch::default());
     let path = |name: &str| dir.path().join(name);
+    let database = |name: &str| NativeEngine::open(&path(name), StoreOptions::default());
     let [origin, target] = [1_u8, 2].map(|n| format!("{n:032x}"));
     let (origin, target) = (CellId::try_from(origin)?, CellId::try_from(target)?);
     let (mut placements, constraints) = (BTreeMap::new(), PartitionConstraints::default());
@@ -56,8 +58,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
         let base = HostStore::from_engine(memory, model.clone())?;
         let tenant = Tenant::seeded(scope("org", env), &DEMO_GRANTS, base, None)?;
         let store = |name: &str| {
-            let db = NativeEngine::open(&path(name), StoreOptions::default())?;
-            let engine = Engine::new(db, faults.clone());
+            let engine = Engine::new(database(name)?, faults.clone());
             HostStore::from_engine_bound(engine, model.clone(), &owner.cell)
         };
         let (copy, db) = (store(&format!("{file}.native"))?, store(file)?);
@@ -154,8 +155,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let genesis = EscrowBudget::new("cap".into(), 100, shares.into())?;
     let budget = &genesis.id()?;
     let fixture = include_str!("fixtures/federation.json");
-    let (ids, model): ([CommitmentId; 2], Value) = serde_json::from_str(fixture)?;
-    let [id, other] = &ids;
+    let ([ref id, ref other], model): ([CommitmentId; 2], Value) = serde_json::from_str(fixture)?;
     let check = |step: &str, x: &Cell, a: &mut Host, y: &Cell, b: &mut Host| -> Result {
         let project = |cell: &Cell| -> Result<_> {
             let (quota, owner) = (cell.allocation(budget)?, cell.ownership());
@@ -177,9 +177,7 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
             let ((src, sent, from), (dst, seen, to)) = (project(left)?, project(right)?);
             let owed = |(a, b)| a == Some(State::Reserved) && b != Some(State::Accepted);
             let amounts = sent.into_iter().zip(seen).zip([7_u64, 5]);
-            let flight: u64 = amounts
-                .filter_map(|(pair, n)| owed(pair).then_some(n))
-                .sum();
+            let flight: u64 = amounts.map(|(p, n)| if owed(p) { n } else { 0 }).sum();
             assert_eq!(src.checked_add(dst), 100_u64.checked_sub(flight), "{step}");
             let actual = json!([from, to, flight, wakes]);
             assert_eq!(model.get(step), Some(&actual), "{step}");
@@ -244,9 +242,11 @@ fn signed_inbox_survives_crash_reordering_lost_replies_and_restore() -> Result {
     let checkpoint = actor(&mut b)?.actor().recovery_checkpoint()?;
     drop((a, b, x, y));
     for name in ["b", "b.native"] {
-        let db = NativeEngine::open(&path(name), StoreOptions::default())?;
-        db.backup_to_file(&path(&name.replace('b', "restored")))?;
+        database(name)?.backup_to_file(&path(&name.replace('b', "restored")))?;
     }
+    database("restored")?.execute_batch(
+        "DELETE FROM _norn_actor_inbox; DELETE FROM _norn_actor_outbox; DELETE FROM _norn_actor_quota;",
+    )?;
     let (mut x, mut a) = open("a", 1)?;
     let (mut y, mut b) = mount("restored", 2, 0, "dev", Restore(&checkpoint))?;
     assert_eq!(post(&mut b, one, 6), reply);

@@ -278,10 +278,10 @@ impl<E: SqlEngine> Tenant<E> {
             return Err(FederationError::Placement);
         }
         let digest = topology.digest().map_err(norn_cell::CellError::Encoding)?;
-        let actor = NornCell::open(store, scope.key(), owner, topology)?;
+        let mut actor = NornCell::open(store, scope.key(), owner, topology)?;
         match source {
             StoreSource::Current => {}
-            StoreSource::Restore(checkpoint) => actor.verify_recovery(checkpoint)?,
+            StoreSource::Restore(checkpoint) => actor.recover(checkpoint)?,
         }
         self.peers.federation = Some(HostedActor {
             actor,

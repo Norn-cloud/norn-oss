@@ -103,6 +103,18 @@ pub(super) fn initialize<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(),
     if get_lease(sql)?.is_some() {
         return Ok(());
     }
+    rebuild(reader)
+}
+
+pub(super) fn rebuild<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), FederationError> {
+    let sql = reader.conn;
+    sql.execute_batch(
+        "DELETE FROM _norn_actor_peer;
+         DELETE FROM _norn_actor_quota;
+         DELETE FROM _norn_actor_reservation;
+         DELETE FROM _norn_actor_inbox;
+         DELETE FROM _norn_actor_outbox;",
+    )?;
     write_lease(sql, &Lease::default())?;
     let cell = crate::cell_identity::read(sql)?;
     let mut after = 0;

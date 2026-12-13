@@ -92,6 +92,19 @@ impl<E: SqlEngine> NornCell<E> {
         Ok(())
     }
 
+    /// Restore the actor indexes under the host's exclusive lease. The ledger
+    /// and externally retained checkpoint are authoritative even if a snapshot
+    /// lost pending messages or contains stale quota and deduplication rows.
+    /// # Errors
+    /// Rolls back on a disconnected prefix, invalid event, or inactive owner.
+    pub fn recover(&mut self, checkpoint: &RecoveryCheckpoint) -> Result<(), FederationError> {
+        self.store.conn.transaction(|| {
+            self.verify_recovery(checkpoint)?;
+            storage::rebuild(&self.store.read())?;
+            self.check_active()
+        })
+    }
+
     /// The ownership token this handle was opened with. A rotation or fence
     /// invalidates the handle. Reopen using the successor generation.
     #[must_use]
