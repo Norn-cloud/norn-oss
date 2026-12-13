@@ -58,6 +58,7 @@ mod production_ast;
 pub mod quality;
 pub mod ratchet;
 mod raw_json;
+pub mod release;
 pub mod report;
 pub mod ring0_boundary;
 mod route_authz;

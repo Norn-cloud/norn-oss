@@ -29,6 +29,10 @@ use crate::workspace_policy::{self as policy, Findings, Members, read};
 use crate::{Violation, violation, workspace_files};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
+pub(crate) fn registered(name: &str) -> bool {
+    GUARDS.iter().any(|guard| guard.name == name)
+}
+
 const IR_SRC: &str = "crates/norn-ir/src";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -716,6 +720,10 @@ impl Workspace<'_> {
         &self,
         files: &[crate::workspace_files::Entry],
     ) -> Result<Vec<Violation>, String> {
+        if self.root.join(GUARD_DIR).join("src/release.rs").is_file() {
+            crate::release::check(self.root, false)?;
+        }
+        crate::baseline_shrink::frozen_lines(self.root, self.options.base, "release/examples.rs")?;
         markdown::check_files(
             self.root,
             &read(&self.root.join(MARKDOWN_BASELINE))?,

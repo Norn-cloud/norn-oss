@@ -748,6 +748,22 @@ impl Comparison<'_> {
     }
 }
 
+pub(crate) fn frozen_lines(root: &Path, base: Option<&str>, file: &str) -> Result<(), String> {
+    let Some(base) = base else { return Ok(()) };
+    let path = format!("crates/norn-skeleton-guard/src/{file}");
+    if git(root, &["ls-tree", base, "--", &path])?.is_empty() {
+        return Ok(());
+    }
+    let old = git(root, &["show", &format!("{base}:{path}")])?;
+    let mut lines = old.lines();
+    for line in read(&root.join(&path))?.lines() {
+        if !lines.any(|prior| prior == line) {
+            return Err(format!("{path}: only deletions allowed, found {line}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
