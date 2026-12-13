@@ -1302,14 +1302,14 @@ mod wake_fault_tests {
         }
     }
 
-    /// A wake buffers receipts past its active commit
-    /// for later wakes, here of packed exports. One of them changed in place
-    /// through the scrub's own connection (so `data_version` stays the same
-    /// and nothing restarts) is reloaded and refused when a later wake proves
-    /// its facts, exactly as the reloading proof refused it, and no checkpoint
-    /// is seeded over it.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        /// A wake buffers receipts past its active commit
+        /// for later wakes, here of packed exports. One of them changed in place
+        /// through the scrub's own connection (so `data_version` stays the same
+        /// and nothing restarts) is reloaded and refused when a later wake proves
+        /// its facts, exactly as the reloading proof refused it, and no checkpoint
+        /// is seeded over it.
         #[test]
             fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one(tail in 20u64..48) {
             let dir = tempfile::tempdir().expect("directory");

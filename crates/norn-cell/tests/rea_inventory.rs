@@ -868,9 +868,9 @@ proptest::proptest! {
     }
 }
 
-/// INV-TRANSFER / INV-CP1 / INV-OVERDRAW / INV-REOPEN: one real stock workflow.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// INV-TRANSFER / INV-CP1 / INV-OVERDRAW / INV-REOPEN: one real stock workflow.
     #[test]
     fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens(excess in 6u32..10_000) {
         let fixture = Fixture::load();

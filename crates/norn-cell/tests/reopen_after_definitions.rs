@@ -273,9 +273,9 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
     commit_observed_snapshot(cell, &cat, &slice, &turn, snap).expect("captured");
 }
 
-/// Edits to migrated columns cannot clear quarantine.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// Edits to migrated columns cannot clear quarantine.
     #[test]
     fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(delivery in "obs-[a-z]{1,16}") {
         let cases: [(&str, J, Option<J>, &str); 3] = [
@@ -703,9 +703,9 @@ fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
     out
 }
 
-/// Batch results match point reads across every evidence and receipt budget threshold.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// Batch results match point reads across every evidence and receipt budget threshold.
     #[test]
     fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks(limit in 16usize..128) {
         let dir = tempfile::tempdir().expect("dir");
@@ -745,9 +745,9 @@ proptest::proptest! {
     }
 }
 
-/// A missing or altered emitting receipt fails closed on every batch path.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// A missing or altered emitting receipt fails closed on every batch path.
     #[test]
     fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(limit in 16usize..128) {
         let skipped = BatchFallbacks { receipt_point_reads: 1, ..BatchFallbacks::default() };

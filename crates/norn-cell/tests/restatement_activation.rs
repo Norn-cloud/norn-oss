@@ -795,14 +795,14 @@ fn run_restatement_marking_world(
     format!("{error:?}")
 }
 
-/// S2c: `prepare_restatement` refuses any historical slice whose
-/// grouped or filtered field carries a marking in current or deleted history,
-/// or lacks immutable historical classification evidence when a retained
-/// marking catalog is installed. An identical unlabelled deleted-row world
-/// succeeds (positive control), and two worlds differing only in the deleted
-/// labelled value refuse identically (`question.marked_history`).
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// S2c: `prepare_restatement` refuses any historical slice whose
+    /// grouped or filtered field carries a marking in current or deleted history,
+    /// or lacks immutable historical classification evidence when a retained
+    /// marking catalog is installed. An identical unlabelled deleted-row world
+    /// succeeds (positive control), and two worlds differing only in the deleted
+    /// labelled value refuse identically (`question.marked_history`).
     #[test]
     fn prepare_restatement_refuses_slice_over_deleted_labelled_field(secret in "secret-[0-9]{1,24}") {
         assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
@@ -817,10 +817,10 @@ proptest::proptest! {
     }
 }
 
-/// S2c: revalidating slice markings inside `stage_restatement`'s commit
-/// transaction closes the window between `prepare_restatement` and staging.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// S2c: revalidating slice markings inside `stage_restatement`'s commit
+    /// transaction closes the window between `prepare_restatement` and staging.
     #[test]
     fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation(value in 1i64..50_000) {
         let directory = tempfile::tempdir().expect("directory");

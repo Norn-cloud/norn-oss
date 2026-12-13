@@ -3642,11 +3642,11 @@ mod identity_history_tests {
         (store, current)
     }
 
-    /// FORK-PIN-1: provisioning a fork's engine again (the
-    /// identical-request reopen path) keeps the pin, and the reopened fork
-    /// still refuses to perform.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        /// FORK-PIN-1: provisioning a fork's engine again (the
+        /// identical-request reopen path) keeps the pin, and the reopened fork
+        /// still refuses to perform.
         #[test]
             fn a_fork_reopened_through_provisioning_keeps_its_pin(world in "branch-[a-z0-9]{1,28}") {
             let current = Model::from_snapshot(&snapshot(1)).expect("current model");
@@ -3672,10 +3672,10 @@ mod identity_history_tests {
         }
     }
 
-    /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
-    /// its store's head, as `open` does.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        /// FORK-PIN-1: provisioning refuses a fork whose pinned base is past
+        /// its store's head, as `open` does.
         #[test]
             fn provisioning_refuses_a_fork_pinned_past_its_head(world in "branch-[a-z0-9]{1,28}") {
             let current = Model::from_snapshot(&snapshot(1)).expect("current model");
@@ -3953,15 +3953,15 @@ mod journal_proof_tests {
         }
     }
 
-    /// a stored `created` event is bound to the receipt its commit
-    /// persists, in every build. Here the event's snapshot changes after the
-    /// writer proved the event (against its pending digests) and before the
-    /// receipt is written: same values, rehashed, so the snapshot is
-    /// self-consistent but not the one the receipt commits to. The commit
-    /// must refuse and write nothing; the exporter's own check would only
-    /// find it once the commit can no longer roll back.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        /// a stored `created` event is bound to the receipt its commit
+        /// persists, in every build. Here the event's snapshot changes after the
+        /// writer proved the event (against its pending digests) and before the
+        /// receipt is written: same values, rehashed, so the snapshot is
+        /// self-consistent but not the one the receipt commits to. The commit
+        /// must refuse and write nothing; the exporter's own check would only
+        /// find it once the commit can no longer roll back.
         #[test]
             fn a_created_event_is_proven_against_the_persisted_receipt(scope in "foreign/[a-z]{1,14}") {
             let store = store();
@@ -4018,13 +4018,13 @@ mod journal_proof_tests {
             assert_eq!(record.entries.len(), 1);
         }
     }
-    /// an event both classifiers claim, an `observed_fact` whose
-    /// nested event is a proven `created` and whose outer `type` is
-    /// `command.result` with a result of at least 1 KiB, is stored with its
-    /// result apart. The journal must record the full event a ledger reader
-    /// decodes, not the placeholder the ledger row holds, in every build.
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        /// an event both classifiers claim, an `observed_fact` whose
+        /// nested event is a proven `created` and whose outer `type` is
+        /// `command.result` with a result of at least 1 KiB, is stored with its
+        /// result apart. The journal must record the full event a ledger reader
+        /// decodes, not the placeholder the ledger row holds, in every build.
         #[test]
             fn an_observed_created_command_result_journals_its_full_result(width in 2048usize..8192) {
             let store = store();

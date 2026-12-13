@@ -146,10 +146,10 @@ proptest::proptest! {
     }
 }
 
-/// Refused envelopes (unknown type, another resource kind or id, unqualified
-/// legacy history) issue nothing and leave the complete store state unchanged.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// Refused envelopes (unknown type, another resource kind or id, unqualified
+    /// legacy history) issue nothing and leave the complete store state unchanged.
     #[test]
     fn cell_local_read_envelope_refusals_leave_complete_state_unchanged(id in proptest::num::u8::ANY) {
         use norn_cell::engine::SqlEngine as _;
@@ -290,10 +290,10 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     );
 }
 
-/// P5: a fork never issues a token labelled with the main world; the
-/// `Main` snapshot the read takes is refused on a fork store.
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    /// P5: a fork never issues a token labelled with the main world; the
+    /// `Main` snapshot the read takes is refused on a fork store.
     #[test]
     fn a_fork_never_issues_a_main_read_token(branch in "branch-[a-z]{1,14}") {
         let host = host();
