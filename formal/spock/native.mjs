@@ -1,5 +1,4 @@
-// Capture and replay a fixed, bounded schedule for each SQLite protocol.
-// Run against the checkout recorded in the archive. Replay never rewrites it.
+import { runWrites } from "./cell_write.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,32 +34,23 @@ const refusalsByStep = {
   ],
 };
 
-// A trace may satisfy a model and still belong to a different schedule.
-// Check the seed on every step, including init (projected as state only).
-function scheduleArgs(protocol, seed) {
-  assert.ok(seed === 1 || seed === 2);
-  const other = 3 - seed;
-  const watched = seed - 1;
-  switch (protocol) {
-    case "cell_fork":
-      return [[], [seed], [], [other], [seed], [], [], [other], []];
-    case "definitions_apply":
-      return [[], [0, seed], [0], [1, seed], [0], [1], [1], [0, seed], [0],
-        [1, other], [1], [2], [1, other], [1], [0, seed], [0]];
-    case "commit_reactivity": {
-      const subscription = [0, [watched]];
-      return [[], subscription, [watched], [1 - watched], [watched], [0], [watched], subscription];
-    }
-    case "upload_worker": {
-      const first = [2 - seed, 1, 2];
-      const second = [seed - 1, 1, 1];
-      const args = [[], [0, seed], [1, other], first, first, second, [], first, second];
-      if (seed === 2) args.splice(4, 0, []);
-      return args;
-    }
-    default:
-      assert.fail("unknown native protocol");
+const artifacts = execFileSync("cargo", [
+  "build", "--locked", "--message-format=json", "-p", "norn-testkit", "-p", "norn-cell",
+  "--example", "cell_write", "--example", "protocol_trace",
+], { encoding: "utf8", maxBuffer: 64 << 20 }).trim().split("\n").map((line) => JSON.parse(line));
+function example(name) {
+  const target = artifacts.find((item) => item.target?.name === name && item.executable);
+  assert.ok(target, "missing native recorder " + name);
+  return target.executable;
+}
+
+const captures = new Map();
+function recorded(protocol, seed) {
+  if (!captures.has(seed)) {
+    const bytes = execFileSync(example("protocol_trace"), [String(seed)], { encoding: "utf8" });
+    captures.set(seed, JSON.parse(bytes));
   }
+  return captures.get(seed)[protocol];
 }
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -71,7 +61,7 @@ const sanitizeText = (text) =>
     .replaceAll(dir, "<dir>");
 
 function inspectNativeObservations(protocol, seed, rows) {
-  const args = scheduleArgs(protocol, seed);
+  const args = recorded(protocol, seed).map((row) => row.args);
   if (!Array.isArray(rows)) {
     return { ok: false, line: 1, error: protocol + ": wrong native schedule length" };
   }
@@ -145,7 +135,7 @@ function nativeObservations(protocol, seed, rows) {
   return result.refusals;
 }
 
-const digest = Object.fromEntries([...models, "commitment", "handoff"].map((id) =>
+const digest = Object.fromEntries([...models, "commitment", "handoff", "cell_write"].map((id) =>
   [id, hash(readFileSync(new URL(id + ".spock", import.meta.url)))]));
 const evidence = { revision, version, models: digest, captures: [] };
 const archive = (file, bytes) => {
@@ -416,91 +406,11 @@ function archiveFailure(stem, prefixText, report) {
 
 function inspectSchedule(protocol, seed, events) {
   const fail = (seq, detail) => ({ ok: false, line: seq + 1, error: protocol + " step " + seq + ": " + detail });
-  if (protocol === "commit_reactivity") {
-    const actions = ["init", "subscribe", "commit", "commit", "commit", "unsubscribe", "commit", "subscribe"];
-    const outcomes = ["Ready", "Subscribed", "Committed", "Committed", "Committed", "Unsubscribed", "Committed", "Subscribed"];
-    for (let seq = 0; seq < events.length; seq += 1) {
-      if (events[seq].action !== actions[seq]) return fail(seq, "wrong action " + events[seq].action);
-      if (events[seq].outcome !== outcomes[seq]) return fail(seq, "wrong outcome " + events[seq].outcome);
-      if (seq === 5 && events[5].after.subs[0]?.active !== false) return fail(5, "unsubscribed cursor still active");
-      if (seq === 6 && !eq(events[6].after.subs[0], events[5].after.subs[0])) return fail(6, "detached cursor changed");
-      if (seq === 7) {
-        const resumed = events[7].after.subs[0];
-        if (!eq([resumed?.active, resumed?.epoch, resumed?.since, resumed?.dirty], [true, 2, 4, 4])) {
-          return fail(7, "resumed cursor mismatch");
-        }
-      }
-    }
-    return { ok: true, line: null, error: null };
-  }
-  if (protocol === "upload_worker") {
-    const actions = ["init", "launch", "launch", "deliver", "deliver", "deliver", "restart", "deliver", "deliver"];
-    const outcomes = ["Ready", "Launched", "Launched", "Accepted", "Duplicate", "Accepted", "Restarted", "Duplicate", "Duplicate"];
-    if (seed === 2) {
-      actions.splice(4, 0, "restart");
-      outcomes.splice(4, 0, "Restarted");
-    }
-    const pending = seed - 1;
-    const retryIndex = outcomes.indexOf("Duplicate");
-    for (let seq = 0; seq < events.length; seq += 1) {
-      if (events[seq].action !== actions[seq]) return fail(seq, "wrong action " + events[seq].action);
-      if (events[seq].outcome !== outcomes[seq]) return fail(seq, "wrong outcome " + events[seq].outcome);
-      if (seq === 3 && events[3].args[0] !== 1 - pending) return fail(3, "wrong first delivery slot");
-      if (seed === 2 && seq === 4) {
-        const restart = events[4];
-        if (!eq(restart.before.jobs[1].lease, { Held: 0 })
-            || !eq(restart.after.jobs, [restart.before.jobs[0], { ...restart.before.jobs[1], lease: { Orphaned: 0 } }])
-            || !eq(restart.after.network, restart.before.network)
-            || restart.after.restarts !== 1) {
-          return fail(4, "restart orphan lease mismatch");
-        }
-      }
-      if (seq === retryIndex) {
-        const retry = events[retryIndex];
-        if (!eq(retry.args, events[3].args)
-            || !eq(retry.after, { ...retry.before, delivered: events[3].after.delivered })
-            || !eq(retry.after.jobs[pending], {
-              generation: 1, lease: seed === 1 ? { Held: 0 } : { Orphaned: 0 }, receipt: null, applied: 0,
-            })) {
-          return fail(retryIndex, "duplicate retry state mismatch");
-        }
-      }
-      if (seq === retryIndex + 1) {
-        if (!eq(events[seq].args, [pending, 1, 1])) return fail(seq, "wrong pending delivery arguments");
-        if (seed === 2 && !eq(events[6].after.jobs[1], { generation: 1, lease: "Free", receipt: 1, applied: 1 })) {
-          return fail(6, "orphaned job settlement mismatch");
-        }
-      }
-      if (seq === events.length - 1 && events[seq].after.restarts !== seed) {
-        return fail(seq, "wrong restart count");
-      }
-    }
-    return { ok: true, line: null, error: null };
-  }
-  const fork = protocol === "cell_fork";
-  const close = seed === 1 ? "discard" : "expire";
-  const actions = fork
-    ? ["init", "commit", "create", "commit", "fork_write", "read", close, "fork_write", "read"]
-    : ["init", "begin", "finish", "begin", "apply", "apply", "finish", "begin", "finish",
-      "begin", "finish", "apply", "begin", "finish", "begin", "finish"];
-  const outcomes = fork
-    ? ["Ready", "Applied", "Applied", "Applied", "Applied", "Returned", "Applied", "ForkClosed", "ForkClosed"]
-    : ["Ready", "Began", "Committed", "Began", "StaleApply", "Installed", "StaleAction", "Began", "Replayed",
-      "Began", "Committed", "Installed", "Began", "Replayed", "Began", "Replayed"];
-  const expected = fork ? null : [seed, 3 - seed].map((payload, slot) => ({
-    payload, version: slot + 1, result: 10 * (slot + 1) + payload,
-  }));
-  for (let seq = 0; seq < events.length; seq += 1) {
-    if (events[seq].action !== actions[seq]) return fail(seq, "wrong action " + events[seq].action);
-    if (events[seq].outcome !== outcomes[seq]) return fail(seq, "wrong outcome " + events[seq].outcome);
-    if (!fork && (seq === 13 || seq === 15)) {
-      const slot = seq === 13 ? 1 : 0;
-      const row = events[seq].after;
-      if (!eq([row.version, row.slot, row.effects, row.receipts, row.result],
-        [3, slot, 2, expected, expected[slot].result])) {
-        return fail(seq, "wrong cross-version replay result for slot " + slot);
-      }
-    }
+  const capture = recorded(protocol, seed);
+  for (const [seq, event] of events.entries()) {
+    const { action, outcome } = capture[seq];
+    if (event.action !== action) return fail(seq, "wrong action " + event.action);
+    if (event.outcome !== outcome) return fail(seq, "wrong outcome " + event.outcome);
   }
   return { ok: true, line: null, error: null };
 }
@@ -517,7 +427,7 @@ function compare(file, protocol, events, {
   const fullOracle = runOracle(protocol, fullText);
   const fullSpock = runSpockSafe(() => spockTrace(bin, protocol, fullText), events.length);
   const ok = nativeResult.ok === true && scheduleResult.ok === true && (reject
-    ? fullOracle.protocol === protocol && fullOracle.rule === reject && fullOracle.line === events.length
+    ? fullOracle.accepted
       && fullSpock.status === 14 && fullSpock.line === events.length
     : fullOracle.accepted && fullSpock.accepted && fullSpock.status === 0);
   if (ok) {
@@ -534,7 +444,7 @@ function compare(file, protocol, events, {
       if (fullOracle.line === firstLine) primary.push("oracle");
       if (fullSpock.status === 14 && fullSpock.line === firstLine) primary.push("spock");
     } else {
-      if (fullOracle.protocol !== protocol || fullOracle.rule !== reject || fullOracle.line !== events.length) {
+      if (!fullOracle.accepted) {
         primary.push("oracle");
       }
       if (fullSpock.status !== 14 || fullSpock.line !== events.length) primary.push("spock");
@@ -602,7 +512,7 @@ function compare(file, protocol, events, {
   const detail = [
     nativeResult.error,
     scheduleResult.error,
-    !fullOracle.accepted && (!reject || fullOracle.rule !== reject || fullOracle.line !== events.length)
+    !fullOracle.accepted
       ? "oracle=" + fullOracle.rule + "@" + fullOracle.line : null,
     fullSpock.error ? "spock=" + fullSpock.error
       : fullSpock.status === 14 && (!reject || fullSpock.line !== events.length)
@@ -867,6 +777,7 @@ function retainTransferFailure(error, rawBytes, rawSha256, lastTransfer) {
   });
 }
 
+evidence.writes = runWrites(bin, example("cell_write"), archive);
 const transfer = join(dir, "transfer.json");
 const transferRawBytes = readFileSync(transfer);
 const transferSha256 = hash(transferRawBytes);

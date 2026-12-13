@@ -208,7 +208,7 @@ function reportControls() {
 }
 
 const verdict = (oracle, spock) => {
-  const parts = [`oracle=${oracle.findings.length === 0 ? "accept" : `reject@${oracle.findings[0].line}:${oracle.findings[0].rule}`}`];
+  const parts = [`shape=${oracle.findings.length === 0 ? "accept" : `reject@${oracle.findings[0].line}:${oracle.findings[0].rule}`}`];
   if (spock) parts.push(`spock=${spock.accepted ? "accept" : `reject@${spock.line}(exit ${spock.status})`}`);
   return parts.join(" ");
 };
@@ -317,7 +317,7 @@ function forkControls(bin, rows) {
   }
 }
 
-function selfTest(bin, requireSpock) {
+function selfTest(bin) {
   reportControls();
   if (!bin) throw new Error("spock not found: pass --spock PATH or set SPOCK_BIN");
   // Refusals are omitted from Spock's JSONL. Losing a native refusal
@@ -409,7 +409,7 @@ function selfTest(bin, requireSpock) {
       console.log(`FAIL  ${protocol}: needs at least one valid and two race fixtures`);
     }
   }
-  console.log(`${failures === 0 ? "ok" : "FAILED"}: ${fixtures.length} fixtures, ${Object.keys(PROTOCOLS).length} protocols, spock ${bin ? "checked" : "not found (oracle only)"}`);
+  console.log(`${failures === 0 ? "ok" : "FAILED"}: ${fixtures.length} fixtures, ${Object.keys(PROTOCOLS).length} protocols, spock checked`);
   return failures === 0 ? 0 : 1;
 }
 
@@ -588,12 +588,12 @@ export function nativeTransfer(bin, file, retain, report) {
 }
 
 function main(argv) {
-  const flags = { spock: null, requireSpock: false, selfTest: false, jsonl: false, files: [] };
+  const flags = { spock: null, selfTest: false, jsonl: false, files: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--spock") flags.spock = argv[(i += 1)];
     else if (arg === "--native-transfer") flags.nativeTransfer = true;
-    else if (arg === "--require-spock") flags.requireSpock = true;
+    else if (arg === "--require-spock") continue;
     else if (arg === "--self-test") flags.selfTest = true;
     else if (arg === "--spock-jsonl") flags.jsonl = true;
     else if (arg.startsWith("--")) throw new Error(`unknown flag ${arg}`);
@@ -601,7 +601,7 @@ function main(argv) {
   }
   const bin = findSpock(flags.spock);
   if (flags.nativeTransfer) return nativeTransfer(bin, flags.files[0]);
-  if (flags.selfTest) return selfTest(bin, flags.requireSpock);
+  if (flags.selfTest) return selfTest(bin);
   if (flags.files.length === 0) {
     console.error("usage: validate_traces.mjs [--spock PATH] [--require-spock] (--self-test | --native-transfer FILE | [--spock-jsonl] TRACE.ndjson...)");
     return 2;
