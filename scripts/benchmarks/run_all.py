@@ -207,10 +207,32 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def adapter_inputs(root: Path) -> tuple[str, dict[str, Any]]:
+    """Only engine versions may vary in a paired adapter measurement."""
+    import tomllib
+
+    adapter = root / "crates" / ADAPTER
+    with (adapter / "Cargo.toml").open("rb") as source:
+        manifest = tomllib.load(source)
+    for name in ("datafusion", "parquet"):
+        dependency = manifest["dependencies"][name]
+        if not isinstance(dependency, dict) or not dependency.pop("version", None):
+            raise ValueError(f"{root}: expected a direct {name} version")
+    files = sorted(p for p in (adapter / "src").rglob("*") if p.is_file())
+    if (adapter / "build.rs").exists():
+        files.append(adapter / "build.rs")
+    if not files:
+        raise ValueError(f"{adapter}: no adapter sources")
+    inputs = {path.relative_to(adapter).as_posix(): sha256_file(path) for path in files}
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    return digest, manifest
+
+
 def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
     """Run paired measurements after checking both lockfile trees."""
     pins: dict[Path, str] = {}
     variants: dict[str, dict[str, Any]] = {}
+    manifests = []
     for key in ("baseline", "candidate"):
         root = getattr(args, key + "_root").resolve(strict=True)
         source = root / "crates/norn-olap-datafusion/src/datafusion/tests_bounds.rs"
@@ -218,7 +240,10 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         manifest = root / "crates" / ADAPTER / "Cargo.toml"
         for path in (source, lock, manifest):
             pins[path] = sha256_file(path)
+        adapter_digest, settings = adapter_inputs(root)
+        manifests.append(settings)
         variants[key] = {
+            "adapter_source_sha256": adapter_digest,
             "root": str(root), "adapter_manifest_sha256": pins[manifest],
             "test_source_sha256": pins[source], "cargo_lock_sha256": pins[lock],
             "versions": lock_versions(root), "runs": [],
@@ -229,6 +254,10 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("the two lockfiles resolve the same DataFusion version")
     if base["test_source_sha256"] != candidate["test_source_sha256"]:
         raise ValueError("paired runs require identical tests_bounds.rs source")
+    if base["adapter_source_sha256"] != candidate["adapter_source_sha256"]:
+        raise ValueError("paired runs require identical adapter sources")
+    if manifests[0] != manifests[1]:
+        raise ValueError("adapter manifests differ outside DataFusion and Parquet versions")
     for key, variant in variants.items():
         if args.build:
             binary, variant["build"] = build_adapter(Path(variant["root"]), variant["versions"])
@@ -251,6 +280,10 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
     for path, digest in pins.items():
         if sha256_file(path) != digest:
             raise ValueError(f"{path} changed during measurement")
+    for variant in variants.values():
+        root = Path(variant["root"])
+        if adapter_inputs(root)[0] != variant["adapter_source_sha256"]:
+            raise ValueError(f"{root}: adapter sources changed during measurement")
     ratios = {}
     for metric in ("wall_sec", "peak_rss_kib", "user_cpu_sec", "system_cpu_sec"):
         for variant in variants.values():
@@ -271,6 +304,7 @@ def measure_datafusion(args: argparse.Namespace) -> dict[str, Any]:
             ("Cargo artifact selection permits cache reuse and does not attest reproducible builds."
              if args.build else "Prebuilt binaries have no checked build provenance."),
             "Wall time and Linux wait4 peak RSS cover process startup and all six controls together.",
+            "Adapter sources and manifest settings are paired. Other workspace code and transitive dependencies may differ.",
             "Host contention, clock speed and thermal state are uncontrolled.",
         ],
     }

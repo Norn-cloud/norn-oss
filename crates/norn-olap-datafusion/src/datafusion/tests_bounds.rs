@@ -41,12 +41,8 @@ pub(super) fn text_batch(values: &[String]) -> RecordBatch {
 fn a_skewed_row_group_loads_in_batches_its_pages_allow() {
     let (_dir, engine) = engine("32MB");
     let mut values: Vec<String> = (0..4_000_u32).map(|i| format!("t{i:08}")).collect();
-    for at in 0..4_usize {
-        values.insert(
-            2_000_usize.saturating_add(at),
-            format!("{at}{}", "g".repeat(3 << 20)),
-        );
-    }
+    let large = (0..4).map(|at| format!("{at}{}", "g".repeat(3 << 20)));
+    values.splice(2_000..2_000, large);
     let props = WriterProperties::builder()
         .set_dictionary_enabled(false)
         .set_write_batch_size(1)
@@ -85,21 +81,17 @@ fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
     use datafusion::arrow::array::ListArray;
     use datafusion::arrow::datatypes::Int32Type;
     let (_dir, engine) = engine("32MB");
-    let properties = || {
-        WriterProperties::builder()
-            .set_column_encoding(
-                "text".into(),
-                parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY,
-            )
-            .set_dictionary_enabled(false)
-            .build()
-    };
+    let encoding = parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY;
     let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(1)])]);
     let binary = BinaryArray::from_iter_values([b"ab".as_slice()]);
     for column in [array_ref(binary), array_ref(values)] {
         let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
             .expect("unreadable column");
-        let bytes = parquet(&batch, properties());
+        let properties = WriterProperties::builder()
+            .set_column_encoding("text".into(), encoding)
+            .set_dictionary_enabled(false)
+            .build();
+        let bytes = parquet(&batch, properties);
         let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
         let refused = engine.load(&request, &path).expect_err("unreadable");
         assert_eq!(
@@ -246,13 +238,15 @@ fn parquet_scan_preserves_exact_values_and_order() {
     use datafusion::arrow::compute::{concat_batches, take_record_batch};
     let (_dir, engine) = engine("32MB");
     let big = Some(9_007_199_254_740_993_i128);
-    let amounts = Decimal128Array::from(vec![big, None, Some(-1), big]);
+    let adjacent = Some(9_007_199_254_740_992_i128);
+    let amounts = Decimal128Array::from(vec![big, None, Some(-1), big, adjacent]);
     let amount = amounts.with_precision_and_scale(20, 4).expect("decimal");
-    let time = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(0), Some(1)]);
+    let time = TimestampMicrosecondArray::from(vec![Some(-1), None, Some(0), Some(1), Some(-2)]);
+    let keys = UInt64Array::from(vec![4, 3, 2, 1, 5]);
     let batch = RecordBatch::try_from_iter_with_nullable([
         ("amount", array_ref(amount), true),
         ("stamp", array_ref(time), true),
-        ("key", array_ref(UInt64Array::from(vec![4, 3, 2, 1])), true),
+        ("key", array_ref(keys), true),
     ])
     .expect("typed rows");
     let tenant = norn_cell::analytics::TenantId::of_scope("parity");
@@ -261,12 +255,17 @@ fn parquet_scan_preserves_exact_values_and_order() {
             let path = t.objects().join("parity.parquet");
             let writer = WriterProperties::builder().set_max_row_group_row_count(Some(2));
             std::fs::write(&path, parquet(&batch, writer.build())).expect("write rows");
-            for (first, indices) in [(true, [1, 2, 3, 0]), (false, [2, 3, 0, 1])] {
+            for (column, first, indices) in [
+                ("amount", true, [1, 2, 4, 3, 0]),
+                ("amount", false, [2, 4, 3, 0, 1]),
+                ("stamp", true, [1, 4, 0, 2, 3]),
+                ("stamp", false, [4, 0, 2, 3, 1]),
+            ] {
                 let plan = super::scan::Plan::Scan {
                     files: vec![path.clone()],
                     filter: None,
                     columns: None,
-                    order: vec![("amount".into(), first), ("key".into(), false)],
+                    order: vec![(column.into(), first), ("key".into(), false)],
                 };
                 let batches = engine.collect(t, plan)?;
                 for b in &batches {
