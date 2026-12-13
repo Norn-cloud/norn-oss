@@ -1295,74 +1295,77 @@ mod wake_fault_tests {
     /// and nothing restarts) is reloaded and refused when a later wake proves
     /// its facts, exactly as the reloading proof refused it, and no checkpoint
     /// is seeded over it.
-    #[test]
-    fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one() {
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("cell.sqlite");
-        let mut store = HostStore::open(&path, item_model(), options()).expect("create cell");
-        store.bind("scope", "tenant/dev").expect("scope");
-        for commit in 1..=20_u64 {
-            store.commit(&fact_commit(commit)).expect("fact commit");
-        }
-        start_full_scrub(&store);
-        assert!(matches!(
-            store.scrub_step(),
-            ScrubStatus::Verifying {
-                phase: "history",
-                ..
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+        #[test]
+            fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one(tail in 20u64..48) {
+                let dir = tempfile::tempdir().expect("directory");
+                let path = dir.path().join("cell.sqlite");
+                let mut store = HostStore::open(&path, item_model(), options()).expect("create cell");
+                store.bind("scope", "tenant/dev").expect("scope");
+                for commit in 1..=tail {
+                    store.commit(&fact_commit(commit)).expect("fact commit");
+                }
+                start_full_scrub(&store);
+                assert!(matches!(
+                    store.scrub_step(),
+                    ScrubStatus::Verifying {
+                        phase: "history",
+                        ..
+                    }
+                ));
+                let buffered = {
+                    let scrub = store.scrub.borrow();
+                    let run = scrub.active_run().expect("active scrub");
+                    let RunPhase::History { cursor, .. } = &run.phase else {
+                        panic!("expected history phase, found {}", run.phase.label());
+                    };
+                    cursor.buffered_commits()
+                };
+                let commit = *buffered
+                    .first()
+                    .expect("the wake buffered receipts for later wakes");
+                assert!(commit < tail, "a receipt before the tail: {buffered:?}");
+
+                let seq = SqlValue::Integer(i64::try_from(commit).expect("commit"));
+                let rows = store
+                    .conn
+                    .query(
+                        "SELECT receipt FROM _norn_receipt WHERE commit_seq = ?1",
+                        std::slice::from_ref(&seq),
+                    )
+                    .expect("receipt row");
+                let [SqlValue::Text(encoded)] = &rows[0][..] else {
+                    panic!("receipt row {rows:?}");
+                };
+                let mut body: serde_json::Value = serde_json::from_str(encoded).expect("receipt body");
+                body["logicalTime"] = serde_json::json!(999_999);
+                let dv = store.conn.external_data_version().expect("data version");
+                store
+                    .conn
+                    .execute(
+                        "UPDATE _norn_receipt SET receipt = ?1 WHERE commit_seq = ?2",
+                        &[SqlValue::Text(body.to_string()), seq],
+                    )
+                    .expect("change the receipt body in place");
+                assert_eq!(
+                    store.conn.external_data_version().expect("data version"),
+                    dv,
+                    "a same-connection write must not restart the scrub"
+                );
+
+                let ScrubStatus::Fenced { finding } = store.scrub_to_end() else {
+                    panic!("a changed buffered receipt verified");
+                };
+                assert_eq!(
+                    finding,
+                    format!("ledger corrupt at seq {commit}: receipt hash does not verify")
+                );
+                let checkpoints = store
+                    .conn
+                    .query("SELECT * FROM _norn_open_checkpoint", &[])
+                    .expect("checkpoint");
+                assert!(checkpoints.is_empty(), "a checkpoint was seeded");
             }
-        ));
-        let buffered = {
-            let scrub = store.scrub.borrow();
-            let run = scrub.active_run().expect("active scrub");
-            let RunPhase::History { cursor, .. } = &run.phase else {
-                panic!("expected history phase, found {}", run.phase.label());
-            };
-            cursor.buffered_commits()
-        };
-        let commit = *buffered
-            .first()
-            .expect("the wake buffered receipts for later wakes");
-        assert!(commit < 20, "a receipt before the tail: {buffered:?}");
-
-        let seq = SqlValue::Integer(i64::try_from(commit).expect("commit"));
-        let rows = store
-            .conn
-            .query(
-                "SELECT receipt FROM _norn_receipt WHERE commit_seq = ?1",
-                std::slice::from_ref(&seq),
-            )
-            .expect("receipt row");
-        let [SqlValue::Text(encoded)] = &rows[0][..] else {
-            panic!("receipt row {rows:?}");
-        };
-        let mut body: serde_json::Value = serde_json::from_str(encoded).expect("receipt body");
-        body["logicalTime"] = serde_json::json!(999_999);
-        let dv = store.conn.external_data_version().expect("data version");
-        store
-            .conn
-            .execute(
-                "UPDATE _norn_receipt SET receipt = ?1 WHERE commit_seq = ?2",
-                &[SqlValue::Text(body.to_string()), seq],
-            )
-            .expect("change the receipt body in place");
-        assert_eq!(
-            store.conn.external_data_version().expect("data version"),
-            dv,
-            "a same-connection write must not restart the scrub"
-        );
-
-        let ScrubStatus::Fenced { finding } = store.scrub_to_end() else {
-            panic!("a changed buffered receipt verified");
-        };
-        assert_eq!(
-            finding,
-            format!("ledger corrupt at seq {commit}: receipt hash does not verify")
-        );
-        let checkpoints = store
-            .conn
-            .query("SELECT * FROM _norn_open_checkpoint", &[])
-            .expect("checkpoint");
-        assert!(checkpoints.is_empty(), "a checkpoint was seeded");
     }
 }
