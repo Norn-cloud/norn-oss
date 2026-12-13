@@ -1,15 +1,15 @@
 # Core contracts
 
-`norn openapi` projects the Rust IR and checker schemas into
-`openapi/norn-api.openapi.json`. `packages/norn-sdk` generates TypeScript declarations
-from that document. CI regenerates both and fails on drift.
+CI checks `norn openapi`, generated SDK types and the IR schema mirror.
+After IR schema generation, run
 
-`openapi-typescript` 7.13.0 is also MIT-licensed (copyright 2020 Drew Powers).
-Its npm tarball SHA256 is
-`127c3c93b02c3deacc93091a215235f697e6db9fe350bc50740cdaefb865d580`;
-the frozen `packages/norn-sdk/bun.lock` binds its npm integrity. It emits
-declarations from the Norn OpenAPI document through the package's `generate`
-command. The respective generator/template sources retain these MIT notices:
+```sh
+cp crates/norn-ir/schema/artifact_envelope.schema.json sdks/openapi/norn-ir.schemas.json
+```
+
+`packages/norn-sdk` pins MIT-licensed `openapi-typescript` 7.13.0 in
+`bun.lock` for `generate`. Its npm tarball SHA256 is
+`127c3c93b02c3deacc93091a215235f697e6db9fe350bc50740cdaefb865d580`.
 
 MIT License
 

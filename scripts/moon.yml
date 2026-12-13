@@ -51,6 +51,8 @@ tasks:
       - "!/fixtures/authoring_v2/**/*.ts"
       - "group://crates-native"
       - "/sdks/python/**/*"
+      - "/sdks/openapi/norn-ir.schemas.json"
+      - "/crates/norn-ir/schema/artifact_envelope.schema.json"
       - "/packages/norn-sdk/src/generated/**/*"
       - "/scripts/ci/clients.sh"
     deps:

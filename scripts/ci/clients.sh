@@ -9,6 +9,10 @@ source scripts/ci/task-env.sh
 export CI=true
 export NORN_BIN="$PWD/target/moon/native/norn"
 export NORN_DEV_HOST_BIN="$PWD/target/moon/native/norn-dev-host"
+cmp crates/norn-ir/schema/artifact_envelope.schema.json sdks/openapi/norn-ir.schemas.json || {
+  echo "Refresh the SDK envelope schema from the canonical IR schema (see sdks/README.md)." >&2
+  exit 1
+}
 # Generate into scratch because concurrent checks read the committed files.
 "$NORN_BIN" openapi > "$upstream/norn-api.openapi.json"
 diff -u sdks/openapi/norn-api.openapi.json "$upstream/norn-api.openapi.json"

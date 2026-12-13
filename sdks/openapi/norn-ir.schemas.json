@@ -756,7 +756,11 @@
           "$ref": "#/$defs/ActionLinkSource"
         },
         "targetIdField": {
-          "description": "Required input field naming a captured or proposed target.",
+          "description": "Required input field naming a single captured or proposed target.\nMutually exclusive with [`Self::target_ids_field`].",
+          "type": "string"
+        },
+        "targetIdsField": {
+          "description": "Optional string-array input field naming multiple targets for a `to: \"many\"` link.\nMutually exclusive with [`Self::target_id_field`].",
           "type": "string"
         },
         "targetType": {
@@ -767,8 +771,7 @@
       "additionalProperties": false,
       "required": [
         "link",
-        "targetType",
-        "targetIdField"
+        "targetType"
       ]
     },
     "ActionEffectProgram": {
@@ -1095,6 +1098,9 @@
             "$ref": "#/$defs/SliceDeclaration"
           }
         },
+        "sliceReadPolicy": {
+          "$ref": "#/$defs/SliceReadPolicy"
+        },
         "synchronousRule": {
           "$ref": "#/$defs/ActionRuleRef"
         },
@@ -1126,7 +1132,7 @@
       "type": "object",
       "properties": {
         "balanceVersionsField": {
-          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.",
+          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.\nWhen omitted, the host resolves current balance versions inside its\nsingle-writer commit transaction.",
           "type": "string"
         },
         "ledgerId": {
@@ -1141,7 +1147,6 @@
       "additionalProperties": false,
       "required": [
         "ledgerId",
-        "balanceVersionsField",
         "operation"
       ]
     },
@@ -1183,6 +1188,38 @@
             "templateId",
             "parameters",
             "ttlMs"
+          ]
+        },
+        {
+          "description": "Post one complete vector from the pinned template.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "post"
+            },
+            "parameters": {
+              "description": "Exact input field and scale for every parameter.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ActionQuantityParameter"
+              }
+            },
+            "postingIdField": {
+              "description": "Input field naming the immutable posting.",
+              "type": "string"
+            },
+            "templateId": {
+              "description": "Fixed template in the admitted ledger.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "postingIdField",
+            "templateId",
+            "parameters"
           ]
         },
         {
@@ -1446,6 +1483,32 @@
         }
       ]
     },
+    "ApiKeyHeader": {
+      "description": "One further secret header of an API-key connector. Secrets are references only.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "HTTP header name, e.g. `DD-APPLICATION-KEY`.",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "Static prefix prepended to the resolved secret.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretRef": {
+          "description": "Logical secret reference the connection must bind.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "secretRef"
+      ]
+    },
     "ApiKeyPlacement": {
       "description": "Where an API key is sent.",
       "oneOf": [
@@ -1650,13 +1713,16 @@
       ]
     },
     "BusinessPackPayload": {
-      "description": "The payload of a `business_pack` artifact: a composition pack\n(`packKind: \"composition\"`, or omitted by IR `0.1` packs; `provides`,\n`artifacts`), an ontology pack (`packKind: \"ontology\"`; `sources`,\n`terms`, `mappings`, `shapes`) or a link pack (`packKind: \"link\"`;\n`fromPack`, `toPack`, `correspondences`, `residuals`).",
+      "description": "A composition, ontology, link or quantity ledger business pack.",
       "oneOf": [
         {
           "$ref": "#/$defs/OntologyPackRoot"
         },
         {
           "$ref": "#/$defs/OntologyLinkRoot"
+        },
+        {
+          "$ref": "#/$defs/QuantityLedgerRoot"
         },
         {
           "$ref": "#/$defs/CompositionPackRoot"
@@ -1965,6 +2031,13 @@
           "properties": {
             "authId": {
               "type": "string"
+            },
+            "extraHeaders": {
+              "description": "Further secret headers, e.g. an application key beside the API key.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ApiKeyHeader"
+              }
             },
             "format": {
               "description": "Optional validation/format contract for the resolved key material.\nOmission preserves legacy raw-key connector profiles.",
@@ -4891,6 +4964,50 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*$"
     },
+    "ExternalPrincipalBinding": {
+      "description": "One reviewer-approved binding of an external subject to a Norn subject.\nNo email, username, or display-name inference is permitted.",
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "description": "Review evidence for this binding.",
+          "type": "string"
+        },
+        "externalId": {
+          "description": "Exact external id, compared without normalization.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Principal or group.",
+          "$ref": "#/$defs/ExternalSubjectKind"
+        },
+        "nornKey": {
+          "description": "Canonical Norn principal or group key.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "externalId",
+        "kind",
+        "nornKey",
+        "evidence"
+      ]
+    },
+    "ExternalSubjectKind": {
+      "description": "Whether an external id names one principal or a group of principals.",
+      "oneOf": [
+        {
+          "description": "One source account, bound to one Norn principal.",
+          "type": "string",
+          "const": "principal"
+        },
+        {
+          "description": "One source group, bound to one Norn group.",
+          "type": "string",
+          "const": "group"
+        }
+      ]
+    },
     "FoldArithmetic": {
       "description": "Arithmetic policy is part of declaration/evidence identity. Ordinary ZEN\ndivision and implicit rounding do not implement this contract.",
       "type": "object",
@@ -5677,7 +5794,7 @@
       ]
     },
     "JdmGraph": {
-      "description": "A JDM decision graph (`GraphContent` in `zen-engine`).",
+      "description": "A JDM decision graph.",
       "type": "object",
       "properties": {
         "contentType": {
@@ -5694,7 +5811,7 @@
           }
         },
         "imports": {
-          "description": "Graph imports. In `zen-engine` an import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
+          "description": "Graph imports. A JDM import names a policy document (a\ndictionary of output-column types). Norn has no such artifact: value\ntypes come from `EntityIR` v2, so no import resolves and the Norn\nprofile rejects every one; the evaluator never loads one.",
           "type": "array",
           "items": {
             "type": "string"
@@ -5963,7 +6080,7 @@
           "type": "object",
           "properties": {
             "content": {
-              "description": "Opaque: `zen-engine` accepts a source string (v1) or `{ \"source\" }` (v2).",
+              "description": "Opaque JDM source, either a source string (v1) or `{ \"source\" }` (v2).",
               "$ref": "#/$defs/JsonValue"
             },
             "id": {
@@ -6107,7 +6224,7 @@
       "type": "object",
       "properties": {
         "hitPolicy": {
-          "description": "Absent means `first` (the `zen-engine` default).",
+          "description": "Absent means `first`.",
           "$ref": "#/$defs/JdmHitPolicy"
         },
         "statements": {
@@ -6637,6 +6754,30 @@
         "entries"
       ]
     },
+    "LawEffectiveAt": {
+      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
+      "oneOf": [
+        {
+          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "property"
+            },
+            "property": {
+              "description": "Property name on `self`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "property"
+          ]
+        }
+      ]
+    },
     "LawException": {
       "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
       "type": "object",
@@ -6821,6 +6962,13 @@
         "scope": {
           "description": "Applicability, independent of the artifact's authorization scope.",
           "$ref": "#/$defs/LawScope"
+        },
+        "settings": {
+          "description": "Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.\nOmitted when empty so laws without settings keep their canonical bytes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LawSettingBinding"
+          }
         },
         "severity": {
           "description": "Reporting severity, independent of proof status.",
@@ -7134,6 +7282,76 @@
         "objectTypes"
       ]
     },
+    "LawSettingBinding": {
+      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "description": "Local identifier bound under `settings.<alias>`.",
+          "type": "string"
+        },
+        "effectiveAt": {
+          "description": "Effective instant selector on the governed subject.",
+          "$ref": "#/$defs/LawEffectiveAt"
+        },
+        "precedence": {
+          "description": "Explicit scope precedence order (highest precedence first).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "businessUnitId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "environmentId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "orgId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tenantId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspaceId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "settingKey": {
+          "description": "Stable setting key resolved via effective-dated parameter resolution.",
+          "type": "string"
+        },
+        "valueType": {
+          "description": "Expected typed value kind of the resolved setting.",
+          "$ref": "#/$defs/SettingValueType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "settingKey",
+        "valueType",
+        "effectiveAt",
+        "precedence"
+      ]
+    },
     "LawSeverity": {
       "description": "User-facing reporting severity.",
       "oneOf": [
@@ -7217,6 +7435,245 @@
             "property"
           ]
         }
+      ]
+    },
+    "LedgerAccountIr": {
+      "description": "One pack-local posting account and the open unit identifiers it admits.\n\nAccounts do not encode monetary debit/credit assumptions. The same closed\nmachinery can conserve currency, mass, energy, inventory, carbon, or any\nother declared unit.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "allowedUnitIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "funding": {
+          "description": "Explicit funding semantics; omitted authoring values mean gross.",
+          "$ref": "#/$defs/LedgerFundingPolicy",
+          "default": "gross"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accountId",
+        "allowedUnitIds"
+      ]
+    },
+    "LedgerFundingPolicy": {
+      "description": "Closed, checker-admitted funding semantics within one conserved partition.",
+      "oneOf": [
+        {
+          "description": "Every outgoing leg must be independently funded before this vector.",
+          "type": "string",
+          "const": "gross"
+        },
+        {
+          "description": "Only this vector's incoming legs in the same partition may fund outgoing.",
+          "type": "string",
+          "const": "net"
+        }
+      ]
+    },
+    "LedgerLayerIr": {
+      "description": "One closed pack-local balance layer, such as posted or pending.",
+      "type": "object",
+      "properties": {
+        "layerId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "layerId"
+      ]
+    },
+    "LedgerLegIr": {
+      "description": "One signed leg. Positive and negative coefficients encode the two sides of\na conservation equation; no implicit debit/credit sign is introduced.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "amount": {
+          "$ref": "#/$defs/LinearAmountIr"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "legId": {
+          "type": "string"
+        },
+        "unitId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "legId",
+        "accountId",
+        "unitId",
+        "layer",
+        "amount"
+      ]
+    },
+    "LedgerOntologyArtifactPin": {
+      "description": "Exact immutable ontology artifact identity admitted by this ledger pack.\n\nThe ledger checker does not interpret OWL, follow mappings, or infer a\nconversion. An outer promotion boundary must establish that this pin names\nan admitted ontology artifact; this checker only makes the pin mandatory\nand binds it into every downstream digest and certificate.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "artifactSha256": {
+          "type": "string"
+        },
+        "artifactVersion": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "artifactVersion",
+        "artifactSha256"
+      ]
+    },
+    "LedgerPackIr": {
+      "description": "Minimal declarative input required to check quantity conservation.",
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerAccountIr"
+          }
+        },
+        "irVersion": {
+          "type": "string"
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerLayerIr"
+          }
+        },
+        "ontologyArtifact": {
+          "description": "Exact promoted ontology artifact whose term identities this pack uses.",
+          "$ref": "#/$defs/LedgerOntologyArtifactPin"
+        },
+        "packId": {
+          "type": "string"
+        },
+        "templates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerTemplateIr"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerUnitIr"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "irVersion",
+        "packId",
+        "ontologyArtifact",
+        "units",
+        "accounts",
+        "layers",
+        "templates"
+      ]
+    },
+    "LedgerParameterIr": {
+      "description": "Declared exact input range. Bounds are canonical signed decimal strings\ncontaining the unscaled integer at `scale`.",
+      "type": "object",
+      "properties": {
+        "maxUnscaled": {
+          "type": "string"
+        },
+        "minUnscaled": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parameterId",
+        "scale",
+        "minUnscaled",
+        "maxUnscaled"
+      ]
+    },
+    "LedgerTemplateIr": {
+      "description": "A fixed-arity transaction template and its typed parameters.",
+      "type": "object",
+      "properties": {
+        "legs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerLegIr"
+          }
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerParameterIr"
+          }
+        },
+        "templateId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "templateId",
+        "parameters",
+        "legs"
+      ]
+    },
+    "LedgerUnitIr": {
+      "description": "One pack-local conserved base unit.",
+      "type": "object",
+      "properties": {
+        "precision": {
+          "description": "Number of base-10 fractional digits in the canonical stored amount.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "quantityKindTermId": {
+          "description": "Exact ontology term identifying the conserved quantity kind/dimension.",
+          "type": "string"
+        },
+        "unitId": {
+          "type": "string"
+        },
+        "unitTermId": {
+          "description": "Exact ontology term identifying the representation unit.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unitId",
+        "unitTermId",
+        "quantityKindTermId",
+        "precision"
       ]
     },
     "Lifecycle": {
@@ -7441,6 +7898,64 @@
           "type": "string",
           "const": "config"
         }
+      ]
+    },
+    "LinearAmountIr": {
+      "description": "A normalized-source linear expression before scale alignment.\n\nIts real value is `constant + sum(coefficient_i * parameter_i)`. Each\ninteger field is encoded as a canonical decimal string and interpreted at\nits adjacent scale. Only exact power-of-ten upscaling is admitted in v1;\ndivision and rounding never occur.",
+      "type": "object",
+      "properties": {
+        "constantScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "constantUnscaled": {
+          "type": "string"
+        },
+        "resultScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinearTermIr"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resultScale",
+        "constantUnscaled",
+        "constantScale",
+        "terms"
+      ]
+    },
+    "LinearTermIr": {
+      "description": "One exact linear coefficient applied to a declared template parameter.",
+      "type": "object",
+      "properties": {
+        "coefficientScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "coefficientUnscaled": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parameterId",
+        "coefficientUnscaled",
+        "coefficientScale"
       ]
     },
     "Link": {
@@ -7755,6 +8270,10 @@
         "source": {
           "description": "The one `source_schema` artifact the mapping reads, pinned by\ncontent hash.",
           "$ref": "#/$defs/SourceBinding"
+        },
+        "sourceAcl": {
+          "description": "The source-ACL mirror declared beside the object maps. Absent means\nthe mapping mirrors no source ACL; when present, every mirrored record\nis readable only within `MappedSourceACL ∩ NornOntologyAuthz`.",
+          "$ref": "#/$defs/SourceAclMapping"
         }
       },
       "additionalProperties": false,
@@ -10698,6 +11217,51 @@
         "system"
       ]
     },
+    "QuantityLedgerKind": {
+      "description": "The discriminator for a quantity ledger declaration.",
+      "type": "string",
+      "enum": [
+        "quantity_ledger"
+      ]
+    },
+    "QuantityLedgerRoot": {
+      "description": "Immutable declaration activated by the definition install transaction.",
+      "type": "object",
+      "properties": {
+        "accountLimit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "ledger": {
+          "$ref": "#/$defs/LedgerPackIr"
+        },
+        "packId": {
+          "type": "string"
+        },
+        "packKind": {
+          "$ref": "#/$defs/QuantityLedgerKind"
+        },
+        "packVersion": {
+          "type": "string"
+        },
+        "unrestrictedAccounts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "packVersion",
+        "packKind",
+        "ledger",
+        "accountLimit",
+        "unrestrictedAccounts"
+      ]
+    },
     "QuestionLimits": {
       "description": "Bounds on an analytical question. A question returns a\nhandful of aggregate rows but scans many source records, so the records it\nscans are bounded apart from [`SliceLimits::max_records`], which bounds the\nrecords a read returns. Over the bound a question is refused\n(`core.compute.bound_exceeded`), never truncated.",
       "type": "object",
@@ -10997,6 +11561,17 @@
           "description": "The whole synchronous cell turn: one aggregate budget.",
           "$ref": "#/$defs/TurnBudget"
         },
+        "value": {
+          "description": "Default and hard-ceiling bounds on runtime string and collection field\nvalues. Absent from `norn.limits/1`, whose bytes and hash are unchanged;\na profile without them bounds values by [`ValueLimits::DEFAULT`] (see\n[`ResourceLimitProfile::value_limits`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "version": {
           "description": "Profile version within the family. Any changed value is a new version.",
           "type": "integer",
@@ -11232,7 +11807,7 @@
       ]
     },
     "RuleConditionV1": {
-      "description": "RuleIR v1 closed-operator condition, mirroring the conditions the\n`norn-engine` closed evaluator runs (`RuleCondition`).",
+      "description": "Closed set of conditions for a RuleIR v1 decision table.",
       "oneOf": [
         {
           "type": "object",
@@ -11992,6 +12567,25 @@
         "semantic_only"
       ]
     },
+    "SensitivityMarkingBinding": {
+      "description": "One reviewer-approved binding of a source sensitivity label to a marking.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Exact source label.",
+          "type": "string"
+        },
+        "marking": {
+          "description": "The Norn marking every reader of a labelled record must clear.",
+          "$ref": "#/$defs/MarkingId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "marking"
+      ]
+    },
     "SettingPayload": {
       "description": "The payload of a `setting` artifact: one reviewed, effective-dated\nvalue whose JSON type is fixed by `valueType`.",
       "type": "object",
@@ -12431,6 +13025,21 @@
         "qualification_ceiling_bytes"
       ]
     },
+    "SliceReadPolicy": {
+      "description": "Authorization policy for internal slice and aggregate reads declared on an action.",
+      "oneOf": [
+        {
+          "description": "Internal slice/aggregate reads are authorized by the action's own\npre-storage execution authority rather than separate `norn.read` or\n`norn.read.slice` grants.",
+          "type": "string",
+          "const": "action_governed"
+        },
+        {
+          "description": "Internal slice/aggregate reads require explicit `norn.read` or\n`norn.read.slice` grants on the read object type.",
+          "type": "string",
+          "const": "explicit_grant"
+        }
+      ]
+    },
     "SortDirection": {
       "description": "Sort direction. Nulls sort last in both directions.",
       "oneOf": [
@@ -12444,6 +13053,102 @@
           "type": "string",
           "const": "desc"
         }
+      ]
+    },
+    "SourceAclMapping": {
+      "description": "The declared source-ACL mirror of one connector mapping. Field names are\nfields of `dataset` in the bound source schema.",
+      "type": "object",
+      "properties": {
+        "aclVersionField": {
+          "description": "Field holding the source ACL version.",
+          "type": "string"
+        },
+        "bindings": {
+          "description": "Reviewed bindings from external principals and groups to Norn ones.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalPrincipalBinding"
+          }
+        },
+        "connectorId": {
+          "description": "Tenant-scoped connector id; external ids resolve only as\n`(connectorId, externalId)` pairs.",
+          "type": "string"
+        },
+        "dataset": {
+          "description": "The source dataset whose records carry the ACL fields.",
+          "type": "string"
+        },
+        "freshnessTtlMs": {
+          "description": "Maximum age of a synced ACL before its grants are quarantined.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupFields": {
+          "description": "Fields listing containing source groups (channel, folder, team)\nwhose current membership bounds visibility.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markings": {
+          "description": "Reviewed bindings from source sensitivity labels to Norn markings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SensitivityMarkingBinding"
+          }
+        },
+        "ownerFields": {
+          "description": "Fields listing external owners (read, write, and own).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readerFields": {
+          "description": "Fields listing external readers.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sensitivityFields": {
+          "description": "Fields listing source sensitivity labels.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sourceObjectIdField": {
+          "description": "Field holding the source object id.",
+          "type": "string"
+        },
+        "sourceSystem": {
+          "description": "Exact source system name (for example the vendor product).",
+          "type": "string"
+        },
+        "syncedAtField": {
+          "description": "Field holding the ACL sync time in epoch milliseconds.",
+          "type": "string"
+        },
+        "writerFields": {
+          "description": "Fields listing external writers (read and write).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connectorId",
+        "sourceSystem",
+        "dataset",
+        "freshnessTtlMs",
+        "sourceObjectIdField",
+        "aclVersionField",
+        "syncedAtField",
+        "bindings"
       ]
     },
     "SourceAdapter": {
@@ -13569,6 +14274,71 @@
         }
       ]
     },
+    "ValueLimits": {
+      "description": "Default and hard-ceiling bounds for runtime string and collection/array\nfield values, distinguishing element counts (`u32`) from canonical/UTF-8\nbyte sizes (`u64`).\n\nUnannotated fields inherit the `default_*` caps. Explicit author bounds\n(`maxLength`, `maxItems`, `maxBytes`, `maxLen`) override the default when\ntighter or higher, up to the `hard_*` profile ceiling:\n`min(explicit_author_bound, hard_ceiling)`. Overflow is always refused\nwithout silent truncation.",
+      "type": "object",
+      "properties": {
+        "default_collection_max_canonical_bytes": {
+          "description": "Default maximum canonical JSON bytes for an unannotated collection or array field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "default_collection_max_items": {
+          "description": "Default maximum element count for an unannotated collection or array field.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "default_string_max_bytes": {
+          "description": "Default maximum UTF-8 bytes for an unannotated string field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "default_string_max_chars": {
+          "description": "Default maximum Unicode scalar values for an unannotated string field.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hard_collection_max_canonical_bytes": {
+          "description": "Hard ceiling on canonical JSON bytes for an explicitly annotated collection or array field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hard_collection_max_items": {
+          "description": "Hard ceiling on element count for an explicitly annotated collection or array field.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hard_string_max_bytes": {
+          "description": "Hard ceiling on UTF-8 bytes for an explicitly annotated string field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hard_string_max_chars": {
+          "description": "Hard ceiling on Unicode scalar values for an explicitly annotated string field.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default_string_max_chars",
+        "default_string_max_bytes",
+        "hard_string_max_chars",
+        "hard_string_max_bytes",
+        "default_collection_max_items",
+        "default_collection_max_canonical_bytes",
+        "hard_collection_max_items",
+        "hard_collection_max_canonical_bytes"
+      ]
+    },
     "ViewInputKind": {
       "description": "Artifact kinds a derived view may read.",
       "type": "string",
@@ -14355,6 +15125,12 @@
             "selection": {
               "description": "Selection cardinality exposed to actions and record-value bindings.",
               "$ref": "#/$defs/WidgetSelectionMode"
+            },
+            "states": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WidgetListState"
+              }
             }
           },
           "additionalProperties": false,
@@ -15611,6 +16387,14 @@
       "required": [
         "transitionId",
         "lifecycleTransition"
+      ]
+    },
+    "WidgetListState": {
+      "type": "string",
+      "enum": [
+        "loading",
+        "empty",
+        "unavailable"
       ]
     },
     "WidgetMachine": {
