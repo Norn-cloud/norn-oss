@@ -100,20 +100,41 @@ fn boolean(
         }
     }
 }
+fn native_fuel() -> u64 {
+    norn_ir::ResourceLimitProfile::norn_limits_v1()
+        .decide
+        .fuel_units
+}
+
+/// Charge the same admitted Core bound to the row or transition and to the
+/// complete graph. The evaluator's private allowance cannot draw extra work.
+fn typed_boolean(
+    core: &norn_core::AdmittedCore,
+    row: &Row,
+    work: &mut u64,
+    native: &mut u64,
+    exhausted: &'static str,
+) -> Result<bool, String> {
+    let units = core.report().cost_bound;
+    *native = native.checked_sub(units).ok_or(exhausted)?;
+    *work = work
+        .checked_sub(units)
+        .ok_or("graph work budget exhausted")?;
+    let mut evaluator_work = units;
+    crate::lifecycle_guard::evaluate_admitted_runtime_row(core, row, &mut evaluator_work)
+}
+
 /// Guards share a decide budget and stop at the first false guard.
 fn enabled(guards: &[norn_core::AdmittedCore], row: &Row, work: &mut u64) -> Result<bool, String> {
-    let mut native = EvaluationBudget::default().units();
+    let mut native = native_fuel();
     for guard in guards {
-        let units = guard.report().cost_bound;
-        native = native
-            .checked_sub(units)
-            .ok_or("native guard budget exhausted")?;
-        *work = work
-            .checked_sub(units)
-            .ok_or("graph work budget exhausted")?;
-        let mut evaluator_work = units;
-        if !crate::lifecycle_guard::evaluate_admitted_runtime_row(guard, row, &mut evaluator_work)?
-        {
+        if !typed_boolean(
+            guard,
+            row,
+            work,
+            &mut native,
+            "native guard budget exhausted",
+        )? {
             return Ok(false);
         }
     }
@@ -233,34 +254,11 @@ fn typed_property_units(fields: &BTreeMap<String, norn_ir::PropertyType>) -> u64
         .count();
     u64::try_from(count).unwrap_or(u64::MAX)
 }
-/// Native evaluates each integrity invariant as an admitted typed Core program,
-/// charging its declared evaluator bound against both native and graph budgets.
-fn invariant_boolean(
-    invariant: &InvariantPredicate,
-    row: &RuntimeObject,
-    work: &mut u64,
-    native: &mut u64,
-) -> Result<bool, String> {
-    let units = invariant.core.report().cost_bound;
-    *native = native
-        .checked_sub(units)
-        .ok_or("native invariant budget exhausted")?;
-    *work = work
-        .checked_sub(units)
-        .ok_or("graph work budget exhausted")?;
-    let mut evaluator_work = units;
-    crate::lifecycle_guard::evaluate_admitted_runtime_row(&invariant.core, row, &mut evaluator_work)
-}
-#[cfg(test)]
-fn lawful(laws: &[Predicate<'_>], context: &Value, work: &mut u64) -> Result<bool, String> {
-    violated(None, laws, context, &RuntimeObject::new(), work).map(|failing| failing.is_empty())
-}
 /// The identities of the integrity invariants and governing laws a row violates;
 /// every integrity invariant and law is evaluated, as a native write does.
 fn violated(
     invariants: Option<(&[InvariantPredicate], u64)>,
     laws: &[Predicate<'_>],
-    context: &Value,
     row: &RuntimeObject,
     work: &mut u64,
 ) -> Result<Vec<String>, String> {
@@ -268,30 +266,41 @@ fn violated(
     if let Some((invariants, typed_units)) = invariants
         && !invariants.is_empty()
     {
-        let mut native = EvaluationBudget::default()
-            .units()
+        let mut native = native_fuel()
             .checked_sub(typed_units)
             .ok_or("native invariant budget exhausted")?;
         for invariant in invariants {
-            if !invariant_boolean(invariant, row, work, &mut native)
-                .map_err(|error| format!("{}: {error}", invariant.identity))?
+            if !typed_boolean(
+                &invariant.core,
+                row,
+                work,
+                &mut native,
+                "native invariant budget exhausted",
+            )
+            .map_err(|error| format!("{}: {error}", invariant.identity))?
             {
                 failing.push(invariant.identity.clone());
             }
         }
     }
-    let mut native = EvaluationBudget::default().units();
+    if laws.is_empty() {
+        return Ok(failing);
+    }
+    let value =
+        Value::try_from(&RuntimeValue::Object(row.clone())).map_err(|error| error.to_string())?;
+    let context = Value::object([("self", value)]);
+    let mut native = native_fuel();
     for law in laws {
         let identity = law.identity;
         let activated = law
             .condition
             .as_ref()
-            .map(|expression| law_boolean(expression, context, work, &mut native))
+            .map(|expression| law_boolean(expression, &context, work, &mut native))
             .transpose()
             .map_err(|error| format!("law {identity}: {error}"))?
             .unwrap_or(true);
         if activated
-            && law_boolean(&law.response, context, work, &mut native)
+            && law_boolean(&law.response, &context, work, &mut native)
                 .map_err(|error| format!("law {identity}: {error}"))?
                 != law.expected
         {
@@ -345,20 +354,15 @@ pub(crate) fn build_within(
         })
         .collect::<Result<_, String>>()?;
     let mut rows = BTreeMap::new();
-    let mut contexts = Vec::new();
     for (index, row) in inputs.nodes.iter().enumerate() {
         if rows.insert(key(row)?, index).is_some() {
             return Err("duplicate finite scalar valuations".into());
         }
-        let value = Value::try_from(&RuntimeValue::Object(row.clone()))
-            .map_err(|error| error.to_string())?;
-        contexts.push(Value::object([("self", value)]));
     }
     let failing = inputs
         .nodes
         .iter()
-        .zip(&contexts)
-        .map(|(row, context)| violated(invariant_check, &laws, context, row, work))
+        .map(|row| violated(invariant_check, &laws, row, work))
         .collect::<Result<Vec<_>, _>>()?;
     let legal: Vec<bool> = failing.iter().map(Vec::is_empty).collect();
     let mut initial = Vec::new();
@@ -428,7 +432,7 @@ impl ApprovedContract {
         let batch = self.lifecycle_inputs(source, registry, bounds)?;
         let input: serde_json::Value =
             serde_json::from_str(&batch.bounds_json).map_err(|_error| ChallengeError::Closure)?;
-        let native = EvaluationBudget::default().units();
+        let native = native_fuel();
         let profile = serde_json::json!({"profile":"norn.lifecycle.graph/4","inputProfile":input,
             "maxLawsAndInvariants":128,"maxEdges":EDGES,"workBudget":WORK,
             "workSemantics":"typed Core canonical bytes, admission, evaluator cost bounds and metered law execution",
@@ -456,29 +460,28 @@ mod tests {
         let fields = BTreeMap::from([("status".into(), norn_ir::PropertyType::Boolean {})]);
         let mut work = WORK;
         assert!(compile("self.status == true", &mut work, &fields).is_ok());
-        for expression in [
-            "false and actor.role == 'operator'",
-            "self.supplier.balance > 0",
-            "self",
-        ] {
+        let inactive = "false and actor.role == 'operator'";
+        for expression in [inactive, "self.supplier.balance > 0", "self"] {
             assert!(Expression::compile(expression).is_ok(), "{expression}");
             assert!(compile(expression, &mut work, &fields).is_err());
         }
     }
     #[test]
     fn a_rows_laws_share_one_native_budget_below_global_work() {
+        assert_eq!(native_fuel(), EvaluationBudget::default().units());
         let law = || Predicate {
             identity: "bounded",
-            condition: None,
+            condition: Some(Expression::compile("self.active").expect("condition")),
             response: Expression::compile("len(map([0..69999], # * 2)) > 0").expect("compiled"),
             expected: true,
         };
         let mut work = WORK;
-        assert_eq!(lawful(&[law()], &Value::Null, &mut work), Ok(true));
+        let row = RuntimeObject::from([("active".into(), RuntimeValue::Bool(true))]);
+        assert_eq!(violated(None, &[law()], &row, &mut work), Ok(vec![]));
         let cost = WORK.saturating_sub(work);
         assert!((500_001..1_000_000).contains(&cost), "{cost}");
         let mut work = WORK;
-        let reason = lawful(&[law(), law()], &Value::Null, &mut work).expect_err("native refuses");
+        let reason = violated(None, &[law(), law()], &row, &mut work).expect_err("native refuses");
         assert!(reason.starts_with("law bounded:") && work > 0, "{reason}");
     }
 }
