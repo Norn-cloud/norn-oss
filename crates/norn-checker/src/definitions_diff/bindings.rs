@@ -162,10 +162,95 @@ pub(super) fn diff(
 #[cfg(test)]
 #[test]
 fn nfc_aliases_preserve_changes_and_fail_closed_on_duplicates() {
+    use serde_json::json;
+
+    const COMPOSED: &str = "r\u{00e9}serve";
+    const DECOMPOSED: &str = "re\u{0301}serve";
+    const CONSUMER_COMPOSED: &str = "o:\u{00e9}";
+    const CONSUMER_DECOMPOSED: &str = "o:e\u{0301}";
+
+    let provider = |id: &str, sha: &str| {
+        json!({
+            "instanceId": id,
+            "pack": {"artifactId": "l", "version": "1", "sha256": sha},
+        })
+    };
+    let (first, second) = (provider("p1", "1"), provider("p2", "2"));
+    let consumer = |id: &str, sha: &str, imports: &[(&str, &Value)]| {
+        let imports: BTreeMap<&str, &Value> = imports.iter().copied().collect();
+        json!({
+            "instanceId": id,
+            "scope": {},
+            "pack": {"artifactId": "o", "version": "1", "sha256": sha},
+            "imports": imports,
+            "instances": [],
+        })
+    };
+    let pack = |instances: Vec<Value>| {
+        json!({
+            "packId": "p",
+            "packVersion": "1",
+            "artifacts": [],
+            "instances": instances,
+        })
+    };
+    let single = |sha: &str, imports: &[(&str, &Value)]| {
+        pack(vec![consumer(CONSUMER_COMPOSED, sha, imports)])
+    };
+
+    let composed = single("a", &[(COMPOSED, &first)]);
+    let decomposed = single("a", &[(DECOMPOSED, &first)]);
+    let rebound = single("a", &[(DECOMPOSED, &second)]);
+    let upgraded = single("b", &[(DECOMPOSED, &first)]);
+    let dup_same = single("a", &[(COMPOSED, &first), (DECOMPOSED, &first)]);
+    let unbound = single("a", &[]);
+    let dup_mixed = single("a", &[(COMPOSED, &first), (DECOMPOSED, &second)]);
+    let dup_consumer = pack(vec![
+        consumer(CONSUMER_DECOMPOSED, "a", &[(COMPOSED, &second)]),
+        consumer(CONSUMER_COMPOSED, "a", &[(COMPOSED, &first)]),
+    ]);
+
+    let cases: [(&Value, &Value, &[&str]); 8] = [
+        (&composed, &decomposed, &[]),
+        (&decomposed, &composed, &[]),
+        (&composed, &rebound, &["p1@l:1#1", "p2@l:1#2"]),
+        (
+            &composed,
+            &upgraded,
+            &[
+                "p1@l:1#1",
+                "p1@l:1#1",
+                "o:\u{00e9}@o:1#a",
+                "o:\u{00e9}@o:1#b",
+            ],
+        ),
+        (&composed, &dup_same, &["p1@l:1#1", "<duplicate>"]),
+        (&unbound, &dup_mixed, &["<unbound>", "<duplicate>"]),
+        (&dup_mixed, &dup_mixed, &["<duplicate>", "<duplicate>"]),
+        (&composed, &dup_consumer, &["p1@l:1#1", "<duplicate>"]),
+    ];
+
     let mut out = Vec::new();
-    for r in serde_json::json!([[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"re\u{0301}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},[]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"re\u{0301}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},[]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"re\u{0301}serve":{"instanceId":"p2","pack":{"artifactId":"l","version":"1","sha256":"2"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","p1@l:1#1","p2@l:1#2"]]]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"b"},"imports":{"re\u{0301}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","p1@l:1#1","p1@l:1#1","o:\u{00e9}@o:1#a","o:\u{00e9}@o:1#b"]]]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}},"re\u{0301}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","p1@l:1#1","<duplicate>"]]]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}},"re\u{0301}serve":{"instanceId":"p2","pack":{"artifactId":"l","version":"1","sha256":"2"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","<unbound>","<duplicate>"]]]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}},"re\u{0301}serve":{"instanceId":"p2","pack":{"artifactId":"l","version":"1","sha256":"2"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}},"re\u{0301}serve":{"instanceId":"p2","pack":{"artifactId":"l","version":"1","sha256":"2"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","<duplicate>","<duplicate>"]]]],[{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},{"packId":"p","packVersion":"1","artifacts":[],"instances":[{"instanceId":"o:e\u{0301}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p2","pack":{"artifactId":"l","version":"1","sha256":"2"}}},"instances":[]},{"instanceId":"o:\u{00e9}","scope":{},"pack":{"artifactId":"o","version":"1","sha256":"a"},"imports":{"r\u{00e9}serve":{"instanceId":"p1","pack":{"artifactId":"l","version":"1","sha256":"1"}}},"instances":[]}]},[["r\u{00e9}serve",["o:\u{00e9}","r\u{00e9}serve","p1@l:1#1","<duplicate>"]]]]]).as_array().into_iter().flatten() {
-        diff("p", r.get(0).unwrap_or(&Value::Null), r.get(1).unwrap_or(&Value::Null), &mut out);
-        let got: Vec<_> = out.drain(..).map(|n| (n.property, n.ids)).collect();
-        assert_eq!(&serde_json::json!(got), r.get(2).unwrap_or(&Value::Null));
+    for (previous, candidate, tail) in cases {
+        diff("p", previous, candidate, &mut out);
+        let got: Vec<_> = out
+            .iter()
+            .map(|n| {
+                let ids: Vec<&str> = n.ids.iter().map(String::as_str).collect();
+                (
+                    n.kind.as_str(),
+                    n.artifact_id.as_str(),
+                    n.property.as_deref(),
+                    ids,
+                )
+            })
+            .collect();
+        let expected = (!tail.is_empty()).then(|| {
+            let mut ids = vec![CONSUMER_COMPOSED, COMPOSED];
+            ids.extend_from_slice(tail);
+            ("composition_binding_changed", "p", Some(COMPOSED), ids)
+        });
+        assert_eq!(got, expected.into_iter().collect::<Vec<_>>());
+        out.clear();
     }
 }

@@ -7,10 +7,7 @@
     reason = "catalog assertions"
 )]
 
-use crate::{
-    checker_fixture::{assert_code, check_set},
-    ir_fixture as ir,
-};
+use crate::checker_fixture::{assert_code, check_set};
 use norn_checker::definition_catalog::project;
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, resolve_artifact_set};
 use norn_ir::definition_catalog::{DefinitionCatalog, LawBinding, Member, MemberRef};
@@ -49,24 +46,6 @@ fn submit_invoice() -> ArtifactEnvelope {
 
 fn pin(at: &MemberRef) -> String {
     format!("{}@{} {}", at.artifact_id, at.version, at.member.id())
-}
-
-fn writes(catalog: &DefinitionCatalog) -> String {
-    let mut rows: Vec<_> = catalog
-        .writes
-        .iter()
-        .map(|row| {
-            assert!(catalog.contains(&row.target), "{row:?}");
-            format!(
-                "{} {:?} {}",
-                row.writer.artifact_id,
-                row.via,
-                pin(&row.target)
-            )
-        })
-        .collect();
-    rows.sort();
-    rows.join("\n")
 }
 
 fn law_fixtures(name: &str) -> Vec<Value> {
@@ -117,15 +96,6 @@ fn the_projection_is_deterministic_and_order_independent() {
     assert!(bytes.starts_with(r#"{"format":"norn.catalog/1","#));
     let round_trip: DefinitionCatalog = serde_json::from_str(&bytes).expect("catalog decodes");
     assert_eq!(round_trip, forward);
-}
-
-fn entity(id: &str, payload: &Value) -> ArtifactEnvelope {
-    let namespace = if id.starts_with("test.") {
-        "test"
-    } else {
-        "shop"
-    };
-    envelope(ir::Envelope::draft(id, "entity", namespace, id, "1.0.0").payload(payload.clone()))
 }
 
 fn assert_facets(catalog: &DefinitionCatalog) {

@@ -9,6 +9,7 @@
 use crate::ir_fixture as ir;
 use norn_checker::{DefinitionDiff, decode_artifact_json, diff_definition_sets};
 use serde_json::{Value, json};
+use std::slice::from_ref;
 
 const SALES_ORDER: &str = include_str!("fixtures/mapping/model/commerce.sales-order.entity.json");
 
@@ -86,7 +87,7 @@ fn scoped_composition_imports_report_changes_and_removals() {
         let after = composition_pack(&candidate, &case["after"], reversed);
         for reverse in [false, true] {
             let baseline = [composition_pack(base, &case["before"], reverse)];
-            let retained = std::slice::from_ref(&after);
+            let retained = from_ref(&after);
             let candidates = [Some(retained), case["after"].is_null().then_some(&[])];
             for next in candidates.into_iter().flatten() {
                 let diff = diff_definition_sets(&baseline, next);
@@ -153,10 +154,7 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
         ("component changed", &first, &component_changed),
         ("removed", &first, &baseline),
     ] {
-        let diff = diff_definition_sets(
-            std::slice::from_ref(previous),
-            std::slice::from_ref(candidate),
-        );
+        let diff = diff_definition_sets(from_ref(previous), from_ref(candidate));
         assert!(
             diff.narrowing.iter().any(|item| {
                 item.kind == "naming_series_contract_changed"
@@ -236,7 +234,7 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         let mut set = fixture.clone();
         let base = [
             (action, BODY, body("schema/a", 2)),
-            (policy, RULES, rules(std::slice::from_ref(&web))),
+            (policy, RULES, rules(from_ref(&web))),
             (shift, OPENED, json!(["untrusted.web"])),
         ];
         for (artifact, pointer, value) in base.iter().chain(patches) {
@@ -297,7 +295,7 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         ((shift, object_marks, json!(["untrusted.mail"])), &[]),
         ((shift, OPENED, both), &[]),
     ] {
-        let candidate = set(std::slice::from_ref(&patch));
+        let candidate = set(from_ref(&patch));
         if expected == site {
             assert_eq!(sites(&candidate).len(), 1);
         }
@@ -307,10 +305,7 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         assert_eq!(found, expected, "{patch:?}");
     }
     let computed = |program: Value, direct: bool| {
-        let marks = direct
-            .then_some("untrusted.web")
-            .into_iter()
-            .collect::<Vec<_>>();
+        let marks: &[&str] = if direct { &["untrusted.web"] } else { &[] };
         let object = json!({"name":"commerce.Doc","properties":[
             {"id":"raw","type":{"kind":"text"},"markings":["untrusted.web"]},
             {"id":"other","type":{"kind":"text"}},
@@ -318,16 +313,13 @@ fn endorsement_widenings_are_flagged_and_tightenings_are_not() {
         [entity("commerce.doc.entity", "objectType", object)]
     };
     for (source, count) in [("text-read-raw", 0), ("text-read-other", 1)] {
-        let diff = diff_definition_sets(
-            &computed(ir::computed_program("text-read-raw"), true),
-            &computed(ir::computed_program(source), false),
-        );
-        assert_eq!(
-            diff.narrowing
-                .iter()
-                .filter(|n| n.kind == dropped[0] && n.property.as_deref() == Some("derived"))
-                .count(),
-            count
-        );
+        let prev = computed(ir::computed_program("text-read-raw"), true);
+        let next = computed(ir::computed_program(source), false);
+        let diff = diff_definition_sets(&prev, &next);
+        let hits = diff
+            .narrowing
+            .iter()
+            .filter(|n| n.kind == dropped[0] && n.property.as_deref() == Some("derived"));
+        assert_eq!(hits.count(), count);
     }
 }

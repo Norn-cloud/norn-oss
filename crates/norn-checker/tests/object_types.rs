@@ -331,38 +331,3 @@ fn object_type_diagnostic_matrix() {
         );
     }
 }
-
-/// A naming series with this pattern; `scoped` scopes it by `company`.
-fn series(pattern: &str, scoped: bool, reset: &str, gap: &str) -> serde_json::Value {
-    let mut series = serde_json::json!({
-        "pattern": pattern, "timezone": "UTC", "resetPolicy": reset, "gapPolicy": gap
-    });
-    if scoped {
-        series["scopeFields"] = serde_json::json!(["company"]);
-    }
-    series
-}
-
-/// `test.Base` keyed by a `number` series (with a `company` property when
-/// `company`), and `test.Child` extending it with `child` properties.
-fn inherited_series(
-    series: serde_json::Value,
-    company: bool,
-    child: serde_json::Value,
-) -> serde_json::Value {
-    let mut properties = vec![serde_json::json!({ "id": "number", "type": { "kind": "text" } })];
-    if company {
-        properties.push(serde_json::json!({ "id": "company", "type": { "kind": "text" } }));
-    }
-    let mut value = serde_json::json!([
-        {
-            "name": "test.Base",
-            "properties": properties,
-            "identity": [{ "name": "primary", "properties": ["number"] }]
-        },
-        { "name": "test.Child", "extends": "test.Base" }
-    ]);
-    value[0]["identity"][0]["namingSeries"] = series;
-    value[1]["properties"] = child;
-    value
-}

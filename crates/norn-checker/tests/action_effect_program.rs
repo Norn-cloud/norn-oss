@@ -44,24 +44,6 @@ fn effect_program_rejects_unknown_operations_fields_and_unbound_object_id() {
     }));
 }
 
-fn upsert() -> serde_json::Value {
-    serde_json::json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "objectId",
-        "objectKind": "custom.Record",
-        "entityArtifactId": "custom.entity.record",
-        "entityArtifactVersion": "1.0.0"
-    })
-}
-
-/// `upsert` with `member` set to `value`.
-#[allow(clippy::indexing_slicing, reason = "test-only fixture edit")]
-fn upsert_with(member: &str, value: serde_json::Value) -> serde_json::Value {
-    let mut program = upsert();
-    program[member] = value;
-    program
-}
-
 /// Labels are display-only. The parsed input type, which every
 /// behaviour-defining check and identity derives from, is the same with or
 /// without them.
