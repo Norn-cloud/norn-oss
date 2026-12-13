@@ -119,7 +119,7 @@ fn excluded(path: &str) -> bool {
     .any(|prefix| path.starts_with(prefix))
         || path == "tools/norn-ts/generated/ui-sdk.ts"
         || path == "packages/norn-sdk/src/generated/norn-api.ts"
-        || (path.ends_with(".mjs")
+        || (Path::new(path).extension().is_some_and(|ext| ext == "mjs")
             && (path.starts_with("formal/spock/") || path.starts_with("verification/kernel-v2/")))
 }
 
@@ -156,7 +156,12 @@ pub(crate) fn check(root: &Path, entries: &[Entry]) -> Findings {
             covered.extend(
                 entries
                     .iter()
-                    .filter(|entry| entry.path.starts_with(&prefix) && entry.path.ends_with(".ts"))
+                    .filter(|entry| {
+                        entry.path.starts_with(&prefix)
+                            && Path::new(&entry.path)
+                                .extension()
+                                .is_some_and(|ext| ext == "ts")
+                    })
                     .map(|entry| entry.path.clone()),
             );
         }

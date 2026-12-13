@@ -1,4 +1,4 @@
-import { Cause, Data, Effect, Exit } from "effect"
+import { Cause, Data, Effect, Exit, Result } from "effect"
 import { canonicalJson } from "./norn1.ts"
 export { canonicalJson } from "./norn1.ts"
 
@@ -509,8 +509,11 @@ export function createPerformerRegistry(
       }
       if (error instanceof PerformerError) {
         const outcome = { failure: { code: error.code, detail: error.detail } }
-        const bytes = textEncoder.encode(canonicalJson(error.detail)).byteLength
-        return { kind: "receipt", receipt: makeReceipt(envelope, outcome, elapsed, bytes) }
+        const bytes = Result.try(() => textEncoder.encode(canonicalJson(error.detail)).byteLength)
+        if (Result.isFailure(bytes)) {
+          return { kind: "retryable_crash", retryable: true, commandId: envelope.commandId, error: bytes.failure }
+        }
+        return { kind: "receipt", receipt: makeReceipt(envelope, outcome, elapsed, bytes.success) }
       }
       return { kind: "retryable_crash", retryable: true, commandId: envelope.commandId, error }
     })),
