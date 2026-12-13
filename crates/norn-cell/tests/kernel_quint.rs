@@ -64,37 +64,47 @@ fn normalize(v: Value) -> Value {
         other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }
-fn oracle_traces(name: &str) -> Vec<(PathBuf, Vec<Value>)> {
-    let root = std::env::var_os("NORN_QUINT_TRACE_DIR").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../verification/kernel-v2/traces"),
-        PathBuf::from,
-    );
-    let mut paths = std::fs::read_dir(&root)
-        .expect("generate Quint ITF traces first")
-        .map(|entry| entry.expect("trace entry").path())
-        .filter(|path| {
-            path.file_name()
-                .expect("name")
-                .to_string_lossy()
-                .starts_with(name)
-                && path.extension().is_some_and(|ext| ext == "json")
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    assert_ne!(paths.len(), 0, "no {name} ITF traces in {}", root.display());
-    paths
-        .into_iter()
-        .map(|path| {
-            let raw: Value = serde_json::from_slice(&std::fs::read(&path).expect("trace bytes"))
-                .expect("ITF JSON");
-            let states = normalize(raw)["states"]
-                .as_array()
-                .expect("ITF states")
-                .clone();
-            assert!(states.len() > 1, "empty trace: {}", path.display());
-            (path, states)
-        })
-        .collect()
+mod spock {
+    use super::normalize;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    pub(super) fn traces(name: &str) -> Vec<(PathBuf, Vec<Value>)> {
+        let root = std::env::var_os("NORN_QUINT_TRACE_DIR").map_or_else(
+            || {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../verification/kernel-v2/traces")
+            },
+            PathBuf::from,
+        );
+        let mut paths = std::fs::read_dir(&root)
+            .expect("generate Quint ITF traces first")
+            .map(|entry| entry.expect("trace entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .starts_with(name)
+                    && path.extension().is_some_and(|ext| ext == "json")
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        assert_ne!(paths.len(), 0, "no {name} ITF traces in {}", root.display());
+        paths
+            .into_iter()
+            .map(|path| {
+                let raw: Value =
+                    serde_json::from_slice(&std::fs::read(&path).expect("trace bytes"))
+                        .expect("ITF JSON");
+                let states = normalize(raw)["states"]
+                    .as_array()
+                    .expect("ITF states")
+                    .clone();
+                assert!(states.len() > 1, "empty trace: {}", path.display());
+                (path, states)
+            })
+            .collect()
+    }
 }
 
 struct View<'a, 'b>(&'a HostReader<'b>);
@@ -130,7 +140,7 @@ fn commit_admission_quint_traces() {
     #[cfg(kernel_trace)]
     lookups::check_order();
     let mut covered = BTreeSet::new();
-    norn_testkit::finite::check_property(oracle_traces("commit-admission"), |trace| {
+    norn_testkit::finite::check_property(spock::traces("commit-admission"), |trace| {
         covered.extend(replay_admission(vec![trace]));
     });
     for verdict in [
@@ -351,7 +361,7 @@ fn replay_admission(trace_files: Vec<(PathBuf, Vec<Value>)>) -> BTreeSet<String>
 
 #[test]
 fn commit_admission_trace_mutants_fail() {
-    let (path, states) = oracle_traces("commit-admission")
+    let (path, states) = spock::traces("commit-admission")
         .into_iter()
         .find(|(_, states)| {
             states
@@ -543,7 +553,7 @@ fn quantity_error(result: &Result<CommitOutcome, CellError>) -> &str {
 fn quantity_v2_quint_traces() {
     let mut coverage = BTreeSet::new();
     let mut mismatches = BTreeMap::<String, (usize, String)>::new();
-    norn_testkit::finite::check_property(oracle_traces("quantity-ledger"), |(path, states)| {
+    norn_testkit::finite::check_property(spock::traces("quantity-ledger"), |(path, states)| {
         let dir = tempfile::tempdir().expect("directory");
         let db = dir.path().join("cell.sqlite");
         let mut store = quantity_seed().open_unsynced(&db);
@@ -794,7 +804,7 @@ fn assert_quantity_state(store: &HostStore, expected: &Value, engine: &NativeEng
 #[test]
 fn projection_trust_quint_traces() {
     let mut coverage = BTreeSet::new();
-    norn_testkit::finite::check_property(oracle_traces("projection-trust"), |(path, states)| {
+    norn_testkit::finite::check_property(spock::traces("projection-trust"), |(path, states)| {
         let dir = tempfile::tempdir().expect("directory");
         let db = dir.path().join("cell.sqlite");
         let mut store = Some(initialized(&db));

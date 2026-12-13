@@ -46,8 +46,8 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
     let live = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("K1 answer");
-    let (mut host, quarantine_plan, quarantine_context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "bad-source");
+    let (host, quarantine_plan, quarantine_context) = quality_fixture();
+    let host = capture_quality(host, 80_000, "bad-source");
     let excluded = host
         .owner()
         .evaluate_question(&quarantine_plan, quarantine_context.clone(), |_| Ok(true))

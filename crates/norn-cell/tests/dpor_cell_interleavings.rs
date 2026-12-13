@@ -188,16 +188,17 @@ impl Suite {
         (mem, sql)
     }
 
-    /// Runs `DporExplorer` on both `MemoryCell` and `SqliteCell`, asserting
+    /// Runs `explorer` on both `MemoryCell` and `SqliteCell`, asserting
     /// ring-0/ring-1 parity and linearizability against serial replay.
-    fn assert_oracle(
+    fn explore(
         &self,
+        explorer: DporExplorer,
         setup: impl Fn(&mut MemHost, &mut SqlHost),
         actors: &[Actor],
         facts: &[FactKey],
         links: &[(FactKey, &str)],
     ) -> DporReport<Trace> {
-        DporExplorer::default().explore(actors, |sched| {
+        explorer.explore(actors, |sched| {
             let (mut mem, mut sql) = self.hosts();
             setup(&mut mem, &mut sql);
             let (mut tags, mut accepted) = (Vec::with_capacity(sched.len()), Vec::new());
@@ -270,8 +271,8 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         one_m(model, link_add(&na, PARENT, &t2)),
         one_m(model, link_add(&nb, PARENT, &t3)),
     ];
-    let rep = Suite::assert_oracle(
-        &s,
+    let rep = s.explore(
+        DporExplorer::default(),
         init,
         &to_one,
         &[],
@@ -292,7 +293,7 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         one_m(model, link_add(&nb, SLOT_LINK, &sx)),
     ];
     let q_from = [(na.clone(), SLOT_LINK), (nb.clone(), SLOT_LINK)];
-    let rep = Suite::assert_oracle(&s, init, &from_one, &[], &q_from);
+    let rep = s.explore(DporExplorer::default(), init, &from_one, &[], &q_from);
     assert_exclusive(&rep, Tag::LinkCardinality, |w, t| {
         let (la, lb) = (&t.snap.links[0].2, &t.snap.links[1].2);
         assert_eq!(la.len() + lb.len(), 1, "from: one violated");
@@ -329,8 +330,8 @@ fn dpor_opposite_acyclic_edges_have_both_winners() {
     let [a, b] = ["a", "b"].map(|id| fk(ITEM, id));
     let edges = [link_add(&a, PARENT, &b), link_add(&b, PARENT, &a)];
     for actors in [edges.clone().map(one), edges.map(|c| one_m(model, c))] {
-        let rep = Suite::assert_oracle(
-            &s,
+        let rep = s.explore(
+            DporExplorer::default(),
             |m, q| seed(m, q, &[&a, &b]),
             &actors,
             &[],

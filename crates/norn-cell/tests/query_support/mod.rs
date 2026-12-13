@@ -494,12 +494,17 @@ pub(crate) fn quality_fixture() -> (QualityHost, QuestionPlan, QueryContext) {
     .expect("load");
     (host, plan, context)
 }
-pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: &str) {
+pub(crate) fn capture_quality(
+    mut owned: QualityHost,
+    recovered: i64,
+    delivery: &str,
+) -> QualityHost {
     use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
     use norn_kernel::{
         CellHost, DecisionTurn, FactKey, ObservationId, Observed, Provenance, TypeCatalog, World,
         load_slice,
     };
+    let host = &mut owned;
     let FactWriteRow::Put { values, .. } = put(
         "SYN-MELT-15-1",
         75_000,
@@ -551,6 +556,7 @@ pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: 
         },
     )
     .expect("capture");
+    owned
 }
 
 /// QUERY-FANOUT: a Holding with many-to-many Tag links, for holding-grain sums.

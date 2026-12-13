@@ -214,13 +214,13 @@ fn check_floors(c: &CoverageCounters, scale: u64) -> VoprResult {
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
-    let seeds = [(0_u64, ALL_STEPS.as_slice()), (8_u64, base_steps())]
-        .into_iter()
-        .flat_map(|(base, steps)| {
-            (0_u64..8).map(move |offset| (base.saturating_add(offset), steps))
-        });
-    norn_testkit::finite::check_oracle(seeds, |(idx, steps)| {
+    norn_testkit::finite::check_oracle(0_u64..16, |idx| {
         let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let steps = if idx < 8 {
+            ALL_STEPS.as_slice()
+        } else {
+            base_steps()
+        };
         run_oracle_steps(seed, steps, &mut c, Sabotage::None, false)
             .map_err(|e| format!("seed={seed:#x}: {e}"))
     })?;

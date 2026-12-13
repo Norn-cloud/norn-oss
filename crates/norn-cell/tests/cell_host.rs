@@ -30,7 +30,6 @@ use norn_kernel::{
     PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Provenance,
     Timer, TypeCatalog, World, WorldId, commit_action, commit_decision, load_slice,
 };
-use norn_testkit::Settings;
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CellOp, Delivery, Dispatching,
     FaultKind, FaultPlan, LawCommand, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell,
@@ -38,6 +37,7 @@ use norn_testkit::cell_host::{
     run_cell_host_sequence,
 };
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase};
+use norn_testkit::{Coverage, Failure, Settings};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value as JVal, from_str, from_value, json};
@@ -269,34 +269,42 @@ mod overlay_trace;
 mod timers_trace;
 use harness::*;
 
-fn assert_laws<H: SimulatedCell>(cases: u32, labels: &[&str], faults: &[&str]) {
-    let cov = check_cell_host::<H>(&Settings::new(file!()).cases(cases));
-    cov.assert_covered(labels);
-    cov.assert_covered(faults);
+fn laws(cases: u32) -> Settings {
+    Settings::new(file!()).cases(cases)
 }
 type FaultHost<S, const NETWORK: bool = false> = LawSqlite<true, FaultEngine<S>, NETWORK>;
 
-fn host_oracle_cases(cases: &[fn()]) {
+fn host_oracle_cases(labels: &[&str], faults: &[&[&str]], cases: &[fn() -> Coverage]) {
+    fn check(case: fn() -> Coverage, labels: &[&str], faults: &[&str]) {
+        let cov = case();
+        cov.assert_covered(labels);
+        cov.assert_covered(faults);
+    }
     let config = Settings::new(file!()).config();
     std::thread::scope(|scope| {
-        for case in cases {
+        for (&case, &faults) in cases.iter().zip(faults) {
             if config.failure_persistence.is_some() {
-                case();
+                check(case, labels, faults);
             } else {
-                scope.spawn(case);
+                scope.spawn(move || check(case, labels, faults));
             }
         }
     });
 }
 #[test]
 fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
-    host_oracle_cases(&[
-        || assert_laws::<LawSqlite<false>>(256, CELL_HOST_LABELS, &[]),
-        || assert_laws::<LawSqlite<true>>(256, CELL_HOST_LABELS, &[]),
-        || assert_laws::<LawSqlite<false, RestrictedEngine>>(256, CELL_HOST_LABELS, &[]),
-        || assert_laws::<LawSqlite<true, RestrictedEngine>>(256, CELL_HOST_LABELS, &[]),
-        || assert_laws::<LawSqlite<false, DoLawEngine>>(64, CELL_HOST_LABELS, &[]),
-    ]);
+    const NONE: &[&str] = &[];
+    host_oracle_cases(
+        CELL_HOST_LABELS,
+        &[NONE; 5],
+        &[
+            || check_cell_host::<LawSqlite<false>>(&laws(256)),
+            || check_cell_host::<LawSqlite<true>>(&laws(256)),
+            || check_cell_host::<LawSqlite<false, RestrictedEngine>>(&laws(256)),
+            || check_cell_host::<LawSqlite<true, RestrictedEngine>>(&laws(256)),
+            || check_cell_host::<LawSqlite<false, DoLawEngine>>(&laws(64)),
+        ],
+    );
 }
 #[test]
 fn faulted_hosts_refine_the_cell_model() {
@@ -310,14 +318,24 @@ fn faulted_hosts_refine_the_cell_model() {
         "cell:fault.io_error",
         "cell:fault.commit_failed",
     ];
-    host_oracle_cases(&[
-        || assert_laws::<FaultHost<NativeEngine>>(16, CELL_FAULT_LABELS, CRASH),
-        || assert_laws::<FaultHost<RestrictedEngine>>(16, CELL_FAULT_LABELS, CRASH),
-        || assert_laws::<FaultHost<DoLawEngine>>(16, CELL_FAULT_LABELS, DO),
-        || assert_laws::<MemoryFault>(norn_testkit::DEFAULT_CASES, CELL_FAULT_LABELS, IO),
-        || assert_laws::<FaultHost<NativeEngine, true>>(12, CELL_NETWORK_LABELS, NETWORK_CRASH),
-        || assert_laws::<FaultHost<DoLawEngine, true>>(12, CELL_NETWORK_LABELS, NETWORK_DO),
-    ]);
+    host_oracle_cases(
+        CELL_FAULT_LABELS,
+        &[CRASH, CRASH, DO, IO],
+        &[
+            || check_cell_host::<FaultHost<NativeEngine>>(&laws(16)),
+            || check_cell_host::<FaultHost<RestrictedEngine>>(&laws(16)),
+            || check_cell_host::<FaultHost<DoLawEngine>>(&laws(16)),
+            || check_cell_host::<MemoryFault>(&laws(norn_testkit::DEFAULT_CASES)),
+        ],
+    );
+    host_oracle_cases(
+        CELL_NETWORK_LABELS,
+        &[NETWORK_CRASH, NETWORK_DO],
+        &[
+            || check_cell_host::<FaultHost<NativeEngine, true>>(&laws(12)),
+            || check_cell_host::<FaultHost<DoLawEngine, true>>(&laws(12)),
+        ],
+    );
 }
 
 fn put_version(expected: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
@@ -507,13 +525,13 @@ fn nightly_host_refusals_are_atomic() {
     });
 }
 
-fn assert_oracle_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> bool) {
-    let f = run_cell_host::<H>(
-        &Settings::new(file!())
-            .without_persistence()
-            .max_shrink_iters(1),
-    )
-    .expect_err("mutant");
+fn mutant() -> Settings {
+    Settings::new(file!())
+        .without_persistence()
+        .max_shrink_iters(1)
+}
+fn assert_mutant(run: Result<Coverage, Failure<CellOp>>, law: &str, ev: impl Fn(&CellOp) -> bool) {
+    let f = run.expect_err("mutant");
     assert!(
         f.reason.contains(law) && f.transitions.iter().any(ev),
         "{f}"
@@ -528,29 +546,42 @@ fn rollback_and_result_mutants_violate_the_model() {
     }
     let mutants: [fn(); 6] = [
         || {
-            assert_oracle_mutant::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
-                LOST, faulted,
+            assert_mutant(
+                run_cell_host::<LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>>(
+                    &mutant(),
+                ),
+                LOST,
+                faulted,
             );
         },
         || {
-            assert_oracle_mutant::<
-                LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>,
-            >(LOST, faulted);
+            assert_mutant(
+                run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<SWALLOW>>>>>(
+                    &mutant(),
+                ),
+                LOST,
+                faulted,
+            );
         },
         || {
-            assert_oracle_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
+            assert_mutant(
+                run_cell_host::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
+                    &mutant(),
+                ),
                 LOST,
                 |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
             );
         },
         || {
-            assert_oracle_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
+            assert_mutant(
+                run_cell_host::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(&mutant()),
                 "commit outcome differs",
                 |_| true,
             );
         },
         || {
-            assert_oracle_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
+            assert_mutant(
+                run_cell_host::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(&mutant()),
                 "host state does not refine the cell model",
                 |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
             );
@@ -921,7 +952,7 @@ fn link_pins_and_deletes_use_concrete_endpoint_identity() {
 #[test]
 fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     hegel(|tc| {
-    let secret=tc.draw(gs::integers::<u64>()).to_string();
+    let secret=format!("ssn-{}", tc.draw(gs::integers::<u64>()));
     let mut c = mem(model(r#"[{"name":"ifc.Record","properties":[{"id":"status","type":{"kind":"text"}},{"id":"tag","type":{"kind":"text"}},{"id":"ssn","type":{"kind":"text"},"markings":["pii.ssn"]},{"id":"day","type":{"kind":"date"},"markings":["pii.date"]}]},{"name":"ifc.Public","properties":[{"id":"note","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#));
     for id in ["s", "t"] { fact(&mut c, "ifc.Public", id, json!({"note":"init"})); }
     let ed = edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t"));
@@ -998,7 +1029,8 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
         let sl = load_slice(&dc, [FactKey::new("ifc.Secret", "secret"), FactKey::new("ifc.Public", s), FactKey::new("ifc.Public", t)]).expect("s");
         let tn = DecisionTurn { consumes: sp.then(|| Consumed::Observation { id: spf.clone() }), ..turn(id) };
         let bef = dc.owner().image().expect("b");
-        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::ClassifiedLinkMutation)) && dc.owner().image().expect("a") == bef);
+        let refused = commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr));
+        assert!(matches!(refused, Err(DecisionRefusal::ClassifiedLinkMutation)) && !format!("{:?}", refused.as_ref().err()).contains(&secret) && dc.owner().image().expect("a") == bef);
     }
     let q = pred("ifc.Secret", json!({}));
     let pin = ppin(&q, mems(&dc, &q));

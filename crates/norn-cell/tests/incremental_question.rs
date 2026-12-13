@@ -116,8 +116,8 @@ fn finding_lookups_are_limited_to_changed_receipt_members(tc: TestCase) {
 fn unchanged_receipt_preserves_quarantine_without_rechecking_members(tc: TestCase) {
     use norn_kernel::{CellHost, cell_host::CellCommit};
     let bad = draw(&tc, 75_001i64..100_000);
-    let (mut host, plan, context) = quality_fixture();
-    capture_quality(&mut host, bad, "invalid");
+    let (host, plan, context) = quality_fixture();
+    let mut host = capture_quality(host, bad, "invalid");
     let mut view = IncrementalQuestion::rebuild(host.owner(), &plan, context.clone(), |_| Ok(true))
         .expect("quarantined generation");
     assert_eq!(view.result().exclusions.len(), 1);

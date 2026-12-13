@@ -137,8 +137,8 @@ fn restatement_delta_equals_rebuild_and_old_answers_reproduce(tc: TestCase) {
 #[hegel::test(cases(6))]
 fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pins(tc: TestCase) {
     let (bad, corrected) = draw(&tc, (75_001i64..100_000, 60_000i64..75_000));
-    let (mut host, plan, context) = quality_fixture();
-    capture_quality(&mut host, bad, "bad-source");
+    let (host, plan, context) = quality_fixture();
+    let mut host = capture_quality(host, bad, "bad-source");
     let prior = coordinate(host.owner(), &context);
     let old = host
         .owner()
@@ -160,7 +160,7 @@ fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pi
     )
     .expect("rebuild prior quarantined generation");
     assert_eq!(restated.result().exclusions, pins);
-    capture_quality(&mut host, corrected, "corrected-source");
+    host = capture_quality(host, corrected, "corrected-source");
     let next = coordinate(host.owner(), &context);
     let delta = restated
         .advance_known_at(host.owner(), context.clone(), next, |_| Ok(true))

@@ -255,7 +255,7 @@ fn known_at(
     exact
 }
 
-fn consider<T>(result: Result<T, String>) {
+fn check_refusal<T>(result: Result<T, String>) {
     if let Err(code) = result {
         assert!(code.starts_with("core.compute."), "{code}");
     }
@@ -301,14 +301,14 @@ fn mirror_histories_match_live_and_historical_envelopes() {
             };
             apply(&mut store, tick, vec![fact], Vec::new());
             commits += 1;
-            consider(parity(&store, &engine, &query(), &ctx));
+            check_refusal(parity(&store, &engine, &query(), &ctx));
             cutoffs.push(KnowledgeCutoff {
                 recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK.saturating_add(tick)),
                 frontier: commits,
             });
         }
         for cutoff in cutoffs {
-            consider(known_at(&store, &engine, &query(), &ctx, cutoff));
+            check_refusal(known_at(&store, &engine, &query(), &ctx, cutoff));
         }
         if let Some(segments) = analytics_backend::mirror_segments(dir.path(), &tenant(), TYPE) {
             assert!(segments <= 9, "{segments} segments");
