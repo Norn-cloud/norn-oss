@@ -8,26 +8,26 @@ use norn_cell::federation::{
 use norn_kernel::escrow::EscrowBudget;
 
 /// Each request spends one right from the same genesis budget.
-pub const SPENDS: u32 = 1024;
+pub(super) const SPENDS: u32 = 1024;
 /// Keys below this boundary belong to installation and quota transfers.
-pub const FIRST_SPEND: u64 = 100;
+pub(super) const FIRST_SPEND: u64 = 100;
 /// Keep the initial native baseline's budget and placement identities.
 const BUDGET: &str = "inventory";
 /// Four logical lanes remain fixed even when they share physical actors.
-pub const TRACES: [(&str, [usize; 8]); 2] = [
+pub(super) const TRACES: [(&str, [usize; 8]); 2] = [
     ("balanced", [0, 1, 2, 3, 0, 1, 2, 3]),
     ("hot", [0, 1, 0, 2, 0, 3, 0, 0]),
 ];
 
-pub struct Workload {
-    pub topology: PartitionTopology,
-    pub genesis: EscrowBudget,
-    pub share: u64,
-    pub queues: Vec<Vec<u64>>,
+pub(super) struct Workload {
+    pub(super) topology: PartitionTopology,
+    pub(super) genesis: EscrowBudget,
+    pub(super) share: u64,
+    pub(super) queues: Vec<Vec<u64>>,
 }
 
 /// One admitted placement, genesis and logical request order for both drivers.
-pub fn prepare(count: usize, pattern: &[usize; 8]) -> super::Run<Workload> {
+pub(super) fn prepare(count: usize, pattern: &[usize; 8]) -> super::Run<Workload> {
     if !matches!(count, 1 | 2 | 4) {
         return Err("unsupported cell count".into());
     }
