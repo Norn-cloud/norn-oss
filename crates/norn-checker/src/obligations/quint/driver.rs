@@ -788,6 +788,15 @@ mod tests {
                     .evidence
                     .clone()
                     .expect("actual evidence");
+                let pinned: serde_json::Value =
+                    serde_json::from_str(&record.pins.bounds_json).expect("bound profile");
+                assert_eq!(
+                    pinned["modelSha256"],
+                    format!(
+                        "{:x}",
+                        Sha256::digest(model.as_ref().expect("supported").as_bytes())
+                    )
+                );
                 assert_eq!(
                     record.challenge_json.as_bytes(),
                     norn_canonical::canonical_json_exact_of(batch.challenge.body())
@@ -834,8 +843,6 @@ mod tests {
                     record.result_sha256,
                     format!("{:x}", Sha256::digest(record.result_json.as_bytes()))
                 );
-                let pinned: serde_json::Value =
-                    serde_json::from_str(&record.pins.bounds_json).expect("bound profile");
                 assert_eq!(
                     record.pins.bounds_json.as_bytes(),
                     norn_canonical::canonical_json_exact_of(&pinned).expect("canonical bounds")
@@ -873,13 +880,6 @@ mod tests {
                 assert_eq!(common, shared);
                 assert_eq!(pinned["profile"], batch.bounds);
                 assert_eq!(pinned["declaredBoundsProfile"], profile);
-                assert_eq!(
-                    pinned["modelSha256"],
-                    format!(
-                        "{:x}",
-                        Sha256::digest(model.as_ref().expect("supported").as_bytes())
-                    )
-                );
                 goals.push(
                     supported_goal(index32, kind, record, &batch.bounds)
                         .expect("typed actual result"),
