@@ -4,6 +4,8 @@ use serde_json::Value as Json;
 use crate::decimal::Rounding;
 use crate::value::Ty;
 
+pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Program {
@@ -155,6 +157,31 @@ pub(crate) enum Op {
         a_end: u32,
         b_start: u32,
         b_end: u32,
+    },
+    StartsWith {
+        text: u32,
+        prefix: u32,
+    },
+    Take {
+        text: u32,
+        count: u32,
+    },
+    DaysBetween {
+        from: u32,
+        to: u32,
+    },
+    AddDays {
+        date: u32,
+        days: u32,
+    },
+    AddSeconds {
+        instant: u32,
+        seconds: u32,
+    },
+    ResolveLocalTimestamp {
+        local: u32,
+        zone: u32,
+        policy: u32,
     },
     If {
         cond: u32,

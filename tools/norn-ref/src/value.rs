@@ -108,6 +108,30 @@ impl Value {
         }
     }
 
+    pub fn text(&self) -> Result<&str> {
+        if let Self::Text(s) = self {
+            Ok(s)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn date(&self) -> Result<i32> {
+        if let Self::Date(d) = self {
+            Ok(*d)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
+    pub fn int(&self) -> Result<i64> {
+        if let Self::Int(n) = self {
+            Ok(*n)
+        } else {
+            Err(Fault::Code("type"))
+        }
+    }
+
     pub fn number(&self) -> Result<Dec> {
         match self {
             Self::Int(n) => Ok(Dec::from(*n)),
@@ -162,8 +186,13 @@ fn numeric_text(raw: &Json) -> Result<String> {
 // Mirror the hard ceilings in norn-ir's limit profile without linking the engine.
 const MAX_LIST_ITEMS: usize = 10_000;
 const MAX_LIST_CANONICAL_BYTES: u64 = 1 << 20;
-const MAX_TEXT_BYTES: usize = 1 << 20;
+pub(crate) const MAX_TEXT_BYTES: usize = 1 << 20;
 const MAX_JSON_NESTING_DEPTH: usize = 256;
+
+pub(crate) fn text_weight(max_bytes: usize) -> u64 {
+    let effective = max_bytes.min(MAX_TEXT_BYTES);
+    1_u64.saturating_add(u64::try_from(effective / 64).unwrap_or(u64::MAX))
+}
 
 fn decimal_digits(mut n: u128) -> u64 {
     let mut digits = 1;

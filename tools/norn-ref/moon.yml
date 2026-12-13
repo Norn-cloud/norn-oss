@@ -10,6 +10,7 @@ tasks:
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "/tools/norn-ref/**/*"
+      - "/crates/norn-expr/data/tzdb/2025b.tzdb"
       - "/fixtures/authoring_v2/**/compiled.json"
       - "/rust-toolchain.toml"
     options:

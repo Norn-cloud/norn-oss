@@ -534,3 +534,684 @@ fn collect_checks_optional_patterns_guards_and_order() {
         json!([1, 2])
     );
 }
+
+#[test]
+fn typed_text_ops_enforce_unicode_scalars_limits_types_and_costs() {
+    let text = |max: usize| json!({"kind":"text","maxBytes":max});
+    let boolean = json!({"kind":"bool"});
+    let currency = json!({"kind":"currency"});
+    let wide = text(128);
+    let small = text(64);
+
+    // UnOp::Trim: ASCII and Unicode whitespace, cost accounting, and narrow output bound.
+    let mut trim_prog = program(
+        &[
+            bind(0, &wide, json!({"kind":"param","param":0})),
+            bind(1, &wide, json!({"kind":"un","fun":"trim","arg":0})),
+        ],
+        1,
+    );
+    trim_prog["params"] = json!([{"name":"s","ty":wide}]);
+    for (input, expected) in [
+        ("  hello  ", "hello"),
+        ("\t\r\n\u{00a0}hi there\u{2003}\n", "hi there"),
+        ("   \u{00a0}\t ", ""),
+        ("", ""),
+    ] {
+        let req = json!({"program":trim_prog,"input":{"s":input},"fuel":5});
+        assert_eq!(
+            execute("eval-program", &req).unwrap(),
+            json!({"value":expected,"fuelUsed":5})
+        );
+    }
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":trim_prog,"input":{"s":" hi "},"fuel":4})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+    let mut narrow_trim = trim_prog.clone();
+    narrow_trim["body"]["lets"][1]["ty"] = text(3);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":narrow_trim,"input":{"s":"  abcd  "}})
+        )
+        .unwrap_err()
+        .code(),
+        "text-too-long"
+    );
+
+    // Op::StartsWith: exact UTF-8 prefix matching and weighted fuel cost.
+    let mut sw_prog = program(
+        &[
+            bind(0, &wide, json!({"kind":"param","param":0})),
+            bind(1, &small, json!({"kind":"param","param":1})),
+            bind(
+                2,
+                &boolean,
+                json!({"kind":"starts-with","text":0,"prefix":1}),
+            ),
+        ],
+        2,
+    );
+    sw_prog["params"] = json!([{"name":"s","ty":wide},{"name":"p","ty":small}]);
+    for (s, p, expected) in [
+        ("Hello, World!", "Hello", true),
+        ("Hello, World!", "World", false),
+        ("Hello", "", true),
+        ("", "", true),
+        ("hi", "high", false),
+        ("élan", "é", true),
+        ("élan", "e", false),
+    ] {
+        let req = json!({"program":sw_prog,"input":{"s":s,"p":p},"fuel":8});
+        assert_eq!(
+            execute("eval-program", &req).unwrap(),
+            json!({"value":expected,"fuelUsed":8})
+        );
+    }
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":sw_prog,"input":{"s":"abc","p":"a"},"fuel":7})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    // Op::Take: Unicode scalar prefix, static <= 16384 admission even in untaken branch,
+    // and narrowed text bound propagation into downstream trim cost.
+    let run_take = |s: &str, count: u32, out_max: usize| {
+        let mut p = program(
+            &[
+                bind(0, &wide, json!({"kind":"param","param":0})),
+                bind(
+                    1,
+                    &text(out_max),
+                    json!({"kind":"take","text":0,"count":count}),
+                ),
+            ],
+            1,
+        );
+        p["params"] = json!([{"name":"s","ty":wide}]);
+        execute("eval-program", &json!({"program":p,"input":{"s":s}}))
+    };
+    for (s, count, expected) in [
+        ("a😀éz", 0, ""),
+        ("a😀éz", 2, "a😀"),
+        ("a😀éz", 10, "a😀éz"),
+        ("e\u{0301}x", 1, "e"),
+        ("e\u{0301}x", 2, "e\u{0301}"),
+        ("ok", 16_384, "ok"),
+    ] {
+        assert_eq!(run_take(s, count, 128).unwrap()["value"], json!(expected));
+    }
+    assert_eq!(run_take("😀😀", 2, 4).unwrap_err().code(), "text-too-long");
+    assert_eq!(run_take("x", 16_385, 128).unwrap_err().code(), "type");
+
+    // Static admission rejects count > 16384 even inside an untaken branch.
+    let untaken_bad_take = program(
+        &[
+            constant(0, &boolean, "bool", json!(false)),
+            constant(1, &wide, "text", json!("ok")),
+            bind(
+                2,
+                &wide,
+                json!({
+                    "kind":"if",
+                    "cond":0,
+                    "then":{"lets":[bind(3,&wide,json!({"kind":"take","text":1,"count":16_385}))],"result":3},
+                    "otherwise":{"lets":[],"result":1}
+                }),
+            ),
+        ],
+        2,
+    );
+    assert_eq!(
+        execute("eval-program", &json!({"program":untaken_bad_take}))
+            .unwrap_err()
+            .code(),
+        "type"
+    );
+    for bad_count in [json!(-1), json!("5"), json!(1.5)] {
+        let malformed = program(
+            &[
+                constant(0, &wide, "text", json!("ok")),
+                bind(1, &wide, json!({"kind":"take","text":0,"count":bad_count})),
+            ],
+            1,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":malformed}))
+                .unwrap_err()
+                .code(),
+            "invalid-ir"
+        );
+    }
+
+    // Chained take -> trim uses take's narrowed bound min(1024, 4*4) = 16 bytes (weight 1).
+    let wide_1k = text(1024);
+    let mut chained = program(
+        &[
+            bind(0, &wide_1k, json!({"kind":"param","param":0})),
+            bind(1, &wide_1k, json!({"kind":"take","text":0,"count":4})),
+            bind(2, &wide_1k, json!({"kind":"un","fun":"trim","arg":1})),
+        ],
+        2,
+    );
+    chained["params"] = json!([{"name":"s","ty":wide_1k}]);
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":chained,"input":{"s":" abcd"},"fuel":5})
+        )
+        .unwrap(),
+        json!({"value":"abc","fuelUsed":5})
+    );
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({"program":chained,"input":{"s":" abcd"},"fuel":4})
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    // Non-Text operands (including Currency) trap type across trim, starts-with, and take.
+    for (op, out_ty) in [
+        (json!({"kind":"un","fun":"trim","arg":0}), wide.clone()),
+        (
+            json!({"kind":"starts-with","text":0,"prefix":0}),
+            boolean.clone(),
+        ),
+        (json!({"kind":"take","text":0,"count":2}), wide.clone()),
+    ] {
+        let mut bad_currency = program(
+            &[
+                bind(0, &currency, json!({"kind":"param","param":0})),
+                bind(1, &out_ty, op),
+            ],
+            1,
+        );
+        bad_currency["params"] = json!([{"name":"c","ty":currency}]);
+        assert_eq!(
+            execute(
+                "eval-program",
+                &json!({"program":bad_currency,"input":{"c":"USD"}})
+            )
+            .unwrap_err()
+            .code(),
+            "type"
+        );
+    }
+}
+
+#[test]
+fn typed_temporal_ops_and_pinned_2025b_dst_resolution() {
+    let date = json!({"kind":"date"});
+    let instant = json!({"kind":"instant"});
+    let boolean = json!({"kind":"bool"});
+    let text64 = json!({"kind":"text","maxBytes":64});
+    let text16 = json!({"kind":"text","maxBytes":16});
+
+    // DaysBetween: signed to - from across Gregorian leap boundaries and full 0001..9999 span.
+    let mut days_between = program(
+        &[
+            bind(0, &date, json!({"kind":"param","param":0})),
+            bind(1, &date, json!({"kind":"param","param":1})),
+            bind(2, &int(), json!({"kind":"days-between","from":0,"to":1})),
+        ],
+        2,
+    );
+    days_between["params"] = json!([{"name":"from","ty":date},{"name":"to","ty":date}]);
+    for (from, to, expected) in [
+        ("1900-02-28", "1900-03-01", 1_i64),
+        ("2000-02-28", "2000-03-01", 2),
+        ("2000-03-01", "2000-02-28", -2),
+        ("2100-02-28", "2100-03-01", 1),
+        ("2024-02-29", "2024-02-29", 0),
+        ("0001-01-01", "9999-12-31", 3_652_058),
+        ("9999-12-31", "0001-01-01", -3_652_058),
+    ] {
+        let req = json!({"program":days_between,"input":{"from":from,"to":to}});
+        assert_eq!(eval(&req), json!(expected));
+    }
+
+    // AddDays: signed calendar shifts and DateOverflow outside 0001..=9999.
+    let mut add_days = program(
+        &[
+            bind(0, &date, json!({"kind":"param","param":0})),
+            bind(1, &int(), json!({"kind":"param","param":1})),
+            bind(2, &date, json!({"kind":"add-days","date":0,"days":1})),
+        ],
+        2,
+    );
+    add_days["params"] = json!([{"name":"d","ty":date},{"name":"n","ty":int()}]);
+    for (d, n, expected) in [
+        ("2000-02-28", json!(1), Ok("2000-02-29")),
+        ("1900-02-28", json!(1), Ok("1900-03-01")),
+        ("2100-03-01", json!(-1), Ok("2100-02-28")),
+        ("0001-01-01", json!(3_652_058), Ok("9999-12-31")),
+        ("9999-12-31", json!(-3_652_058), Ok("0001-01-01")),
+        ("0001-01-01", json!(-1), Err("date-overflow")),
+        ("9999-12-31", json!(1), Err("date-overflow")),
+        (
+            "2025-01-01",
+            json!(i64::MAX.to_string()),
+            Err("date-overflow"),
+        ),
+        (
+            "2025-01-01",
+            json!(i64::MIN.to_string()),
+            Err("date-overflow"),
+        ),
+    ] {
+        let req = json!({"program":add_days,"input":{"d":d,"n":n}});
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap()["value"], json!(want)),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+
+    // AddSeconds: exact nanosecond preservation and UTC 0001..=9999 bounds.
+    let mut add_secs = program(
+        &[
+            bind(0, &instant, json!({"kind":"param","param":0})),
+            bind(1, &int(), json!({"kind":"param","param":1})),
+            bind(
+                2,
+                &instant,
+                json!({"kind":"add-seconds","instant":0,"seconds":1}),
+            ),
+        ],
+        2,
+    );
+    add_secs["params"] = json!([{"name":"t","ty":instant},{"name":"s","ty":int()}]);
+    for (t, s, expected) in [
+        (
+            "2025-03-09T05:00:00Z",
+            json!(86_400),
+            Ok("1741582800000000000"),
+        ),
+        (
+            "9999-12-31T23:59:58.999999999Z",
+            json!(1),
+            Ok("253402300799999999999"),
+        ),
+        (
+            "0001-01-01T00:00:00Z",
+            json!(0),
+            Ok("-62135596800000000000"),
+        ),
+        ("0001-01-01T00:00:00Z", json!(-1), Err("date-overflow")),
+        ("9999-12-31T23:59:59Z", json!(1), Err("date-overflow")),
+        (
+            "9999-12-31T23:59:59.000000001Z",
+            json!(1),
+            Err("date-overflow"),
+        ),
+        (
+            "2025-01-01T00:00:00Z",
+            json!(i64::MAX.to_string()),
+            Err("date-overflow"),
+        ),
+        (
+            "2025-01-01T00:00:00Z",
+            json!(i64::MIN.to_string()),
+            Err("date-overflow"),
+        ),
+    ] {
+        let req = json!({"program":add_secs,"input":{"t":t,"s":s}});
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap()["value"], json!(want)),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+
+    // ResolveLocalTimestamp: pinned 2025b DST gaps/folds, future POSIX rules,
+    // invalid inputs, UTC 0001..=9999 shift bounds, and exact fuel weight.
+    let mut resolve = program(
+        &[
+            bind(0, &text64, json!({"kind":"param","param":0})),
+            bind(1, &text64, json!({"kind":"param","param":1})),
+            bind(2, &text16, json!({"kind":"param","param":2})),
+            bind(
+                3,
+                &instant,
+                json!({"kind":"resolve-local-timestamp","local":0,"zone":1,"policy":2}),
+            ),
+        ],
+        3,
+    );
+    resolve["params"] = json!([
+        {"name":"local","ty":text64},
+        {"name":"zone","ty":text64},
+        {"name":"policy","ty":text16}
+    ]);
+    for (local, zone, policy, expected) in [
+        // Unambiguous + fractional seconds + pinned 2025b Edmonton check.
+        (
+            "2025-01-15T09:00:00.123456789",
+            "UTC",
+            "reject",
+            Ok("1736931600123456789"),
+        ),
+        (
+            "2026-12-31T23:30:00",
+            "America/Edmonton",
+            "reject",
+            Ok("1798785000000000000"),
+        ),
+        // Cairo midnight spring gap and adjacent valid instants.
+        (
+            "2025-04-24T23:59:59.5",
+            "Africa/Cairo",
+            "reject",
+            Ok("1745531999500000000"),
+        ),
+        (
+            "2025-04-25T01:00:00",
+            "Africa/Cairo",
+            "reject",
+            Ok("1745532000000000000"),
+        ),
+        (
+            "2025-04-25T00:00:00",
+            "Africa/Cairo",
+            "reject",
+            Err("nonexistent-local-time"),
+        ),
+        (
+            "2025-04-25T00:59:59.999999999",
+            "Africa/Cairo",
+            "earlier",
+            Err("nonexistent-local-time"),
+        ),
+        (
+            "2025-04-25T00:30:00",
+            "Africa/Cairo",
+            "later",
+            Err("nonexistent-local-time"),
+        ),
+        // New York spring gap always refused across all policies.
+        (
+            "2025-03-09T02:30:00",
+            "America/New_York",
+            "reject",
+            Err("nonexistent-local-time"),
+        ),
+        (
+            "2025-03-09T02:30:00",
+            "America/New_York",
+            "earlier",
+            Err("nonexistent-local-time"),
+        ),
+        (
+            "2025-03-09T02:30:00",
+            "America/New_York",
+            "later",
+            Err("nonexistent-local-time"),
+        ),
+        // New York fall-back fold (60 min) and Lord Howe fold (30 min).
+        (
+            "2025-11-02T01:30:00",
+            "America/New_York",
+            "reject",
+            Err("ambiguous-local-time"),
+        ),
+        (
+            "2025-11-02T01:30:00",
+            "America/New_York",
+            "earlier",
+            Ok("1762061400000000000"),
+        ),
+        (
+            "2025-11-02T01:30:00",
+            "America/New_York",
+            "later",
+            Ok("1762065000000000000"),
+        ),
+        (
+            "2025-04-06T01:45:00",
+            "Australia/Lord_Howe",
+            "reject",
+            Err("ambiguous-local-time"),
+        ),
+        (
+            "2025-04-06T01:45:00",
+            "Australia/Lord_Howe",
+            "earlier",
+            Ok("1743864300000000000"),
+        ),
+        (
+            "2025-04-06T01:45:00",
+            "Australia/Lord_Howe",
+            "later",
+            Ok("1743866100000000000"),
+        ),
+        (
+            "2025-10-05T02:15:00",
+            "Australia/Lord_Howe",
+            "later",
+            Err("nonexistent-local-time"),
+        ),
+        // Future POSIX V3 footers (all-year DST, negative hour, >24h).
+        (
+            "2088-12-31T23:30:00",
+            "Africa/Casablanca",
+            "reject",
+            Ok("3755370600000000000"),
+        ),
+        (
+            "2090-03-25T22:30:00",
+            "America/Godthab",
+            "reject",
+            Ok("3794171400000000000"),
+        ),
+        (
+            "2090-03-25T23:30:00",
+            "America/Godthab",
+            "reject",
+            Err("nonexistent-local-time"),
+        ),
+        (
+            "2090-03-25T02:30:00",
+            "Asia/Gaza",
+            "reject",
+            Err("nonexistent-local-time"),
+        ),
+        // UTC 0001..=9999 shift bounds.
+        (
+            "0001-01-01T00:30:00",
+            "Etc/GMT-5",
+            "reject",
+            Err("date-overflow"),
+        ),
+        (
+            "9999-12-31T23:30:00",
+            "Etc/GMT+5",
+            "reject",
+            Err("date-overflow"),
+        ),
+        (
+            "9999-12-31T18:59:59",
+            "Etc/GMT+5",
+            "reject",
+            Ok("253402300799000000000"),
+        ),
+        // Malformed local timestamps, invalid zones, and invalid policy texts.
+        (
+            "2025-01-15T09:00:00Z",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T09:00:00+00:00",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15t09:00:00",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "0000-01-01T00:00:00",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-02-29T00:00:00",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T23:59:60",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T09:00:00.",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T09:00:00.1234567890",
+            "UTC",
+            "reject",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T09:00:00",
+            "Mars/Olympus",
+            "reject",
+            Err("invalid-timezone"),
+        ),
+        (
+            "2025-01-15T09:00:00",
+            "Factory",
+            "reject",
+            Err("invalid-timezone"),
+        ),
+        (
+            "2025-01-15T09:00:00",
+            "america/new_york",
+            "reject",
+            Err("invalid-timezone"),
+        ),
+        (
+            "2025-01-15T09:00:00",
+            "UTC",
+            "shift",
+            Err("invalid-local-timestamp"),
+        ),
+        (
+            "2025-01-15T09:00:00",
+            "UTC",
+            "",
+            Err("invalid-local-timestamp"),
+        ),
+    ] {
+        let req = json!({
+            "program": resolve,
+            "input": {"local": local, "zone": zone, "policy": policy},
+            "fuel": 25
+        });
+        let got = execute("eval-program", &req);
+        match expected {
+            Ok(want) => assert_eq!(got.unwrap(), json!({"value":want,"fuelUsed":25})),
+            Err(code) => assert_eq!(got.unwrap_err().code(), code),
+        }
+    }
+    assert_eq!(
+        execute(
+            "eval-program",
+            &json!({
+                "program": resolve,
+                "input": {"local":"2025-01-15T09:00:00","zone":"UTC","policy":"reject"},
+                "fuel": 24
+            })
+        )
+        .unwrap_err()
+        .code(),
+        "out-of-fuel"
+    );
+
+    // End-to-end composition: adding 86400 physical seconds across NY spring-forward lands at 01:00.
+    let composed = program(
+        &[
+            constant(0, &text64, "text", json!("2025-03-09T00:00:00")),
+            constant(1, &text64, "text", json!("2025-03-10T01:00:00")),
+            constant(2, &text64, "text", json!("America/New_York")),
+            constant(3, &text16, "text", json!("reject")),
+            constant(4, &int(), "int", json!(86_400)),
+            bind(
+                5,
+                &instant,
+                json!({"kind":"resolve-local-timestamp","local":0,"zone":2,"policy":3}),
+            ),
+            bind(
+                6,
+                &instant,
+                json!({"kind":"add-seconds","instant":5,"seconds":4}),
+            ),
+            bind(
+                7,
+                &instant,
+                json!({"kind":"resolve-local-timestamp","local":1,"zone":2,"policy":3}),
+            ),
+            bind(
+                8,
+                &boolean,
+                json!({"kind":"bin","fun":"eq","lhs":6,"rhs":7}),
+            ),
+        ],
+        8,
+    );
+    assert_eq!(eval(&json!({"program":composed})), json!(true));
+
+    // Wrong-type operands trap type across days-between, add-days, add-seconds, and resolve.
+    for (op, out_ty) in [
+        (json!({"kind":"days-between","from":0,"to":1}), int()),
+        (json!({"kind":"add-days","date":0,"days":2}), date.clone()),
+        (
+            json!({"kind":"add-seconds","instant":0,"seconds":2}),
+            instant.clone(),
+        ),
+        (
+            json!({"kind":"resolve-local-timestamp","local":0,"zone":1,"policy":2}),
+            instant,
+        ),
+    ] {
+        let bad = program(
+            &[
+                constant(0, &date, "date", json!("2025-01-01")),
+                constant(1, &int(), "int", json!(1)),
+                constant(2, &dec(1), "decimal", json!("1.0")),
+                bind(3, &out_ty, op),
+            ],
+            3,
+        );
+        assert_eq!(
+            execute("eval-program", &json!({"program":bad}))
+                .unwrap_err()
+                .code(),
+            "type"
+        );
+    }
+}

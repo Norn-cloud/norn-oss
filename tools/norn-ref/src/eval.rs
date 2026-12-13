@@ -2,11 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as Json;
 
-use crate::ir::{Block, DateMode, Op, Path, Policy, Program, Setting, Table};
-use crate::value::{Ty, Value, charge_list_item, list_canonical_budget};
-use crate::{Fault, Result, calendar, decode, ops};
+use crate::ir::{Block, DateMode, MAX_TAKE_SCALARS, Op, Path, Policy, Program, Setting, Table};
+use crate::value::{
+    MAX_TEXT_BYTES, Ty, Value, charge_list_item, list_canonical_budget, text_weight,
+};
+use crate::{Fault, Result, calendar, decode, ops, tzdb};
 
-type Registers = BTreeMap<u32, Value>;
+const TZ_RESOLVE_COST: u64 = 16;
+
+#[derive(Clone)]
+struct Slot {
+    value: Value,
+    ty: Ty,
+}
+
+type Registers = BTreeMap<u32, Slot>;
 type Reader<'a> = dyn Fn(&Path) -> Result<Option<Json>> + 'a;
 
 pub(crate) struct Context<'a> {
@@ -72,6 +82,7 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
         (raw, None)
     };
     let program: Program = decode(core)?;
+    validate_program(&program)?;
     if output.is_some() {
         let declared: BTreeMap<String, Json> = decode(&raw["params"])?;
         let slots = core["params"]
@@ -107,9 +118,81 @@ pub(crate) fn rule(raw: &Json, ctx: &Context<'_>, fuel: &mut u64) -> Result<Valu
     }
 }
 
-fn charge(fuel: &mut u64) -> Result<()> {
-    *fuel = fuel.checked_sub(1).ok_or(Fault::Code("out-of-fuel"))?;
+fn validate_block(block: &Block, depth: u8) -> Result<()> {
+    if depth >= 64 {
+        return Err(Fault::Code("nesting"));
+    }
+    for binding in &block.lets {
+        match &binding.op {
+            Op::Take { count, .. } if *count > MAX_TAKE_SCALARS => {
+                return Err(Fault::Code("type"));
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                validate_block(then, depth + 1)?;
+                validate_block(otherwise, depth + 1)?;
+            }
+            Op::Fold { step, .. } => validate_block(step, depth + 1)?,
+            _ => {}
+        }
+    }
     Ok(())
+}
+
+fn validate_program(program: &Program) -> Result<()> {
+    validate_block(&program.body, 0)?;
+    for table in &program.tables {
+        for arm in &table.arms {
+            if let Some(guard) = &arm.guard {
+                validate_block(guard, 0)?;
+            }
+            validate_block(&arm.body, 0)?;
+        }
+    }
+    Ok(())
+}
+
+fn charge_units(fuel: &mut u64, units: u64) -> Result<()> {
+    *fuel = fuel.checked_sub(units).ok_or(Fault::Code("out-of-fuel"))?;
+    Ok(())
+}
+
+fn charge(fuel: &mut u64) -> Result<()> {
+    charge_units(fuel, 1)
+}
+
+fn text_max_bytes(ty: &Ty) -> Result<usize> {
+    if let Ty::Text { max_bytes } = ty {
+        Ok((*max_bytes).min(MAX_TEXT_BYTES))
+    } else {
+        Err(Fault::Code("type"))
+    }
+}
+
+fn effective_slot_ty(op: &Op, ty: &Ty, regs: &Registers) -> Ty {
+    if let (Op::Take { text, count }, Ty::Text { max_bytes }) = (op, ty)
+        && let Some(slot) = regs.get(text)
+        && let Ty::Text { max_bytes: src } = slot.ty
+    {
+        let limit = usize::try_from(*count).unwrap_or(usize::MAX);
+        let narrowed = src
+            .min(MAX_TEXT_BYTES)
+            .min(limit.saturating_mul(4))
+            .min((*max_bytes).min(MAX_TEXT_BYTES));
+        return Ty::Text {
+            max_bytes: narrowed,
+        };
+    }
+    ty.clone()
+}
+
+fn eval_take(text: &str, limit: usize) -> Value {
+    let end = text
+        .char_indices()
+        .nth(limit)
+        .map_or(text.len(), |(offset, _)| offset);
+    Value::Text(text.get(..end).unwrap_or(text).to_owned())
 }
 
 // Conform elements before retaining them. Charge brackets and separators once,
@@ -127,7 +210,7 @@ fn eval_list(ty: &Ty, items: &[u32], regs: &Registers) -> Result<Value> {
         if remaining.is_none() && !checked.insert(*id) {
             continue;
         }
-        let raw = regs.get(id).ok_or(Fault::Code("unbound"))?;
+        let raw = &regs.get(id).ok_or(Fault::Code("unbound"))?.value;
         let item = elem.conform(raw.clone())?;
         remaining = charge_list_item(remaining, &item);
         if remaining.is_some() {
@@ -139,7 +222,11 @@ fn eval_list(ty: &Ty, items: &[u32], regs: &Registers) -> Result<Value> {
 }
 
 fn eval_intervals_overlap(regs: &Registers, ids: [u32; 4]) -> Result<Value> {
-    let get = |id: u32| regs.get(&id).ok_or(Fault::Code("unbound"));
+    let get = |id: u32| {
+        regs.get(&id)
+            .map(|slot| &slot.value)
+            .ok_or(Fault::Code("unbound"))
+    };
     let a_start = get(ids[0])?;
     let a_end = get(ids[1])?;
     let b_start = get(ids[2])?;
@@ -177,15 +264,28 @@ impl Machine<'_> {
             } else {
                 binding.ty.conform(v)?
             };
-            if regs.insert(binding.id, v).is_some() {
+            let slot_ty = effective_slot_ty(&binding.op, &binding.ty, &regs);
+            if regs
+                .insert(
+                    binding.id,
+                    Slot {
+                        value: v,
+                        ty: slot_ty,
+                    },
+                )
+                .is_some()
+            {
                 return Err(Fault::Code("duplicate-register"));
             }
         }
-        regs.remove(&block.result).ok_or(Fault::Code("unbound"))
+        regs.remove(&block.result)
+            .map(|slot| slot.value)
+            .ok_or(Fault::Code("unbound"))
     }
 
     fn op(&self, op: &Op, ty: &Ty, regs: &Registers, fuel: &mut u64, depth: u8) -> Result<Value> {
-        let get = |id: &u32| regs.get(id).ok_or(Fault::Code("unbound"));
+        let get_slot = |id: &u32| regs.get(id).ok_or(Fault::Code("unbound"));
+        let get = |id: &u32| get_slot(id).map(|slot| &slot.value);
         match op {
             Op::Const { value } => ops::literal(value),
             Op::Param { param } => self.params.get(*param).cloned().ok_or(Fault::Code("param")),
@@ -195,7 +295,15 @@ impl Machine<'_> {
                 None => Err(Fault::Code("missing-read")),
             },
             Op::Exists { path } => Ok(Value::Bool((self.ctx.read)(path)?.is_some())),
-            Op::Un { fun, arg } => ops::unary(fun, get(arg)?),
+            Op::Un { fun, arg } => {
+                let slot = get_slot(arg)?;
+                if fun == "trim" {
+                    let max_bytes = text_max_bytes(&slot.ty)?;
+                    let _ = slot.value.text()?;
+                    charge_units(fuel, text_weight(max_bytes))?;
+                }
+                ops::unary(fun, &slot.value)
+            }
             Op::Bin { fun, lhs, rhs } => ops::binary(fun, get(lhs)?, get(rhs)?),
             Op::Div {
                 num,
@@ -230,6 +338,69 @@ impl Machine<'_> {
                 b_start,
                 b_end,
             } => eval_intervals_overlap(regs, [*a_start, *a_end, *b_start, *b_end]),
+            Op::StartsWith { text, prefix } => {
+                let (text, prefix) = (get_slot(text)?, get_slot(prefix)?);
+                let (text_cap, prefix_cap) =
+                    (text_max_bytes(&text.ty)?, text_max_bytes(&prefix.ty)?);
+                let (text, prefix) = (text.value.text()?, prefix.value.text()?);
+                charge_units(
+                    fuel,
+                    text_weight(text_cap).saturating_add(text_weight(prefix_cap)),
+                )?;
+                Ok(Value::Bool(text.starts_with(prefix)))
+            }
+            Op::Take { text, count } => {
+                if *count > MAX_TAKE_SCALARS {
+                    return Err(Fault::Code("type"));
+                }
+                let slot = get_slot(text)?;
+                let src_cap = text_max_bytes(&slot.ty)?;
+                let text = slot.value.text()?;
+                let limit = usize::try_from(*count).map_err(Fault::number("type"))?;
+                let out_cap = src_cap.min(limit.saturating_mul(4));
+                charge_units(fuel, text_weight(out_cap))?;
+                Ok(eval_take(text, limit))
+            }
+            Op::DaysBetween { from, to } => {
+                let (from, to) = (get(from)?, get(to)?);
+                Ok(Value::Int(calendar::days_between(from.date()?, to.date()?)))
+            }
+            Op::AddDays { date, days } => {
+                let (date, days) = (get(date)?, get(days)?);
+                Ok(Value::Date(calendar::add_days(date.date()?, days.int()?)?))
+            }
+            Op::AddSeconds { instant, seconds } => {
+                let (instant, seconds) = (get(instant)?, get(seconds)?);
+                Ok(Value::Instant(calendar::add_seconds(
+                    instant.instant()?,
+                    seconds.int()?,
+                )?))
+            }
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => {
+                let (local, zone, policy) = (get_slot(local)?, get_slot(zone)?, get_slot(policy)?);
+                let (local_cap, zone_cap, policy_cap) = (
+                    text_max_bytes(&local.ty)?,
+                    text_max_bytes(&zone.ty)?,
+                    text_max_bytes(&policy.ty)?,
+                );
+                let (local, zone, policy) = (
+                    local.value.text()?,
+                    zone.value.text()?,
+                    policy.value.text()?,
+                );
+                let extra = TZ_RESOLVE_COST
+                    .saturating_add(text_weight(local_cap))
+                    .saturating_add(text_weight(zone_cap))
+                    .saturating_add(text_weight(policy_cap));
+                charge_units(fuel, extra)?;
+                Ok(Value::Instant(tzdb::resolve_local_timestamp(
+                    local, zone, policy,
+                )?))
+            }
             Op::If {
                 cond,
                 then,
@@ -284,15 +455,30 @@ impl Machine<'_> {
                 elem,
                 step,
             } => {
-                let Value::List(items) = get(list)? else {
+                let list_slot = get_slot(list)?;
+                let (Value::List(items), Ty::List { elem: elem_ty, .. }) =
+                    (&list_slot.value, &list_slot.ty)
+                else {
                     return Err(Fault::Code("type"));
                 };
                 let mut result = ty.conform(get(init)?.clone())?;
                 for item in items {
                     charge(fuel)?;
                     let mut scope = regs.clone();
-                    scope.insert(*acc, result);
-                    scope.insert(*elem, item.clone());
+                    scope.insert(
+                        *acc,
+                        Slot {
+                            value: result,
+                            ty: ty.clone(),
+                        },
+                    );
+                    scope.insert(
+                        *elem,
+                        Slot {
+                            value: item.clone(),
+                            ty: elem_ty.as_ref().clone(),
+                        },
+                    );
                     result = ty.conform(self.block(step, scope, fuel, depth)?)?;
                 }
                 Ok(result)
