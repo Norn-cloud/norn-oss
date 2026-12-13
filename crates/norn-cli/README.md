@@ -13,8 +13,20 @@ evidence, proven absences or counterexamples.
 Use `norn completeness --clients matrix.json` to compare independently collected
 client results. The input has a `probe` and an array of `exercises`. Each exercise
 names one `surface` (cli, hosted, web or native), an `expectedAccess` (allowed
-or denied) and an `outcome`. Supply a `projection` containing the complete report
-or a `deniedRead` with its citation and pins. Denial requires a sampled or
+or denied) and an `outcome`. For an allowed read, supply a `projection` containing
+the complete report or `evidence` containing an array of authorized batches.
+The checker replays batches under the probe's assertions and bindings. It compares
+the observations, coverage windows and resulting report. Reordered observations
+and identical retries are equivalent. Empty evidence leaves the surface unknown.
+
+Include a top-level `policy` when the reviewed binding requires independent actors
+or a decision before an effect. Its `bindingRevision` must match the probe.
+For example, the [commerce policy](../../fixtures/completeness/commerce.policy.json)
+compares the reporter and collector on a settlement. The [synthetic controls](../../fixtures/completeness/commerce.cases.json)
+exercise distinct actors, equivalent Unicode spellings, withheld identities,
+duplicate delivery and a hold without a settlement.
+
+For a denied read, supply a `deniedRead` with its citation and pins. Denial requires a sampled or
 runtime-enforced observation from the client. A policy proof alone leaves that
 surface unknown, as does omitting it. Conflicting pins still fail comparison.
 Repeating a surface is an error. All four must match and the reference must pass.

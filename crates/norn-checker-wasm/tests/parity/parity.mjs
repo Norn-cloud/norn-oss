@@ -152,7 +152,7 @@ try {
   const emptyRef = structuredClone(probe);
   emptyRef.evidence[0].observations[0].versionRefs.push(" ");
   assert.throws(() => abi.compareCompleteness(JSON.stringify(emptyRef)), /empty observation version reference/);
-  for (const journey of ["operations", "publication"]) {
+  for (const journey of ["commerce", "operations", "publication"]) {
     const fixture = suffix => JSON.parse(read(`fixtures/completeness/${journey}${suffix}.json`));
     const base = fixture("");
     const policy = fixture(".policy");
