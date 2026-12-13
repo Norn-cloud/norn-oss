@@ -7,7 +7,7 @@
 //! markings, so a view reading data the caller's reveal clearance does not
 //! cover is refused (`view.withheld`) instead of answering over masked or
 //! fewer columns. Execution is the governed Arrow snapshot bus
-//! ([`norn_olap_datafusion::v2_view`]); a host built without it refuses
+//! (`norn_olap_datafusion::v2_view`); a host built without it refuses
 //! `view.unavailable`.
 //!
 //! An answer also carries the store version it was read at and, for each

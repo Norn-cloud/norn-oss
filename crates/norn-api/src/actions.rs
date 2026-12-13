@@ -15,7 +15,9 @@ mod receipt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod v2;
 pub(crate) use dispatch::{ActionCall, StepDispatch};
-pub(crate) use receipt::{original_receipt, record_commit_seq, recorded_target};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use receipt::original_receipt;
+pub(crate) use receipt::{record_commit_seq, recorded_target};
 
 use commit_call::commit_call;
 use receipt::caller_receipt;

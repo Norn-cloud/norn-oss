@@ -143,7 +143,8 @@ fn farkas_verdict_matches_exact_rational_reference(tc: hegel::TestCase) {
     let overflow = mode == 3 && multipliers.len() >= 3;
     match mode {
         1 => {
-            multipliers[tc.draw(ints(0_usize, weights.len()))] = tc.draw(gs::from_regex(MULTIPLIER))
+            multipliers[tc.draw(ints(0_usize, weights.len()))] =
+                tc.draw(gs::from_regex(MULTIPLIER));
         }
         2 if tc.draw(gs::booleans()) => drop(multipliers.pop()),
         2 => multipliers.push("1".to_owned()),
@@ -246,7 +247,7 @@ fn finite_enumeration_matches_pointwise_reference(tc: hegel::TestCase) {
         certificate,
     };
     let verdict = verify(&goal, &bound, &budget).map(|sealed| sealed.binding());
-    assert_eq!(verdict, expected.map_or(Ok(goal.binding()), Err));
+    assert_eq!(verdict, expected.map_or_else(|| Ok(goal.binding()), Err));
 }
 
 #[test]

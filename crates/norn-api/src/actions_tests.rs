@@ -8,7 +8,7 @@ use crate::scope::demo_scope as scope;
 use crate::test_disclosure::Disclosure;
 use hegel::generators as gs;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{HostStore, StoreOptions};
+use norn_cell::{HostStore, MAIN_WORLD, StoreOptions, compute::lineage::keyed_receipt_handle};
 use norn_kernel::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
