@@ -271,7 +271,7 @@ fn verify_pack_seal_ledger<E: SqlEngine>(
             )?
             .ok_or_else(corrupt)?
     };
-    for (index, (entry, batch_event)) in entries.iter().zip(&record.batch.events).enumerate() {
+    for (index, (entry, batch_event)) in entries.into_iter().zip(&record.batch.events).enumerate() {
         let offset = u64::try_from(index).map_err(|_error| corrupt())?;
         let expected_seq = receipt
             .body
@@ -287,7 +287,7 @@ fn verify_pack_seal_ledger<E: SqlEngine>(
         {
             return Err(corrupt());
         }
-        prev_hash = entry.hash.clone();
+        prev_hash = entry.hash;
     }
     if prev_hash != receipt.body.ledger_head {
         return Err(corrupt());
