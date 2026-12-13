@@ -23,7 +23,7 @@ use norn_cell::{
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, RuntimeValue as V};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -342,109 +342,108 @@ fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
     request
 }
 
-#[test]
-fn mirror_refusals_preserve_the_last_visible_generation() {
-    let (dir, engine) = engine();
-    let plan = metal_plan(100);
-    let mut store = cell(&[conversion([3, 3])]);
-    let ctx = main_context();
-    let fact = |key| row(key, (1000, Some(400)), TIMES[0], "gold", [3, 3]);
-    apply(&mut store, 0, vec![fact("a")], Vec::new());
-    sync(&store, &engine, WORLD);
-    let prepare = |store: &HostStore| {
-        let prepared = store
-            .analytics_prepare(&plan, ctx.clone(), &tenant())
-            .expect("prepared");
-        prepared.request().clone()
-    };
-    let saved = prepare(&store);
-    let first = response(&engine, &saved).expect("initial answer");
-    let frontier = store.analytics_frontier(&tenant(), WORLD).expect("mirror");
-    let visible = engine.frontier(&frontier).expect("frontier");
-    let rows = || analytics_backend::mirror_rows(dir.path(), &tenant(), TYPE);
-    let count = rows();
-    assert!(count > 0);
-    let changes = vec![fact("b"), delete_row(TYPE, "a")];
-    apply(&mut store, 1, changes, Vec::new());
-    let delta = store.analytics_delta(&tenant(), WORLD, visible.frontier, 10);
-    let mut update = delta.expect("delta").request;
-    let mut report = String::new();
-    #[rustfmt::skip]
-    let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
-        ("skipped", |r| r.after = r.after.saturating_add(5)),
-        ("missing schemas", |r| r.schema_pins.clear()),
-        ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
-        ("cast", |r| {
-            let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
-                .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
-            *number = analytics::Value::Number("invalid".into());
-        }),
-    ];
-    for (name, change) in cases {
-        let mut request = update.clone();
-        change(&mut request);
-        let error = engine.sync(&request).expect_err(name);
-        let refusal = if name == "cast" {
-            "refused"
-        } else {
-            &error.code
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn mirror_refusals_preserve_the_last_visible_generation(recovered in 1i64..1000) {
+        let (dir, engine) = engine();
+        let plan = metal_plan(100);
+        let mut store = cell(&[conversion([3, 3])]);
+        let ctx = main_context();
+        let fact = |key| row(key, (1000, Some(recovered)), TIMES[0], "gold", [3, 3]);
+        apply(&mut store, 0, vec![fact("a")], Vec::new());
+        sync(&store, &engine, WORLD);
+        let prepare = |store: &HostStore| {
+            let prepared = store
+                .analytics_prepare(&plan, ctx.clone(), &tenant())
+                .expect("prepared");
+            prepared.request().clone()
         };
-        writeln!(report, "{name} {refusal}").expect("report");
-        assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
-        assert_eq!(rows(), count);
-        let unchanged = response(&engine, &saved).expect("saved");
-        assert_eq!(unchanged.buckets, first.buckets);
-    }
-    let evaluate_code = |request: &EvaluateRequest| {
-        engine
-            .evaluate(request)
-            .expect_err("evaluation refused")
-            .code
-    };
-    let future = prepare(&store);
-    writeln!(report, "future {}", evaluate_code(&future)).expect("report");
-    sync(&store, &engine, WORLD);
-    let earlier = response(&engine, &saved).expect("earlier frontier");
-    assert_eq!(earlier.buckets, first.buckets);
+        let saved = prepare(&store);
+        let first = response(&engine, &saved).expect("initial answer");
+        let frontier = store.analytics_frontier(&tenant(), WORLD).expect("mirror");
+        let visible = engine.frontier(&frontier).expect("frontier");
+        let rows = || analytics_backend::mirror_rows(dir.path(), &tenant(), TYPE);
+        let count = rows();
+        assert!(count > 0);
+        let changes = vec![fact("b"), delete_row(TYPE, "a")];
+        apply(&mut store, 1, changes, Vec::new());
+        let delta = store.analytics_delta(&tenant(), WORLD, visible.frontier, 10);
+        let mut update = delta.expect("delta").request;
 
-    let profile_code = |r: &EvaluateRequest| {
-        let request = profile(r.source.clone(), "recovered", r.model_pin.clone());
-        engine.profile(&request).expect_err("profile refused").code
-    };
-    let mut bad = saved;
-    let Source::Mirror { scope, .. } = &mut bad.source else {
-        panic!("mirror source")
-    };
-    *scope = "foreign".into();
-    assert_eq!(evaluate_code(&bad), STALE);
-    writeln!(report, "scope {}", profile_code(&bad)).expect("report");
-    if let Source::Mirror { scope, model, .. } = &mut bad.source {
-        *scope = SCOPE.into();
-        *model = Some("foreign".into());
-    }
-    writeln!(report, "profile model {}", profile_code(&bad)).expect("report");
-    bad.source = future.source;
-    bad.model_pin = "foreign".into();
-    writeln!(report, "evaluation pin {}", evaluate_code(&bad)).expect("report");
+        #[rustfmt::skip]
+        let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
+            ("skipped", |r| r.after = r.after.saturating_add(5)),
+            ("missing schemas", |r| r.schema_pins.clear()),
+            ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
+            ("cast", |r| {
+                let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
+                    .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
+                *number = analytics::Value::Number("invalid".into());
+            }),
+        ];
+        for (name, change) in cases {
+            let mut request = update.clone();
+            change(&mut request);
+            let error = engine.sync(&request).expect_err(name);
+            let refusal = if name == "cast" {
+                "refused"
+            } else {
+                &error.code
+            };
+            let expected = match name {
+     "skipped" => "analytics.frontier_moved",
+     "cast" => "refused",
+     _ => "core.compute.stale_input",
+     };
+     assert_eq!(refusal, expected, "{name}");
+            assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
+            assert_eq!(rows(), count);
+            let unchanged = response(&engine, &saved).expect("saved");
+            assert_eq!(unchanged.buckets, first.buckets);
+        }
+        let evaluate_code = |request: &EvaluateRequest| {
+            engine
+                .evaluate(request)
+                .expect_err("evaluation refused")
+                .code
+        };
+        let future = prepare(&store);
+        assert_eq!(evaluate_code(&future), "analytics.frontier_behind", "future");
+        sync(&store, &engine, WORLD);
+        let earlier = response(&engine, &saved).expect("earlier frontier");
+        assert_eq!(earlier.buckets, first.buckets);
 
-    let mut reset = frontier;
-    reset.model_pin = "foreign".into();
-    let other = engine.frontier(&reset).expect("reset");
-    update.after = other.frontier;
-    assert_eq!(engine.sync(&update).expect_err("generation").code, STALE);
-    assert_eq!(engine.frontier(&reset).expect("frontier"), other);
-    drop(engine);
-    assert_eq!(rows(), 0);
-    insta::assert_snapshot!(report, @r#"
-        skipped analytics.frontier_moved
-        missing schemas core.compute.stale_input
-        changed schema core.compute.stale_input
-        cast refused
-        future analytics.frontier_behind
-        scope core.compute.stale_input
-        profile model core.compute.unsupported_engine
-        evaluation pin core.compute.stale_input
-    "#);
+        let profile_code = |r: &EvaluateRequest| {
+            let request = profile(r.source.clone(), "recovered", r.model_pin.clone());
+            engine.profile(&request).expect_err("profile refused").code
+        };
+        let mut bad = saved;
+        let Source::Mirror { scope, .. } = &mut bad.source else {
+            panic!("mirror source")
+        };
+        *scope = "foreign".into();
+        assert_eq!(evaluate_code(&bad), STALE);
+        assert_eq!(profile_code(&bad), "core.compute.stale_input", "scope");
+        if let Source::Mirror { scope, model, .. } = &mut bad.source {
+            *scope = SCOPE.into();
+            *model = Some("foreign".into());
+        }
+        assert_eq!(profile_code(&bad), "core.compute.unsupported_engine", "profile model");
+        bad.source = future.source;
+        bad.model_pin = "foreign".into();
+        assert_eq!(evaluate_code(&bad), "core.compute.stale_input", "evaluation pin");
+
+        let mut reset = frontier;
+        reset.model_pin = "foreign".into();
+        let other = engine.frontier(&reset).expect("reset");
+        update.after = other.frontier;
+        assert_eq!(engine.sync(&update).expect_err("generation").code, STALE);
+        assert_eq!(engine.frontier(&reset).expect("frontier"), other);
+        drop(engine);
+        assert_eq!(rows(), 0);
+
+    }
 }
 
 fn bucket_key(group: &GroupKey) -> String {
@@ -563,81 +562,84 @@ const SILVER: &str = "silver,2026-10-21T08:00:00+02:00,2,1,0";
 const BAD_TIME: &str = "gold,not-a-time,1,1,0";
 const BAD_DECIMAL: &str = "gold,2026-10-23T12:00:00Z,abc,1,0";
 
-#[test]
-fn csv_typing_and_atomic_publication() {
-    let (dir, engine) = engine();
-    let plan = metal_plan(100);
-    let bytes = format!(
-        "{HEADER}\n{GOOD}\ngold,2026-10-23T12:00:00Z,2,,0\n{BAD_TIME}\n{BAD_DECIMAL}\nsilver,2026-10-23T12:00:00+02:00,1.2345,1,0\ngold,2026-10-23T12:00:00Z,   ,1,0\n\"go,ld\",2026-02-30T00:00:00Z,1,1,0\n"
-    );
-    let (file, sha) = csv(&engine, &bytes);
-    let base = load_request(&plan, "base", sha);
-    let mut lawful = base.clone();
-    lawful.load = "laws".into();
-    for column in &mut lawful.table.columns {
-        use analytics::PointLaw::{Min, OneOf};
-        column.laws = match column.id.as_str() {
-            "metal" => vec![OneOf(vec!["gold".into()])],
-            "input" => vec![Min("1.6".into())],
-            _ => continue,
-        };
-    }
-    let mut report = String::new();
-    for request in [&base, &lawful] {
-        let got = engine.load(request, file.path()).expect("typed load");
-        let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
-        writeln!(report, "{id} {rows} {held} {reasons:?}").expect("report");
-    }
-    for name in ["unchecked", "digest"] {
-        let mut request = base.clone();
-        request.load = name.into();
-        if name == "unchecked" {
-            request.table.columns[0].laws = vec![analytics::PointLaw::Unchecked];
-        } else {
-            request.file.sha256 = "0".repeat(64);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn csv_typing_and_atomic_publication(invalid in "[a-f0-9]{64}") {
+        let (dir, engine) = engine();
+        let plan = metal_plan(100);
+        let bytes = format!(
+            "{HEADER}\n{GOOD}\ngold,2026-10-23T12:00:00Z,2,,0\n{BAD_TIME}\n{BAD_DECIMAL}\nsilver,2026-10-23T12:00:00+02:00,1.2345,1,0\ngold,2026-10-23T12:00:00Z,   ,1,0\n\"go,ld\",2026-02-30T00:00:00Z,1,1,0\n"
+        );
+        let (file, sha) = csv(&engine, &bytes);
+        let base = load_request(&plan, "base", sha);
+        let mut lawful = base.clone();
+        lawful.load = "laws".into();
+        for column in &mut lawful.table.columns {
+            use analytics::PointLaw::{Min, OneOf};
+            column.laws = match column.id.as_str() {
+                "metal" => vec![OneOf(vec!["gold".into()])],
+                "input" => vec![Min("1.6".into())],
+                _ => continue,
+            };
         }
-        let fault = engine.load(&request, file.path()).expect_err(name);
-        writeln!(report, "{name} {}", fault.code).expect("report");
+
+        for request in [&base, &lawful] {
+            let got = engine.load(request, file.path()).expect("typed load");
+            let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
+            let lawful = id == "laws";
+     assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
+     let mut expected = std::collections::BTreeMap::from([("bulk.not_decimal".to_owned(), 1), ("bulk.required".to_owned(), 1), ("bulk.scale_exceeded".to_owned(), 1)]);
+     if lawful { expected.insert("bulk.below_min".to_owned(), 3); }
+     else { expected.insert("bulk.not_timestamp".to_owned(), 2); }
+     assert_eq!(reasons, expected);
+        }
+        for name in ["unchecked", "digest"] {
+            let mut request = base.clone();
+            request.load = name.into();
+            if name == "unchecked" {
+                request.table.columns[0].laws = vec![analytics::PointLaw::Unchecked];
+            } else {
+                request.file.sha256 = invalid.clone();
+            }
+            let fault = engine.load(&request, file.path()).expect_err(name);
+            assert_eq!(fault.code, if name == "unchecked" { "bulk.unsupported_law" } else { "bulk.digest_mismatch" });
+        }
+
+        let (quoted, sha) = csv(
+            &engine,
+            &format!(
+                "\u{feff}{HEADER}\n{GOOD}\n\"sil,\"\"ver\",2026-10-23T12:00:00Z,2,1,0\ngo\"ld,2026-10-23T12:00:00Z,1,1,0\n"
+            ),
+        );
+        let loaded = engine
+            .load(&load_request(&plan, "quoted", sha), quoted.path())
+            .expect("quotes and BOM");
+        assert_eq!((loaded.rows, loaded.rejected), (3, 0));
+        drop(engine);
+        analytics_backend::refuse_meta_key(dir.path(), &tenant(), "lineage:failed");
+        let engine = open_engine(dir.path());
+        let mut request = base;
+        request.load = "failed".into();
+        engine
+            .load(&request, file.path())
+            .expect_err("lineage rollback");
+        drop(engine);
+        let meta = |key: &str| analytics_backend::meta(dir.path(), &tenant(), key);
+        let latest = meta(&format!("load:{TYPE}"));
+        let lineage = (
+            meta("lineage:quoted").is_some(),
+            meta("lineage:failed").is_some(),
+        );
+        assert_eq!(
+            (latest.as_deref(), lineage),
+            (Some("quoted"), (true, false))
+        );
+        assert_eq!(
+            analytics_backend::dataset_rows(dir.path(), &tenant(), TYPE),
+            3
+        );
     }
-    insta::assert_snapshot!(report, @r#"
-        base 2 5 {"bulk.not_decimal": 1, "bulk.not_timestamp": 2, "bulk.required": 1, "bulk.scale_exceeded": 1}
-        laws 1 6 {"bulk.below_min": 3, "bulk.not_decimal": 1, "bulk.required": 1, "bulk.scale_exceeded": 1}
-        unchecked bulk.unsupported_law
-        digest bulk.digest_mismatch
-    "#);
-    let (quoted, sha) = csv(
-        &engine,
-        &format!(
-            "\u{feff}{HEADER}\n{GOOD}\n\"sil,\"\"ver\",2026-10-23T12:00:00Z,2,1,0\ngo\"ld,2026-10-23T12:00:00Z,1,1,0\n"
-        ),
-    );
-    let loaded = engine
-        .load(&load_request(&plan, "quoted", sha), quoted.path())
-        .expect("quotes and BOM");
-    assert_eq!((loaded.rows, loaded.rejected), (3, 0));
-    drop(engine);
-    analytics_backend::refuse_meta_key(dir.path(), &tenant(), "lineage:failed");
-    let engine = open_engine(dir.path());
-    let mut request = base;
-    request.load = "failed".into();
-    engine
-        .load(&request, file.path())
-        .expect_err("lineage rollback");
-    drop(engine);
-    let meta = |key: &str| analytics_backend::meta(dir.path(), &tenant(), key);
-    let latest = meta(&format!("load:{TYPE}"));
-    let lineage = (
-        meta("lineage:quoted").is_some(),
-        meta("lineage:failed").is_some(),
-    );
-    assert_eq!(
-        (latest.as_deref(), lineage),
-        (Some("quoted"), (true, false))
-    );
-    assert_eq!(
-        analytics_backend::dataset_rows(dir.path(), &tenant(), TYPE),
-        3
-    );
 }
 
 #[test]
