@@ -106,7 +106,7 @@ impl DecisionHooks for CallbackDecisionHooks<'_, '_> {
         let output = self.compiler.schemas.closed(
             &out_read,
             NullableMode::Any,
-            TemporalWire::Refuse,
+            TemporalWire::Typed,
             expansion,
         )?;
         let mut ordered_fold: Option<Value> = None;
@@ -389,7 +389,7 @@ impl CallbackDecisionHooks<'_, '_> {
         let step_input = self.compiler.schemas.closed(
             &step_in_read,
             NullableMode::Any,
-            TemporalWire::Refuse,
+            TemporalWire::Typed,
             expansion,
         )?;
         let ValueSchema::Object(step_obj) = step_input else {

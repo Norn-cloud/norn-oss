@@ -51,3 +51,28 @@ export const TemporalOps = Norn.decision({
     Norn.addSeconds(input.a_end, 60),
   ),
 }))
+
+const State = Schema.Struct({ at: Norn.timestamp("utc"), day: Norn.date() })
+const Entry = Schema.Struct({ id: Schema.String, at: Norn.timestamp("utc"), day: Norn.date() })
+export const Advance = Norn.decision({
+  id: "demo.advance", title: "Advance calendar", version: "0.1.0", contract: "sub_decision",
+  scopeRequired: ["orgId", "environmentId"],
+  input: Schema.Struct({ accumulator: State, item: Entry, index: Schema.Int }),
+  output: State,
+}, input => ({
+  at: Norn.addSeconds(input.item.at, 1),
+  day: Norn.addDays(input.item.day, 1),
+}))
+
+export const Schedule = Norn.decision({
+  id: "demo.schedule", title: "Elapsed time after advances", version: "0.1.0", contract: "decide",
+  scopeRequired: ["orgId", "environmentId"],
+  input: Schema.Struct({ initial: State, entries: Schema.Array(Entry) }),
+  output: Schema.Struct({ elapsed: Schema.Finite, days: Schema.Int }),
+}, input => {
+  const end = Norn.orderedFold(Advance, { items: input.entries, initial: input.initial }, {
+    identity: "id", order: [{ property: "id", kind: "string" }], maxItems: 16,
+    maxAccumulatorBytes: 1024, arithmetic: { scale: 9, rounding: "refuse" },
+  })
+  return { elapsed: Norn.secondsBetween(input.initial.at, end.at), days: Norn.daysBetween(input.initial.day, end.day) }
+})

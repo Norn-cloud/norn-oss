@@ -11,11 +11,8 @@ const REPO = resolve(TOOL_ROOT, "../..")
 
 function withTempDir<T>(fn: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "norn-temporal-intervals-"))
-  try {
-    return fn(dir)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  try { return fn(dir) }
+  finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 type CoreBlock = { lets: { ty: { kind: string; scale?: number }; op: { kind: string; then?: CoreBlock; otherwise?: CoreBlock; path?: { property: string } } }[] }
@@ -28,15 +25,17 @@ test("lowers native temporal ops over typed Norn.timestamp and Norn.date decisio
   const compiled = compileDefinitions(file, { scope: { orgId: "o1", environmentId: "dev" }, sourcePath: "temporal.ts" }, {}, { forbidUnsafeZen: true })
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics, null, 2))
   expect(compiled.warnings).toEqual([])
-  const rule = compiled.artifacts[0] as any
-  const tableNode = rule.payload.graph.nodes.find((n: any) => n.type === "decisionTableNode")
-  const row = tableNode.content.rules[0]
-  const body: Record<string, CoreBlock> = Object.fromEntries(tableNode.content.outputs.map((o: any) => [o.field, row[o.id].body]))
-  const byKey = Object.fromEntries(Object.entries(body).map(([field, block]) => [field, JSON.stringify(block)]))
+  const outputs = (id: string): Record<string, CoreBlock> => {
+    const rule = compiled.artifacts.find((a: any) => a.payload.ruleId === id) as any
+    const { outputs, rules } = rule.payload.graph.nodes.find((n: any) => n.type === "decisionTableNode").content
+    return Object.fromEntries(outputs.map((o: any) => [o.field, rules[0][o.id].body]))
+  }
+  const body = outputs("demo.temporal_ops"), schedule = outputs("demo.schedule")
+  expect([schedule.elapsed!.lets.at(-1), schedule.days!.lets.at(-1)]).toMatchObject([SECONDS, { op: { kind: "days-between" } }])
   const ab = ["a_start:instant", "a_end:instant"]
   const kinds = [["before", '"bin","fun":"lt"'], ["at_or_before", '"bin","fun":"le"'], ["not_before", '"if"'], ["shifted_ts", '"add-seconds"'], ["span_days", '"days-between"'], ["shifted_day", '"add-days"'], ["overlaps", '"intervals-overlap"']]
   const resolvedKinds = [["resolved", '"resolve-local-timestamp"'], ["resolved_before_end", '"resolve-local-timestamp"'], ["resolved_before_end", '"add-seconds"']]
-  for (const [field, kind] of [...kinds, ...resolvedKinds]) expect(byKey[field!]).toContain(`"kind":${kind}`)
+  for (const [field, kind] of [...kinds, ...resolvedKinds]) expect(JSON.stringify(body[field!])).toContain(`"kind":${kind}`)
 
   expect([reads(body.before!), reads(body.not_before!), reads(body.span_days!)]).toEqual([ab, [...ab, "b_start:instant", "b_end:instant"], ["day_a:date", "day_b:date"]])
   expect(lets(body.span_seconds!).map((l) => l.op.kind)).toEqual(["read", "read", "seconds-between"])
@@ -48,7 +47,7 @@ test("lowers native temporal ops over typed Norn.timestamp and Norn.date decisio
   expect([body.gap!.lets.at(-1), body.intersection!.lets.at(-1)]).toMatchObject([SECONDS, SECONDS])
   expect(reads(body.resolved!)).toEqual(["local_wall:text", "tz:text", "dst_policy:enum"])
   withTempDir((dir) => {
-    writeFileSync(join(dir, "untyped.ts"), readFileSync(file, "utf8").replace(/Norn\.timestamp\("utc"\)|Norn\.date\(\)/g, "Schema.String"))
+    writeFileSync(join(dir, "untyped.ts"), readFileSync(file, "utf8").replace('a_start: Norn.timestamp("utc")', 'a_start: Schema.String'))
     const refused = compileDefinitions(join(dir, "untyped.ts"), { scope: { orgId: "o1", environmentId: "dev" }, sourcePath: "untyped.ts" }, {}, { forbidUnsafeZen: true })
     expect([refused.ok, JSON.stringify(refused).includes("parsing from text is not supported in typed CoreProgram")]).toEqual([false, true])
   })

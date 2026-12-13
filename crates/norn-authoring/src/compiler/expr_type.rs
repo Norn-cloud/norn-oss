@@ -10,7 +10,9 @@ use super::expr::{
 };
 use super::expr_narrow::narrowed_scope;
 use super::expr_render::zen_key;
-use super::value_schema::{ObjectSchema, ValueSchema, literal_schema, merge_schemas};
+use super::value_schema::{
+    ObjectSchema, TemporalSchema, ValueSchema, literal_schema, merge_schemas,
+};
 
 /// How a bound identifier resolves in a [`Scope`].
 #[derive(Clone, Debug)]
@@ -711,7 +713,7 @@ fn infer_temporal_call(
                     "resolve_local_timestamp expects 3 string arguments (localWallTime, ianaTz, dstPolicy)",
                 ));
             }
-            Ok(ValueSchema::text())
+            Ok(ValueSchema::temporal(TemporalSchema::Timestamp))
         }
         CallFn::Concat
         | CallFn::Lower
@@ -773,7 +775,7 @@ fn infer_date_arith_call(
                 ),
             ));
         }
-        return Ok(ValueSchema::text());
+        return Ok(ValueSchema::temporal(TemporalSchema::Date));
     }
     Ok(ValueSchema::integer())
 }
@@ -820,7 +822,7 @@ fn infer_timestamp_arith_call(
                 ),
             ));
         }
-        return Ok(ValueSchema::text());
+        return Ok(ValueSchema::temporal(TemporalSchema::Timestamp));
     }
     Ok(ValueSchema::number())
 }
@@ -843,6 +845,28 @@ fn infer_string_call(func: CallFn, arg_types: &[ValueSchema]) -> Result<ValueSch
             "NORN-FLOW-EXPRESSION",
             format!("{} expects {arity} string arguments", func.wire_str()),
         ));
+    }
+    if matches!(func, CallFn::Date | CallFn::Timestamp) {
+        let expected = if func == CallFn::Date {
+            TemporalSchema::Date
+        } else {
+            TemporalSchema::Timestamp
+        };
+        if let Some(ValueSchema::String {
+            temporal: Some(actual),
+            ..
+        }) = arg_types.first()
+            && *actual != expected
+        {
+            return Err(ExprError::new(
+                "NORN-FLOW-EXPRESSION",
+                format!(
+                    "{} cannot convert between dates and timestamps",
+                    func.wire_str()
+                ),
+            ));
+        }
+        return Ok(ValueSchema::temporal(expected));
     }
     if arity == 1 {
         Ok(ValueSchema::text())
