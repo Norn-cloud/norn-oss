@@ -1,0 +1,38 @@
+type Version = 0..=3;
+type Value = 1..=2;
+type Outcome = | Ready | Applied | Conflict
+
+struct State { version: Int, value: Int, outcome: Outcome }
+
+impl State {
+    action init() -> State {
+        State { version: 0, value: 0, outcome: Ready }
+    }
+
+    action write(self, expected: Version, value: Value) -> State {
+        require expected == self.version;
+        State { version: self.version + 1, value, outcome: Applied }
+    }
+
+    action reject(self, expected: Version, value: Value) -> State {
+        require expected != self.version;
+        Self { ..self, outcome: Conflict }
+    }
+
+    action next(self) -> State {
+        any expected: Version { any value: Value {
+            any { self.write(expected, value), self.reject(expected, value) }
+        } }
+    }
+
+    fn atomic_refusal(self, next: State) -> Bool {
+        next.outcome == Conflict ==> (next.value == self.value && next.version == self.version)
+    }
+}
+
+model conditional_write {
+    init = State::init;
+    next = State::next;
+    step_properties = [State::atomic_refusal];
+    deadlock = false;
+}
