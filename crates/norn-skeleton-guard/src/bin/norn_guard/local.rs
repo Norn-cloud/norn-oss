@@ -280,22 +280,38 @@ fn read_manifest(path: &Path) -> Result<toml::Table, String> {
     toml::from_str(&source).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "checks whether the optional Cargo test runner is installed"
-)]
+#[derive(Clone, Copy)]
+pub(super) enum BuildTool {
+    Cargo,
+    Verus,
+}
+
+impl BuildTool {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Verus => "verus",
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "host boundary for explicitly requested build and proof tools"
+    )]
+    pub(super) fn command(self) -> Command {
+        Command::new(self.name())
+    }
+}
+
 fn nextest(root: &Path) -> bool {
-    Command::new("cargo")
+    BuildTool::Cargo
+        .command()
         .current_dir(root)
         .args(["nextest", "--version"])
         .output()
         .is_ok_and(|output| output.status.success())
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "runs the user-selected Cargo check"
-)]
 fn cargo_stage(
     packages: &Packages,
     command: &str,
@@ -304,7 +320,7 @@ fn cargo_stage(
 ) -> Result<bool, String> {
     let mut ok = true;
     for (root, names) in packages {
-        let mut cargo = Command::new("cargo");
+        let mut cargo = BuildTool::Cargo.command();
         let nextest = command == "test" && nextest(root);
         if nextest {
             cargo.args(["nextest", "run"]);

@@ -1,8 +1,8 @@
 //! Replay selected evidence on a build host. A successful process without
 //! corresponding proof or exploration results is insufficient.
+use super::local::BuildTool;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -39,12 +39,14 @@ pub(super) fn run(root: &Path, mode: Mode) -> Result<bool, String> {
 }
 
 /// Accept either Verus stream, but only libtest stdout for model outcomes.
-fn capture(root: &Path, tool: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(tool)
+fn capture(root: &Path, tool: BuildTool, args: &[&str]) -> Result<String, String> {
+    let name = tool.name();
+    let output = tool
+        .command()
         .current_dir(root)
         .args(args)
         .output()
-        .map_err(|error| format!("{tool} unavailable: {error}"))?;
+        .map_err(|error| format!("{name} unavailable: {error}"))?;
     io::stderr()
         .write_all(&output.stderr)
         .map_err(|e| e.to_string())?;
@@ -52,10 +54,10 @@ fn capture(root: &Path, tool: &str, args: &[&str]) -> Result<String, String> {
         .write_all(&output.stdout)
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(format!("{tool} failed with {}", output.status));
+        return Err(format!("{name} failed with {}", output.status));
     }
     let mut text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    if tool == "verus" {
+    if matches!(tool, BuildTool::Verus) {
         text.push('\n');
         text.push_str(&String::from_utf8_lossy(&output.stderr));
     }
@@ -70,7 +72,7 @@ fn prove(root: &Path) -> Result<bool, String> {
     let raw = std::fs::read(root.join("crates/norn-skeleton-guard/verus-manifest.json"))
         .map_err(|e| e.to_string())?;
     let inventory: Inventory = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    let version = capture(root, "verus", &["--version"])?;
+    let version = capture(root, BuildTool::Verus, &["--version"])?;
     if !version
         .lines()
         .any(|line| line.trim() == "Version: 0.2026.11.22.1ce6a59")
@@ -82,7 +84,7 @@ fn prove(root: &Path) -> Result<bool, String> {
             .map_err(|e| e.to_string())?;
         let result = capture(
             root,
-            "verus",
+            BuildTool::Verus,
             &[
                 "--crate-type=lib",
                 "--edition=2024",
@@ -114,7 +116,7 @@ fn proof_passed(result: &str) -> bool {
 fn explore(root: &Path) -> Result<bool, String> {
     let result = capture(
         root,
-        "cargo",
+        BuildTool::Cargo,
         &[
             "test",
             "--locked",
