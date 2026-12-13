@@ -1,5 +1,3 @@
-//! Durable indexed link-claim frontier, source `kind == "delete"` bundles,
-//! and governed `mapping.dispute.resolve`.
 #![cfg(feature = "native")]
 
 use std::collections::{BTreeMap, BTreeSet};

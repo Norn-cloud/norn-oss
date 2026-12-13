@@ -5,7 +5,6 @@
     missing_docs,
     reason = "native linked-time conformance"
 )]
-//! METRIC-GRAIN-LINK-1 on the real cell: linked-time bucketing, row gates, and role checks.
 
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};

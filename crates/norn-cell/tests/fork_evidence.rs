@@ -1,7 +1,3 @@
-//! Core 08 Fork Unit 2b (E4, `FORK-EVIDENCE-1` Lemma L6): pin-bound
-//! fork writes and auditable simulated Decision Card
-//! evidence that outlives its fork while never passing as `main` evidence.
-
 #![cfg(feature = "native")]
 
 use super::query_support;

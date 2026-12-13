@@ -1,8 +1,3 @@
-//! EXPORT-RESIDUE-1: a steady-state main-world journal row
-//! stores a residue that rebuilds its record byte for byte (the stored Norn1
-//! hash is the full record's), every other row keeps the packed encoding,
-//! any change to a row a residue is rebuilt from refuses, and budgeted reads
-//! charge every row they rebuild from.
 #![cfg(feature = "native")]
 
 use super::builders::{add_link, put_row};
@@ -79,8 +74,6 @@ fn event(kind: &str) -> RuntimeValue {
     norn_ir::runtime_object! { "type" => kind }
 }
 
-/// A bound in-memory cell with three steady-state commits after its first:
-/// a multi-fact create, links between them, and a large text value.
 #[allow(clippy::expect_used, reason = "test fixture")]
 fn steady_store(width: usize) -> HostStore {
     let mut store = HostStore::open_in_memory(model()).expect("store");
@@ -125,9 +118,6 @@ fn count(store: &HostStore, table: &str) -> i64 {
         .expect("count")
 }
 
-/// Read `seq`'s record and prove it is the record its commit hashed: the
-/// stored hash is the Norn1 hash of the complete record's canonical bytes,
-/// and its receipt and entries are the commit's own rows.
 #[allow(clippy::expect_used, reason = "test assertion helper")]
 fn assert_exact(store: &HostStore, seq: u64, residue: bool) -> ExportRecord {
     let (hash, raw) = journal_row(store, seq);

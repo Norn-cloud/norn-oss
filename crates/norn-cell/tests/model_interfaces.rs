@@ -5,9 +5,6 @@
     reason = "integration-test assertions"
 )]
 
-//! Interface definitions are semantic model data for commit admission, not
-//! projected SQLite schema.
-
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, Model};
 use norn_ir::ObjectTypeDef;

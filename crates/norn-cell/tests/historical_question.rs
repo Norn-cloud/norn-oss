@@ -1,4 +1,3 @@
-//! DATA-ASOF: T is the declared query window, K is receipt time plus frontier.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -13,8 +12,6 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
 fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
@@ -119,9 +116,6 @@ fn asof_incremental_advance_refuses_a_changed_cutoff_without_publishing(tc: Test
     assert_eq!(maintained.result(), &before);
 }
 
-/// A retained (dashboard) save commits a new definitions version over the
-/// same kernel set and receipt, so a knowledge cutoff taken before it still
-/// evaluates: historical frames compare kernel identity, not the number.
 #[hegel::test(cases(6))]
 fn a_retained_save_keeps_earlier_cutoffs_evaluable(tc: TestCase) {
     use norn_cell::retained::{

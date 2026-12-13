@@ -1,5 +1,3 @@
-//! Receipt-backed quota transfers between independent SQLite stores.
-
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

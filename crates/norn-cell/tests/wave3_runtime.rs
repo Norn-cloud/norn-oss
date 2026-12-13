@@ -1,6 +1,3 @@
-//! Wave 3 end-to-end runtime tests: effective-dated law settings, `createLinks`
-//! (`fire_transition` + `to: "many"` + `targetIdsField`), and Auto-OCC `balanceVersions`.
-
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::BTreeMap;
 

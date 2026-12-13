@@ -1,6 +1,3 @@
-//! Deterministic simulation harness (`norn-vopr`) over real `norn-kernel`
-//! and `SqliteCell` storage, checked against the `MemoryCell` oracle.
-
 mod scenarios;
 
 use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
@@ -9,7 +6,6 @@ use std::fmt::Debug;
 use norn_cell::JournalMode;
 
 pub(super) type VoprResult<T = ()> = Result<T, String>;
-/// Deterministic `SplitMix64` PRNG supporting seed zero.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct VoprRng(pub(super) u64);
 impl VoprRng {
@@ -28,7 +24,6 @@ impl VoprRng {
         self.next_u64() & 1 == 1
     }
 }
-/// Observed-outcome hit counters enforced after every PR VOPR run.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CoverageCounters {
     pub(super) commits: u64,
@@ -42,7 +37,6 @@ pub(super) struct CoverageCounters {
     pub(super) outbox_stale_acks: u64,
     pub(super) upgrade_rollbacks: u64,
 }
-/// Test-only sabotage hooks verified by the self-test so every oracle check stays live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sabotage {
     None,
@@ -55,7 +49,6 @@ pub(super) enum Sabotage {
     IgnoreFuelExhaustion,
     SkipSiblingCellIsolation,
 }
-/// Individual VOPR simulation phases for traceable execution and delta-debugging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VoprStep {
     StorageAndDiskFull,
@@ -85,7 +78,6 @@ fn base_steps() -> &'static [VoprStep] {
     ALL_STEPS.split_last().map_or(&ALL_STEPS, |(_, head)| head)
 }
 
-/// Per-seed simulation context shared across all VOPR torture classes.
 pub(super) struct Run<'a> {
     pub(super) rng: VoprRng,
     pub(super) j: JournalMode,
@@ -155,7 +147,6 @@ fn slice_window<T: Copy>(items: &[T], start: usize, end: usize, keep_inside: boo
         .collect()
 }
 
-/// Deterministic 1-minimal Zeller delta-debugging shrinker over step sequences.
 fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
     if trace.is_empty() || !fails(trace) {
         return trace.to_vec();

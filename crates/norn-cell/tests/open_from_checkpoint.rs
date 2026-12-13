@@ -1,4 +1,3 @@
-//! OPEN-CHECKPOINT-1: authenticated fast open, bounded scrub and durable fencing.
 #![cfg(feature = "native")]
 use super::builders::put_row;
 use super::common::delegate_sql_engine;

@@ -1,6 +1,3 @@
-//! Shared `CommitBatch`, `FactWriteRow`, `LinkChange`, and `InstalledDefinitionInput`
-//! builders for `norn-cell` test suites.
-
 use std::collections::BTreeMap;
 
 use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD};

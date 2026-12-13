@@ -1,4 +1,3 @@
-//! Single-currency clearing admission and receipt-backed USD settlement.
 #![cfg(feature = "native")]
 use super::governed_create::{Outcome, action_request, commit};
 use super::receipt_consume::{function_receipt, perform};

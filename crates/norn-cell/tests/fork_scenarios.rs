@@ -1,7 +1,3 @@
-//! Core 08 (E2, `WORLD-FORK`): virtual scenario clock (effective vs.
-//! recorded time), deterministic recorded entropy, fixture external-result
-//! outcomes, nested `D_i -> S_i` isolation, and `FORK-NONINTERFERE`.
-
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};
@@ -29,9 +25,7 @@ type SimCell = SqliteCell<SimEvent, SimCommand, SimInput>;
 type SimScenario = ForkScenario<SimEvent, SimCommand, SimInput>;
 
 const SCOPE: &str = "org_demo/dev";
-/// 2026-07-10T00:00:00Z in Unix milliseconds.
 const EFFECTIVE_START: u64 = 1_783_641_600_000;
-/// Recorded clock for the test harness (2026-10-25T00:00:00Z).
 const CLOCK: u64 = 1_792_972_800_000;
 const DAY_MS: u64 = 86_400_000;
 const SEED_A: [u8; 32] = [0xA5; 32];

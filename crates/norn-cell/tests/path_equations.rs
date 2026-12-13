@@ -1,4 +1,3 @@
-//! PATH-EQ-1 identity and atomicity regressions over the actual SQLite commit seam.
 #![cfg(feature = "native")]
 use super::builders::install_input;
 use crate::hegel_support::{assert_hegel, draw};
@@ -225,8 +224,6 @@ fn new_mismatched_graph_refuses_and_optional_missing_path_is_valid() {
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const SCOPE: &str = "org_demo/dev";
 
-/// The definitions of `plain` as one install, with the invoice's PATH-EQ-1
-/// declaration when `equation` is set, and the model that retains it.
 #[allow(
     clippy::expect_used,
     reason = "a failed test step reports its fixture or commit context"
@@ -281,7 +278,6 @@ fn install(plain: &Model, equation: bool, at: u64) -> (Model, InstalledDefinitio
     )
 }
 
-/// An invoice whose buyer is `buyer` and whose settlement's payer is `payer`.
 fn invoice_graph(buyer: &str, payer: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> {
     let mut seed = CellCommit::empty();
     seed.writes = vec![
@@ -294,7 +290,6 @@ fn invoice_graph(buyer: &str, payer: &str) -> CellCommit<FactEvent, JsonObject, 
     seed
 }
 
-/// Moves the settlement's payer from `from` to `to`.
 fn repay(from: &str, to: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> {
     let mut commit = CellCommit::empty();
     commit.links = vec![pays(from, true), pays(to, false)];
@@ -434,7 +429,6 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
         );
     });
 }
-/// These backfills carry no calls, so nothing is ever authorized.
 struct NoCalls;
 
 impl norn_kernel::ActionAuthorizer for NoCalls {

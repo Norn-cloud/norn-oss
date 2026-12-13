@@ -223,8 +223,6 @@ fn journal_drift(source: &CellId, foreign: &CellId) {
     ));
 }
 
-/// A host whose SQLite excludes `lower`, `hex` and `randomblob`, the functions
-/// the default identity source calls. `fail` refuses the n-th storage boundary.
 struct NoIdentityFunctions {
     inner: NativeEngine,
     step: std::rc::Rc<std::cell::Cell<usize>>,
@@ -313,7 +311,6 @@ fn provision(
     )
 }
 
-/// Storage boundaries one successful fresh provisioning crosses.
 fn provision_steps() -> usize {
     let dir = tempfile::tempdir().expect("directory");
     let engine = NoIdentityFunctions::open(&dir.path().join("count.sqlite"), None);
@@ -347,9 +344,6 @@ fn rebinding_under_another_identity_refuses(path: &std::path::Path, first: CellI
     );
 }
 
-/// CELL-ID-1 on a host without the SQL identity functions: provisioning binds
-/// the injected identity exactly once, atomically under any storage fault or
-/// source failure; retries never consult a source; mismatches still refuse.
 #[test]
 fn provisioning_binds_an_injected_identity_where_sql_identity_functions_are_excluded() {
     let steps = provision_steps();

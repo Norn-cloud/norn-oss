@@ -1,5 +1,4 @@
 #![cfg(feature = "native")]
-//! CREATE-WRITER-1, ACTOR-STAMP-1, and ACTOR-INDEPENDENT-1 on the SQLite host.
 
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, HostStore, Model, SqliteCell};

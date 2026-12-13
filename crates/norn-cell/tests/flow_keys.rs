@@ -1,4 +1,3 @@
-//! Derived attempt identities deduplicate real SQLite effects across reopen.
 #![allow(clippy::expect_used, missing_docs, reason = "integration assertions")]
 
 use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};

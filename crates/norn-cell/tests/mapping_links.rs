@@ -162,7 +162,6 @@ fn observed_row(
     (raw, input)
 }
 
-/// Source versions order lexicographically and the snapshot precedes numbered events.
 pub(crate) fn retain_in(
     cell: &mut Cell,
     system: &str,

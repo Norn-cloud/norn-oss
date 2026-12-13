@@ -6,8 +6,6 @@
     reason = "integration-test assertions"
 )]
 
-//! Per-commit export, independent integrity verification, and interrupted-upload recovery.
-
 use super::common;
 use crate::hegel_support::{assert_hegel, draw};
 

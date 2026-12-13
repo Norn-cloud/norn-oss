@@ -5,11 +5,6 @@
     reason = "integration-test crate"
 )]
 
-//! Declared read slices — changed vs unaffected slices,
-//! coalescing (N identical subscriptions → one evaluation), the per-commit
-//! fan-out cap, over-profile refusal, and evaluation against committed
-//! state.
-
 use super::common;
 use crate::hegel_support::{Gen, OptionOf, TestCase, VecOf, cases, draw, gs};
 

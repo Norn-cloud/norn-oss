@@ -7,12 +7,6 @@
     reason = "integration-test crate"
 )]
 
-//! The ledger, receipt, outbox, timer, and run tables; and
-//! deterministic crash-mid-commit simulation over the tables: a crash at any
-//! point of a commit leaves a file that reopens to exactly the state before
-//! the commit (or, after `COMMIT`, exactly the state after it), with a ledger
-//! hash chain that verifies.
-
 use super::common;
 use crate::hegel_support::{TestCase, With, assert_hegel, cases, draw};
 
@@ -51,8 +45,6 @@ fn employee(columns: &[PropertyColumn], key: &str, number: u64) -> FactChange {
     .expect("fact decodes")
 }
 
-/// A deterministic batch: `size` new employees, one event per employee, a
-/// command, and a timer.
 fn batch(round: u64, size: u64) -> CommitBatch {
     let columns = model()
         .schema()
@@ -95,7 +87,6 @@ fn batch(round: u64, size: u64) -> CommitBatch {
     }
 }
 
-/// An in-memory `json!` value as an exact runtime value.
 fn rv(value: serde_json::Value) -> Value {
     Value::from_json(value).expect("runtime value")
 }
@@ -216,7 +207,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     });
 }
 
-/// A store with two committed rounds, in `dir`.
 fn seeded(dir: &Path, options: StoreOptions, widths: [u64; 2]) -> HostStore {
     let identity =
         norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000001".to_owned())
@@ -228,11 +218,6 @@ fn seeded(dir: &Path, options: StoreOptions, widths: [u64; 2]) -> HostStore {
     store
 }
 
-/// DST crash-mid-commit on tables: for both journal modes, a page cache small
-/// enough to spill mid-transaction, and every commit point, the on-disk image
-/// a crash leaves reopens to the pre-commit state (before `COMMIT`) or the
-/// post-commit state (after it), the hash chain verifies, and an idempotent
-/// retry after an acknowledged-lost commit replays its receipt.
 #[test]
 #[rustfmt::skip]
 fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {

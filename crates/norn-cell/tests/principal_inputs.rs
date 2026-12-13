@@ -1,6 +1,4 @@
 #![cfg(feature = "native")]
-//! PRINCIPAL-INPUT-1: synthetic approval & governed-create decisions through
-//! `SqliteCell`, the kernel commit path, and the kernel PDP.
 
 use crate::hegel_support::{TestCase, cases, draw};
 use std::cell::{Cell as Counter, RefCell};

@@ -1,8 +1,3 @@
-//! PARKED-1: a `norn.decision@1` perform waits outside the FIFO perform queue
-//! and completes out of order, at most once; every other command keeps strict
-//! FIFO order. P3: a parked result is recorded only by the commit that
-//! consumes it ([`Settlement::Record`]), so a result row exists iff its
-//! consuming commit does.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,7 +24,6 @@ fn text(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
 
-/// A flow's perform record, as the flow rule emits it.
 fn perform(function: &str, version: &str) -> JsonObject {
     BTreeMap::from([
         ("kind".to_owned(), text("perform")),
@@ -77,7 +71,6 @@ fn consume(cell: &mut Cell, id: &str) -> Result<(), CommitError<CellError>> {
     .map(|_| ())
 }
 
-/// Record `choice` as parked `id`'s result and consume it, in one commit.
 fn settle(
     cell: &mut Cell,
     id: &str,
@@ -126,8 +119,6 @@ fn open_at(path: &std::path::Path) -> Cell {
     .unwrap()
 }
 
-/// A file an engine before P3 wrote can hold a parked result recorded apart
-/// from its consuming commit; recovery consumes exactly that result, once.
 #[hegel::test(cases(8))]
 fn a_result_recorded_apart_is_final_and_consumed_once(tc: TestCase) {
     let choice = draw(&tc, "choice-[a-z]{1,14}");
@@ -174,8 +165,6 @@ fn a_result_recorded_apart_is_final_and_consumed_once(tc: TestCase) {
     cell.owner().verified_head().unwrap();
 }
 
-/// A refused settled commit records nothing: no result row outlives its
-/// consuming commit (P3 settlement invariant).
 #[hegel::test(cases(8))]
 fn a_refused_settlement_records_no_result(tc: TestCase) {
     let missing = draw(&tc, "missing-[a-z]{1,16}");
@@ -199,8 +188,6 @@ fn a_refused_settlement_records_no_result(tc: TestCase) {
     settle(&mut cell, "ask", 1, answer("approve")).unwrap();
 }
 
-/// Run `first` and `second` on two connections to one database file,
-/// released together by a barrier; returns both outcomes.
 fn race<T: Send + 'static>(
     path: &std::path::Path,
     first: impl FnOnce(&mut Cell) -> T + Send + 'static,
@@ -270,7 +257,6 @@ fn racing_connections_resolve_and_consume_a_parked_command_once(tc: TestCase) {
     cell.owner().verified_head().unwrap();
 }
 
-/// One step of an arbitrary interleaving.
 #[derive(Debug, Clone)]
 enum Step {
     Perform,
@@ -279,10 +265,6 @@ enum Step {
     ConsumeParked(usize),
 }
 
-/// For any interleaving of performs, resolutions and consumptions over a
-/// mixed queue: parked commands are never performed, each completes and is
-/// consumed at most once with its first result, and ordinary commands are
-/// performed in enqueue order.
 #[hegel::test(cases(48))]
 fn any_interleaving_keeps_fifo_and_at_most_once(tc: TestCase) {
     let kinds = draw(&tc, VecOf(Gen(gs::booleans()), 1..6));
@@ -422,10 +404,6 @@ fn a_claim_on_a_parked_command_is_refused_by_name(tc: TestCase) {
     );
 }
 
-/// Ordinary queue progress reads only the rows it selects. A
-/// backlog of parked decisions whose recorded results no longer decode never
-/// blocks the FIFO head, its claim, its completion or its consumption, nor
-/// the completion of another parked command.
 #[hegel::test(cases(8))]
 fn queue_progress_never_decodes_unrelated_parked_results(tc: TestCase) {
     let backlog = draw(&tc, 1usize..20);
@@ -491,9 +469,6 @@ fn reissue(cell: &mut Cell, command: Command<JsonObject>) -> Result<(), CommitEr
     .map(|_| ())
 }
 
-/// The queue is stored once, at enqueue, and survives reopen. A
-/// newer generation cannot move a command to another queue, and an equal or
-/// older generation never re-executes or rewrites the stored payload.
 #[hegel::test(cases(8))]
 fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it(tc: TestCase) {
     let divergent = draw(&tc, 2u32..100_000);
@@ -558,9 +533,6 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it(tc: T
     assert_eq!(version, Some("1"));
 }
 
-/// An empty queue and a head a restore fenced are different
-/// answers; a reconciled claim takes only its own target, and only at a
-/// generation above the fence.
 #[hegel::test(cases(8))]
 fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed(tc: TestCase) {
     let later = draw(&tc, "later-[a-z]{1,12}");

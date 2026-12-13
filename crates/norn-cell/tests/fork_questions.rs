@@ -1,7 +1,3 @@
-//! Core 08 (E1): question-in-fork evaluation under durable `World` pin,
-//! host compare composition, read PDP / privacy suppression across world diffs,
-//! and nonempty simulated outbox + `FORK-NONINTERFERE` qualification.
-
 #![cfg(feature = "native")]
 
 use super::query_support::{self, fork_conversion};

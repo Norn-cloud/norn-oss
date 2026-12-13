@@ -1,7 +1,3 @@
-//! HOST-INSTALL-LIVE-V2-1: an install adding a `norn.v2/1.0.0` law a
-//! live row breaks is refused, naming the row and the law, and installs
-//! nothing; once the row conforms the same install is admitted.
-
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{CellError, HostStore, Model};
 use norn_ir::RuntimeValue;

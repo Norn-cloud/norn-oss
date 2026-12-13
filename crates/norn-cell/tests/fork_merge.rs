@@ -1,10 +1,3 @@
-//! Core 08 (E3): `FORK-MERGE-1` action-command replay promotion from a
-//! decision fork `D_i` into `main`, and `FORK-LIFE-1` closed-fork enforcement.
-//!
-//! Every write goes through the public cloud pack’s admitted definitions, real
-//! `norn_kernel::commit_action`, and a real `ActionAuthorizer` — never copying
-//! fork rows, pages, or receipts into `main`.
-
 use super::builders::install_input;
 use super::common::AllowAll;
 use crate::hegel_support::{TestCase, cases, draw};

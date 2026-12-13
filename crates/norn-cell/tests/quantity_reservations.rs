@@ -1,4 +1,3 @@
-//! Quantity admission, per-lot conservation and immutable replay.
 #![allow(
     clippy::expect_used,
     reason = "assertion helpers for generated test histories"

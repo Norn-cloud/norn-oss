@@ -1,10 +1,4 @@
 #![cfg(feature = "native")]
-//! DPOR concurrency verification suites over `CellCommit` interleavings.
-//!
-//! Uses [`norn_testkit::dpor::DporExplorer`] to explore one representative
-//! schedule per Mazurkiewicz equivalence class across `MemoryCell` (ring-0)
-//! and `SqliteCell` (ring-1), asserting invariant preservation, deterministic
-//! conflict/rejection behavior, ring-0/ring-1 parity, and linearizability.
 
 use super::common;
 use norn_cell::{HostStore, SqliteCell};
@@ -188,8 +182,6 @@ impl Suite {
         (mem, sql)
     }
 
-    /// Runs `explorer` on both `MemoryCell` and `SqliteCell`, asserting
-    /// ring-0/ring-1 parity and linearizability against serial replay.
     fn explore(
         &self,
         explorer: DporExplorer,
@@ -251,7 +243,6 @@ fn assert_exclusive(rep: &DporReport<Trace>, loser: Tag, check: impl Fn(usize, &
     }
 }
 
-/// Concurrent `to: one` and `from: one` link cardinality races.
 #[test]
 fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
     let s = Suite::new();
@@ -350,8 +341,6 @@ fn dpor_opposite_acyclic_edges_have_both_winners() {
     }
 }
 
-/// Enumerate all six-event shuffles and compare their dependent pair orders
-/// for every assignment of reads of x, writes of x and writes of y.
 #[test]
 fn dpor_matches_naive_dependency_orders() {
     use norn_testkit::dpor::Footprint;

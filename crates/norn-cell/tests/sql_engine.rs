@@ -143,8 +143,6 @@ fn sql_limits_apply_to_both_inputs_and_results(tc: TestCase) {
     }
 }
 
-/// A native engine that, like Durable Object storage, keeps platform tables
-/// in the same database.
 struct PlatformTables(NativeEngine);
 
 impl SqlEngine for PlatformTables {
@@ -179,7 +177,6 @@ fn platform_tables_leave_an_engine_fresh_but_foreign_tables_do_not(tc: TestCase)
     assert!(!HostStore::engine_is_fresh(&engine).expect("not fresh"));
 }
 
-/// A read cached under the engine's revision, as the cell's read caches are.
 struct Cached(std::cell::RefCell<Option<((u64, u64), i64)>>);
 
 impl Cached {

@@ -1,4 +1,3 @@
-//! ID-COLLISION / ID-UNIQUE-1: original values stay stored; normalized tuples are unique.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -102,7 +101,6 @@ fn identity_proposal(
     commit
 }
 
-/// ID-AUTHORED-RECREATE / ID-TOMBSTONE-REPLAY: native and canonical Creates refuse atomically.
 #[hegel::test(cases(5))]
 fn authored_identity_reuse_refuses_before_writes_and_after_reopen(tc: TestCase) {
     let value = draw(&tc, "alt-[a-z]{1,20}");
@@ -411,7 +409,6 @@ fn delete_identity_retaining_reference(cell: &mut IdentityCell) {
     assert!(!cell.load_link(&link).expect("retired edge").exists());
 }
 
-/// ID-RENAME / ID-REF-1: recorded typed references retain A, even when B reuses A's old business key.
 #[hegel::test(cases(5))]
 fn id_rename_retains_scoped_reference_after_tombstone_reopen_and_replay(tc: TestCase) {
     let value = draw(&tc, "alt-[a-z]{1,20}");

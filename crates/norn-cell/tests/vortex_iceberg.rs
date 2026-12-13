@@ -1,6 +1,3 @@
-//! Integration tests for Vortex columnar format under `DatasetManifest` and
-//! Apache Iceberg v2 external import/export federation (#26).
-
 #![cfg(feature = "native")]
 
 use crate::hegel_support::{TestCase, cases, draw};

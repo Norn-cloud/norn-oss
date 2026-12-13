@@ -1,5 +1,3 @@
-//! Studio's answer documents are the evaluator's exact output, retained as bytes.
-//! `NORN_BLESS=1` rewrites them; review the diff.
 #![allow(
     clippy::expect_used,
     missing_docs,
@@ -12,8 +10,6 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
 fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

@@ -1,7 +1,3 @@
-//! All VOPR torture classes: storage/`DiskFull`/WAL+Rollback vs `MemoryCell`, hot-upgrade
-//! rollback, Native-vs-DO parity, deterministic statement-barrier concurrency & replay, budget
-//! exhaustion, stormy clocks (`FLOW-TIME-1`), hostile outbox, twin-world IFC, and cell fencing.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -468,7 +464,6 @@ impl Run<'_> {
         self.apply(cell, b.clone())?;
         ok(oracle.commit(b)).map(|_| ())
     }
-    /// Class 1: WAL & Rollback crash/I/O/`DiskFull` reopen vs `MemoryCell` oracle.
     pub(super) fn storage_and_disk_full(&mut self) -> VoprResult {
         let (_dir, path) = tmp("storage.sqlite")?;
         let (model, faults) = (base_model()?, FaultSwitch::default());
@@ -560,7 +555,6 @@ impl Run<'_> {
         let (cl, ol) = (ok(cell.load_link(&link))?, ok(oracle.load_link(&link))?);
         eq("link", &cl, &ol)
     }
-    /// Class 2: Live hot-upgrade & faulted rollback mid-flight.
     pub(super) fn hot_upgrade(&mut self) -> VoprResult {
         let ((_dir, path), faults) = (tmp("upgrade.sqlite")?, FaultSwitch::default());
         let (v1, in1) = upgrade_bundle(false, 1, false)?;
@@ -598,7 +592,6 @@ impl Run<'_> {
         let memo = ok(cell.load(&FactKey::new("vopr.Memo", "m1")))?;
         req("memo", memo.exists())
     }
-    /// Native SQLite vs `DoEngine<DoStorageEmulator>` refinement with `EngineFaultKind::Commit`.
     pub(super) fn native_do_refinement(&mut self) -> VoprResult {
         let dir = ok(tempfile::tempdir())?;
         let (left, right) = (dir.path().join("nat.sqlite"), dir.path().join("do.sqlite"));
@@ -710,7 +703,6 @@ impl Run<'_> {
         self.c.conflicts = self.c.conflicts.saturating_add(2);
         Ok(())
     }
-    /// Classes 3 & 7: statement-barrier races, replay conflicts, and budget/slice/envelope limits.
     pub(super) fn concurrency_and_budgets(&mut self) -> VoprResult {
         self.wal_snapshot_and_cas_race()?;
         let (dir, defs) = (ok(tempfile::tempdir())?, account_defs()?);
@@ -801,7 +793,6 @@ impl Run<'_> {
         bump(&mut self.c.envelope_rollbacks);
         Ok(())
     }
-    /// Class 4: Clock 0, backward jumps, same-ms bursts, and `u64::MAX - 10` overflow boundaries.
     pub(super) fn stormy_clocks(&mut self) -> VoprResult {
         let fl = u64::from(self.rng.pick(500).saturating_add(100));
         let (near, reg) = (u64::MAX.saturating_sub(10), fl.saturating_sub(50));
@@ -862,7 +853,6 @@ impl Run<'_> {
         let e2 = self.refuse(&mut cell, acct_b("clock", 0, 1, "x")?)?;
         req("oor", oor(e2) && ok(cell.pending_timers())?.is_empty())
     }
-    /// Class 5: Hostile outbox provider (drop-ACK crash, out-of-order, duplicate, stale gen).
     pub(super) fn hostile_outbox(&mut self) -> VoprResult {
         let (_dir, path) = tmp("outbox.sqlite")?;
         let (model, faults) = (base_model()?, FaultSwitch::default());
@@ -910,7 +900,6 @@ impl Run<'_> {
         }
         req("outbox empty", ok(cell.pending_commands())?.is_empty())
     }
-    /// Class 6a: Twin-world `DualLabel` IFC noninterference, revocation, and governed disclosure.
     pub(super) fn check_governed_disclosure(&mut self) -> VoprResult {
         let (first, second) = (ifc_world("a", true)?, ifc_world("b", false)?);
         let observe = |cell: &Host| observe_low(&cell.store().read(&gov(cell.owner(), &[])));
@@ -955,7 +944,6 @@ impl Run<'_> {
         eq("cross", &cg.object(IFC_OBJECT, "visible"), &Err(ERR_U))?;
         check_governed_declassification(second)
     }
-    /// Class 6b: Derived lineage markings across reopen and historical declassification retention.
     pub(super) fn check_derived_lineage(&mut self) -> VoprResult {
         let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (lp, rp) = (dir.path().join("l.sqlite"), dir.path().join("r.sqlite"));
@@ -1012,7 +1000,6 @@ impl Run<'_> {
         }
         eq("post-declass", &vis(&left, &sk)?, &vis(&right, &sk)?)
     }
-    /// Class 6c: Poisoned `RwLock` fail-closed probe and cell-scoped `enforce_invariant` isolation.
     pub(super) fn check_poison_and_isolation(&mut self) -> VoprResult {
         let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (pa, pb) = (dir.path().join("a.sqlite"), dir.path().join("b.sqlite"));

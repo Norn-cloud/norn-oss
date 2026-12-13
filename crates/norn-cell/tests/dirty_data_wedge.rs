@@ -1,4 +1,3 @@
-//! Multi-source mapping, disagreement, quarantine, and query parity on SQLite.
 #![cfg(feature = "native")]
 use super::common::AllowAll;
 use super::{builders::install_input, governed_create::action_request};

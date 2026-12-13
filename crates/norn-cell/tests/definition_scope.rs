@@ -1,6 +1,3 @@
-//! Security regression suite: shared cell-scope and model binding enforcement
-//! at install, check, reopen, and the cell's scope binding.
-
 use super::builders::install_input;
 use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use norn_cell::engine::{NativeEngine, SqlEngine};

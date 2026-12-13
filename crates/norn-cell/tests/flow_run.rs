@@ -1,5 +1,3 @@
-//! RUN-LEDGER-1: runs of admitted flows are recorded and refreshed in the
-//! cell's own commits, and survive reopen.
 #![allow(clippy::expect_used, missing_docs, reason = "integration assertions")]
 
 use crate::hegel_support::{Gen, TestCase, cases, draw, gs};

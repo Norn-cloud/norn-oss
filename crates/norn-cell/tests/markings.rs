@@ -6,8 +6,6 @@
     reason = "integration-test assertions"
 )]
 
-//! Durable classification snapshots, mapping lineage, and declassification.
-
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

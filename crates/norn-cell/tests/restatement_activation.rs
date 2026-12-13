@@ -1,4 +1,3 @@
-//! DATA-ASOF / DATA-RESTATEMENT-DELTA / OUTPUT-ATOMIC conformance.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -810,12 +809,6 @@ fn run_restatement_marking_world(
     format!("{error:?}")
 }
 
-/// S2c: `prepare_restatement` refuses any historical slice whose
-/// grouped or filtered field carries a marking in current or deleted history,
-/// or lacks immutable historical classification evidence when a retained
-/// marking catalog is installed. An identical unlabelled deleted-row world
-/// succeeds (positive control), and two worlds differing only in the deleted
-/// labelled value refuse identically (`question.marked_history`).
 #[hegel::test(cases(5))]
 fn prepare_restatement_refuses_slice_over_deleted_labelled_field(tc: TestCase) {
     let secret = draw(&tc, "secret-[0-9]{1,24}");
@@ -830,8 +823,6 @@ fn prepare_restatement_refuses_slice_over_deleted_labelled_field(tc: TestCase) {
     );
 }
 
-/// S2c: revalidating slice markings inside `stage_restatement`'s commit
-/// transaction closes the window between `prepare_restatement` and staging.
 #[hegel::test(cases(5))]
 fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation(tc: TestCase) {
     let value = draw(&tc, 1i64..50_000);

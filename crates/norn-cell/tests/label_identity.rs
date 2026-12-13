@@ -1,17 +1,3 @@
-//! LABEL-LOCALE-1: installing label catalogs changes no model
-//! identity. Over the admitted three-systems set, arbitrary valid catalogs
-//! (an installed upstream layer plus a downstream overlay) are admitted, and
-//! the set carrying them installs through `HostStore::install_definitions`
-//! with the same recorded model hash, DDL hash and governing laws as the
-//! label-free install; the installed catalog still reads.
-//!
-//! What this does not test: the model here is projected from entity roots by
-//! this file, as a host does. The host's own projection, install and first
-//! commit are checked with the real recording in `norn-cell-do`
-//! (`label_catalogs_change_no_model_and_no_seeded_fact`), and source-evidence
-//! digests in `norn-api` (`explorer_objects`). A definition artifact's own
-//! hash cannot change, because a catalog is a separate artifact. The install
-//! itself is a governed change with its own admission receipt.
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -33,7 +19,6 @@ use norn_ir::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-/// The admitted three-systems set, as `norn-api/tests/explorer_objects.rs` selects it.
 fn definitions() -> &'static [ArtifactEnvelope] {
     static SET: OnceLock<Vec<ArtifactEnvelope>> = OnceLock::new();
     SET.get_or_init(|| super::common::mapping_artifacts(&[]))
@@ -43,10 +28,6 @@ fn is_base(artifact: &ArtifactEnvelope) -> bool {
     artifact.artifact_id.starts_with("core.") || artifact.artifact_id.starts_with("std.")
 }
 
-/// Admit `artifacts` (the `core.`/`std.` layer as the installed base), then
-/// install the whole set through the store as its first definitions version.
-/// Returns the admission errors and, when there are none, what the store
-/// recorded and retained.
 fn admit_and_install(artifacts: &[ArtifactEnvelope]) -> (Vec<String>, BTreeMap<String, String>) {
     let (base, candidate): (Vec<_>, Vec<_>) = artifacts.iter().cloned().partition(is_base);
     let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
@@ -115,8 +96,6 @@ fn admit_and_install(artifacts: &[ArtifactEnvelope]) -> (Vec<String>, BTreeMap<S
     (Vec::new(), recorded)
 }
 
-/// The model a host projects from a set (as `norn-cell-do`'s seed does):
-/// entity roots, plus the governing laws the model retains from the whole set.
 fn model(artifacts: &[ArtifactEnvelope]) -> Model {
     let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
     for artifact in artifacts
@@ -229,8 +208,6 @@ fn layers(tc: &TestCase) -> (LabelCatalogRoot, LabelCatalogRoot) {
     (catalog(), catalog())
 }
 
-/// LABEL-LOCALE-1: a set carrying label catalogs is admitted and installs
-/// with the same recorded model hash, DDL hash and governing laws.
 #[hegel::test(cases(24))]
 fn installing_labels_records_the_same_model(tc: TestCase) {
     let (upstream, overlay) = layers(&tc);

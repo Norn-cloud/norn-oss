@@ -1,7 +1,3 @@
-//! End-to-end checked v2 connector-to-Function binding, in-process HTTP
-//! deduplication, crash recovery across perform/record/commit boundaries,
-//! single-use receipt consumption, and mismatch/unqualified-provider fencing.
-
 use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

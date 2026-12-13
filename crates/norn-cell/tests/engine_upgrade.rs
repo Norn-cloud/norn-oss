@@ -1,4 +1,3 @@
-//! ENGINE-UPGRADE-1: ordered migrations, receipts/MAC preservation, and fail-closed admission.
 #![cfg(feature = "native")]
 #![allow(
     clippy::arithmetic_side_effects,

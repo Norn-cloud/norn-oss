@@ -1,4 +1,3 @@
-//! QUERY-ENGINE-1: frontier parity, bulk typing and staged dataset publication.
 use super::analytics_backend::{self, Engine, Settings};
 use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
 use crate::hegel_support::{TestCase, cases, draw, gs};

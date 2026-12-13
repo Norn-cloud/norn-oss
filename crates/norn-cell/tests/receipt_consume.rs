@@ -1,4 +1,3 @@
-//! RECEIPT-STORE-1 and RECEIPT-CONSUME-1 on the durable SQLite host.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,

@@ -164,7 +164,6 @@ fn keyed_item(property: &str, key_name: &str) -> Model {
     model_from_json(vec![def])
 }
 
-/// The canonical set of `model`'s definitions, declared at `scope`.
 pub(crate) fn model_set(model: &Model, scope: &Json) -> String {
     let wrap = |tn: &str, suf: &str, field: &str, val: Json| {
         let (ns, n) = tn.rsplit_once('.').unwrap_or(("definitions_test", tn));

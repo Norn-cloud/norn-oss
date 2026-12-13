@@ -1,4 +1,3 @@
-//! PROOF-LIFECYCLE-3: exhaustive conditional relation/native commit correspondence.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,

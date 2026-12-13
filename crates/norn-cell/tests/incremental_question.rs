@@ -14,8 +14,6 @@ use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch, CommitOutcome, HostStore, StoreOptions};
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
 fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

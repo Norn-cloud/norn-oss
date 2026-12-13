@@ -1,5 +1,3 @@
-//! VIEW-ENGINE-1: analytical engine (`DuckDB` / `DataFusion`) parity with the
-//! exact interpreter over one snapshot, and refusal of unlowered plans before any read.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,

@@ -696,3 +696,5 @@ impl<E: SqlEngine> HostStore<E> {
 
 #[cfg(test)]
 mod rfc6962_spec;
+#[cfg(test)]
+mod rfc6962_vectors;

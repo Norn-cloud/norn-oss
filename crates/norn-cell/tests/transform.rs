@@ -6,8 +6,6 @@
     missing_docs,
     reason = "VIEW-ROWS-1 native conformance"
 )]
-//! A `ViewIR` v1 transform evaluated over one authorized cell snapshot
-//! (VIEW-ROWS-1, VIEW-LINEAGE-1, VIEW-ENGINE-1).
 
 use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};

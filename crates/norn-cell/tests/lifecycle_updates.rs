@@ -1,16 +1,5 @@
 #![cfg(feature = "native")]
 
-//! GRAPH-STATE-1 for objects that already exist, through the
-//! production `SqliteCell` host: a direct `Put` changes a lifecycle state
-//! only through the transitions the same commit records, replayed in order
-//! from the stored row, and changes nothing else in an immutable state. A
-//! refused update leaves no effect: no row, no version, no ledger entry.
-//!
-//! The same per-write boundary governs a sealed observation: its
-//! authorization exempts exactly the writes it prepared, in every admission
-//! stage, so an unsealed write riding an observed commit can neither move a
-//! lifecycle nor carry a protected value.
-
 use super::builders::install_input;
 use super::common;
 use crate::hegel_support::{TestCase, cases, draw};
@@ -37,10 +26,6 @@ type ObservedCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
 const SCOPE: &str = "org_demo/dev";
 const UNDECLARED: &str = "lifecycle.validation.undeclared_write";
 
-/// A domain-neutral model. A document's `submitted` and `published` states
-/// are immutable, `published` is terminal, `submit` is guarded, and `reopen`
-/// leaves an immutable state. A memo inherits a record's lifecycle. A badge
-/// has no lifecycle and one rules-only property.
 fn definitions(extra: &[serde_json::Value]) -> Vec<serde_json::Value> {
     let mut document = vec![
         json!({ "id": "status", "default": "draft", "type": { "kind": "enum", "values": [
@@ -134,7 +119,6 @@ fn document(key: &str) -> FactKey {
     FactKey::new("test.Document", key)
 }
 
-/// One `Put` of `key` over version `expected`.
 fn write(key: &FactKey, expected: FactVersion, written: serde_json::Value) -> FactWrite {
     FactWrite {
         key: key.clone(),
@@ -145,7 +129,6 @@ fn write(key: &FactKey, expected: FactVersion, written: serde_json::Value) -> Fa
     }
 }
 
-/// A commit of one `Put` recording `events`.
 fn put<E>(
     key: &FactKey,
     expected: FactVersion,
@@ -218,7 +201,6 @@ fn set(key: &FactKey, property: &str, value: serde_json::Value) -> FactEvent {
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// Create `key` in its initial state by a direct first `Put`.
 fn create<E: serde::Serialize + 'static>(
     cell: &mut SqliteCell<E, JsonObject, JsonObject>,
     key: &FactKey,
@@ -233,7 +215,6 @@ fn create<E: serde::Serialize + 'static>(
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// A document moved to `submitted` by recorded transitions.
 fn submitted(cell: &mut Cell, key: &FactKey, pages: u64) -> FactVersion {
     let created = create(cell, key, doc("draft", pages));
     cell.commit(transition_put(key, created, "submitted", pages, "submit"))
@@ -245,8 +226,6 @@ fn submitted(cell: &mut Cell, key: &FactKey, pages: u64) -> FactVersion {
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// Everything a refusal must leave untouched: the verified ledger head and
-/// every stored row with its version.
 fn frozen<E: serde::Serialize + 'static>(
     cell: &SqliteCell<E, JsonObject, JsonObject>,
 ) -> (
@@ -314,7 +293,6 @@ fn turn(id: &str) -> DecisionTurn {
     }
 }
 
-/// Submit and publish `key`, as one decision over an existing document.
 fn submit_and_publish(key: &FactKey) -> DecisionOutput {
     let transition = |id: &str| FactChange::Transition {
         object_type: ObjectTypeName(key.object_type.as_str().into()),
@@ -348,7 +326,6 @@ fn source_provenance() -> norn_ir::provenance::InstanceProvenance {
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// A sealed observation of `key` with `pages`, observed in lifecycle `state`.
 fn observe(
     cell: &ObservedCell,
     key: &FactKey,
@@ -389,7 +366,6 @@ fn observe(
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// The model of `definitions` and its canonical definition set.
 fn installable(definitions: &[serde_json::Value]) -> (Model, String) {
     let typed: Vec<ObjectTypeDef> = definitions
         .iter()

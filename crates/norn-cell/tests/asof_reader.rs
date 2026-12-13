@@ -1,16 +1,3 @@
-//! ASOF-KNOWLEDGE-1: cutoff-bound `AsOfReader` and fail-closed linked `ASOF`
-//! regressions.
-//!
-//! Pins:
-//! 1. Historical finding recovery for a `LAW-LINK-1` governing law fails closed
-//!    with `core.compute.unsupported_engine` at `K1` instead of consulting live
-//!    `CurrentLinks` — both before any `K2` mutation and after target-only
-//!    changes, edge replacement, link deletion, and subject delete+recreation.
-//! 2. Non-linked (pure property) historical findings still reproduce `K1-before
-//!    == K1-after` across subject deletion and recreation through `AsOfReader`.
-//! 3. Linked-time (`time_link`) questions fail closed at a knowledge cutoff in
-//!    both `evaluate_question_known_at` and `answer_source_disagreements`.
-
 #[cfg(feature = "native")]
 #[allow(
     clippy::expect_used,

@@ -1,4 +1,3 @@
-//! DATA-LINEAGE / LINEAGE-SUM-1: canonical contributions resolve through admitted bundles.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,

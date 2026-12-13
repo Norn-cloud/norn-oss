@@ -6,8 +6,6 @@
     reason = "integration-test assertions"
 )]
 
-//! Verified export → wipe → typed replay, and fail-closed tamper cases.
-
 use super::builders::{add_link, put_row};
 use super::common::export_all;
 use crate::hegel_support::{TestCase, assert_hegel, cases, draw};

@@ -1,4 +1,3 @@
-//! RESTATE-HISTORY-1: receipt-maintained deltas equal rebuilds per bitemporal slice.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -15,8 +14,6 @@ use norn_cell::{
 };
 use norn_kernel::LogicalTime;
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
 fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }

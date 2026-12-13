@@ -1,5 +1,4 @@
 #![cfg(feature = "native")]
-//! GRAPH-STATE-1 at the shared canonical commit boundary through `SqliteCell`.
 
 use super::common;
 use crate::hegel_support::{TestCase, cases, draw};

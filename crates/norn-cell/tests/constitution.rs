@@ -1,6 +1,3 @@
-//! L1-CONSTITUTION-1: committed constitution artifacts match `registry/core/src/constitution.rs`.
-//! Regenerate with `NORN_CORE_UPDATE_GOLDENS=1`.
-
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,

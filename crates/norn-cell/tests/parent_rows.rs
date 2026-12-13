@@ -6,7 +6,6 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-//! Native SQLite integration coverage for atomic parent and ordered child-row action commits.
 
 use super::{common, quantity_support as qs};
 use crate::hegel_support::{TestCase, cases, draw};

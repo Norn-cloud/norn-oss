@@ -6,7 +6,6 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-//! SQLite host refinement, fork isolation, and commit admission.
 
 use super::common::{self, delegate_sql_engine};
 use crate::hegel_support::{assert_hegel, draw, gs};
@@ -345,7 +344,6 @@ fn put_version(expected: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
     }
 }
 
-/// One owner, fresh requests. The oracle counts successful writes independently.
 fn admission_trace<S: LawEngine>(requests: &[u64]) -> Vec<u64> {
     let mut host = LawSqlite::<false, S>::sim_new();
     let mut version = 0_u64;
@@ -457,7 +455,6 @@ fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawComm
     }
 }
 
-/// Seed 7957704884121269101 shrank from unknown lineage to a divergent replay.
 #[test]
 fn nightly_host_refusals_are_atomic() {
     type Durable = FaultHost<NativeEngine>;

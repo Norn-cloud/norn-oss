@@ -11,8 +11,6 @@ use norn_cell::compute::lineage::LineageDisclosure;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch};
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
 fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
@@ -96,11 +94,6 @@ fn data_lineage_reconciles_294_over_300_with_exact_fact_versions_and_restricted_
     assert_eq!(head, store.verified_head().expect("unchanged"));
 }
 
-/// a single-write commit (no consumes, no idempotency key) has a
-/// receipt hash that commits to its values, so a reader without the Values
-/// grant could test guesses offline. A restricted bucket withholds it; an
-/// unrestricted bucket keeps it (the host keys it for a reader without
-/// whole-world Values).
 #[hegel::test(cases(5))]
 fn a_restricted_bucket_withholds_the_receipt_hash_of_a_single_write(tc: TestCase) {
     let yielded = draw(&tc, 1i64..1_000);

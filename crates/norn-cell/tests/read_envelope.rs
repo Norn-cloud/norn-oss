@@ -180,8 +180,6 @@ fn cell_local_read_envelope_stale_and_partial_keep_their_frontier_but_never_sati
     assert!(token.validate(&context, ReadRequirement::Exact).is_err());
 }
 
-/// Refused envelopes (unknown type, another resource kind or id, unqualified
-/// legacy history) issue nothing and leave the complete store state unchanged.
 #[hegel::test(cases(5))]
 fn cell_local_read_envelope_refusals_leave_complete_state_unchanged(tc: TestCase) {
     use norn_cell::engine::SqlEngine as _;
@@ -215,9 +213,6 @@ fn cell_local_read_envelope_refusals_leave_complete_state_unchanged(tc: TestCase
     assert_eq!(dump(&legacy), before);
 }
 
-/// A token never crosses into a same-scope sibling cell, even at the same
-/// revision under the same authority; restoring the cell from its export keeps
-/// the same logical identity, so the restored cell reproduces the same context.
 #[test]
 fn read_authority_survives_only_its_source_cell_restore() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -317,8 +312,6 @@ async fn cell_local_read_envelope_tokens_do_not_cross_cells_and_survive_restore(
     );
 }
 
-/// P5: a fork never issues a token labelled with the main world; the
-/// `Main` snapshot the read takes is refused on a fork store.
 #[hegel::test(cases(5))]
 fn a_fork_never_issues_a_main_read_token(tc: TestCase) {
     let branch = draw(&tc, "branch-[a-z]{1,14}");

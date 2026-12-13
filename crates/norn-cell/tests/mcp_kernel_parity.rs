@@ -1,10 +1,3 @@
-//! Differential MCP projection <-> kernel input preparation parity tests.
-//!
-//! Verifies that `norn_projections::mcp::action_tool_with_server_filled` (fed
-//! `norn_kernel::actor_derived_fields`, exactly as `norn-cell-do` serves MCP)
-//! agrees with `norn_kernel::prepare_action_input_for_call` across randomized
-//! derivations and decimal wire schemas.
-
 use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use std::collections::BTreeSet;
 

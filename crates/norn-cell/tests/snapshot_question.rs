@@ -6,11 +6,6 @@
     reason = "native snapshot-question conformance"
 )]
 
-//! METRIC-SNAPSHOT-ASOF-1 on the real cell: a stock's weekly value is each
-//! subject's last version (in valid time) at or before the week's end,
-//! carried forward and summed across subjects, never over time. The generated
-//! histories are the oracle vectors every other engine's lowering must match.
-
 use super::builders::{delete_row, put_row};
 use crate::hegel_support::{Gen, TestCase, VecOf, With, cases, draw, gs};
 use norn_cell::test_door::TestCommit as _;
@@ -56,8 +51,6 @@ fn context() -> QueryContext {
     }
 }
 
-/// The derived snapshot question over five weeks, grouped by `group_by`,
-/// optionally only `north`.
 fn grouped(
     north_only: bool,
     group_by: &serde_json::Value,
@@ -106,7 +99,6 @@ fn grouped(
     (HostStore::open_in_memory(model).expect("cell"), plan)
 }
 
-/// The weekly snapshot question, optionally only `north`.
 fn question(north_only: bool) -> (HostStore, norn_checker::metric::compute::QuestionPlan) {
     grouped(
         north_only,
@@ -144,7 +136,6 @@ fn commit(
         .expect("version commits");
 }
 
-/// Week key → (total, nulls) of the cell's answer.
 fn answer(
     store: &HostStore,
     plan: &norn_checker::metric::compute::QuestionPlan,
@@ -158,7 +149,6 @@ fn answer(
     )
 }
 
-/// Week key → (total, nulls) of one answer.
 fn weekly(result: QueryResult) -> BTreeMap<String, (String, u64)> {
     result
         .rows
@@ -178,7 +168,6 @@ fn weekly(result: QueryResult) -> BTreeMap<String, (String, u64)> {
         .collect()
 }
 
-/// The scenario history, in commit order.
 const HISTORY: [(&str, Option<i64>, &str, &str); 9] = [
     ("s1", Some(10), "2026-07-07T10:00:00Z", "north"),
     ("s1", Some(5), "2026-07-14T09:00:00Z", "north"),
@@ -208,10 +197,6 @@ fn load(store: &mut HostStore, southern: i64) {
     }
 }
 
-/// METRIC-SNAPSHOT-ASOF-1 at a knowledge cutoff: the stock as it was known
-/// at each earlier commit, asked later, answers as it did then (a version
-/// committed since is not yet known), so a trace at the answer's frontier
-/// reads the members that answer named.
 #[hegel::test(cases(12))]
 fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then(tc: TestCase) {
     let history = draw(&tc, VecOf(version(), 1..12));
@@ -244,9 +229,6 @@ fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then(tc: TestCase) {
     }
 }
 
-/// "See the records" on a semi-additive card: the weekly stock answered,
-/// then moved by a later commit, traces at its answer's frontier and clock
-/// to every member of the week it named.
 #[hegel::test(cases(5))]
 fn a_stock_card_traces_at_its_answers_frontier(tc: TestCase) {
     let later = draw(&tc, 11u64..1000);
@@ -289,8 +271,6 @@ fn a_stock_card_traces_at_its_answers_frontier(tc: TestCase) {
     assert_eq!(traced.contributions.len(), members);
 }
 
-/// Grouped by a non-time property, the stock is read as of the window's end,
-/// and each subject is in the group its as-of version names.
 #[hegel::test(cases(5))]
 fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(tc: TestCase) {
     let southern = draw(&tc, 1i64..1000);
@@ -303,7 +283,6 @@ fn a_stock_grouped_by_location_is_read_as_of_the_windows_end(tc: TestCase) {
     assert_eq!(answer(&store, &plan), expected);
 }
 
-/// Observation instants spanning the window, two before it and one at a week boundary.
 const INSTANTS: [&str; 10] = [
     "2026-06-01T00:00:00Z",
     "2026-07-05T23:59:59Z",
@@ -316,7 +295,6 @@ const INSTANTS: [&str; 10] = [
     "2026-08-05T18:30:00Z",
     "2026-08-10T00:00:00Z",
 ];
-/// The exclusive end of each week bucket, as an index into [`INSTANTS`] order.
 const WEEK_ENDS: [&str; 5] = [
     "2026-07-13T00:00:00Z",
     "2026-07-20T00:00:00Z",
@@ -338,7 +316,6 @@ fn version() -> With<fn(&TestCase) -> Version> {
     })
 }
 
-/// METRIC-ASOF-ORACLE: the cell equals an independent per-subject fold.
 #[hegel::test(cases(24))]
 fn the_cell_equals_an_independent_per_subject_fold(tc: TestCase) {
     let history = draw(&tc, VecOf(version(), 1..14));
