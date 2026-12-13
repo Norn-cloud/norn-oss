@@ -463,6 +463,9 @@ mod tests {
 
     #[test]
     fn scaled_rounded_quotient_covers_small_domain_and_i128_min() {
+        type QuotientExpectation = std::result::Result<i128, &'static str>;
+        type QuotientCase = (i128, i128, [QuotientExpectation; 5]);
+
         for rounding in ALL_ROUNDINGS {
             for n in i8::MIN..=i8::MAX {
                 let n = i128::from(n);
@@ -512,7 +515,7 @@ mod tests {
             }
         }
         let (half, min_div_3) = (1_i128 << 126, i128::MIN / 3);
-        let cases: [(i128, i128, [std::result::Result<i128, &str>; 5]); 7] = [
+        let cases: [QuotientCase; 7] = [
             (
                 -half,
                 i128::MIN,
