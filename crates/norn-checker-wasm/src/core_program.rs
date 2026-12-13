@@ -196,7 +196,7 @@ fn check_size(argument: &'static str, text: &str, max: u64) -> Result<(), AbiErr
 fn core_value_json(value: Value) -> Json {
     match value {
         Value::Bool(value) => json!({"kind":"bool", "value":value}),
-        Value::Int(value) => json!({"kind":"int", "value":value}),
+        Value::Int(value) => json!(norn_ir::v2::core::Literal::Int(value)),
         Value::Dec(value) => json!({"kind":"decimal", "value":value.to_string()}),
         Value::Text(value) => json!({"kind":"text", "value":value}),
         Value::Date(value) => json!({"kind":"date", "value":value.to_string()}),

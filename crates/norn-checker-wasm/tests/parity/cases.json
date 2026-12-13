@@ -298,6 +298,101 @@
       "expectedCore": "error"
     },
     {
+      "name": "core-integer-min",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[-9223372036854775808]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": "-9223372036854775808"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-integer-max",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[9223372036854775807]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": "9223372036854775807"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-integer-safe",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[9007199254740991]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": 9007199254740991
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-integer-wide",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[9007199254740992]}",
+      "expectedCore": {
+        "exit": "value",
+        "value": {
+          "kind": "int",
+          "value": "9007199254740992"
+        },
+        "executedReads": {},
+        "fuelUsed": 2
+      }
+    },
+    {
+      "name": "core-integer-unsafe-number",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":9223372036854775807}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":9223372036854775807}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-integer-overflow",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775808\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775808\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-integer-padded",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"09223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"09223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-integer-safe-text",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"7\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"7\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[7]}",
+      "expectedCore": "error"
+    },
+    {
+      "name": "core-integer-outside",
+      "call": "evaluateCoreProgram",
+      "programJson": "{\"params\":[{\"name\":\"value\",\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"param\",\"param\":0},\"ty\":{\"kind\":\"int\",\"lo\":\"-9223372036854775808\",\"hi\":\"9223372036854775807\"}}],\"result\":0}}",
+      "inputsJson": "{\"params\":[9223372036854775808]}",
+      "expectedCore": "error"
+    },
+    {
       "name": "core-program-evaluate-param",
       "expectedCore": {
         "exit": "value",
