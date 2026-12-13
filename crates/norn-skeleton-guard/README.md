@@ -42,3 +42,24 @@ Test and Kani configurations and files under `tests/`, `benches/`, and
 Append the reason to a suppression comment. Each guard measures existing
 findings against a shrink-only baseline. Remove entries or lower counts as
 the underlying findings are resolved.
+
+## Typed inputs and test evidence
+
+The `toml-first` check reports `typed-inputs` for Markdown and non-manifest
+TOML reads. Move structured inputs to typed code and delete their entries
+from `src/typed_inputs/backlog.rs`. Generate the release page with
+`norn-gate runnable-status --write`.
+
+Run `norn-gate check --only quality --no-cargo --base REF --verbose` for
+base and current example counts per package. The base supplies the ceiling.
+A new file, module, name or additional occurrence needs evidence even when
+another example disappears. Tables and loops alone receive no credit.
+
+Rust tests inside `proptest!` are properties. For attributed tests the guard
+recognizes calls to Hegel, property runners, Stateright searches, Verus,
+Spock, datafox and guard helpers. Use `assert_oracle` or `check_differential`
+for helpers comparing independent implementations. Reserve insta
+`assert_*snapshot!` for results with no other possible check. TypeScript
+`test` and `it` bodies can call `fc.property`, `fc.asyncProperty`, `hegel`,
+`assertOracle`, `checkDifferential`, `datafox` or `assertLint`.
+These structural checks cannot prove what a helper does.

@@ -10,7 +10,6 @@ const native = process.env.NORN_BIN
 const wasm = process.env.NORN_CHECKER_WASM_PKG
 if (process.env.CI && (!native || !wasm)) throw new Error("runnable docs require NORN_BIN and NORN_CHECKER_WASM_PKG")
 const releaseTest = native && wasm ? test : test.skip
-const statusTest = native && wasm && process.env.NORN_SKIP_RUNNABLE_STATUS !== "1" ? test : test.skip
 
 releaseTest("the runnable guide executes and native/WASM admission receipts agree", () => {
   const scratch = mkdtempSync(join(tmpdir(), "norn-docs-"))
@@ -32,11 +31,3 @@ releaseTest("the runnable guide executes and native/WASM admission receipts agre
     expect(reports[0].receiptSha256).toBe(reports[1].receiptSha256)
   } finally { rmSync(scratch, {recursive: true, force: true}) }
 }, 90_000)
-
-statusTest("each core status row executes one named release test", () => {
-  const run = spawnSync("cargo", ["run", "--locked", "--release", "--manifest-path", "crates/norn-skeleton-guard/Cargo.toml", "--target-dir", "crates/norn-skeleton-guard/target", "--bin", "norn-gate", "--", "runnable-status"], {
-    cwd: root, encoding: "utf8", timeout: 12 * 600_000, maxBuffer: 64 * 1024 * 1024,
-  })
-  expect(run.error).toBeUndefined()
-  if (run.status !== 0) throw new Error(run.stderr + run.stdout)
-}, 12 * 600_000 + 60_000)

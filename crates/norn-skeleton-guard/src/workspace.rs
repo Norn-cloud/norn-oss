@@ -1,5 +1,7 @@
 //! Shared workspace guard suite for the command line and integration tests.
 
+mod dispatch;
+use dispatch::{check_dependencies, check_soundness_guard, check_zen_guard};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +31,10 @@ use crate::workspace_policy::{self as policy, Findings, Members, read};
 use crate::{Violation, violation, workspace_files};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
+pub(crate) fn registered(name: &str) -> bool {
+    GUARDS.iter().any(|guard| guard.name == name)
+}
+
 const IR_SRC: &str = "crates/norn-ir/src";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -81,7 +87,7 @@ guards! {
     TestLoc, "test-loc", SourceMetrics, FullScan;
     LintPin, "lint-pin", SourceMetrics, FullScan;
     Laws, "laws", FullScan;
-    Quality, "quality", FullScan;
+    Quality, "quality", FullScan, WorkspaceFiles;
     BaselineShrink, "baseline-shrink-only";
     ScriptHygiene, "script-hygiene", WorkspaceFiles;
     RuntimeReachability, "runtime-reachability", FullScan;
@@ -177,6 +183,7 @@ pub struct GuardReport {
     pub total_violations: usize,
     /// Source scan counters.
     pub scan: ScanStats,
+    pub examples: std::collections::BTreeMap<String, [usize; 2]>,
     /// Explanation for using Cargo-free mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_fallback: Option<String>,
@@ -523,7 +530,15 @@ impl Workspace<'_> {
                 crate::dependency_manifest::dev_imports(self.root, inputs.graph())
             }
             Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
-            Guard::Quality => crate::quality::check(self.root, inputs.graph()),
+            Guard::Quality => {
+                let mut out = crate::quality::check(self.root, inputs.graph())?;
+                let mut audit = crate::examples::check(self.root, self.options.base, inputs.files)?;
+                out.append(&mut audit.findings);
+                if inputs.examples.set(audit).is_err() {
+                    return Err("duplicate test audit".into());
+                }
+                Ok(out)
+            }
             Guard::RuntimeReachability => crate::runtime_reachability::check(
                 self.root,
                 &self.config.runtime_reachability.baseline,
@@ -534,7 +549,15 @@ impl Workspace<'_> {
             Guard::SpecLinks => workspace_files::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::V2RuntimeReachability => Ok(crate::v2_reachability::check(inputs.graph())),
-            Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
+            Guard::TomlFirst => {
+                let mut out = workspace_files::toml_first(self.root, inputs.files)?;
+                out.extend(crate::typed_inputs::check(
+                    self.root,
+                    self.options.base,
+                    inputs.files,
+                )?);
+                Ok(out)
+            }
             Guard::ProductionConstructedVariants => {
                 Ok(crate::constructed_variants::check(inputs.graph()))
             }
@@ -716,6 +739,10 @@ impl Workspace<'_> {
         &self,
         files: &[crate::workspace_files::Entry],
     ) -> Result<Vec<Violation>, String> {
+        if self.root.join(GUARD_DIR).join("src/release.rs").is_file() {
+            crate::release::check(self.root, false)?;
+        }
+        crate::baseline_shrink::frozen_lines(self.root, self.options.base, "release/examples.rs")?;
         markdown::check_files(
             self.root,
             &read(&self.root.join(MARKDOWN_BASELINE))?,
@@ -724,73 +751,6 @@ impl Workspace<'_> {
         )
         .map_err(|err| err.to_string())
     }
-}
-
-fn check_soundness_guard(
-    id: Guard,
-    root: &Path,
-    files: &[crate::workspace_files::Entry],
-) -> Result<Vec<Violation>, String> {
-    if id == Guard::ActorLinkReadBoundary {
-        crate::soundness_guards::check_actor_link_read_boundary(root, files)
-    } else if id == Guard::NoPreconditionErrorCoercion {
-        crate::soundness_guards::check_no_precondition_error_coercion(root)
-    } else if id == Guard::ObligationsSubtypeWriterMatch {
-        crate::soundness_guards::check_obligations_subtype_writer_match(root, files)
-    } else if id == Guard::VerusManifest {
-        crate::soundness_guards::check_verus_manifest(root, files)
-    } else if id == Guard::V2ArtifactParity {
-        crate::v2_artifact_parity::check(root)
-    } else if id == Guard::NoHardcodedLocaleMaps {
-        crate::locale_maps::check(root, files)
-    } else {
-        Ok(Vec::new())
-    }
-}
-
-fn check_zen_guard(
-    id: Guard,
-    root: &Path,
-    inputs: &Inputs<'_>,
-) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let metadata = inputs.metadata;
-    if id == Guard::ZenPin {
-        let skip = metadata.is_none().then_some("resolved zen dependency");
-        Ok((policy::zen_vendor(root, metadata)?, skip))
-    } else {
-        let skip = metadata.is_none().then_some("resolved zen consumers");
-        Ok((
-            policy::zen_provenance(root, inputs.members, metadata)?,
-            skip,
-        ))
-    }
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "only resolved dependency guards reach this function"
-)]
-fn check_dependencies(
-    id: Guard,
-    metadata: Option<&Metadata>,
-    root: &Path,
-) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let Some(metadata) = metadata else {
-        return match id {
-            Guard::SkeletonDependencies => Ok((
-                crate::check_declared_dependencies(root)?,
-                Some("transitive dependency graph and resolved vendored paths"),
-            )),
-            _ => Ok((Vec::new(), Some("resolved dependency graph"))),
-        };
-    };
-    let findings = match id {
-        Guard::SkeletonDependencies => crate::check_dependencies(metadata),
-        Guard::AscentNoClock => crate::ascent::check(metadata),
-        Guard::Ring0Io => policy::ring0_io(metadata)?,
-        _ => return Err("unknown dependency guard".to_owned()),
-    };
-    Ok((findings, None))
 }
 
 fn cargo_disabled(stderr: &str) -> bool {
@@ -812,6 +772,7 @@ fn cargo_disabled(stderr: &str) -> bool {
 
 struct Inputs<'a> {
     metadata: Option<&'a Metadata>,
+    examples: OnceLock<crate::examples::Audit>,
     metrics: OnceLock<Result<SourceMetrics, String>>,
     laws: OnceLock<Result<crate::laws::Manifest, String>>,
     members: &'a Members,
@@ -945,6 +906,7 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         let files = join(inventory_task, "workspace files")?;
         let inputs = Inputs {
             metadata: metadata.cargo.as_ref(),
+            examples: OnceLock::new(),
             metrics: OnceLock::new(),
             laws: OnceLock::new(),
             members: &metadata.members,
@@ -992,6 +954,7 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
             elapsed_ms: started.elapsed().as_millis(),
             total_violations,
             scan,
+            examples: inputs.examples.into_inner().unwrap_or_default().counts,
             cargo_fallback: metadata.fallback,
             checks,
         })

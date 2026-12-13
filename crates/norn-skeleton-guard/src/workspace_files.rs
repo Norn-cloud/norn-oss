@@ -124,7 +124,7 @@ pub(crate) fn list(root: &Path) -> Result<Vec<Entry>, String> {
         .collect())
 }
 
-fn source(root: &Path, path: &str) -> Result<Option<String>, String> {
+pub(crate) fn source(root: &Path, path: &str) -> Result<Option<String>, String> {
     let path = root.join(path);
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => read(&path).map(Some),

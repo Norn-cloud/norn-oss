@@ -27,7 +27,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   explore                Check the manifest and run kernel Stateright tests on a build host
   report                 Audit clones, complexity, shape and tests
   quality                Report source quality findings
-  runnable-status        Verify the eight documented release tests
+  runnable-status        Check registered release evidence
   moon-crates            Sync or check Moon crate graphs against Cargo manifests
   rivetkit-channel       Verify RivetKit lockfile and storage-version channel rules
   zen-dependency-tree    Verify vendored zen dependency tree and feature profile
@@ -47,7 +47,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
   quality: --crate NAME
   report: --base REF --clones --complexity --shape --tests --lcov PATH --strict
-  runnable-status: --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)
+  runnable-status: --write or --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)
   moon-crates: --check
   rivetkit-channel: --base REF --require-lock
   zen-dependency-tree: --pin PATH --fixture PATH
@@ -300,6 +300,7 @@ fn parse_standalone_flag(
         },
         CliCommand::RunnableStatus(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
+            "--write" if bare => args.write = true,
             "--junit" => args.junit = Some(value()?.into()),
             _ => return Err(format!("{name} does not support {arg}")),
         },
@@ -472,6 +473,11 @@ fn render_human(
     let mut remaining = limit;
     let mut rules = std::collections::BTreeSet::new();
     let mut prose = std::collections::BTreeSet::new();
+    if verbose {
+        for (package, [base, current]) in &report.examples {
+            writeln!(out, "examples {package} {base} -> {current}")?;
+        }
+    }
     for check in &report.checks {
         if let Some(skipped) = check.skipped {
             if verbose {

@@ -23,6 +23,7 @@
 mod ascent;
 mod baseline_shrink;
 mod cli_compat;
+mod examples;
 pub mod ci {
     pub mod cache;
     pub(crate) mod facts;
@@ -58,6 +59,7 @@ mod production_ast;
 pub mod quality;
 pub mod ratchet;
 mod raw_json;
+pub mod release;
 pub mod report;
 pub mod ring0_boundary;
 mod route_authz;
@@ -69,6 +71,7 @@ mod soundness_guards;
 mod source_guards;
 mod stub_boundary_args;
 pub mod test_loc;
+mod typed_inputs;
 pub mod tzdb_pin;
 mod v2_artifact_parity;
 mod v2_reachability;
