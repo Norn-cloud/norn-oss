@@ -227,6 +227,25 @@ where
     V: serde::de::Visitor<'de>,
     E: serde::de::Error,
 {
+    match exact_integer(value) {
+        Some(n) => visitor.visit_i64(n),
+        None => visitor.visit_f64(value),
+    }
+}
+
+/// Keep the same numeric dispatch when metadata passes through a serde value
+/// tree before typed decoding. Core indices and fuel are integers there too.
+pub(crate) fn serialize_json_number<S: serde::Serializer>(
+    value: &f64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match exact_integer(*value) {
+        Some(n) => serializer.serialize_i64(n),
+        None => serializer.serialize_f64(*value),
+    }
+}
+
+fn exact_integer(value: f64) -> Option<i64> {
     const MAX_EXACT_INT: f64 = 9_007_199_254_740_992.0;
     if value.is_finite()
         && value.fract() == 0.0
@@ -238,7 +257,7 @@ where
             clippy::cast_possible_truncation,
             reason = "value is an exact finite integer in [-2^53, 2^53]"
         )]
-        return visitor.visit_i64(value as i64);
+        return Some(value as i64);
     }
-    visitor.visit_f64(value)
+    None
 }

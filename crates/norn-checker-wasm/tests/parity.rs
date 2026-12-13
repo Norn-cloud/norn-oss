@@ -182,6 +182,16 @@ fn check_matches_the_checker_called_directly() {
         assert_eq!(abi["admitted"], direct.receipt.admitted, "{name}: admitted");
     }
     let base = read("fixtures/law-ir/entities.json");
+    for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("law base")
+    {
+        let payload = envelope.payload.to_json_value();
+        let direct = payload
+            .decode::<norn_ir::EntityRoot>()
+            .expect("direct entity");
+        let wire = serde_json::to_value(payload).expect("entity metadata");
+        let round_trip = serde_json::from_value::<norn_ir::EntityRoot>(wire).expect("typed entity");
+        assert_eq!(round_trip, direct, "{}", envelope.artifact_id);
+    }
     let laws = read("fixtures/law-ir/laws.json");
     let pv = |s: String| serde_json::from_str::<Value>(&s).expect("json");
     for t in ["", r#","tenant":{"tenantId":"t1","namespace":"acme"}"#] {
@@ -190,6 +200,7 @@ fn check_matches_the_checker_called_directly() {
         let hon = pv(w::law_honesty_with_context_json(&laws, &ctx).expect("hon"));
         let arr = hon.as_array().expect("entries");
         let chk = w::check_artifact_set_json(&laws, &ctx).expect("chk");
+        assert_eq!(pv(chk.clone())["admitted"], true, "{chk}");
         let side = pv(w::grades_sidecar_with_context_json(&laws, &ctx, &chk).expect("side"));
         assert!(obs["format"].is_string() && side["format"].is_string());
         assert!(!arr.is_empty() && arr.iter().all(|e| e["proof"] != "unknown"));

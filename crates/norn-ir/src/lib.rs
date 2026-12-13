@@ -410,7 +410,11 @@ pub use policy_value::PolicyValue;
 pub enum JsonValue {
     Null,
     Bool(bool),
-    Number(f64),
+    Number(
+        #[serde(serialize_with = "members::serialize_json_number")]
+        #[schemars(with = "f64")]
+        f64,
+    ),
     String(String),
     Array(Vec<JsonValue>),
     Object(BTreeMap<String, JsonValue>),
