@@ -32,7 +32,7 @@
     "norn-workers": 518
   },
   "ts": {
-    "@norn/authoring": 12315,
-    "@norn/sdk": 6756
+    "@norn/authoring": 2205,
+    "@norn/sdk": 5559
   }
 }
