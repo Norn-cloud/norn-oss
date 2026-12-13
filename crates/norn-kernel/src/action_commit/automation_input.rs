@@ -417,13 +417,11 @@ mod tests {
                     }
                 }
             },
-            "derive": [
-                {
-                    "field": "updatedBy",
-                    "expression": "actor.subjectId",
-                    "inputRequired": false
-                }
-            ],
+            "derive": [{
+                "field": "updatedBy",
+                "expression": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "record", "members": {"subjectId": {"kind": "text", "maxBytes": 4096}}}, "op": {"kind": "read", "path": {"alias": "self", "property": "actor"}}}, {"id": 1, "ty": {"kind": "text", "maxBytes": 4096}, "op": {"kind": "field", "record": 0, "field": "subjectId"}}], "result": 1}},
+                "inputRequired": false
+            }],
             "effectProgram": {
                 "kind": "upsert_input_object",
                 "objectIdField": "orderId",

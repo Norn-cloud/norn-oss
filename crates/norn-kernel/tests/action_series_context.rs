@@ -6,7 +6,9 @@
 )]
 //! Generated keys use prepared input and declared reads for both commit and replay.
 use super::support::HookCell;
-use crate::support::{demo_scope, j, main_turn, put_fact};
+use crate::support::{
+    core_len_gt_zero, core_read, core_trim_input, demo_scope, j, jv, main_turn, put_fact,
+};
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -25,10 +27,9 @@ fn types() -> Vec<ObjectTypeDef> {
         r#"[{"name":"test.Company","properties":[{"id":"code","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]},{"name":"test.NamedOrder","properties":[{"id":"name","type":{"kind":"text"}},{"id":"company","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["name"],"namingSeries":{"pattern":"SO-{company}-{YYYY}-{#####}","timezone":"America/New_York","scopeFields":["company"],"resetPolicy":"year","gapPolicy":"gapless_within_commit"}}]}]"#,
     )
 }
+#[rustfmt::skip]
 fn action() -> ActionRoot {
-    j(
-        r#"{"actionId":"test.named_order.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"derive":[{"field":"company","expression":"upper(trim(input.company))"}],"slice":[{"name":"company","objectType":"test.Company","key":{"property":{"from":"input","property":"company"}}}],"preconditions":["len(name) > 0","slice.company.active"],"writes":[{"entityKind":"test.NamedOrder","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"test.NamedOrder","objectIdField":"name","entityArtifactId":"test.NamedOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"create_only"}}}"#,
-    )
+    jv(json!({"actionId":"test.named_order.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"derive":[{"field":"company","expression":core_trim_input("company")}],"slice":[{"name":"company","objectType":"test.Company","key":{"property":{"from":"input","property":"company"}}}],"preconditions":[core_len_gt_zero("self","name"),core_read("slice",&["company"],"active",json!({"kind":"bool"}))],"writes":[{"entityKind":"test.NamedOrder","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"test.NamedOrder","objectIdField":"name","entityArtifactId":"test.NamedOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"create_only"}}}))
 }
 fn call(action: &ActionRoot) -> ActionCall<'_> {
     ActionCall {
@@ -38,7 +39,7 @@ fn call(action: &ActionRoot) -> ActionCall<'_> {
         scope: demo_scope(),
         actor: "test:manager".to_owned(),
         approved_intent: None,
-        input: values(json!({"company": " acme "})),
+        input: values(json!({"company": " ACME "})),
         idempotency_key: "create-1".to_owned(),
         object_type: None,
         turn: main_turn("create-1-turn".to_owned(), 1_767_225_600_000),

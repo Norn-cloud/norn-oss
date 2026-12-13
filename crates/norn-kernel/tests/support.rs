@@ -370,3 +370,22 @@ pub(crate) fn vis(c: &Cell, ks: &[FactKey]) -> (Vec<FactState>, usize, usize, us
     let fs = ks.iter().map(|k| c.load(k).unwrap()).collect();
     (fs, c.ledger().len(), c.outbox().len(), c.timers().len())
 }
+#[rustfmt::skip]
+mod core_helpers {
+    use serde_json::{Value, json};
+    pub(crate) fn core_int_ty() -> Value { json!({"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"}) }
+    pub(crate) fn core_text_ty() -> Value { json!({"kind":"text","maxBytes":65536}) }
+    pub(crate) fn core_dec_ty(scale: u8) -> Value { let f = "9".repeat(usize::from(scale)); let (lo, hi) = if scale == 0 { ("-999999999999".to_owned(), "999999999999".to_owned()) } else { (format!("-999999999999.{f}"), format!("999999999999.{f}")) }; json!({"kind":"decimal","scale":scale,"lo":lo,"hi":hi}) }
+    pub(crate) fn core_path(alias: &str, hops: &[&str], prop: &str) -> Value { if hops.is_empty() { json!({"alias":alias,"property":prop}) } else { json!({"alias":alias,"hops":hops,"property":prop}) } }
+    pub(crate) fn core_prog(lets: Vec<Value>, result: u32) -> Value { json!({"params":[],"body":{"lets":lets,"result":result}}) }
+    pub(crate) fn core_read(alias: &str, hops: &[&str], prop: &str, ty: Value) -> Value { core_prog(vec![json!({"id":0,"ty":ty,"op":{"kind":"read","path":core_path(alias, hops, prop)}})], 0) }
+    pub(crate) fn core_actor_stamp() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"record","members":{"subjectId":core_text_ty()}},"op":{"kind":"read","path":{"alias":"self","property":"actor"}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"field","record":0,"field":"subjectId"}})], 1) }
+    pub(crate) fn core_clock_iso_stamp() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"record","members":{"nowIso":core_text_ty()}},"op":{"kind":"read","path":{"alias":"self","property":"clock"}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"field","record":0,"field":"nowIso"}})], 1) }
+    pub(crate) fn core_trim_input(field: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"read","path":{"alias":"input","property":field}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"un","fun":"trim","arg":0}})], 1) }
+    pub(crate) fn core_len_gt_zero(alias: &str, prop: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"read","path":core_path(alias, &[], prop)}}), json!({"id":1,"ty":{"kind":"int","lo":0,"hi":65536},"op":{"kind":"un","fun":"len","arg":0}}), json!({"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}}), json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}})], 3) }
+    pub(crate) fn core_cmp_int(alias: &str, hops: &[&str], prop: &str, op: &str, rhs: i64) -> Value { core_prog(vec![json!({"id":0,"ty":core_int_ty(),"op":{"kind":"read","path":core_path(alias, hops, prop)}}), json!({"id":1,"ty":{"kind":"int","lo":rhs,"hi":rhs},"op":{"kind":"const","value":{"kind":"int","value":rhs}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}})], 2) }
+    pub(crate) fn core_cmp_dec(alias: &str, hops: &[&str], prop: &str, scale: u8, op: &str, rhs: &str) -> Value { let dt = core_dec_ty(scale); core_prog(vec![json!({"id":0,"ty":dt,"op":{"kind":"read","path":core_path(alias, hops, prop)}}), json!({"id":1,"ty":dt,"op":{"kind":"const","value":{"kind":"decimal","value":rhs}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}})], 2) }
+    pub(crate) fn core_const_text(text: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"const","value":{"kind":"text","value":text}}})], 0) }
+    pub(crate) fn core_empty_list() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{}},"maxLen":0},"op":{"kind":"list","items":[]}})], 0) }
+}
+pub(crate) use core_helpers::*;

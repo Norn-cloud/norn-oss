@@ -19,7 +19,7 @@ use crate::support::*;
 use norn_checker::obligations::conservation::{self as cons, CellKey, Delta, Failure, Rational};
 use norn_ir::{
     ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, ObjectTypeName as OTN, UnitRef,
-    UnitSystem, UpsertWriteMode, ZenExpression,
+    UnitSystem, UpsertWriteMode,
 };
 use norn_kernel::agreement_replay::{Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind};
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
@@ -83,21 +83,19 @@ fn act(id: &str, tr: &str) -> ActionRoot {
 fn approve() -> ActionRoot {
     act("commerce.sales_order.approve", "approve")
 }
-fn approve_cmd(name: &str) -> ActionRoot {
+#[rustfmt::skip]
+fn approve_cmd(name: Value) -> ActionRoot {
     let mut a = approve();
-    a.commands = j(&format!(
-        r#"[{{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":"{name}","fields":{{}}}}]"#
-    ));
+    a.commands = jv(json!([{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":name,"fields":{}}]));
     a
 }
-fn approve_guarded(m: &str, o: &str, rs: &str) -> ActionRoot {
+#[rustfmt::skip]
+fn approve_guarded(m: Value, o: Value, rs: Value) -> ActionRoot {
     let mut p = base_act();
     p["actionId"] = json!("commerce.sales_order.approve");
     p["effectProgram"]["transition"] = json!("approve");
-    p["inputSchema"] = j(
-        r#"{"type":"object","properties":{"so_number":{"type":"string"},"modified":{"type":"string"},"owner":{"type":"string"},"rows":{"type":"array","items":{"type":"object","properties":{"item_code":{"type":"string"},"qty":{"type":"integer"}},"required":["item_code","qty"],"additionalProperties":false}}},"required":["so_number","modified","owner","rows"],"additionalProperties":false}"#,
-    );
-    p["commands"] = json!([{"connector":"erpnext","operation":"update","doctype":"Sales Order","name":"input.so_number","expectedModified":m,"fields":{"description":"input.owner"},"childMerges":[{"field":"items","ownershipField":"custom_norn_owner","ownershipValue":o,"rowKeyField":"item_code","rows":rs}]}]);
+    p["inputSchema"] = j(r#"{"type":"object","properties":{"so_number":{"type":"string"},"modified":{"type":"string"},"owner":{"type":"string"},"rows":{"type":"array","items":{"type":"object","properties":{"item_code":{"type":"string"},"qty":{"type":"integer"}},"required":["item_code","qty"],"additionalProperties":false}}},"required":["so_number","modified","owner","rows"],"additionalProperties":false}"#);
+    p["commands"] = json!([{"connector":"erpnext","operation":"update","doctype":"Sales Order","name":core_read("input",&[],"so_number",core_text_ty()),"expectedModified":m,"fields":{"description":core_read("input",&[],"owner",core_text_ty())},"childMerges":[{"field":"items","ownershipField":"custom_norn_owner","ownershipValue":o,"rowKeyField":"item_code","rows":rs}]}]);
     jv(p)
 }
 fn upsert_for(id: &str, kind: &str, mode: Value) -> ActionRoot {
@@ -202,7 +200,7 @@ fn ns_act(id: &str, ty: &str) -> ActionRoot {
     a.input_schema = j(
         r#"{"type":"object","properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"],"additionalProperties":false}"#,
     );
-    a.preconditions = vec![ZenExpression("len(name) > 0".into())];
+    a.preconditions = vec![jv(core_len_gt_zero("self", "name"))];
     a.commands.clear();
     a
 }
@@ -303,7 +301,7 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     let defs = imm_types();
     let cat = TypeCatalog::new(&defs);
     let mut ap = if with_cmd {
-        approve_cmd("input.so_number")
+        approve_cmd(core_read("input", &[], "so_number", core_text_ty()))
     } else {
         approve()
     };
@@ -479,9 +477,14 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
             ns_act("commerce.named_order.create", NAMED),
         );
         if emit_cmd {
-            a.commands = j(
-                r#"[{"connector":"erpnext","operation":"update","doctype":"Named Order","name":"input.name","fields":{"source_reference":"input.name"}}]"#,
-            );
+            let name_prog = core_read("input", &[], "name", core_text_ty());
+            a.commands = jv(json!([{
+                "connector": "erpnext",
+                "operation": "update",
+                "doctype": "Named Order",
+                "name": name_prog,
+                "fields": {"source_reference": name_prog}
+            }]));
         }
         let (mut cnts, mut alloc) = (BTreeMap::<_, u64>::new(), BTreeMap::new());
         for &(co, sl, ny) in calls {
@@ -541,16 +544,21 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         qe,
         AR::Decision(DR::InvalidOutput { reason }) if reason == "observation authorization did not match its prepared commit"
     ));
-    let items = serde_json::to_string(&(0..160).collect::<Vec<_>>()).unwrap();
-    let guard = format!("sum(map({items}, sum(map({items}, # * 2)))) > 0");
-    let deriv = format!("{guard} ? 'derived' : ''");
-    let cost = |s: &str| {
-        let e = norn_expr::Expression::compile(s).unwrap();
-        let b = norn_expr::EvaluationBudget::default();
-        e.evaluate(&norn_expr::Value::Null, b).unwrap().units_used()
+    #[rustfmt::skip]
+    let (flim, guard, deriv, gc, dc) = {
+        let flim = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
+        let items: Vec<u32> = vec![0; 150];
+        let st = json!({"kind":"int","lo":0,"hi":1_000_000});
+        let lt = json!({"kind":"text","maxBytes":16});
+        let base = vec![json!({"id":0,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}}), json!({"id":1,"ty":{"kind":"list","elem":{"kind":"int","lo":1,"hi":1},"maxLen":150},"op":{"kind":"list","items":items}}), json!({"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}}), json!({"id":3,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}}), json!({"id":4,"ty":st,"op":{"kind":"fold","list":1,"init":2,"acc":5,"elem":6,"step":{"lets":[{"id":7,"ty":st,"op":{"kind":"fold","list":1,"init":5,"acc":8,"elem":9,"step":{"lets":[{"id":10,"ty":{"kind":"int","lo":0,"hi":10},"op":{"kind":"bin","fun":"mul","lhs":9,"rhs":3}},{"id":11,"ty":st,"op":{"kind":"bin","fun":"add","lhs":8,"rhs":10}}],"result":11}}}],"result":7}}}), json!({"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":4,"rhs":2}})];
+        let guard = core_prog(base.clone(), 12);
+        let mut dl = base;
+        dl.push(json!({"id":13,"ty":lt,"op":{"kind":"if","cond":12,"then":{"lets":[{"id":14,"ty":lt,"op":{"kind":"const","value":{"kind":"text","value":"derived"}}}],"result":14},"otherwise":{"lets":[{"id":15,"ty":lt,"op":{"kind":"const","value":{"kind":"text","value":""}}}],"result":15}}}));
+        let deriv = core_prog(dl, 13);
+        let cost = |p: &Value| { let c = norn_core::admit_core(jv(p.clone()), &norn_core::CoreEnv { aliases: BTreeMap::new(), budget: flim }).unwrap(); norn_core::eval(&c, &norn_core::ValidatedInputs::new(&c, Vec::new(), BTreeMap::new()).unwrap()).unwrap().fuel_used };
+        let (gc, dc) = (cost(&guard), cost(&deriv));
+        (flim, guard, deriv, gc, dc)
     };
-    let flim = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
-    let (gc, dc) = (cost(&guard), cost(&deriv));
     let mut fdefs = owned_types();
     fdefs[0].owned_collections[0].max_rows.0 = 100;
     let fcat = TypeCatalog::new(&fdefs);
@@ -789,20 +797,17 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     };
     let run_ag = |mo: i64, ro: i64, ek: EvidenceKind| {
         let mut r = afix["rule"].clone();
+        let row = &mut r["graph"]["nodes"][1]["content"]["rules"][0];
+        row["out_commands"] = core_empty_list();
+        row["out_timers"] = core_empty_list();
         if ro != 0 {
-            let f = &mut r["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
-            let rep = format!("slice.credit.balance + event.input.amount + ({ro})");
-            *f = json!(
-                f.as_str()
-                    .unwrap()
-                    .replace("slice.credit.balance + event.input.amount", &rep)
-            );
+            row["out_facts"]["body"]["lets"][7]["op"]["value"]["value"] = json!(ro);
         }
         let sref = aact.synchronous_rule.clone().unwrap();
         let rs = [load_sync_rule(
             sref,
             &jv(r),
-            norn_expr::check::CHECKER_PROFILE,
+            norn_expr::CHECKER_PROFILE,
             "lr",
         )];
         let c = TypeCatalog::new(&ats).with_action_rules(&rs);
@@ -860,13 +865,24 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         EvidenceKind::Unknown
     );
     let (mut ic, _) = draft_order("SO-1");
-    let iact = approve_cmd("input.so_number");
+    let iact = approve_cmd(core_read("input", &[], "so_number", core_text_ty()));
     let mut gr = call(&iact, "SO-1", "a1");
     grant(&ic, &cat, &mut gr, &AllowWithNamingSeries);
     gr.turn.id = "other".into();
     assert_refused(&mut ic, &cat, &gr, CHANGED);
     let (mut uc, _) = draft_order("SO-1");
-    let guarded = approve_guarded("input.modified", "input.owner", "input.rows");
+    let row_ty =
+        json!({"kind": "record", "members": {"item_code": core_text_ty(), "qty": core_int_ty()}});
+    let guarded = approve_guarded(
+        core_read("input", &[], "modified", core_text_ty()),
+        core_read("input", &[], "owner", core_text_ty()),
+        core_read(
+            "input",
+            &[],
+            "rows",
+            json!({"kind": "list", "elem": row_ty, "maxLen": 64}),
+        ),
+    );
     let mut comp = gcall(&guarded, "ao");
     comp.input.insert("owner".into(), "caf\u{e9}".into());
     grant(&uc, &cat, &mut comp, &AllowWithNamingSeries);
@@ -940,15 +956,20 @@ fn synchronous_writer_projects_declared_slice_across_extensions() {
         let model = case["model"].as_str().unwrap();
         let mut types: Vec<ObjectTypeDef> = jv(fx["types"].clone());
         types.push(jv(fx["scoreTypes"][model].clone()));
-        let mut root = fx["rule"].clone();
-        root["inputSchema"]["properties"]["slice"] =
-            fx["slices"][case["schema"].as_str().unwrap()].clone();
-        root["graph"]["nodes"][1]["content"]["rules"][0]["f"] =
-            fx["writers"][case["writer"].as_str().unwrap()].clone();
         let inst = (model != "base").then(|| art.clone());
-        let orig = ActionSliceExtensions::from_artifacts(inst.as_slice()).unwrap();
-        let r = load_sync_rule(pin.clone(), &jv(root), "norn-zen/7", "test")
-            .with_slice_extensions(orig);
+        #[rustfmt::skip]
+        let r = {
+            let (t, mut root) = (core_text_ty(), fx["rule"].clone());
+            root["inputSchema"]["properties"]["slice"] = fx["slices"][case["schema"].as_str().unwrap()].clone();
+            let ft = json!({"kind":"record","members":{"key":t,"lifecycle":t,"objectType":t,"op":t,"transition":t}});
+            let lt = json!({"kind":"list","elem":ft,"maxLen":1});
+            let tr = |b: u32| vec![json!({"id":b,"ty":t,"op":{"kind":"read","path":{"alias":"event","hops":["input"],"property":"id"}}}), json!({"id":b+1,"ty":t,"op":{"kind":"const","value":{"kind":"text","value":"transition"}}}), json!({"id":b+2,"ty":t,"op":{"kind":"const","value":{"kind":"text","value":"test.Order"}}}), json!({"id":b+3,"ty":t,"op":{"kind":"const","value":{"kind":"text","value":"status"}}}), json!({"id":b+4,"ty":t,"op":{"kind":"const","value":{"kind":"text","value":"fulfil"}}}), json!({"id":b+5,"ty":ft,"op":{"kind":"record","fields":{"key":b,"lifecycle":b+3,"objectType":b+2,"op":b+1,"transition":b+4}}}), json!({"id":b+6,"ty":lt,"op":{"kind":"list","items":[b+5]}})];
+            let row = &mut root["graph"]["nodes"][1]["content"]["rules"][0];
+            (row["cm"], row["t"]) = (core_empty_list(), core_empty_list());
+            row["f"] = if case["writer"].as_str() == Some("extension") { core_prog(vec![json!({"id":0,"ty":t,"op":{"kind":"read","path":{"alias":"slice","hops":["score"],"property":"tenant__grade"}}}), json!({"id":1,"ty":t,"op":{"kind":"const","value":{"kind":"text","value":"A-17"}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}), json!({"id":3,"ty":lt,"op":{"kind":"if","cond":2,"then":{"lets":tr(4),"result":10},"otherwise":{"lets":[{"id":11,"ty":lt,"op":{"kind":"list","items":[]}}],"result":11}}})], 3) } else { core_prog(tr(0), 6) };
+            let orig = ActionSliceExtensions::from_artifacts(inst.as_slice()).unwrap();
+            load_sync_rule(pin.clone(), &jv(root), norn_expr::CHECKER_PROFILE, "test").with_slice_extensions(orig)
+        };
         let rules = [r];
         let mut cell = new_cell().with_types(types.clone());
         for (k, v) in [(&order, &fx["initial"]), (&score, &case["record"])] {

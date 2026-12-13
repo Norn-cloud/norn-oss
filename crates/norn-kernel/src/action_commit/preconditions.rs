@@ -401,7 +401,7 @@ mod tests {
             Ok(())
         }
     }
-    fn test_action(preconditions: &[&str]) -> ActionRoot {
+    fn test_action(preconditions: &[SV]) -> ActionRoot {
         let mut ps: serde_json::Map<String, SV> = (0..10_usize)
             .map(|i| (format!("f{i}"), json!({"type": "string"})))
             .collect();
@@ -424,35 +424,13 @@ mod tests {
         m.insert("leave_days_delta".to_owned(), n);
         m
     }
+    #[rustfmt::skip]
     fn empty_slice() -> LoadedActionSlice {
-        LoadedActionSlice {
-            facts: BTreeMap::new(),
-            reference_only: false,
-            values: JsonObject::new(),
-            entry_keys: BTreeMap::new(),
-            entry_list_keys: BTreeMap::new(),
-            link_reads: Vec::new(),
-            precondition_keys: BTreeSet::new(),
-            aggregates: JsonObject::new(),
-            predicate_reads: Vec::new(),
-            parameter_pins: Vec::new(),
-        }
+        LoadedActionSlice { facts: BTreeMap::new(), reference_only: false, values: JsonObject::new(), entry_keys: BTreeMap::new(), entry_list_keys: BTreeMap::new(), link_reads: Vec::new(), precondition_keys: BTreeSet::new(), aggregates: JsonObject::new(), predicate_reads: Vec::new(), parameter_pins: Vec::new() }
     }
-    fn context<'a>(
-        action: &'a ActionRoot,
-        catalog: &'a TypeCatalog<'a>,
-        input: &'a JsonObject,
-        slice: &'a LoadedActionSlice,
-    ) -> PreconditionContext<'a, Stub> {
-        PreconditionContext {
-            host: &NULL,
-            catalog,
-            action,
-            actor: "user:t",
-            authorizer: &AllowAll,
-            input,
-            slice,
-        }
+    #[rustfmt::skip]
+    fn context<'a>(action: &'a ActionRoot, catalog: &'a TypeCatalog<'a>, input: &'a JsonObject, slice: &'a LoadedActionSlice) -> PreconditionContext<'a, Stub> {
+        PreconditionContext { host: &NULL, catalog, action, actor: "user:t", authorizer: &AllowAll, input, slice }
     }
     #[rustfmt::skip]
     #[test]
@@ -464,46 +442,56 @@ norn_testkit::finite::check_property(-4_i64..=4, |secret| {
         let input = BTreeMap::from([("f0".into(), RuntimeValue::String("v0".into()))]);
         slice.values.insert("d".into(), RuntimeValue::Object(BTreeMap::from([("n".into(), RuntimeValue::String("ok".into())), ("secret".into(), RuntimeValue::Number(Decimal::from(secret)))])));
         let key = json!({"property": {"from": "input", "property": "f0"}});
-        for (expr, refused) in [("100 / slice.d.secret", true), ("slice.d.n", false)] {
+        let int_ty = json!({"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"});
+        let txt_ty = json!({"kind":"text","maxBytes":4096});
+        let fallible_secret = json!({"params":[],"body":{"lets":[{"id":0,"ty":int_ty,"op":{"kind":"read","path":{"alias":"self","hops":["slice","d"],"property":"secret"}}},{"id":1,"ty":{"kind":"int","lo":100,"hi":100},"op":{"kind":"const","value":{"kind":"int","value":100}}},{"id":2,"ty":int_ty,"op":{"kind":"div","num":1,"den":0,"rounding":"toward_zero","scale":0}}],"result":2}});
+        let total_plain = json!({"params":[],"body":{"lets":[{"id":0,"ty":txt_ty,"op":{"kind":"read","path":{"alias":"self","hops":["slice","d"],"property":"n"}}}],"result":0}});
+        for (label, expr, f1_ty, refused) in [("secret-div", fallible_secret, json!({"type":"integer"}), true), ("plain-n", total_plain, json!({"type":"string"}), false)] {
             let mut action = test_action(&[]);
-            (action.input_schema, action.slice, action.derive) = serde_json::from_value(json!([{"type":"object","additionalProperties":false,"properties":{"f0":{"type":"string"},"f1":{"type":"string"}},"required":["f0","f1"]}, [{"name":"d","objectType":"demo.Drawer","key":key}], [{"field":"f1","expression":expr,"inputRequired":false}]])).expect("action fields");
+            (action.input_schema, action.slice, action.derive) = serde_json::from_value(json!([{"type":"object","additionalProperties":false,"properties":{"f0":{"type":"string"},"f1":f1_ty},"required":["f0","f1"]}, [{"name":"d","objectType":"demo.Drawer","key":key}], [{"field":"f1","expression":expr,"inputRequired":false}]])).expect("action fields");
             let ctx = context(&action, &catalog, &input, &slice);
             let call = super::super::types::ActionCall { action: &action, action_artifact_id: "a", action_version: "1", scope: BTreeMap::new(), actor: "user:t".into(), approved_intent: None, input: input.clone(), idempotency_key: "k".into(), object_type: None, turn: crate::decision_commit::DecisionTurn { id: "t".into(), now: crate::observations::LogicalTime::from_millis(1), world: crate::observations::World::Main, consumes: None }, trace: None };
             let mut prep = super::super::input::prepare_action_input::<&'static str>(&action, &input).expect("prep");
             let post = super::super::post_slice::apply_post_slice_derivations((&NULL, &AllowAll), &catalog, &call, &mut prep, &slice, 65_536);
-            assert_eq!(matches!(enforce_action_reveal_clearance(&ctx), Err(ActionRefusal::TargetNotFound)), refused, "{expr}");
-            assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{expr}");
-            assert_eq!(post.is_ok(), !refused, "ok:{expr}");
+            assert_eq!(matches!(enforce_action_reveal_clearance(&ctx), Err(ActionRefusal::TargetNotFound)), refused, "{label}");
+            assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{label}");
+            assert_eq!(post.is_ok(), !refused, "ok:{label}");
         }
         });
-}
+    }
+    #[rustfmt::skip]
     #[test]
     fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
         norn_testkit::finite::check_property(1..=8, |magnitude| {
             let (types, ok_in) = (Vec::new(), test_input(&format!("-{magnitude}.2500")));
-            let catalog = TypeCatalog::new(&types);
-            let slice = empty_slice();
-            let mut ps: Vec<_> = (0..10_usize)
-                .map(|i| format!("input.f{i} == 'v{i}'"))
-                .collect();
-            ps.extend(["x1", "x2", "x3", "x4"].map(|x| format!("input.f0 != '{x}'")));
-            ps.push("input.leave_days_delta < 0".to_owned());
-            let fifteen = ps.join(" and ");
-            let run = |expr: &str, input: &JsonObject, fuel: u64| {
-                let action = test_action(&[expr]);
-                let ctx = context(&action, &catalog, input, &slice);
-                let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
-                check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
+            let (catalog, slice) = (TypeCatalog::new(&types), empty_slice());
+            let txt_ty = json!({"kind": "text", "maxBytes": 4096});
+            let dec_ty = json!({"kind": "decimal", "scale": 4, "lo": "-999999.9999", "hi": "999999.9999"});
+            let (mut lets, mut id, mut acc) = (Vec::new(), 0_u32, None::<u32>);
+            let mut cmp = |p: String, ty: &SV, lit: SV, fun: &str| {
+                let (r, c, b) = (id, id.saturating_add(1), id.saturating_add(2));
+                id = id.saturating_add(3);
+                lets.extend([json!({"id":r,"ty":ty,"op":{"kind":"read","path":{"alias":"input","property":p}}}), json!({"id":c,"ty":ty,"op":{"kind":"const","value":lit}}), json!({"id":b,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":fun,"lhs":r,"rhs":c}})]);
+                acc = Some(if let Some(prev) = acc { let a = id; id = id.saturating_add(1); lets.push(json!({"id":a,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":prev,"rhs":b}})); a } else { b });
             };
+            for i in 0..10_usize { cmp(format!("f{i}"), &txt_ty, json!({"kind":"text","value":format!("v{i}")}), "eq"); }
+            for x in ["x1", "x2", "x3", "x4"] { cmp("f0".into(), &txt_ty, json!({"kind":"text","value":x}), "ne"); }
+            cmp("leave_days_delta".into(), &dec_ty, json!({"kind":"decimal","value":"0.0000"}), "lt");
+            let fifteen = json!({"params": [], "body": {"lets": lets, "result": acc.expect("conjunct")}});
+            let simple_eq = json!({"params":[],"body":{"lets":[{"id":0,"ty":txt_ty,"op":{"kind":"read","path":{"alias":"input","property":"f0"}}},{"id":1,"ty":txt_ty,"op":{"kind":"const","value":{"kind":"text","value":"v0"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
+            let run = |expr: &SV, input: &JsonObject, fuel: u64| { let action = test_action(std::slice::from_ref(expr)); let ctx = context(&action, &catalog, input, &slice); let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize); check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new) };
             let ok = run(&fifteen, &ok_in, 1_000_000).expect("15-conjunct passes");
             assert!(ok.len() == 1 && ok.first().is_some_and(|o| o.satisfied));
             let fe = run(&fifteen, &test_input("1.0000"), 1_000_000).expect_err("false");
             assert!(matches!(*fe, AR::PreconditionFailed { reason: None, .. }));
             assert_eq!(fe.refusal().category, RC::Precondition);
-            let be = run("input.f0 == 'v0'", &ok_in, 1).expect_err("budget");
+            let be = run(&simple_eq, &ok_in, 1).expect_err("budget");
             assert!(matches!(*be, AR::ExpressionBudgetExceeded { limit: 1 }));
             assert_eq!(be.refusal().category, RC::Limit);
-            for bad in ["1 +", "1 + 1", "date('not-a-date') == date('2026-01-01')"] {
+            let bad_unbound = json!({"params":[],"body":{"lets":[],"result":99}});
+            let bad_non_bool = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}}],"result":0}});
+            let bad_date = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"date"},"op":{"kind":"read","path":{"alias":"input","property":"f0"}}},{"id":1,"ty":{"kind":"date"},"op":{"kind":"const","value":{"kind":"date","value":"2026-01-01"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
+            for bad in [&bad_unbound, &bad_non_bool, &bad_date] {
                 let err = run(bad, &ok_in, 1_000_000).expect_err("eval error");
                 assert!(matches!(*err, AR::PreconditionEvaluationError { .. }));
                 assert_eq!(err.code(), "action.precondition_evaluation_error");
