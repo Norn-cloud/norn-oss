@@ -454,8 +454,12 @@ jobs:
           clean=(env -i "PATH=$PATH" "HOME=$HOME" "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" CI=true)
           if [[ $NORN_CI_TASK == native-1 ]]; then
             # Reuse the exact nextest executable. Never rebuild after a compile failure.
-            test_name=typed_payload_roots_schema::payload_root_schemas_are_checked_in_and_current
-            grep -qF "$test_name" target/nextest/ci-rest-1/junit.xml || exit 0
+            report=$PWD/target/nextest/ci-rest-1/junit.xml
+            [[ -f $report ]] || exit 0
+            selectors=(
+              typed_payload_roots_schema::payload_root_schemas_are_checked_in_and_current
+              mapping_ir::mapping_ir_schema_is_checked_in_and_current
+            )
             suites=()
             for dep in target/debug/deps/suites-*.d; do
               [[ -f $dep && -x ${dep%.d} && ! -L ${dep%.d} ]] || continue
@@ -465,9 +469,12 @@ jobs:
             git diff --quiet "$GITHUB_SHA" -- crates/norn-ir/schema
             (
               cd crates/norn-ir
-              if "${clean[@]}" "${suites[0]}" "$test_name" --exact; then exit 0; fi
-              "${clean[@]}" NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 "${suites[0]}" "$test_name" --exact |
-                tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+              for test_name in "${selectors[@]}"; do
+                grep -qF "$test_name" "$report" || continue
+                if "${clean[@]}" "${suites[0]}" "$test_name" --exact; then continue; fi
+                "${clean[@]}" NORN_IR_UPDATE_PAYLOAD_SCHEMAS=1 "${suites[0]}" "$test_name" --exact |
+                  tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+              done
             )
           else
             script=scripts/dev/refresh-core-fixtures.ts
