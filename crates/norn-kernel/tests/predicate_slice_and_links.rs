@@ -1,5 +1,6 @@
 use crate::support::{
-    Cell, HookCell, add_link, array_schema, assert_hegel, closed_schema, commit_links, demo_scope,
+    Cell, HookCell, add_link, array_schema, assert_hegel, closed_schema, commit_links,
+    core_cmp_int, core_dec_ty, core_empty_list, core_int_ty, core_prog, core_text_ty, demo_scope,
     fact_value, fk, j, jv, key, main_turn, new_cell, put_commit, rec, scalar_schema,
 };
 use norn_ir::{ActionRoot, ActionRuleRef, DecisionOutput, LinkChangeOp, ObjectTypeDef, RuleRoot};
@@ -46,8 +47,8 @@ fn plan_input(slots: bool) -> Value {
     scalar_schema(&fields)
 }
 fn rule(
-    facts: &str,
-    links: &str,
+    facts: &Value,
+    links: &Value,
     ops: &[&str],
     roles: &[&str],
     all_agents: bool,
@@ -117,7 +118,7 @@ fn rule(
         {"id":"in","name":"input","type":"inputNode"},
         {"id":"decision","name":"decision","type":"decisionTableNode","content":{
         "hitPolicy":"first","inputs":[{"id":"condition","name":"condition","type":"expression"}],
-        "outputs":fields,"rules":[{"_id":"row_0","condition":"","facts":facts,"links":links,"commands":"[]","timers":"[]"}]}},
+        "outputs":fields,"rules":[{"_id":"row_0","facts":facts,"links":links,"commands":core_empty_list(),"timers":core_empty_list()}]}},
         {"id":"out","name":"output","type":"outputNode"}],
         "edges":[{"id":"edge_0","sourceId":"in","targetId":"decision","type":"edge"},
         {"id":"edge_1","sourceId":"decision","targetId":"out","type":"edge"}]}
@@ -136,35 +137,129 @@ fn rule(
     )
     .unwrap()
 }
-fn link_expr(op: &str, source: &str, role: &str, ty: &str, target: &str) -> String {
-    format!(
-        "{{op: '{op}', sourceType: '{ITEM}', sourceKey: {source}, link: '{role}', targetType: '{ty}', targetKey: {target}}}"
-    )
-}
-fn batch(count: usize, two_roles: bool) -> (String, String) {
-    let tags = (1..=count)
-        .map(|i| format!("'{i:02}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let facts = format!(
-        "map([{tags}], {{op: 'create', objectType: '{ITEM}', key: 'C-batch-' + #, values: {{commitment_id: 'C-batch-' + #, agent_id: event.input.agent_id, starts_at: '2026-11-23T11:' + # + ':00Z', ends_at: '2026-11-23T11:' + # + ':30Z', start_min: 660, end_min: 690, hours: 0.50}}}})"
+type LinkRow<'a> = (
+    &'a str,
+    String,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn links_prog(rows: &[LinkRow<'_>]) -> Value {
+    let (text_ty, mut lets, mut reads, mut items) =
+        (core_text_ty(), Vec::new(), BTreeMap::new(), Vec::new());
+    let link_ty = json!({"kind":"record","members":{"link":text_ty,"op":text_ty,"sourceKey":text_ty,"sourceType":text_ty,"targetKey":text_ty,"targetType":text_ty}});
+    let mut push = |ty: Value, op: Value| -> u32 {
+        let id = u32::try_from(lets.len()).unwrap();
+        lets.push(json!({"id":id,"ty":ty,"op":op}));
+        id
+    };
+    let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
+    for (op, src, role, tty, in_prop, lit) in rows {
+        let (op_id, src_ty_id, src_id, role_id, target_ty_id) = (
+            push(text_ty.clone(), txt(op)),
+            push(text_ty.clone(), txt(ITEM)),
+            push(text_ty.clone(), txt(src)),
+            push(text_ty.clone(), txt(role)),
+            push(text_ty.clone(), txt(tty)),
+        );
+        let target_id = if let Some(prop) = in_prop {
+            if let Some(&cached) = reads.get(prop) {
+                cached
+            } else {
+                let id = push(
+                    text_ty.clone(),
+                    json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":prop}}),
+                );
+                reads.insert(prop, id);
+                id
+            }
+        } else {
+            push(text_ty.clone(), txt(lit.unwrap()))
+        };
+        items.push(push(
+            link_ty.clone(),
+            json!({"kind":"record","fields":{"link":role_id,"op":op_id,"sourceKey":src_id,"sourceType":src_ty_id,"targetKey":target_id,"targetType":target_ty_id}}),
+        ));
+    }
+    let out = push(
+        json!({"kind":"list","elem":link_ty,"maxLen":items.len().max(1)}),
+        json!({"kind":"list","items":items}),
     );
-    let map = |role, ty, target| {
-        format!(
-            "map([{tags}], {})",
-            link_expr("add", "'C-batch-' + #", role, ty, target)
-        )
+    core_prog(lets, out)
+}
+fn batch(count: usize, two_roles: bool) -> (Value, Value) {
+    let (t, it, d2, mut lets, mut items) = (
+        core_text_ty(),
+        core_int_ty(),
+        core_dec_ty(2),
+        Vec::new(),
+        Vec::new(),
+    );
+    let vt = json!({"kind":"record","members":{"agent_id":t,"commitment_id":t,"end_min":it,"ends_at":t,"hours":d2,"start_min":it,"starts_at":t}});
+    let ft = json!({"kind":"record","members":{"key":t,"objectType":t,"op":t,"values":vt}});
+    let mut push = |ty: Value, op: Value| -> u32 {
+        let id = u32::try_from(lets.len()).unwrap();
+        lets.push(json!({"id":id,"ty":ty,"op":op}));
+        id
     };
-    let agent = map("for_agent", AGENT, "event.input.agent_id");
-    let links = if two_roles {
-        format!(
-            "flatten([{agent}, {}])",
-            map("for_plan", PLAN, "event.input.plan_id")
-        )
-    } else {
-        agent
-    };
-    (facts, links)
+    let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
+    let (aid, cop, tyc, smin, emin, hrs) = (
+        push(
+            t.clone(),
+            json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":"agent_id"}}),
+        ),
+        push(t.clone(), txt("create")),
+        push(t.clone(), txt(ITEM)),
+        push(
+            it.clone(),
+            json!({"kind":"const","value":{"kind":"int","value":660}}),
+        ),
+        push(
+            it,
+            json!({"kind":"const","value":{"kind":"int","value":690}}),
+        ),
+        push(
+            d2,
+            json!({"kind":"const","value":{"kind":"decimal","value":"0.50"}}),
+        ),
+    );
+    let mut lrows = Vec::new();
+    for i in 1..=count {
+        let key = format!("C-batch-{i:02}");
+        let (k, sa, ea) = (
+            push(t.clone(), txt(&key)),
+            push(t.clone(), txt(&format!("2026-11-23T11:{i:02}:00Z"))),
+            push(t.clone(), txt(&format!("2026-11-23T11:{i:02}:30Z"))),
+        );
+        let v = push(
+            vt.clone(),
+            json!({"kind":"record","fields":{"agent_id":aid,"commitment_id":k,"end_min":emin,"ends_at":ea,"hours":hrs,"start_min":smin,"starts_at":sa}}),
+        );
+        items.push(push(
+            ft.clone(),
+            json!({"kind":"record","fields":{"key":k,"objectType":tyc,"op":cop,"values":v}}),
+        ));
+        lrows.push(("add", key, "for_agent", AGENT, Some("agent_id"), None));
+    }
+    if two_roles {
+        for i in 1..=count {
+            lrows.push((
+                "add",
+                format!("C-batch-{i:02}"),
+                "for_plan",
+                PLAN,
+                Some("plan_id"),
+                None,
+            ));
+        }
+    }
+    let out = push(
+        json!({"kind":"list","elem":ft,"maxLen":items.len().max(1)}),
+        json!({"kind":"list","items":items}),
+    );
+    (core_prog(lets, out), links_prog(&lrows))
 }
 fn batch_rule(count: usize, two_roles: bool) -> SynchronousRule {
     let (facts, links) = batch(count, two_roles);
@@ -198,10 +293,43 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
             .as_array_mut()
             .unwrap()
             .push(json!({"entityKind":ITEM,"change":"created"}));
-        guards.extend([
-            "intervals_overlap(timestamp(input.slot_start), timestamp(input.slot_end), timestamp(input.window_start), timestamp(input.window_end))",
-            "all(slice.existing, seconds_between(timestamp(#.starts_at), timestamp(#.ends_at)) > 0 and (#.end_min <= input.slot_start_min or #.start_min >= input.slot_end_min))",
-        ]);
+        let (overlap_guard, disjoint_guard) = {
+            let it = core_int_ty();
+            let ov = core_prog(
+                vec![
+                    json!({"id":0,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"slot_start"}}}),
+                    json!({"id":1,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"slot_end"}}}),
+                    json!({"id":2,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"window_start"}}}),
+                    json!({"id":3,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"window_end"}}}),
+                    json!({"id":4,"ty":{"kind":"bool"},"op":{"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":2,"bEnd":3}}),
+                ],
+                4,
+            );
+            let elem = json!({"kind":"record","members":{"starts_at":{"kind":"instant"},"ends_at":{"kind":"instant"},"start_min":it,"end_min":it}});
+            let dj = core_prog(
+                vec![
+                    json!({"id":0,"ty":{"kind":"list","elem":elem,"maxLen":256},"op":{"kind":"read","path":{"alias":"slice","property":"existing"}}}),
+                    json!({"id":1,"ty":it,"op":{"kind":"read","path":{"alias":"input","property":"slot_start_min"}}}),
+                    json!({"id":2,"ty":it,"op":{"kind":"read","path":{"alias":"input","property":"slot_end_min"}}}),
+                    json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}),
+                    json!({"id":4,"ty":{"kind":"bool"},"op":{"kind":"fold","list":0,"init":3,"acc":5,"elem":6,"step":{"lets":[
+                        {"id":7,"ty":{"kind":"instant"},"op":{"kind":"field","record":6,"field":"starts_at"}},
+                        {"id":8,"ty":{"kind":"instant"},"op":{"kind":"field","record":6,"field":"ends_at"}},
+                        {"id":9,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"lt","lhs":7,"rhs":8}},
+                        {"id":10,"ty":it,"op":{"kind":"field","record":6,"field":"end_min"}},
+                        {"id":11,"ty":it,"op":{"kind":"field","record":6,"field":"start_min"}},
+                        {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":10,"rhs":1}},
+                        {"id":13,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":11,"rhs":2}},
+                        {"id":14,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":12,"rhs":13}},
+                        {"id":15,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":9,"rhs":14}},
+                        {"id":16,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":5,"rhs":15}}
+                    ],"result":16}}}),
+                ],
+                4,
+            );
+            (ov, dj)
+        };
+        guards.extend([overlap_guard, disjoint_guard]);
     }
     if aggregate {
         let mut count = selection;
@@ -209,7 +337,7 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
         count["objectType"] = json!(ITEM);
         count["aggregate"] = json!({"kind":"count"});
         action["aggregates"] = json!([count]);
-        guards.push("aggregates.existing_count >= 0");
+        guards.push(core_cmp_int("aggregates", &[], "existing_count", "ge", 0));
     }
     action["preconditions"] = json!(guards);
     jv(action)
@@ -481,15 +609,38 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
     norn_testkit::finite::check_property([false, true], |cardinality| {
         let mut cell = seeded(&types);
         let mut doc = serde_json::to_value(action(50, true, false)).unwrap();
-        let link = |id| link_expr("add", "'C-batch-01'", "for_agent", AGENT, id);
         let links = if cardinality {
             put(&mut cell, AGENT, "A2", json!({"agent_id":"A2"}));
             doc["slice"].as_array_mut().unwrap().push(
                 json!({"name":"all_agents","objectType":AGENT,"key":{"predicate":{"maxItems":10}}}),
             );
-            format!("[{},{}]", link("'A1'"), link("'A2'"))
+            links_prog(&[
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A1"),
+                ),
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A2"),
+                ),
+            ])
         } else {
-            format!("[{}]", link("'A-MISSING'"))
+            links_prog(&[(
+                "add",
+                "C-batch-01".into(),
+                "for_agent",
+                AGENT,
+                None,
+                Some("A-MISSING"),
+            )])
         };
         let rules = [rule(&facts, &links, &["add"], &["for_agent"], cardinality)];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
@@ -517,8 +668,14 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         let before = cell.load_link(&edge).unwrap();
         let ledger = cell.ledger().len();
         let op = op.as_str();
-        let links = format!("[{}]", link_expr(op, "'C0'", "for_agent", AGENT, "'A1'"));
-        let rules = [rule("[]", &links, &[op], &["for_agent"], false)];
+        let links = links_prog(&[(op, "C0".into(), "for_agent", AGENT, None, Some("A1"))]);
+        let rules = [rule(
+            &core_empty_list(),
+            &links,
+            &[op],
+            &["for_agent"],
+            false,
+        )];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let result = commit_action(
             &mut cell,

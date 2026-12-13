@@ -76,7 +76,7 @@ fn rule() -> SynchronousRule {
         &serde_json::from_value(payload).unwrap(),
         &BTreeMap::new(),
         norn_kernel::DecisionBinding {
-            profile_id: "norn-zen/7".into(),
+            profile_id: "norn-core/1".into(),
             environment_hash: "sqlite-action".into(),
         },
     )
@@ -728,7 +728,7 @@ fn quantity_action() -> (ActionRoot, SynchronousRule) {
         &writer,
         &BTreeMap::new(),
         norn_kernel::DecisionBinding {
-            profile_id: "norn-zen/7".into(),
+            profile_id: "norn-core/1".into(),
             environment_hash: env.sha256,
         },
     )

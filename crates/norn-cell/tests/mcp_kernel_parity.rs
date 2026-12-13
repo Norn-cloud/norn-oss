@@ -1,9 +1,9 @@
 use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use std::collections::BTreeSet;
 
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionInputDerivation, ActionRoot, Decimal, JsonObject, JsonValue, RuntimeObject, RuntimeValue,
-    ZenExpression,
 };
 use norn_kernel::{ActionRefusal, actor_derived_fields, prepare_action_input_for_call};
 use norn_projections::mcp::{action_tool, action_tool_with_server_filled};
@@ -13,30 +13,91 @@ use serde_json::{Value, json};
 enum ExprKind {
     TrimInput,
     DefaultInput,
-    RootDefaultInput,
-    DollarNonRootInput,
     ClosureConstant,
     ActorSubject,
-    RootActorSubject,
+    DirectActorAlias,
     InputOrActor,
     Constant,
     Malformed,
 }
 
+#[allow(clippy::unwrap_used, reason = "valid CoreProgram JSON builder")]
+fn core_prog(lets: Value, result: u32) -> CoreProgram {
+    serde_json::from_value(Value::Object(serde_json::Map::from_iter([
+        ("params".into(), Value::Array(Vec::new())),
+        (
+            "body".into(),
+            Value::Object(serde_json::Map::from_iter([
+                ("lets".into(), lets),
+                ("result".into(), Value::from(result)),
+            ])),
+        ),
+    ])))
+    .unwrap()
+}
+
 impl ExprKind {
-    fn render(self, field: &str) -> String {
-        match self {
-            Self::TrimInput => format!("trim(input.{field})"),
-            Self::DefaultInput => format!("input.{field} ?? 'fallback'"),
-            Self::RootDefaultInput => format!("$root.input.{field} ?? 'root-fallback'"),
-            Self::DollarNonRootInput => format!("$.input.{field} ?? 'dollar-fallback'"),
-            Self::ClosureConstant => "len(map([1], #)) > 0 ? 'yes' : 'no'".to_owned(),
-            Self::ActorSubject => "actor.subjectId".to_owned(),
-            Self::RootActorSubject => "$root.actor.subjectId".to_owned(),
-            Self::InputOrActor => format!("input.{field} ?? actor.subjectId"),
-            Self::Constant => "'fixed'".to_owned(),
-            Self::Malformed => "1 +".to_owned(),
-        }
+    fn render(self, field: &str) -> CoreProgram {
+        let tx = json!({"kind":"text","maxBytes":256});
+        let opt = json!({"kind":"option","inner":tx});
+        let num = json!({"kind":"int","lo":0,"hi":10});
+        let stamp = |b: u32| {
+            json!([
+                {"id":b,"ty":{"kind":"record","members":{"subjectId":tx}},"op":{"kind":"read","path":{"alias":"self","property":"actor"}}},
+                {"id":b.saturating_add(1),"ty":tx,"op":{"kind":"field","record":b,"field":"subjectId"}}
+            ])
+        };
+        let opt_if = |alt: Value, r: u32| {
+            core_prog(
+                json!([
+                    {"id":0,"ty":opt,"op":{"kind":"read","path":{"alias":"input","property":field}}},
+                    {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+                    {"id":2,"ty":tx,"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":tx,"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":alt,"result":r}}}
+                ]),
+                2,
+            )
+        };
+        let (lets, res) = match self {
+            Self::TrimInput => (
+                json!([
+                    {"id":0,"ty":tx,"op":{"kind":"read","path":{"alias":"input","property":field}}},
+                    {"id":1,"ty":tx,"op":{"kind":"un","fun":"trim","arg":0}}
+                ]),
+                1,
+            ),
+            Self::DefaultInput => {
+                return opt_if(
+                    json!([{"id":4,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"fallback"}}}]),
+                    4,
+                );
+            }
+            Self::ClosureConstant => (
+                json!([
+                    {"id":0,"ty":num,"op":{"kind":"const","value":{"kind":"int","value":1}}},
+                    {"id":1,"ty":{"kind":"list","elem":num,"maxLen":1},"op":{"kind":"list","items":[0]}},
+                    {"id":2,"ty":num,"op":{"kind":"const","value":{"kind":"int","value":0}}},
+                    {"id":3,"ty":num,"op":{"kind":"fold","list":1,"init":2,"acc":4,"elem":5,"step":{"lets":[{"id":6,"ty":num,"op":{"kind":"bin","fun":"add","lhs":4,"rhs":5}}],"result":6}}},
+                    {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":3,"rhs":2}},
+                    {"id":8,"ty":tx,"op":{"kind":"if","cond":7,"then":{"lets":[{"id":9,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"yes"}}}],"result":9},"otherwise":{"lets":[{"id":10,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"no"}}}],"result":10}}}
+                ]),
+                8,
+            ),
+            Self::ActorSubject => (stamp(0), 1),
+            Self::DirectActorAlias => (
+                json!([{"id":0,"ty":tx,"op":{"kind":"read","path":{"alias":"actor","property":"subjectId"}}}]),
+                0,
+            ),
+            Self::InputOrActor => return opt_if(stamp(4), 5),
+            Self::Constant => (
+                json!([{"id":0,"ty":tx,"op":{"kind":"const","value":{"kind":"text","value":"fixed"}}}]),
+                0,
+            ),
+            Self::Malformed => (
+                json!([{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"int","value":1}}}]),
+                0,
+            ),
+        };
+        core_prog(lets, res)
     }
 
     const fn is_malformed(self) -> bool {
@@ -161,11 +222,9 @@ fn expr_kind_strategy() -> Gen<gs::SampledFromGenerator<'static, ExprKind>> {
     Gen(gs::sampled_from(vec![
         ExprKind::TrimInput,
         ExprKind::DefaultInput,
-        ExprKind::RootDefaultInput,
-        ExprKind::DollarNonRootInput,
         ExprKind::ClosureConstant,
         ExprKind::ActorSubject,
-        ExprKind::RootActorSubject,
+        ExprKind::DirectActorAlias,
         ExprKind::InputOrActor,
         ExprKind::Constant,
         ExprKind::Malformed,
@@ -253,7 +312,7 @@ fn build_action_envelope(
             let field = FIELDS.get(idx).copied().unwrap_or("a");
             ActionInputDerivation {
                 field: field.to_owned(),
-                expression: ZenExpression(kind.render(field)),
+                expression: kind.render(field),
                 input_required,
             }
         })
@@ -359,15 +418,6 @@ fn check_preparation_parity(
     projected_required: &BTreeSet<String>,
     decimal_shape: DecimalShape,
 ) {
-    let has_root_expr = steps.iter().any(|(_, kind, _)| {
-        matches!(
-            kind,
-            ExprKind::RootDefaultInput | ExprKind::DollarNonRootInput | ExprKind::RootActorSubject
-        )
-    });
-    if has_root_expr {
-        return;
-    }
     let runtime_fails = steps.iter().any(|(_, kind, _)| kind.is_malformed())
         || has_runtime_null_trim(steps, projected_required);
     let mut valid = RuntimeObject::new();

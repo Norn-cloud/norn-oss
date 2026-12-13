@@ -400,15 +400,15 @@ fn check_guard(
     let Some(guard_val) = guard else {
         return;
     };
-    match guard_val.as_str() {
-        Some(source) if !source.trim().is_empty() && source.chars().count() <= MAX_GUARD_CHARS => {
+    match serde_json::from_value::<norn_ir::v2::core::CoreProgram>(guard_val.clone()) {
+        Ok(program) => {
             if let Some(object_type) = object_type
                 && let Err(messages) = crate::guard_expr::check_record_guard(
                     ctx.object_types,
                     ctx.interfaces,
                     ctx.property_types,
                     object_type,
-                    source,
+                    &program,
                 )
             {
                 for message in messages {
@@ -416,12 +416,10 @@ fn check_guard(
                 }
             }
         }
-        Some(_) | None => {
+        Err(_) => {
             issues.push(issue(
                 AutomationIssueKind::GuardInvalid,
-                format!(
-                    "guard must be a non-blank ZEN expression of at most {MAX_GUARD_CHARS} characters"
-                ),
+                "guard must be a valid typed CoreProgram".to_owned(),
                 "/guard",
             ));
         }

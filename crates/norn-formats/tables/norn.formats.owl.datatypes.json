@@ -224,201 +224,3602 @@
             "rules": [
               {
                 "_id": "string",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#string'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#string"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "normalized_string",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#normalizedString'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#normalizedString"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "token",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#token'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#token"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "language",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#language'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#language"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "boolean",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#boolean'",
-                "o_kind": "'boolean'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#boolean"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "boolean"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "any_uri",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#anyURI'",
-                "o_kind": "'text'",
-                "o_format": "'uri'",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#anyURI"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "uri"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "date",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#date'",
-                "o_kind": "'date'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#date"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "date"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "date_time_stamp",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#dateTimeStamp'",
-                "o_kind": "'timestamp'",
-                "o_format": "''",
-                "o_timezone": "'offset'",
-                "o_code": "''",
-                "o_detail": "''"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#dateTimeStamp"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "timestamp"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "offset"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "date_time",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#dateTime'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'xsd:dateTime admits values without an offset, which a Norn timestamp refuses: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#dateTime"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "xsd:dateTime admits values without an offset, which a Norn timestamp refuses: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "decimal",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#decimal'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'an unbounded decimal has no scale to narrow to: kept as lexical text; the scale is a mapping decision'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#decimal"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "an unbounded decimal has no scale to narrow to: kept as lexical text; the scale is a mapping decision"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "integer",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#integer'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'an unbounded integer exceeds 64 bits: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#integer"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "an unbounded integer exceeds 64 bits: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "non_negative_integer",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#nonNegativeInteger'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'an unbounded integer exceeds 64 bits: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "an unbounded integer exceeds 64 bits: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "positive_integer",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#positiveInteger'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'an unbounded integer exceeds 64 bits: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#positiveInteger"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "an unbounded integer exceeds 64 bits: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "double",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#double'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'a binary float has no exact Norn type: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#double"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "a binary float has no exact Norn type: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "float",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#float'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'a binary float has no exact Norn type: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#float"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "a binary float has no exact Norn type: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "rational",
-                "c_datatype": "'http://www.w3.org/2002/07/owl#rational'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'an exact rational has no Norn type: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2002/07/owl#rational"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "an exact rational has no Norn type: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "real",
-                "c_datatype": "'http://www.w3.org/2002/07/owl#real'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'a real has no Norn type: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2002/07/owl#real"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "a real has no Norn type: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "duration",
-                "c_datatype": "'http://www.w3.org/2001/XMLSchema#duration'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'a duration with months or years has no fixed length: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2001/XMLSchema#duration"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "a duration with months or years has no fixed length: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "lang_string",
-                "c_datatype": "'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'the language tag is not kept: one text value'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "the language tag is not kept: one text value"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "plain_literal",
-                "c_datatype": "'http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'the language tag is not kept: one text value'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "the language tag is not kept: one text value"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "literal",
-                "c_datatype": "'http://www.w3.org/2000/01/rdf-schema#Literal'",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'any literal: kept as lexical text'"
+                "c_datatype": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "http://www.w3.org/2000/01/rdf-schema#Literal"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "any literal: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "other",
-                "c_datatype": "",
-                "o_kind": "'text'",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.owl.degraded'",
-                "o_detail": "'a custom, union or unknown data range: kept as lexical text'"
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.owl.degraded"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_detail": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "a custom, union or unknown data range: kept as lexical text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               }
             ],
             "passThrough": true
@@ -433,17 +3834,237 @@
               {
                 "id": "x_facts",
                 "key": "facts",
-                "value": "[]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "text",
+                            "maxBytes": 256
+                          },
+                          "maxLen": 0
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": []
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "id": "x_commands",
                 "key": "commands",
-                "value": "[{actionId: 'norn.formats.type_table.row', kind: kind, format: format, timezone: timezone, code: code, detail: detail}]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "norn.formats.type_table.row"
+                          }
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "kind"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "format"
+                          }
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "timezone"
+                          }
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "code"
+                          }
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "detail"
+                          }
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "actionId": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "kind": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "format": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "timezone": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "code": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "detail": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            }
+                          }
+                        },
+                        "op": {
+                          "kind": "record",
+                          "fields": {
+                            "actionId": 0,
+                            "kind": 1,
+                            "format": 2,
+                            "timezone": 3,
+                            "code": 4,
+                            "detail": 5
+                          }
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "record",
+                            "members": {
+                              "actionId": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "kind": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "format": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "timezone": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "code": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "detail": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              }
+                            }
+                          },
+                          "maxLen": 1
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": [
+                            6
+                          ]
+                        }
+                      }
+                    ],
+                    "result": 7
+                  }
+                }
               },
               {
                 "id": "x_timers",
                 "key": "timers",
-                "value": "[]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "text",
+                            "maxBytes": 256
+                          },
+                          "maxLen": 0
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": []
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               }
             ]
           }

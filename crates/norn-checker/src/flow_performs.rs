@@ -194,18 +194,22 @@ fn table(node: &Value, n: usize, found: &mut Vec<PerformRef>) -> Result<(), Unve
             "/graph/nodes/{n}/content/rules/{r}/{}",
             column.replace('~', "~0").replace('/', "~1")
         );
-        let source = rule.get(column).and_then(Value::as_str).unwrap_or_default();
-        if source.trim().is_empty() {
+        let Some(raw_cell) = rule.get(column) else {
             continue;
-        }
-        let records = command_records(source)
-            .map_err(|error| unverifiable(pointer.clone(), error.to_string()))?
-            .ok_or_else(|| {
+        };
+        let program: norn_ir::v2::core::CoreProgram = serde_json::from_value(raw_cell.clone())
+            .map_err(|error| {
                 unverifiable(
                     pointer.clone(),
-                    "commands must be an array of plain object literals with a literal kind",
+                    format!("invalid commands CoreProgram: {error}"),
                 )
             })?;
+        let records = command_records(&program).ok_or_else(|| {
+            unverifiable(
+                pointer.clone(),
+                "commands must be a static list of closed record constructors with a literal kind",
+            )
+        })?;
         for record in records.iter().filter(|record| {
             matches!(record.fields.get("kind"), Some(FieldValue::String(kind)) if kind == "perform")
         }) {

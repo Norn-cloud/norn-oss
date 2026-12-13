@@ -14,7 +14,27 @@
   "name": "A reversing economic event matches its original's quantity, measure, and action",
   "namespace": "core",
   "payload": {
-    "condition": "self.reverses != null",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "exists",
+              "path": {
+                "alias": "self",
+                "property": "reverses"
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "id": "core.EconomicEvent.reversal_matches_original",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +47,791 @@
     },
     "rationale": "1-hop LAW-LINK-1 reversal parity: a linked reversal matches the quantity, unit, currency, and action of the posted event it reverses (same-resource / per-account cancellation remains enforced by the kernel reversal primitive).",
     "response": {
-      "expression": "self.quantity == self.reverses.quantity and ((self.unit == null) == (self.reverses.unit == null)) and ((self.unit ?? '') == (self.reverses.unit ?? '')) and ((self.currency == null) == (self.reverses.currency == null)) and ((self.currency ?? '') == (self.reverses.currency ?? '')) and self.action == self.reverses.action",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "quantity"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "reverses"
+                  ],
+                  "property": "quantity"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 11,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "unit"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "arg": 3,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "arg": 4,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "reverses"
+                          ],
+                          "property": "unit"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "arg": 6,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "arg": 7,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 5,
+                        "rhs": 8
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 9
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 24,
+              "op": {
+                "cond": 11,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 23,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 23
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "unit"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "arg": 12,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "cond": 13,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 15,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              }
+                            }
+                          ],
+                          "result": 15
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 14,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 12
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          ],
+                          "result": 14
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "reverses"
+                          ],
+                          "property": "unit"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 18,
+                      "op": {
+                        "arg": 17,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 21,
+                      "op": {
+                        "cond": 18,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 20,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              }
+                            }
+                          ],
+                          "result": 20
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 17
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          ],
+                          "result": 19
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 22,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 16,
+                        "rhs": 21
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 22
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 33,
+              "op": {
+                "cond": 24,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 32,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 32
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 25,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "currency"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "arg": 25,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "arg": 26,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "reverses"
+                          ],
+                          "property": "currency"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 29,
+                      "op": {
+                        "arg": 28,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 30,
+                      "op": {
+                        "arg": 29,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 31,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 27,
+                        "rhs": 30
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 31
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 46,
+              "op": {
+                "cond": 33,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 45,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 45
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 34,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "currency"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 35,
+                      "op": {
+                        "arg": 34,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 38,
+                      "op": {
+                        "cond": 35,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 37,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              }
+                            }
+                          ],
+                          "result": 37
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 36,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 34
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          ],
+                          "result": 36
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 39,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "reverses"
+                          ],
+                          "property": "currency"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 40,
+                      "op": {
+                        "arg": 39,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 43,
+                      "op": {
+                        "cond": 40,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 42,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              }
+                            }
+                          ],
+                          "result": 42
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 41,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 39
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          ],
+                          "result": 41
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 44,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 38,
+                        "rhs": 43
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 44
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 51,
+              "op": {
+                "cond": 46,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 50,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 50
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 47,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "action"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "consume",
+                          "produce",
+                          "transfer_custody",
+                          "transfer_ownership"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 48,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "reverses"
+                          ],
+                          "property": "action"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "consume",
+                          "produce",
+                          "transfer_custody",
+                          "transfer_ownership"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 49,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 47,
+                        "rhs": 48
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 49
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 51
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

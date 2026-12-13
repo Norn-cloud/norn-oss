@@ -527,10 +527,6 @@ pub(super) fn footprint(
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
             | Op::IntervalsOverlap { .. }
-            | Op::Unwrap { .. }
-            | Op::Record { .. }
-            | Op::List { .. }
-            | Op::Field { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
             | Op::Tokens { .. }
@@ -542,6 +538,10 @@ pub(super) fn footprint(
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Field { .. }
             | Op::ReadSetting { .. } => {}
         }
     }

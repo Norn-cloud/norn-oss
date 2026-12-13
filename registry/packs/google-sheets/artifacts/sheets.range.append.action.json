@@ -30,9 +30,72 @@
         "connector": "sheets.connector",
         "doctype": "ValuesAppend",
         "fields": {
-          "sheet_range": "input.sheet_range",
-          "spreadsheet_id": "input.spreadsheet_id",
-          "values_json": "input.values_json"
+          "sheet_range": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "sheet_range"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "spreadsheet_id": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "spreadsheet_id"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "values_json": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "values_json"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          }
         },
         "operation": "create"
       }
@@ -102,7 +165,202 @@
       "type": "object"
     },
     "preconditions": [
-      "((input.rows_appended > 0) and (input.spreadsheet_id != '')) and (input.sheet_range != '')"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "rows_appended"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "spreadsheet_id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": ""
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 12,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 11
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "sheet_range"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": ""
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 12
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

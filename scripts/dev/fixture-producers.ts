@@ -19,9 +19,11 @@ export const demoScope = { orgId: "org_demo", environmentId: "dev" } as const
 
 export const read = (file: string) => parseArtifactJson(readFileSync(join(root, file), "utf8"))
 
+const compactCanonicalJson = (value: unknown) => `${JSON.stringify(toJson(value))}\n`
+
 const layouts: readonly ((value: unknown) => string)[] = [
   canonicalJson,
-  value => `${JSON.stringify(toJson(value))}\n`,
+  compactCanonicalJson,
   value => `${JSON.stringify(value, null, 2)}\n`,
   value => `${JSON.stringify(value)}\n`,
   value => JSON.stringify(value),
@@ -29,6 +31,7 @@ const layouts: readonly ((value: unknown) => string)[] = [
 
 export function layoutOf(file: string): (value: unknown) => string {
   const path = join(root, file)
+  if (file.startsWith("crates/")) return compactCanonicalJson
   if (file.startsWith("registry/") || !existsSync(path)) return canonicalJson
   const text = readFileSync(path, "utf8")
   const value = parseArtifactJson(text)

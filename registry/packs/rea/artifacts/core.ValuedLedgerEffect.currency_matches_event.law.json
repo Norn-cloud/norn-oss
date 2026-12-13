@@ -32,7 +32,57 @@
     },
     "rationale": "Every ledger leg of a valued economic event must use the event's declared valuation_currency so mixed currencies are never netted (core.law.value_conservation).",
     "response": {
-      "expression": "self.currency == self.event.valuation_currency",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "currency"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "event"
+                  ],
+                  "property": "valuation_currency"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

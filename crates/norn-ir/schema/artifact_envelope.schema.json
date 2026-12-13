@@ -310,33 +310,19 @@
           "type": "string"
         },
         "expectedModified": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ZenExpression"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/CoreProgram",
           "description": "Expected source version for a guarded update. The evaluated value is\ncarried as `expectedModified` to the connector perform contract."
         },
         "fields": {
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
           "description": "Source fields whose values are derived from the action input.",
           "type": "object"
         },
         "name": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ZenExpression"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "ZEN Expression yielding the source document name. Required for submit,\nupdate, and cancel operations; optional for create."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program yielding the source document name. Required for submit,\nupdate, and cancel operations; optional for create."
         },
         "operation": {
           "$ref": "#/$defs/ActionCommandOperation",
@@ -351,40 +337,6 @@
       "type": "object"
     },
     "ActionCommandChildMerge": {
-      "additionalProperties": false,
-      "description": "A declarative owner-scoped complete desired set for one source child table.",
-      "properties": {
-        "field": {
-          "description": "Parent field holding the source child rows.",
-          "type": "string"
-        },
-        "ownershipField": {
-          "description": "Child row field that records Norn ownership.",
-          "type": "string"
-        },
-        "ownershipValue": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Expression yielding the owner marker written to each desired row."
-        },
-        "rowKeyField": {
-          "description": "Child row field used to match an existing owned row.",
-          "type": "string"
-        },
-        "rows": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Expression yielding the complete desired row array."
-        }
-      },
-      "required": [
-        "field",
-        "ownershipField",
-        "ownershipValue",
-        "rowKeyField",
-        "rows"
-      ],
-      "type": "object"
-    },
-    "ActionCommandChildMerge2": {
       "additionalProperties": false,
       "description": "A declarative owner-scoped complete desired set for one source child table.",
       "properties": {
@@ -639,11 +591,11 @@
     },
     "ActionInputDerivation": {
       "additionalProperties": false,
-      "description": "One deterministic ZEN derivation of an action input field.\n\nDerivations run in list order. Every target must be a declared\n`inputSchema` property; repeated targets are permitted and let a later\nderivation refine an earlier result. When `input_required` is false, the\ncaller may omit the target before derivation. The derivation must still\nproduce a value accepted by the final input schema.",
+      "description": "One deterministic Core derivation of an action input field.\n\nDerivations run in list order. Every target must be a declared\n`inputSchema` property; repeated targets are permitted and let a later\nderivation refine an earlier result. When `input_required` is false, the\ncaller may omit the target before derivation. The derivation must still\nproduce a value accepted by the final input schema.",
       "properties": {
         "expression": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "ZEN Expression evaluated against the input, including prior derivations."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program evaluated against the input, including prior derivations."
         },
         "field": {
           "description": "The input field written by this derivation.",
@@ -792,7 +744,7 @@
         },
         "preconditions": {
           "items": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
           "type": "array"
         },
@@ -5999,7 +5951,7 @@
           "type": "string"
         },
         "value": {
-          "$ref": "#/$defs/ZenExpression"
+          "$ref": "#/$defs/CoreProgram"
         }
       },
       "required": [
@@ -6494,14 +6446,14 @@
       "description": "One switch branch; edges leave the switch with `sourceHandle` = `id`.",
       "properties": {
         "condition": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Boolean ZEN Expression; empty means the default branch."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Boolean Core program condition for this switch branch."
         },
         "id": {
           "type": "string"
         },
         "isDefault": {
-          "description": "Editor default-branch marker. Evaluation treats an empty `condition`\nas the default branch; this flag is editor metadata.",
+          "description": "Editor default-branch marker.",
           "type": [
             "boolean",
             "null"
@@ -6572,9 +6524,9 @@
     },
     "JdmTableRow": {
       "additionalProperties": {
-        "$ref": "#/$defs/ZenExpression"
+        "$ref": "#/$defs/CoreProgram"
       },
-      "description": "One decision-table row: a stable `_id`, an optional `_description`, and one\nZEN Expression cell per column id (unary tests for inputs, expressions for\noutputs). An empty cell matches anything.",
+      "description": "One decision-table row: a stable `_id`, an optional `_description`, and one\ntyped Core program cell per present column id.\n\nAn absent input cell is a wildcard matching any value. For unary input cells\n(columns declaring `field`), the subject is `Op::Param` index 0 named `\"$\"`\nof the declared column type, bound exclusively by the evaluator; malformed\npresent cells are rejected.",
       "properties": {
         "_description": {
           "type": "string"
@@ -7033,8 +6985,8 @@
       "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
       "properties": {
         "condition": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Boolean ZEN predicate over the law subject's `self` environment."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Total Boolean Core program over the law subject's `self` environment."
         },
         "id": {
           "description": "Stable identity, unique within the tree and distinct from the law id.",
@@ -7153,8 +7105,8 @@
               "type": "string"
             },
             "predicate": {
-              "$ref": "#/$defs/ZenExpression",
-              "description": "Ordinary ZEN stop predicate."
+              "$ref": "#/$defs/CoreProgram",
+              "description": "Typed total Boolean Core stop predicate over the subject's `self` environment."
             }
           },
           "required": [
@@ -7170,7 +7122,7 @@
       "description": "The payload of a `law` artifact, strictly projected from LawIR.",
       "properties": {
         "condition": {
-          "$ref": "#/$defs/ZenExpression",
+          "$ref": "#/$defs/CoreProgram",
           "description": "Optional pointwise activation predicate (not an edge trigger)."
         },
         "exceptions": {
@@ -7289,8 +7241,8 @@
           "description": "Boolean state predicate.",
           "properties": {
             "expression": {
-              "$ref": "#/$defs/ZenExpression",
-              "description": "Ordinary ZEN text."
+              "$ref": "#/$defs/CoreProgram",
+              "description": "Typed total Boolean Core program over the subject's `self` environment."
             },
             "kind": {
               "const": "predicate",
@@ -8097,12 +8049,12 @@
           "description": "The lifecycle property."
         },
         "state": {
-          "description": "The observed target state: a nullable expression over `input` whose\nnon-null values are states of the property's lifecycle.",
-          "type": "string"
+          "$ref": "#/$defs/CoreProgram",
+          "description": "The observed target state: a nullable Core program over `input` whose\nnon-null values are states of the property's lifecycle."
         },
         "transition": {
-          "description": "Legacy form naming the observed declared transition. Its destination\nstate becomes the lifecycle snapshot. `null` means no observation.",
-          "type": "string"
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Legacy form naming the observed declared transition. Its destination\nstate becomes the lifecycle snapshot. `null` means no observation."
         }
       },
       "required": [
@@ -8362,8 +8314,8 @@
           "type": "boolean"
         },
         "key": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "The linked object's key: a nullable text expression over `input`\n(`null`: no link). Reviewed reference evidence may bind several\ndisjoint nullable chunks for one link. They resolve once per record;\nmultiple non-null chunks refuse rather than emitting duplicate effects."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "The linked object's key: a nullable text Core program over `input`\n(`null`: no link). Reviewed reference evidence may bind several\ndisjoint nullable chunks for one link. They resolve once per record;\nmultiple non-null chunks refuse rather than emitting duplicate effects."
         },
         "link": {
           "$ref": "#/$defs/LinkId",
@@ -9137,10 +9089,6 @@
         "target": {
           "$ref": "#/$defs/MemberRef",
           "description": "Corresponding target identity, resolved within the pinned target layer."
-        },
-        "transform": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Absent means identity. Expressions require checked conformance;\ndeclaring one does not establish preservation."
         }
       },
       "required": [
@@ -9478,8 +9426,8 @@
           "type": "string"
         },
         "where": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "A non-null boolean expression over a child row's `input`."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "A non-null boolean Core program over a child row's `input`."
         }
       },
       "required": [
@@ -9661,20 +9609,20 @@
           "description": "Where the records come from."
         },
         "sourceRecord": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "The source record's identity in the source system (`input.name`): a\ntext expression over `input`, recorded as provenance. Several source\nidentities may resolve to one object; this is never a key property."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "The source record's identity in the source system: a text Core program\nover `input`, recorded as provenance. Several source identities may\nresolve to one object; this is never a key property."
         },
         "subject": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "The object's key: a text expression over `input` (the subject rule)."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "The object's key: a text Core program over `input` (the subject rule)."
         },
         "target": {
           "$ref": "#/$defs/MapTarget",
           "description": "What the records become."
         },
         "when": {
-          "description": "Whether this map applies to the source record. A false result skips\nthe record before evaluating its subject or source identity. Omitted\nwhen the map applies to every record.",
-          "type": "string"
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Whether this map applies to the source record. A false result skips\nthe record before evaluating its subject or source identity. Omitted\nwhen the map applies to every record."
         }
       },
       "required": [
@@ -10484,6 +10432,317 @@
         },
         {
           "additionalProperties": false,
+          "description": "Half-open Allen interval overlap over four instants `[a_start, a_end)` and\n`[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`\nbefore checking `a_start < b_end && b_start < a_end`; zero-length or\nreversed endpoints on either side trap with [`TrapKind::InvalidInterval`].",
+          "properties": {
+            "aEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "aStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "intervals-overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "aStart",
+            "aEnd",
+            "bStart",
+            "bEnd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether `text` begins with `prefix`.",
+          "properties": {
+            "kind": {
+              "const": "starts-with",
+              "type": "string"
+            },
+            "prefix": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "prefix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first `count` Unicode scalar values of `text`, where `count` is\nstatically bounded by [`MAX_TAKE_SCALARS`].",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "take",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The maximal runs of ASCII letters and digits in `text`, in order: at\nmost `max_count` runs, each truncated to its first `max_bytes` bytes,\nas a `List<Text>`. Both caps are statically bounded by\n[`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an\nempty list.",
+          "properties": {
+            "kind": {
+              "const": "tokens",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "maxCount",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed calendar-day difference `to - from` between two dates.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "days-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact signed elapsed seconds `to - from` between two instants, as a\n`Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond\ndifference; traps with [`TrapKind::Overflow`] when that difference\nexceeds the 96-bit decimal mantissa.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "seconds-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]\nwhen the result leaves years `0001..=9999`.",
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "days": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-days",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `seconds` to `instant`, trapping with\n[`TrapKind::DateOverflow`] on range overflow.",
+          "properties": {
+            "instant": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-seconds",
+              "type": "string"
+            },
+            "seconds": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "instant",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resolve offset-free local wall-clock timestamp `local` in IANA timezone\n`zone` under DST policy `policy` (`\"reject\"`, `\"earlier\"`, or `\"later\"`)\nusing the pinned `2025b` IANA timezone database.",
+          "properties": {
+            "kind": {
+              "const": "resolve-local-timestamp",
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "policy": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "zone": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "local",
+            "zone",
+            "policy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Concatenate two bounded lists of compatible element type in order.\nTraps with [`TrapKind::ListTooLong`] if the combined item count or\ncanonical JSON byte size exceeds the declared or hard collection limit.",
+          "properties": {
+            "kind": {
+              "const": "list-concat",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked\n`i128` intermediates with a 96-bit signed mantissa result at `scale`,\nquantized by `rounding`.",
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/ScaledOp"
+            },
+            "kind": {
+              "const": "scaled-binary",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs",
+            "scale",
+            "rounding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact aggregate over bounded `list`, restricted to items admitted by\n`filter`. Terms are compared at one shared scale without rounding or\nintermediate narrowing. [`TallyMeasure::Count`] yields `Int`;\n[`TallyMeasure::SumCompare`] yields `Bool`.",
+          "properties": {
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TallyFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "tally",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "measure": {
+              "$ref": "#/$defs/TallyMeasure"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "measure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "cond": {
               "$ref": "#/$defs/ValueId"
@@ -10758,8 +11017,8 @@
           "type": "string"
         },
         "initial": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Exact expression evaluated once against the node input."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Exact Core program evaluated once against the node input."
         },
         "itemSchema": {
           "additionalProperties": {
@@ -10868,10 +11127,10 @@
       "properties": {
         "derive": {
           "additionalProperties": false,
-          "description": "Trusted ZEN expressions used to derive row values.",
+          "description": "Trusted Core programs used to derive row values.",
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "$ref": "#/$defs/ZenExpression"
+              "$ref": "#/$defs/CoreProgram"
             }
           },
           "type": "object"
@@ -10881,9 +11140,9 @@
           "description": "The collection link declared by the target entity type."
         },
         "preconditions": {
-          "description": "Boolean ZEN expressions evaluated against every touched row.",
+          "description": "Boolean Core programs evaluated against every touched row.",
           "items": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
           "type": "array"
         }
@@ -11585,8 +11844,8 @@
       "description": "One output column of a projection.",
       "properties": {
         "expression": {
-          "description": "A ZEN expression over `input.<column>`; `input.c` alone passes the\ncolumn through with its full contract.",
-          "type": "string"
+          "$ref": "#/$defs/CoreProgram",
+          "description": "A Core program over `input.<column>` (`Op::Read` with alias `\"input\"`,\nno hops); a direct single-read program passes the column through with\nits full contract (see [`ProjectColumn::direct_input_column`])."
         },
         "label": {
           "description": "What readers call the column (Studio's Business view); `name` stays\nits id. Kept wherever the column passes through unchanged.",
@@ -11798,8 +12057,8 @@
           "description": "The target property (stored, never computed or a lifecycle property)."
         },
         "value": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "The value: an expression over the parent `input`, or over each\nmatching child row's `input` when `nested` is present."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "The value: a Core program over the parent `input`, or over each\nmatching child row's `input` when `nested` is present."
         }
       },
       "required": [
@@ -12829,6 +13088,41 @@
       ],
       "type": "string"
     },
+    "RowComparison": {
+      "description": "A comparison operator.",
+      "oneOf": [
+        {
+          "const": "equal",
+          "description": "`==`.",
+          "type": "string"
+        },
+        {
+          "const": "not-equal",
+          "description": "`!=`.",
+          "type": "string"
+        },
+        {
+          "const": "less",
+          "description": "`<`.",
+          "type": "string"
+        },
+        {
+          "const": "less-or-equal",
+          "description": "`<=`.",
+          "type": "string"
+        },
+        {
+          "const": "greater",
+          "description": "`>`.",
+          "type": "string"
+        },
+        {
+          "const": "greater-or-equal",
+          "description": "`>=`.",
+          "type": "string"
+        }
+      ]
+    },
     "RuleByteRange": {
       "additionalProperties": false,
       "properties": {
@@ -13340,7 +13634,7 @@
         "childMerges": {
           "description": "Owner-scoped child-table desired sets derived from the decide input.",
           "items": {
-            "$ref": "#/$defs/ActionCommandChildMerge2"
+            "$ref": "#/$defs/ActionCommandChildMerge"
           },
           "type": "array"
         },
@@ -13614,6 +13908,16 @@
         "policy"
       ],
       "type": "object"
+    },
+    "ScaledOp": {
+      "description": "Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`].",
+      "enum": [
+        "add",
+        "subtract",
+        "multiply",
+        "divide"
+      ],
+      "type": "string"
     },
     "ScopeDimension": {
       "description": "A structural scope dimension (the kernel's five-dimension scope key).",
@@ -14695,6 +14999,74 @@
       "minimum": 0,
       "type": "integer"
     },
+    "TallyFilter": {
+      "additionalProperties": false,
+      "description": "Admits an item of a record list when its scalar `field` compares `cmp`\nagainst outer scalar `rhs`, exactly at one shared scale.",
+      "properties": {
+        "cmp": {
+          "$ref": "#/$defs/RowComparison"
+        },
+        "field": {
+          "type": "string"
+        },
+        "rhs": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "field",
+        "cmp",
+        "rhs"
+      ],
+      "type": "object"
+    },
+    "TallyMeasure": {
+      "description": "What [`Op::Tally`] computes over the admitted items.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The admitted item count, as `Int`.",
+          "properties": {
+            "kind": {
+              "const": "count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether the exact sum of admitted terms compares `cmp` against outer\nscalar `rhs`, as `Bool`. Each term is record field `field`, or the item\nitself when `field` is absent and the list holds numeric scalars.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/RowComparison"
+            },
+            "field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "sum-compare",
+              "type": "string"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "cmp",
+            "rhs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TemporalScope": {
       "additionalProperties": {
         "$ref": "#/$defs/JsonValue"
@@ -15279,14 +15651,23 @@
     },
     "UnOp": {
       "description": "A unary operator.",
-      "enum": [
-        "not",
-        "neg",
-        "abs",
-        "is-some",
-        "len"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "not",
+            "neg",
+            "abs",
+            "is-some",
+            "len"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "trim",
+          "description": "Strip leading and trailing Unicode whitespace from a text value.",
+          "type": "string"
+        }
+      ]
     },
     "UnitRef": {
       "additionalProperties": false,
@@ -15556,7 +15937,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Rows whose ZEN predicate is `true`.",
+          "description": "Rows whose Boolean Core predicate is `true`.",
           "properties": {
             "input": {
               "description": "The node filtered.",
@@ -15567,8 +15948,8 @@
               "type": "string"
             },
             "predicate": {
-              "description": "A Boolean ZEN expression over `input.<column>`.",
-              "type": "string"
+              "$ref": "#/$defs/CoreProgram",
+              "description": "A Boolean Core program over `input.<column>` (`Op::Read` with alias `\"input\"`, no hops)."
             }
           },
           "required": [
@@ -15580,7 +15961,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Exactly the listed columns, each a typed ZEN expression over the row.",
+          "description": "Exactly the listed columns, each a typed Core program over the row.",
           "properties": {
             "columns": {
               "description": "The output columns, in order.",
@@ -15920,7 +16301,7 @@
           "description": "Required severity and confirmation strength for this placement."
         },
         "enabledWhen": {
-          "$ref": "#/$defs/ZenCondition",
+          "$ref": "#/$defs/WidgetCondition",
           "description": "Boolean condition required to enable the placement."
         },
         "formId": {
@@ -15964,7 +16345,7 @@
         },
         "selectionInputMapping": {
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
           "description": "Selected values mapped to the action input members.",
           "type": "object"
@@ -16469,7 +16850,7 @@
             },
             "props": {
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
+                "$ref": "#/$defs/CoreProgram"
               },
               "type": "object"
             }
@@ -16525,6 +16906,25 @@
           "type": "object"
         }
       ]
+    },
+    "WidgetCondition": {
+      "additionalProperties": false,
+      "description": "A Boolean Core condition over explicitly named Widget UX inputs.",
+      "properties": {
+        "expression": {
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Core program, type-checked to Boolean by `norn-checker`."
+        },
+        "inputs": {
+          "$ref": "#/$defs/WidgetExpressionInputs",
+          "description": "Declared records available to the condition."
+        }
+      },
+      "required": [
+        "expression",
+        "inputs"
+      ],
+      "type": "object"
     },
     "WidgetConfirmationStrength": {
       "description": "Confirmation interaction.",
@@ -17097,11 +17497,11 @@
           "type": "string"
         },
         "readOnlyWhen": {
-          "$ref": "#/$defs/ZenCondition",
+          "$ref": "#/$defs/WidgetCondition",
           "description": "Whether this field is read-only."
         },
         "requiredWhen": {
-          "$ref": "#/$defs/ZenCondition",
+          "$ref": "#/$defs/WidgetCondition",
           "description": "Whether this field is required."
         },
         "target": {
@@ -17109,7 +17509,7 @@
           "description": "Explicit object property or included form input presented by this field."
         },
         "visibleWhen": {
-          "$ref": "#/$defs/ZenCondition",
+          "$ref": "#/$defs/WidgetCondition",
           "description": "Whether this field is visible."
         }
       },
@@ -17662,9 +18062,9 @@
             },
             "input": {
               "additionalProperties": {
-                "$ref": "#/$defs/ZenExpression"
+                "$ref": "#/$defs/CoreProgram"
               },
-              "description": "Request members, each a ZEN expression over `input.fields` and\n`input.event`. An action binding maps its own inputs and takes none.",
+              "description": "Request members, each a Core program over `input.fields` and\n`input.event`. An action binding maps its own inputs and takes none.",
               "type": "object"
             },
             "kind": {
@@ -17934,9 +18334,9 @@
       "properties": {
         "assign": {
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
-          "description": "New field values, each a ZEN expression over `input.fields` and\n`input.event`, typed as the field.",
+          "description": "New field values, each a Core program over `input.fields` and\n`input.event`, typed as the field.",
           "type": "object"
         },
         "componentGuard": {
@@ -17955,8 +18355,8 @@
           "type": "string"
         },
         "guard": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "Boolean ZEN guard over `input.fields` and `input.event`. A guarded\ntransition refines; it never counts as covering an outcome."
+          "$ref": "#/$defs/CoreProgram",
+          "description": "Boolean Core guard over `input.fields` and `input.event`. A guarded\ntransition refines; it never counts as covering an outcome."
         },
         "on": {
           "description": "Triggering event.",
@@ -18137,7 +18537,7 @@
           "type": "string"
         },
         "visibleWhen": {
-          "$ref": "#/$defs/ZenCondition",
+          "$ref": "#/$defs/WidgetCondition",
           "description": "Boolean condition required to show the item."
         }
       },
@@ -18300,7 +18700,7 @@
           "description": "Add or replace a visibility condition.",
           "properties": {
             "condition": {
-              "$ref": "#/$defs/ZenCondition"
+              "$ref": "#/$defs/WidgetCondition"
             },
             "kind": {
               "const": "visibility",
@@ -19029,9 +19429,9 @@
         },
         "inputMapping": {
           "additionalProperties": {
-            "$ref": "#/$defs/ZenExpression"
+            "$ref": "#/$defs/CoreProgram"
           },
-          "description": "Action input member to ZEN expression mapping.",
+          "description": "Action input member to Core program mapping.",
           "type": "object"
         },
         "inputs": {
@@ -19435,29 +19835,6 @@
         "modified",
         "deleted"
       ],
-      "type": "string"
-    },
-    "ZenCondition": {
-      "additionalProperties": false,
-      "description": "A Boolean ZEN condition over explicitly named Widget UX inputs.",
-      "properties": {
-        "expression": {
-          "$ref": "#/$defs/ZenExpression",
-          "description": "ZEN source, type-checked to Boolean by `norn-checker`."
-        },
-        "inputs": {
-          "$ref": "#/$defs/WidgetExpressionInputs",
-          "description": "Declared records available to the condition."
-        }
-      },
-      "required": [
-        "expression",
-        "inputs"
-      ],
-      "type": "object"
-    },
-    "ZenExpression": {
-      "description": "Source text of one ZEN Expression (the IR's single expression language):\na decision-table cell, switch condition, expression\nassignment, or action precondition.\n\nStored verbatim; parsing and type checking belong to `norn-expr` and\n`norn-checker`.",
       "type": "string"
     }
   },

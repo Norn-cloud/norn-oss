@@ -37,10 +37,10 @@ pub(super) enum PatchPresence {
 /// expression inspects the whole `input` root, every declared input field is
 /// required.
 pub(super) fn rule_fields(
-    expressions: &[&str],
+    programs: &[&norn_ir::v2::core::CoreProgram],
     input_types: &BTreeMap<String, Type>,
 ) -> Vec<String> {
-    let reads = expression_reads_union(expressions, "input");
+    let reads = expression_reads_union(programs, "input");
     if reads.whole_root {
         return input_types.keys().cloned().collect();
     }

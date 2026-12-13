@@ -4,9 +4,10 @@
 //! evidence grants no cell/connector write authority and proves no concurrency law.
 use std::collections::BTreeMap;
 
-use norn_expr::{EvaluationBudget, Expression, Type, Value};
+use norn_expr::{Type, Value};
 use norn_ir::mapping::{FiniteWriteBackLens, MappingIr};
 use norn_ir::source_schema::SourceSchemaIr;
+use norn_ir::v2::core::CoreProgram;
 
 /// The extracted, proved lookups and lens-law decision.
 pub mod decision;
@@ -147,15 +148,11 @@ fn check_declaration(
         .iter()
         .find(|p| p.property.as_str() == property)
         .ok_or("unknown property projection")?;
-    if rule.nested.is_some() || rule.value.as_str().len() > 4096 {
-        return Err("unknown: unsupported or oversized Get".into());
+    if rule.nested.is_some() {
+        return Err("unknown: unsupported nested Get".into());
     }
-    norn_expr::validate_evaluation_source(
-        rule.value.as_str(),
-        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-    )
-    .map_err(|e| format!("unknown: Get outside bounded expression profile: {e:?}"))?;
-    let expression = Expression::compile(rule.value.as_str()).map_err(|e| e.to_string())?;
+    let admitted = crate::core_expr::admit_program_standalone(&rule.value, 1024)
+        .map_err(|e| format!("unknown: Get outside bounded Core profile: {e}"))?;
     let mut get = Vec::new();
     for source in &sources {
         let input = Value::object(
@@ -163,13 +160,12 @@ fn check_declaration(
                 .iter()
                 .map(|(key, value)| (key.clone(), Value::Bool(*value))),
         );
-        let evaluation = expression
-            .evaluate(
-                &Value::object([("input", input)]),
-                EvaluationBudget::new(1024),
-            )
-            .map_err(|e| format!("unknown: {e}"))?;
-        let Value::Bool(value) = evaluation.into_value() else {
+        let (result, _) = crate::core_expr::eval_core_with_expr_context(
+            &admitted,
+            &Value::object([("input", input)]),
+        )
+        .map_err(|e| format!("unknown: {e}"))?;
+        let Value::Bool(value) = result else {
             return Err("unknown: Get must produce a Boolean".into());
         };
         get.push(value);
@@ -232,7 +228,7 @@ fn check_laws(lens: &AdmittedLens) -> Result<(), String> {
 /// admitted: a literal outside the enum, or an enum with other members, still
 /// refuses statically against the target type.
 pub(super) fn enum_text_admitted(
-    expression: &norn_ir::ZenExpression,
+    program: &CoreProgram,
     env: &norn_expr::ZenTypeEnv,
     ty: &Type,
 ) -> bool {
@@ -245,16 +241,19 @@ pub(super) fn enum_text_admitted(
     } else {
         return false;
     };
-    let Ok(compiled) = Expression::compile(expression.as_str()) else {
+    let Ok(admitted) = crate::core_expr::admit_program_against_env(
+        program,
+        env,
+        &text,
+        crate::core_expr::DEFAULT_CORE_BUDGET,
+    ) else {
         return false;
     };
-    let Ok(inferred) = norn_expr::check_expression(&compiled, env, &text) else {
-        return false;
-    };
-    if let norn_expr::InferredType::Optional(inner) = inferred {
-        return matches!(*inner, norn_expr::InferredType::String);
+    if let norn_core::Abs::Opt { inner, .. } = admitted.range() {
+        matches!(inner.as_ref(), norn_core::Abs::Text { .. })
+    } else {
+        matches!(admitted.range(), norn_core::Abs::Text { .. })
     }
-    matches!(inferred, norn_expr::InferredType::String)
 }
 
 /// MAP-ENUM-TEXT-1 at runtime: text reaches an enum only as one of its values;

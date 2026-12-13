@@ -277,9 +277,9 @@ fn upsert_origin_findings(
     let Some(JsonValue::Object(properties)) = root.input_schema.get("properties") else {
         return;
     };
-    let stamped = root.actor_stamped_fields();
-    let clock_stamped = root.clock_stamped_fields();
-    let server_derived = norn_expr::schema::trusted_server_derived_fields(root);
+    let stamped = crate::core_expr::actor_stamped_fields(root);
+    let clock_stamped = crate::core_expr::clock_stamped_fields(root);
+    let server_derived = crate::core_expr::trusted_server_derived_fields(root);
     for view in views {
         let kind = view.name.as_str();
         for field in properties.keys() {
@@ -387,9 +387,9 @@ fn transition_origin_findings(
     views: &[&crate::entity_instance::EffectiveObjectType],
     findings: &mut Vec<Diagnostic>,
 ) {
-    let stamped = root.actor_stamped_fields();
-    let clock_stamped = root.clock_stamped_fields();
-    let server_derived = norn_expr::schema::trusted_server_derived_fields(root);
+    let stamped = crate::core_expr::actor_stamped_fields(root);
+    let clock_stamped = crate::core_expr::clock_stamped_fields(root);
+    let server_derived = crate::core_expr::trusted_server_derived_fields(root);
     for view in views {
         let kind = view.name.as_str();
         for (target_prop, source_field) in set_fields {
@@ -856,7 +856,7 @@ mod tests {
     use super::*;
 
     use crate::entity_scopes::ScopedView;
-    use norn_ir::{ActionInputDerivation, ZenExpression};
+    use norn_ir::ActionInputDerivation;
 
     fn artifacts() -> Vec<ArtifactEnvelope> {
         serde_json::from_str(include_str!(
@@ -911,7 +911,18 @@ mod tests {
             if let Some(person) = &spoof {
                 submit.derive.push(ActionInputDerivation {
                     field: "submitted_by".into(),
-                    expression: ZenExpression(format!("'person:{person}'")),
+                    expression: serde_json::from_value(serde_json::json!({
+                        "params": [],
+                        "body": {
+                            "lets": [{
+                                "id": 0,
+                                "ty": {"kind": "text", "maxBytes": 64},
+                                "op": {"kind": "const", "value": {"kind": "text", "value": format!("person:{person}")}}
+                            }],
+                            "result": 0
+                        }
+                    }))
+                    .expect("spoof program"),
                     input_required: false,
                 });
             }

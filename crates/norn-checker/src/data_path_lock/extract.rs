@@ -11,7 +11,7 @@ use norn_ir::{
 use sha2::{Digest as _, Sha256};
 
 use self::access::{Policy, ReadGrants};
-use self::zen::zen_facts;
+use self::zen::{core_facts, zen_facts};
 use super::{DataPathEntry, DataPathLockfile, Grant, PathKind, TERMINAL_MARK};
 use crate::red_team::{
     self, ExtractedSet, RedTeamReport, json_usize, v2_json_array, v2_json_get, v2_json_str,
@@ -381,6 +381,61 @@ fn integer_refusal(rule: &JsonValue) -> Option<String> {
     Some(format!("refuse:({} {op} {value})", arg.name))
 }
 
+fn core_integer_require(program: &norn_ir::v2::core::CoreProgram) -> Option<String> {
+    use norn_ir::v2::core::{BinOp, Literal, Op};
+    use norn_ir::v2::ty::CoreType;
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return None;
+    }
+    let [read, constant, result] = program.body.lets.as_slice() else {
+        return None;
+    };
+    let Op::Read { path } = &read.op else {
+        return None;
+    };
+    if !matches!(path.alias.as_str(), "input" | "self") || !path.hops.is_empty() {
+        return None;
+    }
+    let field = path.property.as_str();
+    let Op::Const {
+        value: Literal::Int(value),
+    } = &constant.op
+    else {
+        return None;
+    };
+    let Op::Bin { fun, lhs, rhs } = &result.op else {
+        return None;
+    };
+    if *lhs != read.id
+        || *rhs != constant.id
+        || result.id != program.body.result
+        || !matches!(read.ty, CoreType::Int(_))
+        || result.ty != CoreType::Bool
+        || !field.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !field
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    let op = match fun {
+        BinOp::Le => "<=",
+        BinOp::Lt => "<",
+        BinOp::Ge => ">=",
+        BinOp::Gt => ">",
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::And
+        | BinOp::Or => return None,
+    };
+    Some(format!("require:({field} {op} {value})"))
+}
+
 fn input_source(name: &str) -> String {
     if name.starts_with(SYSTEM_PREFIX) {
         format!("system.{name}")
@@ -450,9 +505,12 @@ fn action_common(
     for expression in &action.preconditions {
         common
             .guards
-            .insert(format!("require:{}", expression.as_str()));
+            .insert(core_integer_require(expression).unwrap_or_else(|| {
+                let text = serde_json::to_string(expression).unwrap_or_default();
+                format!("require#{}", sha256_hex(&text))
+            }));
         let mut facts = Facts::default();
-        zen_facts(scope, expression.as_str(), &mut facts);
+        core_facts(scope, expression, &mut facts);
         common.control.extend(facts.sources);
         common.opaque.extend(facts.opaque);
     }
@@ -621,7 +679,7 @@ fn v1_command(
         .chain(command.fields.values())
         .chain(command.expected_modified.iter());
     for expression in expressions {
-        zen_facts(scope, expression.as_str(), &mut facts);
+        core_facts(scope, expression, &mut facts);
     }
     facts.absorb(&mut entry);
     entry.transform = sha256_hex(&serde_json::to_string(command).unwrap_or_default());

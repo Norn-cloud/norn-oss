@@ -64,6 +64,9 @@ pub(crate) const QUESTION: &str = "@norn/authoring#Norn.question";
 pub(crate) const DASHBOARD: &str = "@norn/authoring#Norn.dashboard";
 pub(crate) const METRIC_ID: &str = "@norn/authoring#Norn.metricId";
 pub(crate) const APPROVAL: &str = "@norn/authoring#Norn.approval";
+pub(crate) const CALLER_ID: &str = "@norn/authoring#Norn.callerId";
+pub(crate) const COMMIT_TIME: &str = "@norn/authoring#Norn.commitTime";
+pub(crate) const COMMIT_TIME_MILLIS: &str = "@norn/authoring#Norn.commitTimeMillis";
 
 pub(crate) const NORM_MEMBERS: &[&str] = &[
     "on", "when", "must", "never", "may", "cite", "yieldsTo", "unless", "because",

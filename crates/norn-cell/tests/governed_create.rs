@@ -149,7 +149,7 @@ fn rule(id: &str, facts: Option<&str>) -> SynchronousRule {
         &decode(payload.clone()),
         &BTreeMap::new(),
         norn_kernel::DecisionBinding {
-            profile_id: "norn-zen/7".into(),
+            profile_id: "norn-core/1".into(),
             environment_hash: "sqlite-action".into(),
         },
     )

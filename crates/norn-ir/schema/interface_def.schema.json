@@ -1366,6 +1366,317 @@
         },
         {
           "additionalProperties": false,
+          "description": "Half-open Allen interval overlap over four instants `[a_start, a_end)` and\n`[b_start, b_end)`. Validates `a_start < a_end` and `b_start < b_end`\nbefore checking `a_start < b_end && b_start < a_end`; zero-length or\nreversed endpoints on either side trap with [`TrapKind::InvalidInterval`].",
+          "properties": {
+            "aEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "aStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bEnd": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "bStart": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "intervals-overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "aStart",
+            "aEnd",
+            "bStart",
+            "bEnd"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether `text` begins with `prefix`.",
+          "properties": {
+            "kind": {
+              "const": "starts-with",
+              "type": "string"
+            },
+            "prefix": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "prefix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The first `count` Unicode scalar values of `text`, where `count` is\nstatically bounded by [`MAX_TAKE_SCALARS`].",
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "take",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The maximal runs of ASCII letters and digits in `text`, in order: at\nmost `max_count` runs, each truncated to its first `max_bytes` bytes,\nas a `List<Text>`. Both caps are statically bounded by\n[`MAX_TOKEN_COUNT`] and [`MAX_TOKEN_BYTES`]; either at zero yields an\nempty list.",
+          "properties": {
+            "kind": {
+              "const": "tokens",
+              "type": "string"
+            },
+            "maxBytes": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "maxCount",
+            "maxBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed calendar-day difference `to - from` between two dates.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "days-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact signed elapsed seconds `to - from` between two instants, as a\n`Decimal` at [`SECONDS_BETWEEN_SCALE`] whose mantissa is the nanosecond\ndifference; traps with [`TrapKind::Overflow`] when that difference\nexceeds the 96-bit decimal mantissa.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "seconds-between",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `days` to `date`, trapping with [`TrapKind::DateOverflow`]\nwhen the result leaves years `0001..=9999`.",
+          "properties": {
+            "date": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "days": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-days",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "date",
+            "days"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add signed `seconds` to `instant`, trapping with\n[`TrapKind::DateOverflow`] on range overflow.",
+          "properties": {
+            "instant": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "add-seconds",
+              "type": "string"
+            },
+            "seconds": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "instant",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Resolve offset-free local wall-clock timestamp `local` in IANA timezone\n`zone` under DST policy `policy` (`\"reject\"`, `\"earlier\"`, or `\"later\"`)\nusing the pinned `2025b` IANA timezone database.",
+          "properties": {
+            "kind": {
+              "const": "resolve-local-timestamp",
+              "type": "string"
+            },
+            "local": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "policy": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "zone": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "local",
+            "zone",
+            "policy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Concatenate two bounded lists of compatible element type in order.\nTraps with [`TrapKind::ListTooLong`] if the combined item count or\ncanonical JSON byte size exceeds the declared or hard collection limit.",
+          "properties": {
+            "kind": {
+              "const": "list-concat",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Checked fixed-scale arithmetic (`0..=18` fraction digits) over checked\n`i128` intermediates with a 96-bit signed mantissa result at `scale`,\nquantized by `rounding`.",
+          "properties": {
+            "fun": {
+              "$ref": "#/$defs/ScaledOp"
+            },
+            "kind": {
+              "const": "scaled-binary",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "rounding": {
+              "$ref": "#/$defs/Rounding"
+            },
+            "scale": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fun",
+            "lhs",
+            "rhs",
+            "scale",
+            "rounding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact aggregate over bounded `list`, restricted to items admitted by\n`filter`. Terms are compared at one shared scale without rounding or\nintermediate narrowing. [`TallyMeasure::Count`] yields `Int`;\n[`TallyMeasure::SumCompare`] yields `Bool`.",
+          "properties": {
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TallyFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "tally",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "measure": {
+              "$ref": "#/$defs/TallyMeasure"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "measure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "cond": {
               "$ref": "#/$defs/ValueId"
@@ -2282,6 +2593,41 @@
       ],
       "type": "string"
     },
+    "RowComparison": {
+      "description": "A comparison operator.",
+      "oneOf": [
+        {
+          "const": "equal",
+          "description": "`==`.",
+          "type": "string"
+        },
+        {
+          "const": "not-equal",
+          "description": "`!=`.",
+          "type": "string"
+        },
+        {
+          "const": "less",
+          "description": "`<`.",
+          "type": "string"
+        },
+        {
+          "const": "less-or-equal",
+          "description": "`<=`.",
+          "type": "string"
+        },
+        {
+          "const": "greater",
+          "description": "`>`.",
+          "type": "string"
+        },
+        {
+          "const": "greater-or-equal",
+          "description": "`>=`.",
+          "type": "string"
+        }
+      ]
+    },
     "RulePayloadV3": {
       "additionalProperties": false,
       "description": "A RuleIR v3 payload: named, canonical source of one core program.\n\nThe required structured program is the sole executable representation.\nSource expressions are lowered before this payload is constructed.",
@@ -2342,6 +2688,16 @@
       "description": "The only `ruleVersion` literal of a [`RulePayloadV3`].",
       "enum": [
         "3"
+      ],
+      "type": "string"
+    },
+    "ScaledOp": {
+      "description": "Fixed-scale checked arithmetic operator for [`Op::ScaledBinary`].",
+      "enum": [
+        "add",
+        "subtract",
+        "multiply",
+        "divide"
       ],
       "type": "string"
     },
@@ -2574,6 +2930,74 @@
       "minimum": 0,
       "type": "integer"
     },
+    "TallyFilter": {
+      "additionalProperties": false,
+      "description": "Admits an item of a record list when its scalar `field` compares `cmp`\nagainst outer scalar `rhs`, exactly at one shared scale.",
+      "properties": {
+        "cmp": {
+          "$ref": "#/$defs/RowComparison"
+        },
+        "field": {
+          "type": "string"
+        },
+        "rhs": {
+          "$ref": "#/$defs/ValueId"
+        }
+      },
+      "required": [
+        "field",
+        "cmp",
+        "rhs"
+      ],
+      "type": "object"
+    },
+    "TallyMeasure": {
+      "description": "What [`Op::Tally`] computes over the admitted items.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The admitted item count, as `Int`.",
+          "properties": {
+            "kind": {
+              "const": "count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Whether the exact sum of admitted terms compares `cmp` against outer\nscalar `rhs`, as `Bool`. Each term is record field `field`, or the item\nitself when `field` is absent and the list holds numeric scalars.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/RowComparison"
+            },
+            "field": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "sum-compare",
+              "type": "string"
+            },
+            "rhs": {
+              "$ref": "#/$defs/ValueId"
+            }
+          },
+          "required": [
+            "kind",
+            "cmp",
+            "rhs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TextFormat": {
       "description": "Well-known string formats of a `text` property.",
       "oneOf": [
@@ -2727,14 +3151,23 @@
     },
     "UnOp": {
       "description": "A unary operator.",
-      "enum": [
-        "not",
-        "neg",
-        "abs",
-        "is-some",
-        "len"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "not",
+            "neg",
+            "abs",
+            "is-some",
+            "len"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "trim",
+          "description": "Strip leading and trailing Unicode whitespace from a text value.",
+          "type": "string"
+        }
+      ]
     },
     "UnitRef": {
       "additionalProperties": false,

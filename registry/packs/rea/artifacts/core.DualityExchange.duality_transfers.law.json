@@ -32,7 +32,313 @@
     },
     "rationale": "REA duality (#1237): an exchange pairs a reciprocal give transfer and take transfer, never consume or produce conversion events.",
     "response": {
-      "expression": "(self.give_event.action == 'transfer_ownership' or self.give_event.action == 'transfer_custody') and (self.take_event.action == 'transfer_ownership' or self.take_event.action == 'transfer_custody')",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "give_event"
+                  ],
+                  "property": "action"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "consume",
+                  "produce",
+                  "transfer_custody",
+                  "transfer_ownership"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "transfer_ownership"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "transfer_ownership"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "give_event"
+                          ],
+                          "property": "action"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "consume",
+                          "produce",
+                          "transfer_custody",
+                          "transfer_ownership"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "transfer_custody"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "transfer_custody"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 5
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": true
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 3
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 17,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 16,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 16
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "hops": [
+                            "take_event"
+                          ],
+                          "property": "action"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "consume",
+                          "produce",
+                          "transfer_custody",
+                          "transfer_ownership"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "transfer_ownership"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "transfer_ownership"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "cond": 10,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 12,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "hops": [
+                                    "take_event"
+                                  ],
+                                  "property": "action"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "consume",
+                                  "produce",
+                                  "transfer_custody",
+                                  "transfer_ownership"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "transfer_custody"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "transfer_custody"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 14,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 12,
+                                "rhs": 13
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 14
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 11
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 15
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 17
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

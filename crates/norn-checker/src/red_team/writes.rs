@@ -265,17 +265,13 @@ fn collect_v2_unconstrained_writes(
 ) {
     let mut checked_params = BTreeSet::new();
     for pre in &action.preconditions {
-        if let Ok(reads) = norn_expr::expression_reads(pre.as_str(), "input") {
-            checked_params.extend(reads.fields);
-        }
+        checked_params.extend(norn_expr::program_reads(pre, "input").fields);
     }
     for guard in v2_json_array(v2_action, "preconditions") {
         if let Some(rule) = v2_json_get(guard, "rule") {
             checked_params.extend(v2_rule_used_params(rule));
-        } else if let Some(expr) = guard.as_string()
-            && let Ok(reads) = norn_expr::expression_reads(expr, "input")
-        {
-            checked_params.extend(reads.fields);
+        } else if let Some(program) = crate::core_expr::decode_core_program(guard) {
+            checked_params.extend(norn_expr::program_reads(&program, "input").fields);
         }
     }
     let top_props = action
@@ -430,9 +426,8 @@ pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<Unconstrai
         let derived: BTreeSet<&str> = action.derive.iter().map(|d| d.field.as_str()).collect();
         let mut checked_inputs = BTreeSet::new();
         for pre in &action.preconditions {
-            if let Ok(reads) = norn_expr::expression_reads(pre.as_str(), "input") {
-                checked_inputs.extend(reads.fields);
-            }
+            let reads = crate::core_expr::program_reads(pre, "input");
+            checked_inputs.extend(reads.fields);
         }
         let effective_props = effective_object_properties(set, ty);
         let key_props = effective_object_key_props(set, ty);

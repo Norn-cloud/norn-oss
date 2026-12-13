@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value;
+
 use super::expr::{
     BinaryOp, Binders, Binding, CallFn, ClosureFn, CompareOp, Expr, ExprError, LogicalOp, Scope,
     TemporalKind, temporal_kind,
@@ -244,8 +246,7 @@ pub(crate) fn infer(
             if matches!(val_ty, ValueSchema::Null { .. }) {
                 return Ok(fb_ty);
             }
-            merge_schemas(val_ty.non_null(), &fb_ty, "$")
-                .map_err(|msg| ExprError::new("NORN-FLOW-EXPRESSION", msg))
+            merge_expr_schemas(value, val_ty.non_null(), fallback, &fb_ty)
         }
         Expr::Literal(val) => literal_schema(val)
             .ok_or_else(|| ExprError::new("NORN-FLOW-EXPRESSION", "literal is not a JSON scalar")),
@@ -380,7 +381,60 @@ fn infer_conditional(
     }
     let l = infer(yes, yes_scope, binders)?;
     let r = infer(no, no_scope, binders)?;
-    merge_schemas(&l, &r, "$").map_err(|msg| ExprError::new("NORN-FLOW-EXPRESSION", msg))
+    merge_expr_schemas(yes, &l, no, &r)
+}
+
+const fn is_numeric_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Literal(Value::Number(_)))
+}
+
+fn is_exact_decimal(schema: &ValueSchema) -> bool {
+    matches!(
+        schema.non_null(),
+        ValueSchema::Number {
+            norn_type: Some(_),
+            ..
+        }
+    )
+}
+
+fn merge_expr_schemas(
+    left_expr: &Expr,
+    left_ty: &ValueSchema,
+    right_expr: &Expr,
+    right_ty: &ValueSchema,
+) -> Result<ValueSchema, ExprError> {
+    let err = match merge_schemas(left_ty, right_ty, "$") {
+        Ok(merged) => return Ok(merged),
+        Err(msg) => msg,
+    };
+    if is_exact_decimal(left_ty) && is_numeric_literal(right_expr) {
+        return Ok(left_ty.clone());
+    }
+    if is_exact_decimal(right_ty) && is_numeric_literal(left_expr) {
+        return Ok(right_ty.clone());
+    }
+    if matches!(
+        left_ty.non_null(),
+        ValueSchema::String {
+            temporal: Some(TemporalSchema::Date),
+            ..
+        }
+    ) && matches!(right_expr, Expr::Literal(Value::String(_)))
+    {
+        return Ok(left_ty.clone());
+    }
+    if matches!(
+        right_ty.non_null(),
+        ValueSchema::String {
+            temporal: Some(TemporalSchema::Date),
+            ..
+        }
+    ) && matches!(left_expr, Expr::Literal(Value::String(_)))
+    {
+        return Ok(right_ty.clone());
+    }
+    Err(ExprError::new("NORN-FLOW-EXPRESSION", err))
 }
 
 fn infer_list(items: &[Expr], scope: &Scope, binders: &Binders) -> Result<ValueSchema, ExprError> {
@@ -506,7 +560,21 @@ fn infer_compare(
                 ),
             ));
         }
-    } else if temporal_kind(left).is_some() && temporal_kind(left) == temporal_kind(right) {
+    } else if (temporal_kind(left).is_some() && temporal_kind(left) == temporal_kind(right))
+        || matches!(
+            (&l, &r),
+            (
+                ValueSchema::String {
+                    temporal: Some(lt),
+                    ..
+                },
+                ValueSchema::String {
+                    temporal: Some(rt),
+                    ..
+                }
+            ) if lt == rt
+        )
+    {
     } else if !l.is_numeric() || !r.is_numeric() {
         return Err(ExprError::new(
             "NORN-FLOW-EXPRESSION",

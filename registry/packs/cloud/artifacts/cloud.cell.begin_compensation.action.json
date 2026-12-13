@@ -67,7 +67,57 @@
       "type": "object"
     },
     "preconditions": [
-      "slice.org.status != 'active'"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "org"
+                  ],
+                  "property": "status"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": "active"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

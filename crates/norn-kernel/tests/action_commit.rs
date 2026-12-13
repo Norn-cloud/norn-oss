@@ -16,7 +16,7 @@
 )]
 use crate::support::*;
 use norn_ir::{
-    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, UpsertWriteMode, ZenExpression,
+    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, UpsertWriteMode,
 };
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
 use norn_kernel::{
@@ -76,11 +76,9 @@ fn act(id: &str, tr: &str) -> ActionRoot {
 fn approve() -> ActionRoot {
     act("commerce.sales_order.approve", "approve")
 }
-fn approve_cmd(name: &str) -> ActionRoot {
+fn approve_cmd(name: &Value) -> ActionRoot {
     let mut a = approve();
-    a.commands = j(&format!(
-        r#"[{{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":"{name}","fields":{{}}}}]"#
-    ));
+    a.commands = jv(json!([{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":name,"fields":{}}]));
     a
 }
 fn upsert_for(id: &str, kind: &str, mode: Value) -> ActionRoot {
@@ -162,7 +160,7 @@ fn ns_act(id: &str, ty: &str) -> ActionRoot {
     a.input_schema = j(
         r#"{"type":"object","properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"],"additionalProperties":false}"#,
     );
-    a.preconditions = vec![ZenExpression("len(name) > 0".into())];
+    a.preconditions = vec![jv(core_len_gt_zero("self", "name"))];
     a.commands.clear();
     a
 }
@@ -192,7 +190,7 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     let defs = imm_types();
     let cat = TypeCatalog::new(&defs);
     let mut ap = if with_cmd {
-        approve_cmd("input.so_number")
+        approve_cmd(&core_read("input", &[], "so_number", core_text_ty()))
     } else {
         approve()
     };
@@ -368,9 +366,14 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
             ns_act("commerce.named_order.create", NAMED),
         );
         if emit_cmd {
-            a.commands = j(
-                r#"[{"connector":"erpnext","operation":"update","doctype":"Named Order","name":"input.name","fields":{"source_reference":"input.name"}}]"#,
-            );
+            let name_prog = core_read("input", &[], "name", core_text_ty());
+            a.commands = jv(json!([{
+                "connector": "erpnext",
+                "operation": "update",
+                "doctype": "Named Order",
+                "name": name_prog,
+                "fields": {"source_reference": name_prog}
+            }]));
         }
         let (mut cnts, mut alloc) = (BTreeMap::<_, u64>::new(), BTreeMap::new());
         for &(co, sl, ny) in calls {

@@ -177,9 +177,9 @@ pub(crate) fn observe_written_types(catalog: &TypeCatalog<'_>, writes: &[crate::
 pub(crate) fn observe_row_precondition(
     catalog: &TypeCatalog<'_>,
     index: usize,
-    value: &norn_expr::Value,
+    value: &norn_core::Value,
 ) {
-    if let (Some(observer), norn_expr::Value::Bool(satisfied)) = (catalog.observer, value) {
+    if let (Some(observer), norn_core::Value::Bool(satisfied)) = (catalog.observer, value) {
         observer.precondition(index, *satisfied);
     }
 }

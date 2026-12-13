@@ -224,7 +224,7 @@ fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches(tc:
         let mut p = j(ps);
         if let Some(req) = derive {
             p["derive"] = j(&format!(
-                r#"[{{"field":"stamped_at","expression":"clock.nowIso","inputRequired":{req}}}]"#
+                r#"[{{"field":"stamped_at","expression":{{"params":[],"body":{{"lets":[{{"id":0,"ty":{{"kind":"record","members":{{"nowIso":{{"kind":"instant"}}}}}},"op":{{"kind":"read","path":{{"alias":"self","property":"clock"}}}}}},{{"id":1,"ty":{{"kind":"instant"}},"op":{{"kind":"field","record":0,"field":"nowIso"}}}}],"result":1}}}},"inputRequired":{req}}}]"#
             ));
         }
         let e = mk_doc("test.ClockOrder.entity|entity", oe);

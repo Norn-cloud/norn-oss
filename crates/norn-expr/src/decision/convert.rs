@@ -1,24 +1,18 @@
-//! Decision values to and from zen `Variable`s (depth-bounded, with the
-//! decision error types), plus the exact-number bridges to canonical JSON.
+//! Decision value normalization and exact-number bridges to canonical JSON and
+//! runtime values.
 //!
-//! Numbers never pass through `f64` or serde here: a decimal travels as its
-//! canonical text into the engine's decimal (`str::parse`) and back
-//! (`normalize().to_string()`). At the current fork pin, serializing an engine
-//! value with serde truncates fractions (upstream, ledger PR ), so
-//! engine output is converted by hand. The engine's decimal type is never
-//! named; it is reached through `Variable::Number` inference.
+//! Numbers never pass through `f64` or serde here: every decimal travels in
+//! canonical exact decimal form across the [`Value`], canonical JSON, and
+//! [`RuntimeValue`] boundaries.
 
 use std::collections::BTreeMap;
 
 use crate::{Number, Value};
 use norn_ir::canonical::{JsonValue as CanonicalJson, nfc};
 use norn_ir::{Decimal, JsonValue, RuntimeValue};
-use zen_expression::Variable;
 
 use super::DecisionError;
-
-/// Maximum container nesting depth accepted by value conversion bridges.
-const MAX_VALUE_DEPTH: usize = 128;
+use super::core_eval::MAX_VALUE_DEPTH;
 
 fn depth_exceeded() -> DecisionError {
     DecisionError::Engine {
@@ -27,111 +21,44 @@ fn depth_exceeded() -> DecisionError {
     }
 }
 
-/// Converts a Norn value to the engine's form. Strings and keys are
-/// NFC-normalized, the form Norn1 canonicalizes them to (as `norn-expr` does).
-/// Objects are inserted in key order, and the vendored engine's ordered maps
-/// keep that order at every size.
-pub(crate) fn to_variable(value: &Value) -> Result<Variable, DecisionError> {
-    convert_to_variable(value, nfc, 0)
+/// NFC-normalizes every string and object key in `value` (bounded by
+/// [`MAX_VALUE_DEPTH`]) and refuses objects whose keys collide after
+/// normalization.
+pub(crate) fn normalize_value(value: &Value) -> Result<Value, DecisionError> {
+    normalize_value_at(value, 0)
 }
 
-/// [`to_variable`] keeping every string and key exactly as spelled: the
-/// representation a sub-decision boundary checked is the one that crosses it,
-/// so no key is renamed and no two checked keys collapse into one.
-pub(crate) fn to_variable_exact(value: &Value) -> Result<Variable, DecisionError> {
-    convert_to_variable(value, str::to_owned, 0)
-}
-
-fn convert_to_variable(
-    value: &Value,
-    spell: fn(&str) -> String,
-    depth: usize,
-) -> Result<Variable, DecisionError> {
+fn normalize_value_at(value: &Value, depth: usize) -> Result<Value, DecisionError> {
     if depth > MAX_VALUE_DEPTH {
         return Err(depth_exceeded());
     }
     let next = depth.saturating_add(1);
     Ok(match value {
-        Value::Null => Variable::Null,
-        Value::Bool(flag) => Variable::Bool(*flag),
-        Value::Number(number) => Variable::Number(number.as_str().parse().map_err(|err| {
-            DecisionError::InvalidNumber {
-                input: number.as_str().to_owned(),
-                reason: format!("{err}"),
-            }
-        })?),
-        Value::String(text) => Variable::String(Variable::key(&spell(text))),
-        Value::Array(items) => Variable::from_array(
+        Value::Null => Value::Null,
+        Value::Bool(flag) => Value::Bool(*flag),
+        Value::Number(number) => Value::Number(number.clone()),
+        Value::String(text) => Value::String(nfc(text)),
+        Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| convert_to_variable(item, spell, next))
+                .map(|item| normalize_value_at(item, next))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
         Value::Object(entries) => {
-            let object = Variable::empty_object();
-            if let Variable::Object(map) = &object {
-                let mut map = map.borrow_mut();
-                for (key, item) in entries {
-                    let key = spell(key);
-                    if map
-                        .insert(Variable::key(&key), convert_to_variable(item, spell, next)?)
-                        .is_some()
-                    {
-                        return Err(DecisionError::Engine {
-                            node_id: String::new(),
-                            message: crate::ExprError::KeyCollision { key }.to_string(),
-                        });
-                    }
+            let mut out = BTreeMap::new();
+            for (key, item) in entries {
+                let normalized = nfc(key);
+                if out
+                    .insert(normalized.clone(), normalize_value_at(item, next)?)
+                    .is_some()
+                {
+                    return Err(DecisionError::Engine {
+                        node_id: String::new(),
+                        message: crate::ExprError::KeyCollision { key: normalized }.to_string(),
+                    });
                 }
             }
-            object
-        }
-    })
-}
-
-/// Converts engine output back, preserving exact decimals and canonical S5
-/// temporal strings. Other dynamic values have no Norn representation.
-pub(crate) fn from_variable(variable: &Variable) -> Result<Value, DecisionError> {
-    from_variable_at(variable, 0)
-}
-
-fn from_variable_at(variable: &Variable, depth: usize) -> Result<Value, DecisionError> {
-    if depth > MAX_VALUE_DEPTH {
-        return Err(depth_exceeded());
-    }
-    let next = depth.saturating_add(1);
-    Ok(match variable {
-        Variable::Null => Value::Null,
-        Variable::Bool(flag) => Value::Bool(*flag),
-        Variable::Number(decimal) => Value::Number(number(&decimal.normalize().to_string())?),
-        Variable::String(text) => Value::String(text.to_string()),
-        Variable::Array(items) => Value::Array(
-            items
-                .borrow()
-                .iter()
-                .map(|item| from_variable_at(item, next))
-                .collect::<Result<_, _>>()?,
-        ),
-        Variable::Object(entries) => Value::Object(
-            entries
-                .borrow()
-                .iter()
-                .map(|(key, item)| Ok((key.to_string(), from_variable_at(item, next)?)))
-                .collect::<Result<BTreeMap<_, _>, DecisionError>>()?,
-        ),
-        Variable::Dynamic(temporal) if matches!(temporal.type_name(), "date" | "timestamp") => {
-            let encoded = temporal.to_value();
-            let text = encoded
-                .as_str()
-                .ok_or_else(|| DecisionError::UnsupportedValue {
-                    type_name: variable.type_name().to_owned(),
-                })?;
-            Value::String(text.to_owned())
-        }
-        Variable::Dynamic(_) => {
-            return Err(DecisionError::UnsupportedValue {
-                type_name: variable.type_name().to_owned(),
-            });
+            Value::Object(out)
         }
     })
 }
@@ -372,4 +299,35 @@ fn value_from_ir_at(value: &JsonValue, depth: usize) -> Result<Value, DecisionEr
                 .collect::<Result<BTreeMap<_, _>, DecisionError>>()?,
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_value, value_from_canonical, value_to_canonical};
+    use crate::Value;
+
+    #[test]
+    fn normalize_value_nfc_and_collision_refusal() {
+        for suffix in ["", "a", "é"] {
+            let nfc = format!("\u{e9}{suffix}");
+            let nfd = format!("e\u{301}{suffix}");
+            let norm = normalize_value(&Value::object([(nfd.as_str(), Value::from(nfd.as_str()))]))
+                .expect("nfc");
+            assert_eq!(
+                norm,
+                Value::object([(nfc.as_str(), Value::from(nfc.as_str()))])
+            );
+            assert!(
+                normalize_value(&Value::object([
+                    (nfc.as_str(), Value::from(1)),
+                    (nfd.as_str(), Value::from(2)),
+                ]))
+                .is_err()
+            );
+            assert_eq!(
+                value_from_canonical(&value_to_canonical(&norm)).expect("rt"),
+                norm
+            );
+        }
+    }
 }

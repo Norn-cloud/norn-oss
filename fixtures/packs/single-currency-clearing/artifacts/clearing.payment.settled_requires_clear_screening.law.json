@@ -14,7 +14,27 @@
   "name": "Settled payments require an authenticated clear AML/sanctions screening receipt",
   "namespace": "clearing",
   "payload": {
-    "condition": "true",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "id": "clearing.payment.settled_requires_clear_screening",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +47,273 @@
     },
     "rationale": "No payment instruction may settle without a clear screening decision and receipt digest.",
     "response": {
-      "expression": "self.status != 'settled' or ((self.screening_decision ?? '') == 'clear' and self.screening_digest != null)",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "status"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "approved",
+                  "draft",
+                  "expired",
+                  "rejected",
+                  "reserved",
+                  "settled"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "settled"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "settled"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 15,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "screening_decision"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "enum",
+                          "values": [
+                            "clear",
+                            "error",
+                            "hit"
+                          ]
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "arg": 4,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "cond": 5,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 7,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "error"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "error"
+                                ]
+                              }
+                            }
+                          ],
+                          "result": 7
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "unwrap",
+                                "value": 4
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "clear",
+                                  "error",
+                                  "hit"
+                                ]
+                              }
+                            }
+                          ],
+                          "result": 6
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "clear",
+                          "error",
+                          "hit"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "clear"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "clear"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "cond": 10,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 13
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "screening_digest"
+                                }
+                              },
+                              "ty": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              }
+                            },
+                            {
+                              "id": 12,
+                              "op": {
+                                "arg": 11,
+                                "fun": "is-some",
+                                "kind": "un"
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 12
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 14
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": true
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 3
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 15
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

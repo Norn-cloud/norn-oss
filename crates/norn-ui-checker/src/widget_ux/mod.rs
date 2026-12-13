@@ -424,11 +424,12 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
                 continue;
             };
             for input_name in &form.input_names {
-                let expected = format!("input.draft.{input_name}");
                 let fed: Vec<&String> = binding
                     .input_mapping
                     .iter()
-                    .filter(|(_, expression)| expression.as_str().trim() == expected)
+                    .filter(|(_, expression)| {
+                        crate::ui_core::direct_draft_member(expression) == Some(input_name.as_str())
+                    })
                     .map(|(action_input, _)| action_input)
                     .collect();
                 if !fed.is_empty()

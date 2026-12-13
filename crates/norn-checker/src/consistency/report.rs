@@ -2,6 +2,7 @@
 use super::finite::{FiniteOracle, PROFILE};
 use crate::table_analysis::Unknown;
 use norn_expr::schema::Schema;
+use norn_ir::v2::core::CoreProgram;
 use std::collections::BTreeSet;
 
 /// Inputs to a refusal diagnostic, never an admission/proof challenge.
@@ -16,8 +17,8 @@ pub struct Attempt<'a> {
     pub assumptions: &'a str,
     /// Fixed enumerable universe; relaxing a declaration does not change it.
     pub schema: &'a Schema,
-    /// Stable source identity/pointer and admitted Boolean expression per member.
-    pub members: &'a [(super::RuleOrigin, String)],
+    /// Stable source identity/pointer and admitted Boolean Core program per member.
+    pub members: &'a [(super::RuleOrigin, CoreProgram)],
     /// Only input constraints explicitly editable under the retained profile.
     /// This allowlist must exclude protected laws; it grants no editing authority.
     pub editable: &'a BTreeSet<usize>,
@@ -80,12 +81,8 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
                 let labels: Vec<_> = core
                     .iter()
                     .filter_map(|i| attempt.members.get(*i))
-                    .map(|(o, p)| {
-                        format!(
-                            "{}{}: {p}",
-                            o.artifact_id.as_deref().unwrap_or(""),
-                            o.pointer
-                        )
+                    .map(|(o, _)| {
+                        format!("{}{}", o.artifact_id.as_deref().unwrap_or(""), o.pointer)
                     })
                     .collect();
                 let code = if result.corrections.is_empty() {
@@ -123,7 +120,7 @@ pub fn diagnose_attempt(attempt: &Attempt<'_>) -> Report {
 fn diagnose_constraints(
     attempt: &Attempt<'_>,
 ) -> Result<super::diagnosis::Diagnosis, super::diagnosis::Unknown<Unknown>> {
-    let predicates: Vec<_> = attempt.members.iter().map(|(_, p)| p.as_str()).collect();
+    let predicates: Vec<_> = attempt.members.iter().map(|(_, p)| p).collect();
     let origins: BTreeSet<_> = attempt.members.iter().map(|(o, _)| o).collect();
     if origins.len() != attempt.members.len()
         || attempt.members.iter().any(|(o, _)| {
@@ -160,11 +157,16 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn encode_member(origin: &super::RuleOrigin, program: &CoreProgram) -> serde_json::Value {
+    let encoded = serde_json::to_value(program).unwrap_or(serde_json::Value::Null);
+    serde_json::json!([origin.artifact_id, origin.pointer, encoded])
+}
+
 fn attempt_pins(attempt: &Attempt<'_>) -> Result<[String; 3], norn_canonical::CanonicalJsonError> {
     let members: Vec<_> = attempt
         .members
         .iter()
-        .map(|(o, p)| serde_json::json!([o.artifact_id, o.pointer, p]))
+        .map(|(o, p)| encode_member(o, p))
         .collect();
     let profile = serde_json::json!([
         PROFILE,
@@ -186,7 +188,7 @@ fn attempt_pins(attempt: &Attempt<'_>) -> Result<[String; 3], norn_canonical::Ca
 
 fn correction_message(
     result: &super::diagnosis::Diagnosis,
-    members: &[(super::RuleOrigin, String)],
+    members: &[(super::RuleOrigin, CoreProgram)],
 ) -> String {
     let Some(correction) = result.corrections.first() else {
         return "No correction exists among the explicitly editable inputs.".into();

@@ -26,7 +26,7 @@ impl Lowering<'_> {
             if let Some((_, name)) = names.iter().find(|(selected, _)| selected == ex) {
                 return Ok(name.clone());
             }
-            let value = scope.zen(ex, at).ok();
+            let value = scope.core_json(ex, at).ok().map(|(_, key)| key);
             carried
                 .iter()
                 .find(|(carries, _)| value.as_ref() == Some(carries))

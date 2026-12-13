@@ -26,7 +26,54 @@
     },
     "rationale": "A data quality finding must pinpoint the non-empty offending path within the evaluated snapshot.",
     "response": {
-      "expression": "self.offending_path != ''",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "offending_path"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": ""
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

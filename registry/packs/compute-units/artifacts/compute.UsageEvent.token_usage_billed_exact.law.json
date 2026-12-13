@@ -14,7 +14,54 @@
   "name": "VAL-RATE: `{token}` usage events satisfy billed_amount == rate_per_token * token_quantity exactly.",
   "namespace": "compute",
   "payload": {
-    "condition": "self.unit == '{token}'",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "unit"
+              }
+            },
+            "ty": {
+              "kind": "text",
+              "maxBytes": 65536
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "text",
+                "value": "{token}"
+              }
+            },
+            "ty": {
+              "kind": "text",
+              "maxBytes": 7
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "eq",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      },
+      "params": []
+    },
     "id": "compute.UsageEvent.token_usage_billed_exact",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +74,101 @@
     },
     "rationale": "VAL-RATE: `{token}` usage events satisfy billed_amount == rate_per_token * token_quantity exactly.",
     "response": {
-      "expression": "self.billed_amount == (self.rate_per_token * self.token_quantity)",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "billed_amount"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "rate_per_token"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "token_quantity"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950335",
+                  "lo": "-79228162514264337593543950335",
+                  "scale": 0
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "{token}",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "fun": "mul",
+                "kind": "bin",
+                "lhs": 1,
+                "rhs": 2
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543.950335",
+                  "lo": "-79228162514264337593543.950335",
+                  "scale": 6
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "{token}",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 3
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 4
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -132,7 +132,7 @@ fn admitted(artifact_id: &str, root: &RuleRoot) -> TestResult<SynchronousRule> {
         root,
         &BTreeMap::new(),
         norn_kernel::DecisionBinding {
-            profile_id: "norn-zen/7".into(),
+            profile_id: "norn-core/1".into(),
             environment_hash: "sqlite-principal".into(),
         },
     )?)

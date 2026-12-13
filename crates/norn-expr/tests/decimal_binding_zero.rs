@@ -1,51 +1,42 @@
-use norn_expr::{EnvOptions, EvaluationBudget, Expression, Type, Value, ZenTypeEnv};
-use std::collections::BTreeMap;
+//! Exact decimal scaling and interface `decimal-binding` conformance under
+//! typed Core reads.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::{CoreEnv, admit_core};
+use norn_expr::{
+    EntityDefinitions, EnvOptions, Number, ZenTypeEnv, check_core_reads, rescale_decimal,
+};
+use norn_ir::members::WholeNumber;
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, DecimalTy};
+use norn_ir::{
+    DecimalLiteral, InterfaceDef, InterfaceName, PropertyAdditivity, PropertyId, PropertyType,
+    Rounding,
+};
+use serde_json::json;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 #[test]
-fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
-    let decimal = Type::Decimal {
-        scale: 6,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        rounding: norn_ir::Rounding::Refuse,
-    };
-    let env = ZenTypeEnv::input_only(
-        BTreeMap::from([("amount".to_owned(), decimal)]),
-        EnvOptions::default(),
-    )?;
-    let source = "string(trunc(input.amount, 28)) != string(trunc(trunc(input.amount, 6), 28)) ? '' : \
-        (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
-        (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
-    let expr = compile(source)?;
-    let values = (-25_i64..=25).flat_map(|whole| {
-        [-1_i64, 0, 1, 100_000, 240_001]
-            .map(move |frac| whole.saturating_mul(1_000_000).saturating_add(frac))
-    });
-    crate::check_oracle(values, |units| -> TestResult {
-        let abs = units.unsigned_abs();
-        let sign = if units < 0 { "-" } else { "" };
-        let base = format!("{sign}{}.{:06}", abs / 1_000_000, abs % 1_000_000);
-        for amount in [base.clone(), format!("{base}1")] {
-            let expected = if amount == base {
-                units.to_string()
-            } else {
-                String::new()
-            };
-            let value = Value::Number(amount.parse()?);
-            let context = Value::object([("input", Value::object([("amount", value)]))]);
-            let attempt = expr.evaluate_admitted_metered(
-                &context,
-                EvaluationBudget::default(),
-                &env,
-                &Type::Text { format: None },
-            );
-            assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
-        }
-        Ok(())
-    })?;
+#[rustfmt::skip]
+fn decimal_rescale_and_interface_decimal_binding_reads() -> TestResult {
+    let site = PropertyType::Decimal { additivity: PropertyAdditivity::default(), scale: WholeNumber(6), rounding: Some(Rounding::Refuse), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new() };
+    for (input, want) in [("10", Some("10")), ("0", Some("0")), ("0.00", Some("0")), ("-0.0", Some("0")), ("1.20", Some("1.2")), ("-1.200000", Some("-1.2")), ("-1.240001", Some("-1.240001")), ("-0.000001", Some("-0.000001")), ("0.01", Some("0.01")), ("1.0000001", None), ("-0.0000001", None), ("79228162514264337593543950335", Some("79228162514264337593543950335"))] {
+        let parsed: Number = input.parse()?;
+        assert_eq!(rescale_decimal(&site, &parsed).ok().as_ref().map(Number::as_str), want);
+    }
+    let i0: InterfaceDef = serde_json::from_value(json!({"name":"core.Conversion","extends":[],"properties":[{"id":"input","type":{"kind":"decimal-binding","group":"conversion"}},{"id":"output","type":{"kind":"decimal-binding","group":"conversion"}},{"id":"loss","type":{"kind":"decimal-binding","group":"conversion"}}],"links":[]}))?;
+    let i1: InterfaceDef = serde_json::from_value(json!({"name":"toy.ChildConversion","extends":["core.Conversion"],"properties":[{"id":"child_qty","type":{"kind":"decimal-binding","group":"conversion"}}],"links":[]}))?;
+    let interfaces = [i0, i1];
+    let defs = EntityDefinitions { property_types: &[], interfaces: &interfaces, object_types: &[], extensions: &[] };
+    let base = ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default()).map_err(|errors| format!("{errors:?}"))?;
+    let (conv_env, child_env) = (base.clone().bind_interface_self(&InterfaceName("core.Conversion".into()))?, base.bind_interface_self(&InterfaceName("toy.ChildConversion".into()))?);
+    let dec = CoreType::Decimal(Box::new(DecimalTy { scale: 6, lo: DecimalLiteral("-999999999999.999999".into()), hi: DecimalLiteral("999999999999.999999".into()), rounding: Some(Rounding::Refuse) }));
+    let rd = |id: u32, p: &str| Let { id: ValueId::from_raw(id), ty: dec.clone(), op: Op::Read { path: ReadPath { alias: "self".into(), hops: Vec::new(), property: PropertyId(p.into()) } } };
+    let lets = vec![rd(0, "input"), rd(1, "output"), rd(2, "loss"), Let { id: ValueId::from_raw(3), ty: dec, op: Op::Bin { fun: BinOp::Add, lhs: ValueId::from_raw(1), rhs: ValueId::from_raw(2) } }, Let { id: ValueId::from_raw(4), ty: CoreType::Bool, op: Op::Bin { fun: BinOp::Eq, lhs: ValueId::from_raw(0), rhs: ValueId::from_raw(3) } }];
+    let core = admit_core(CoreProgram { params: IdxVec::new(), tables: IdxVec::new(), body: Block { lets, result: ValueId::from_raw(4) } }, &CoreEnv { aliases: BTreeMap::from([("self".into(), ReadSource::Snapshot)]), budget: 1_000 })?;
+    assert!(check_core_reads(&core, &conv_env, false).is_ok() && check_core_reads(&core, &child_env, true).is_ok());
     Ok(())
-}
-fn compile(source: &str) -> TestResult<Expression> {
-    Expression::compile(source).map_err(|err| format!("compile `{source}`: {err:?}").into())
 }

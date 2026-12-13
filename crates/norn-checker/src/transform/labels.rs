@@ -87,8 +87,8 @@ pub(super) fn declared_labels(node: &ViewNode) -> Vec<(&str, &str, String)> {
     labels
 }
 
-/// `input.<column>` exactly, with optional surrounding whitespace.
-pub(super) fn passthrough(source: &str) -> Option<&str> {
-    let name = source.trim().strip_prefix("input.")?;
+/// Exact direct `input.<column>` pass-through recognition (`ProjectColumn::direct_input_column`).
+pub(super) fn passthrough(column: &norn_ir::ProjectColumn) -> Option<&str> {
+    let name = column.direct_input_column()?;
     valid_name(name).then_some(name)
 }

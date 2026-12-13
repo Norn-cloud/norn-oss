@@ -27,7 +27,45 @@
     "actionId": "source.agreement.reopen",
     "derive": [
       {
-        "expression": "actor.subjectId",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "actor"
+                  }
+                },
+                "ty": {
+                  "kind": "record",
+                  "members": {
+                    "subjectId": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "field": "subjectId",
+                  "kind": "field",
+                  "record": 0
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 1
+          },
+          "params": []
+        },
         "field": "reviewed_by",
         "inputRequired": false
       }
@@ -89,7 +127,54 @@
       "type": "object"
     },
     "preconditions": [
-      "input.reason != ''"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "reason"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": ""
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

@@ -60,10 +60,623 @@
             "rules": [
               {
                 "_id": "row_0",
-                "condition": "",
-                "out_commands": "[]",
-                "out_facts": "[{op: 'patch', objectType: 'docs.DocumentLine', key: event.input.id, patch: {currency: slice.line.currency, amount: event.input.amount, correction_reason: event.input.correction_reason, correction_evidence: event.input.correction_evidence, corrected_by: event.actor}}, {op: 'patch', objectType: 'docs.ScannedDocument', key: slice.line.document_id, patch: {currency: slice.document.currency, total: event.input.document_total ?? slice.document.total, correction_reason: event.input.correction_reason, correction_evidence: event.input.correction_evidence, corrected_by: event.actor}}]",
-                "out_timers": "[]"
+                "out_commands": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "items": [],
+                          "kind": "list"
+                        },
+                        "ty": {
+                          "elem": {
+                            "kind": "json-ext"
+                          },
+                          "kind": "list",
+                          "maxLen": 0
+                        }
+                      }
+                    ],
+                    "result": 0
+                  },
+                  "params": []
+                },
+                "out_facts": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "patch"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 5
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "docs.DocumentLine"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 17
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "id"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "slice",
+                            "hops": [
+                              "line"
+                            ],
+                            "property": "currency"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "amount"
+                          }
+                        },
+                        "ty": {
+                          "hi": "79228162514264337593543.950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593543.950335",
+                          "scale": 6
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "correction_reason"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "correction_evidence"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "property": "actor"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 8,
+                        "op": {
+                          "fields": {
+                            "amount": 4,
+                            "corrected_by": 7,
+                            "correction_evidence": 6,
+                            "correction_reason": 5,
+                            "currency": 3
+                          },
+                          "kind": "record"
+                        },
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "amount": {
+                              "hi": "79228162514264337593543.950335",
+                              "kind": "decimal",
+                              "lo": "-79228162514264337593543.950335",
+                              "scale": 6
+                            },
+                            "corrected_by": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "correction_evidence": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "correction_reason": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "currency": {
+                              "kind": "enum",
+                              "values": [
+                                "USD"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": 9,
+                        "op": {
+                          "fields": {
+                            "key": 2,
+                            "objectType": 1,
+                            "op": 0,
+                            "patch": 8
+                          },
+                          "kind": "record"
+                        },
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "key": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "objectType": {
+                              "kind": "text",
+                              "maxBytes": 17
+                            },
+                            "op": {
+                              "kind": "text",
+                              "maxBytes": 5
+                            },
+                            "patch": {
+                              "kind": "record",
+                              "members": {
+                                "amount": {
+                                  "hi": "79228162514264337593543.950335",
+                                  "kind": "decimal",
+                                  "lo": "-79228162514264337593543.950335",
+                                  "scale": 6
+                                },
+                                "corrected_by": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "correction_evidence": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "correction_reason": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "currency": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "USD"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": 10,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "patch"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 5
+                        }
+                      },
+                      {
+                        "id": 11,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "docs.ScannedDocument"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 20
+                        }
+                      },
+                      {
+                        "id": 12,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "slice",
+                            "hops": [
+                              "line"
+                            ],
+                            "property": "document_id"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 13,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "slice",
+                            "hops": [
+                              "document"
+                            ],
+                            "property": "currency"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 14,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "document_total"
+                          }
+                        },
+                        "ty": {
+                          "inner": {
+                            "hi": "79228162514264337593543.950335",
+                            "kind": "decimal",
+                            "lo": "-79228162514264337593543.950335",
+                            "scale": 6
+                          },
+                          "kind": "option"
+                        }
+                      },
+                      {
+                        "id": 15,
+                        "op": {
+                          "arg": 14,
+                          "fun": "is-some",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      },
+                      {
+                        "id": 18,
+                        "op": {
+                          "cond": 15,
+                          "kind": "if",
+                          "otherwise": {
+                            "lets": [
+                              {
+                                "id": 17,
+                                "op": {
+                                  "kind": "read",
+                                  "path": {
+                                    "alias": "slice",
+                                    "hops": [
+                                      "document"
+                                    ],
+                                    "property": "total"
+                                  }
+                                },
+                                "ty": {
+                                  "hi": "79228162514264337593543.950335",
+                                  "kind": "decimal",
+                                  "lo": "-79228162514264337593543.950335",
+                                  "scale": 6
+                                }
+                              }
+                            ],
+                            "result": 17
+                          },
+                          "then": {
+                            "lets": [
+                              {
+                                "id": 16,
+                                "op": {
+                                  "kind": "unwrap",
+                                  "value": 14
+                                },
+                                "ty": {
+                                  "hi": "79228162514264337593543.950335",
+                                  "kind": "decimal",
+                                  "lo": "-79228162514264337593543.950335",
+                                  "scale": 6
+                                }
+                              }
+                            ],
+                            "result": 16
+                          }
+                        },
+                        "ty": {
+                          "hi": "79228162514264337593543.950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593543.950335",
+                          "scale": 6
+                        }
+                      },
+                      {
+                        "id": 19,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "correction_reason"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 20,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "hops": [
+                              "input"
+                            ],
+                            "property": "correction_evidence"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 21,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "event",
+                            "property": "actor"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 22,
+                        "op": {
+                          "fields": {
+                            "corrected_by": 21,
+                            "correction_evidence": 20,
+                            "correction_reason": 19,
+                            "currency": 13,
+                            "total": 18
+                          },
+                          "kind": "record"
+                        },
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "corrected_by": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "correction_evidence": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "correction_reason": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "currency": {
+                              "kind": "enum",
+                              "values": [
+                                "USD"
+                              ]
+                            },
+                            "total": {
+                              "hi": "79228162514264337593543.950335",
+                              "kind": "decimal",
+                              "lo": "-79228162514264337593543.950335",
+                              "scale": 6
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": 23,
+                        "op": {
+                          "fields": {
+                            "key": 12,
+                            "objectType": 11,
+                            "op": 10,
+                            "patch": 22
+                          },
+                          "kind": "record"
+                        },
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "key": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            },
+                            "objectType": {
+                              "kind": "text",
+                              "maxBytes": 20
+                            },
+                            "op": {
+                              "kind": "text",
+                              "maxBytes": 5
+                            },
+                            "patch": {
+                              "kind": "record",
+                              "members": {
+                                "corrected_by": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "correction_evidence": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "correction_reason": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "currency": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "USD"
+                                  ]
+                                },
+                                "total": {
+                                  "hi": "79228162514264337593543.950335",
+                                  "kind": "decimal",
+                                  "lo": "-79228162514264337593543.950335",
+                                  "scale": 6
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "id": 24,
+                        "op": {
+                          "items": [
+                            9,
+                            23
+                          ],
+                          "kind": "list"
+                        },
+                        "ty": {
+                          "elem": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "objectType": {
+                                "kind": "text",
+                                "maxBytes": 20
+                              },
+                              "op": {
+                                "kind": "text",
+                                "maxBytes": 5
+                              },
+                              "patch": {
+                                "kind": "json-ext"
+                              }
+                            }
+                          },
+                          "kind": "list",
+                          "maxLen": 2
+                        }
+                      }
+                    ],
+                    "result": 24
+                  },
+                  "params": []
+                },
+                "out_timers": {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "items": [],
+                          "kind": "list"
+                        },
+                        "ty": {
+                          "elem": {
+                            "kind": "json-ext"
+                          },
+                          "kind": "list",
+                          "maxLen": 0
+                        }
+                      }
+                    ],
+                    "result": 0
+                  },
+                  "params": []
+                }
               }
             ]
           },

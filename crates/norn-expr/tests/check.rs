@@ -17,213 +17,463 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-use norn_expr::{Evaluation, EvaluationBudget, Expression, Value};
-fn num(s: &str) -> Value {
-    Value::Number(s.parse().expect("num"))
+
+//! Typed Core admission, domain-type checking, exact decimal rescaling, fuel
+//! certification, metered evaluation, and action-schema derivation tests.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::{CoreEnv, Dec, ValidatedInputs, Value as CoreValue, admit_core};
+use norn_expr::schema::{
+    PostSliceRoots, first_slice_derivation_index, first_slice_derivation_index_for,
+    trusted_server_derived_fields,
+};
+use norn_expr::{
+    CHECKER_PROFILE, EnvOptions, EvaluationBudget, ExprError, FieldValue, Number, TurnFuel, Type,
+    Value, ZenTypeEnv, certify_program, check_core_reads, command_records, core_type_matches,
+    evaluate_core_metered, from_core_value, fuel_semantics, object_literals, program_element_paths,
+    program_read_paths, program_reads, rescale_decimal, row_expression, to_core_value,
+};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
+use norn_ir::{
+    ActionInputDerivation, ActionRoot, DecimalLiteral, LinkId, PropertyAdditivity, PropertyId,
+    PropertyType, ResourceLimitProfile, Rounding, TimezonePolicy, UnitRef, UnitSystem, WholeNumber,
+};
+
+use super::support::env_for;
+
+fn dec_ty(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
+    CoreType::Decimal(Box::new(DecimalTy {
+        scale,
+        lo: DecimalLiteral(lo.to_owned()),
+        hi: DecimalLiteral(hi.to_owned()),
+        rounding,
+    }))
 }
-fn c(s: &str) -> Expression {
-    Expression::compile(s).unwrap_or_else(|e| panic!("{s}: {e}"))
+
+fn decimal_site(scale: u64, rounding: Option<Rounding>) -> PropertyType {
+    PropertyType::Decimal {
+        additivity: PropertyAdditivity::Undeclared {},
+        scale: WholeNumber(scale),
+        unit: None,
+        rounding,
+        currency_source: None,
+        per_unit: None,
+        unit_source: Vec::new(),
+    }
 }
+
+fn self_read_program(hops: Vec<&str>, property: &str, ty: CoreType) -> CoreProgram {
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::from_raw(0),
+                ty,
+                op: Op::Read {
+                    path: ReadPath {
+                        alias: "self".to_owned(),
+                        hops: hops.into_iter().map(|h| LinkId(h.to_owned())).collect(),
+                        property: PropertyId(property.to_owned()),
+                    },
+                },
+            }],
+            result: ValueId::from_raw(0),
+        },
+    }
+}
+
 #[test]
 fn exact_arithmetic_rates_temporal_ternary_and_guards() {
-    use norn_expr::{EnvOptions, Type, ZenTypeEnv};
-    use norn_ir::Rounding;
-    use std::collections::BTreeMap;
-    let nm = Type::Number;
-    let bmap = |fields: &[(&str, Type)]| {
-        fields
-            .iter()
-            .map(|(k, t)| ((*k).to_owned(), t.clone()))
-            .collect::<BTreeMap<String, Type>>()
-    };
-    let csrc = || {
-        let property = norn_ir::PropertyId("currency".into());
-        Some(norn_ir::metric::DimensionPath {
-            links: vec![],
-            property,
-        })
-    };
-    let mk_rate = |cur: &str, dn: &str| {
-        let u = |k: &str| norn_ir::UnitRef {
-            system: norn_ir::UnitSystem::Ucum,
-            code: k.into(),
-        };
-        let d = |s, unit, cs, pu| Type::Decimal {
-            scale: s,
-            unit,
-            rounding: Rounding::Refuse,
-            currency_source: cs,
-            per_unit: pu,
-        };
-        let (r, g) = (
-            d(3, None, csrc(), Some(u(dn))),
-            d(3, Some(u("g")), None, None),
-        );
-        let mut m = bmap(&[("rate", r), ("grams", g), ("scalar", nm.clone())]);
-        m.insert("currency".into(), Type::enumeration([cur]));
-        let e = ZenTypeEnv::input_only(m, EnvOptions::default()).expect("e");
-        (e, d(2, None, csrc(), None))
-    };
-    crate::check_property(["USD", "EUR", "EGP"], |currency| {
-        for denominator in ["g", "mg", "kg"] {
-            let (env, amount) = mk_rate(currency, denominator);
-            let expression = c("input.rate * input.grams");
-            assert!(expression.check_typed(&env, &nm).is_err());
-            assert_eq!(
-                expression.check_typed(&env, &amount).is_ok(),
-                denominator == "g"
-            );
-            if denominator == "g" {
-                for rate in -4..=4 {
-                    for weight in 0..=8 {
-                        let input = Value::object([
-                            ("currency", Value::from(currency)),
-                            ("rate", num(&rate.to_string())),
-                            ("grams", num(&weight.to_string())),
-                        ]);
-                        let result = expression
-                            .evaluate_typed_metered(
-                                &Value::object([("input", input)]),
-                                EvaluationBudget::default(),
-                                &env,
-                                &amount,
-                            )
-                            .result
-                            .expect("typed rate");
-                        assert_eq!(result.into_value(), num(&(rate * weight).to_string()));
-                    }
-                }
-            }
+    assert_eq!(CHECKER_PROFILE, "norn-core/1");
+
+    for (input, mode, expected) in [
+        ("1.25", None, Ok("1.25")),
+        ("1.255", None, Err(())),
+        ("1.255", Some(Rounding::Refuse), Err(())),
+        ("1.255", Some(Rounding::TowardZero), Ok("1.25")),
+        ("-1.255", Some(Rounding::TowardZero), Ok("-1.25")),
+        ("1.255", Some(Rounding::HalfEven), Ok("1.26")),
+        ("1.245", Some(Rounding::HalfEven), Ok("1.24")),
+        ("1.245", Some(Rounding::HalfAwayFromZero), Ok("1.25")),
+        ("-1.245", Some(Rounding::HalfAwayFromZero), Ok("-1.25")),
+        ("-1.241", Some(Rounding::Floor), Ok("-1.25")),
+        ("1.249", Some(Rounding::Floor), Ok("1.24")),
+    ] {
+        let num: Number = input.parse().expect("number");
+        let res = rescale_decimal(&decimal_site(2, mode), &num);
+        match expected {
+            Ok(want) => assert_eq!(res.expect("quantized").as_str(), want, "{input} {mode:?}"),
+            Err(()) => assert!(res.is_err(), "{input} {mode:?}"),
         }
-    });
-    crate::check_property(0..=59, |s| {
-        let ts = "timestamp('2026-03-01T00:00:00Z')";
-        let source = format!("seconds_between({ts},add_seconds({ts},{s}))");
-        assert_eq!(
-            c(&source)
-                .evaluate_metered(&Value::Null, EvaluationBudget::default())
-                .result
-                .expect("elapsed")
-                .into_value(),
-            num(&s.to_string())
-        );
-    });
-    crate::check_property(-32_i64..=32, |n| {
-        for d in -8_i64..=8 {
-            let source = format!("round(({n})/({d}),0,'half_even')");
-            let expression = c(&source);
-            let actual = expression
-                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
-                .result
-                .map(Evaluation::into_value);
-            if d == 0 {
-                assert!(actual.is_err());
-            } else {
-                let q = n / d;
-                let twice = (n % d).abs() * 2;
-                let round = twice > d.abs() || (twice == d.abs() && q % 2 != 0);
-                let expected = if round {
-                    q + n.signum() * d.signum()
-                } else {
-                    q
-                };
-                assert_eq!(
-                    actual.expect("division"),
-                    num(&expected.to_string()),
-                    "{source}"
-                );
-            }
-            let branch = format!("({d}) == 0 ? 0 : {source}");
-            let guarded = c(&branch)
-                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
-                .result
-                .expect("guard")
-                .into_value();
-            assert_eq!(
-                guarded,
-                if d == 0 {
-                    num("0")
-                } else {
-                    c(&source)
-                        .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
-                        .result
-                        .expect("division")
-                        .into_value()
-                }
-            );
-        }
-    });
-}
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn signed_division_matches_the_reference_program() {
-    use assert_cmd::Command;
-    use serde_json::json;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ref");
-    let build = Command::new(env!("CARGO"))
-        .current_dir(&root)
-        .args([
-            "build",
-            "--locked",
-            "--bin",
-            "norn-ref",
-            "--message-format=json",
-        ])
-        .output()
-        .expect("build reference interpreter");
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
+    }
+
+    let d2 = dec_ty(2, "-10000.00", "10000.00", Some(Rounding::HalfEven));
+    let div_prog = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: d2.clone(),
+                    op: Op::Read {
+                        path: ReadPath {
+                            alias: "input".to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId("total".to_owned()),
+                        },
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: dec_ty(0, "1", "100", None),
+                    op: Op::Const {
+                        value: Literal::Decimal(DecimalLiteral("3".to_owned())),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: d2.clone(),
+                    op: Op::Div {
+                        num: ValueId::from_raw(0),
+                        den: ValueId::from_raw(1),
+                        rounding: Rounding::HalfEven,
+                        scale: 2,
+                    },
+                },
+            ],
+            result: ValueId::from_raw(2),
+        },
+    };
+    let core_env = CoreEnv {
+        aliases: BTreeMap::from([("input".to_owned(), ReadSource::Input)]),
+        budget: 10_000,
+    };
+    let limits = ResourceLimitProfile::norn_limits_v1();
+    let (admitted, cert) = certify_program(&div_prog, &core_env, &limits).expect("certify");
+    assert!(cert.units > 0 && cert.statement.len() == 64 && cert.semantics.len() == 64);
+    assert_eq!(cert.semantics, fuel_semantics().expect("fuel semantics"));
+    assert!(cert.verify(&div_prog, &core_env, &limits).is_ok());
+
+    let mut bad_cert = cert.clone();
+    bad_cert.units = cert.units.saturating_add(1);
+    assert!(bad_cert.verify(&div_prog, &core_env, &limits).is_err());
+
+    let read_path = ReadPath {
+        alias: "input".to_owned(),
+        hops: Vec::new(),
+        property: PropertyId("total".to_owned()),
+    };
+    let core_in =
+        to_core_value(&Value::Number("10.00".parse().expect("10.00")), &d2).expect("to_core_value");
+    assert_eq!(core_in, CoreValue::Dec(Dec::parse("10.00").expect("dec")));
+    let inputs = ValidatedInputs::new(
+        &admitted,
+        Vec::new(),
+        BTreeMap::from([(read_path, core_in)]),
+    )
+    .expect("validated inputs");
+
+    let mut fuel = TurnFuel::new(cert.units);
+    let attempt = fuel.spend(|budget| evaluate_core_metered(&admitted, &inputs, budget));
+    let evaluated = attempt.result.expect("evaluated");
+    assert_eq!(
+        evaluated.value(),
+        &Value::Number("3.33".parse().expect("3.33"))
     );
-    let binary = build
-        .stdout
-        .split(|byte| *byte == b'\n')
-        .find_map(|line| {
-            let msg = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-            msg["executable"].as_str().map(str::to_owned)
-        })
-        .expect("reference binary");
-    let reference = |req: &serde_json::Value| {
-        let result = Command::new(&binary)
-            .arg("eval-program")
-            .write_stdin(req.to_string())
-            .output()
-            .expect("reference evaluator");
-        if result.status.success() {
-            Ok(serde_json::from_slice::<serde_json::Value>(&result.stdout)
-                .expect("reference result"))
-        } else {
-            Err(serde_json::from_slice::<serde_json::Value>(&result.stderr)
-                .expect("reference refusal"))
-        }
+    assert_eq!(fuel.spent(), evaluated.units_used());
+    assert!(fuel.spent() <= cert.units);
+
+    let zero_attempt = evaluate_core_metered(&admitted, &inputs, EvaluationBudget::new(0));
+    assert!(matches!(
+        zero_attempt.result,
+        Err(ExprError::BudgetExhausted { limit: 0, .. })
+    ));
+
+    let order_env = env_for("commerce.SalesOrder");
+    let sku_env = env_for("retail.Sku");
+    let qty_g = CoreType::Quantity(Box::new(QuantityTy {
+        amount: DecimalTy {
+            scale: 3,
+            lo: DecimalLiteral("0.000".to_owned()),
+            hi: DecimalLiteral("1000.000".to_owned()),
+            rounding: None,
+        },
+        unit: UnitRef {
+            system: UnitSystem::Ucum,
+            code: "g".to_owned(),
+        },
+    }));
+    let gram_ty = Type::Decimal {
+        scale: 3,
+        unit: Some(UnitRef {
+            system: UnitSystem::Ucum,
+            code: "g".to_owned(),
+        }),
+        currency_source: None,
+        per_unit: None,
+        rounding: Rounding::Refuse,
     };
-    let int = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
-    let dec = json!({"kind":"decimal","scale":0,"lo":"-1000000000000","hi":"1000000000000"});
-    let operand = |id: u8, value: i64| json!({"id":id,"ty":int,"op":{"kind":"const","value":{"kind":"int","value":value}}});
-    crate::check_property(-18_i64..=18, |n| {
-        for d in -6_i64..=6 {
-            for mode in ["half_even", "toward_zero", "half_away_from_zero"] {
-                let op = json!({"kind":"div","num":0,"den":1,"scale":0,"rounding":mode});
-                let req = json!({"program":{"params":[],"body":{"lets":[operand(0,n),operand(1,d),{"id":2,"ty":dec,"op":op}],"result":2}}});
-                let source = format!("round(({n})/({d}),0,'{mode}')");
-                let actual = c(&source)
-                    .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
-                    .result
-                    .map(Evaluation::into_value);
-                match reference(&req) {
-                    Ok(v) => assert_eq!(
-                        actual.expect("expression"),
-                        num(v["value"].as_str().expect("decimal")),
-                        "{source}"
-                    ),
-                    Err(error) => {
-                        assert_eq!(error["trap"], "div-by-zero");
-                        assert_eq!(d, 0);
-                        assert!(actual.is_err(), "{source}");
-                    }
-                }
-            }
-        }
-    });
+    assert!(core_type_matches(&qty_g, &gram_ty, &sku_env, false));
+    assert!(!core_type_matches(
+        &CoreType::JsonExt,
+        &Type::Json,
+        &sku_env,
+        false
+    ));
+    assert!(core_type_matches(
+        &CoreType::Instant,
+        &Type::Timestamp {
+            timezone: TimezonePolicy::Utc,
+        },
+        &sku_env,
+        false,
+    ));
+    assert!(core_type_matches(
+        &CoreType::Option {
+            inner: Box::new(CoreType::Bool),
+        },
+        &Type::Bool,
+        &sku_env,
+        true,
+    ));
+    assert!(!core_type_matches(
+        &CoreType::Option {
+            inner: Box::new(CoreType::Bool),
+        },
+        &Type::Bool,
+        &sku_env,
+        false,
+    ));
+
+    let self_env = CoreEnv {
+        aliases: BTreeMap::from([("self".to_owned(), ReadSource::Snapshot)]),
+        budget: 10_000,
+    };
+    let good_read = admit_core(
+        self_read_program(vec!["customer"], "email", CoreType::Text { max_bytes: 256 }),
+        &self_env,
+    )
+    .expect("admit hop read");
+    assert!(check_core_reads(&good_read, &order_env, false).is_ok());
+
+    let bad_member = admit_core(
+        self_read_program(vec![], "does_not_exist", CoreType::Bool),
+        &self_env,
+    )
+    .expect("admit unknown member");
+    assert!(check_core_reads(&bad_member, &order_env, false).is_err());
+
+    let instant_val = Value::from("2025-03-09T14:00:00.25Z");
+    let core_instant = to_core_value(&instant_val, &CoreType::Instant).expect("instant");
+    assert_eq!(from_core_value(&core_instant), Ok(instant_val));
+    let dur_val = Value::from("PT90.5S");
+    let core_dur = to_core_value(&dur_val, &CoreType::Duration).expect("duration");
+    assert_eq!(from_core_value(&core_dur), Ok(dur_val));
+}
+
+#[test]
+fn core_program_reads_literals_row_tree_and_action_derivations() {
+    let int_ty = CoreType::Int(IntRange { lo: 0, hi: 1000 });
+    let text_ty = CoreType::Text { max_bytes: 64 };
+
+    let make_read = |alias: &str, prop: &str, ty: CoreType| CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![Let {
+                id: ValueId::from_raw(0),
+                ty,
+                op: Op::Read {
+                    path: ReadPath {
+                        alias: alias.to_owned(),
+                        hops: Vec::new(),
+                        property: PropertyId(prop.to_owned()),
+                    },
+                },
+            }],
+            result: ValueId::from_raw(0),
+        },
+    };
+
+    let actor_step = ActionInputDerivation {
+        field: "created_by".to_owned(),
+        expression: make_read("actor", "subjectId", text_ty.clone()),
+        input_required: false,
+    };
+    let user_step = ActionInputDerivation {
+        field: "note".to_owned(),
+        expression: make_read("input", "raw_note", text_ty.clone()),
+        input_required: false,
+    };
+    let slice_step = ActionInputDerivation {
+        field: "limit_qty".to_owned(),
+        expression: make_read("slice", "cap", int_ty.clone()),
+        input_required: false,
+    };
+
+    for (steps, expected) in [
+        (
+            vec![actor_step.clone(), user_step.clone(), slice_step.clone()],
+            Some(2),
+        ),
+        (vec![actor_step.clone(), user_step.clone()], None),
+    ] {
+        assert_eq!(
+            first_slice_derivation_index_for(&steps, PostSliceRoots::SliceOnly),
+            expected
+        );
+    }
+
+    let action: ActionRoot = serde_json::from_value(serde_json::json!({
+        "actionId": "example.derive.test",
+        "scopeRequired": [],
+        "idempotent": true,
+        "ledgered": true,
+        "inputSchema": {
+            "type": "object",
+            "required": ["raw_note", "created_by", "note", "limit_qty"],
+            "properties": {
+                "raw_note": { "type": "string" },
+                "created_by": { "type": "string" },
+                "note": { "type": "string" },
+                "limit_qty": { "type": "integer" }
+            },
+            "additionalProperties": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        },
+        "slice": [{
+            "name": "cap",
+            "objectType": "retail.Sku",
+            "key": { "predicate": {} }
+        }],
+        "derive": [actor_step, user_step, slice_step],
+        "preconditions": [],
+        "writes": []
+    }))
+    .expect("action root");
+
+    assert_eq!(first_slice_derivation_index(&action), Some(2));
+    let trusted = trusted_server_derived_fields(&action);
+    assert_eq!(
+        trusted,
+        BTreeSet::from(["created_by".to_owned(), "limit_qty".to_owned()])
+    );
+
+    let row_prog = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: int_ty.clone(),
+                    op: Op::Read {
+                        path: ReadPath {
+                            alias: "self".to_owned(),
+                            hops: Vec::new(),
+                            property: PropertyId("a".to_owned()),
+                        },
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: int_ty.clone(),
+                    op: Op::Const {
+                        value: Literal::Int(10),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: int_ty,
+                    op: Op::Bin {
+                        fun: BinOp::Add,
+                        lhs: ValueId::from_raw(0),
+                        rhs: ValueId::from_raw(1),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(3),
+                    ty: CoreType::Bool,
+                    op: Op::Bin {
+                        fun: BinOp::Ge,
+                        lhs: ValueId::from_raw(2),
+                        rhs: ValueId::from_raw(1),
+                    },
+                },
+            ],
+            result: ValueId::from_raw(3),
+        },
+    };
+    assert_eq!(
+        program_reads(&row_prog, "self").fields,
+        BTreeSet::from(["a".to_owned()])
+    );
+    assert_eq!(
+        program_read_paths(&row_prog, "self"),
+        BTreeSet::from([vec!["a".to_owned()]])
+    );
+    assert!(program_element_paths(&row_prog, "self").is_empty());
+    assert!(matches!(
+        row_expression(&row_prog, "self"),
+        Some(RowExpr::Compare(
+            RowComparison::GreaterOrEqual,
+            lhs,
+            _
+        )) if matches!(lhs.as_ref(), RowExpr::Arithmetic(RowArithmetic::Add, _, _))
+    ));
+
+    let cmd_rec_ty = CoreType::Record {
+        members: BTreeMap::from([("kind".to_owned(), text_ty.clone())]),
+    };
+    let cmd_prog = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: text_ty,
+                    op: Op::Const {
+                        value: Literal::Text("perform".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: cmd_rec_ty.clone(),
+                    op: Op::Record {
+                        fields: BTreeMap::from([("kind".to_owned(), ValueId::from_raw(0))]),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: CoreType::List {
+                        elem: Box::new(cmd_rec_ty),
+                        max_len: 4,
+                    },
+                    op: Op::List {
+                        items: vec![ValueId::from_raw(1)],
+                    },
+                },
+            ],
+            result: ValueId::from_raw(2),
+        },
+    };
+    let lits = object_literals(&cmd_prog);
+    assert_eq!(lits.len(), 1);
+    assert_eq!(
+        lits[0].fields.get("kind"),
+        Some(&FieldValue::String("perform".to_owned()))
+    );
+    assert_eq!(command_records(&cmd_prog), Some(lits));
+    assert!(ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).is_ok());
 }

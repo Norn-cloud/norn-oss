@@ -6,10 +6,12 @@ use manifest::{
     decimal_value, integer_equals, manifest_corrupt, manifest_values, owned_manifest_key,
 };
 
-use norn_expr::{Expression, TurnFuel, Value as ExprValue};
+use norn_core::Value as CoreValue;
+use norn_expr::TurnFuel;
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
-    ActionRoot, DecisionOutput, FactChange, ObjectTypeName, OwnedChildCollection,
-    OwnedCollectionAction, PropertyId, ResourceLimitProfile,
+    DecisionOutput, FactChange, ObjectTypeName, OwnedChildCollection, OwnedCollectionAction,
+    PropertyId, ResourceLimitProfile,
 };
 
 use crate::cell_host::{
@@ -18,14 +20,14 @@ use crate::cell_host::{
     OwnedRowsCommitProof,
 };
 use crate::decision_commit::{
-    DecisionRefusal, FactEvent, TypeCatalog, expr_value, fill_lifecycle_defaults,
-    prepare_owned_rows, widen_effect,
+    DecisionRefusal, FactEvent, TypeCatalog, fill_lifecycle_defaults, prepare_owned_rows,
+    widen_effect,
 };
 use crate::limits::{EnvelopeLimits, SliceMeter};
 use crate::naming_series::type_series;
 
 use super::approval::{PreparedCommit, bind_approved_intent};
-use super::input::{build_action_commands, check_action_record_size, expression_value_to_runtime};
+use super::input::{build_action_commands, check_action_record_size};
 use super::receipt::{committed_target_version, ensure_target_read};
 use super::slice::{
     ActionSliceContext, PreconditionContext, check_action_preconditions, load_action_slice,
@@ -35,6 +37,10 @@ use super::types::{
     ACTION_CALL_TYPE, ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS, ActionAuthorizer, ActionAuthzRequest,
     ActionCall, ActionCallRecord, ActionDenial, ActionInputPreparation, ActionOutcome,
     ActionRefusal, EnvelopePolicy,
+};
+use super::work::{
+    CoreEvalError, CoreRoots, CoreScope, core_owned_row_self_properties, core_program_identity,
+    core_value_to_runtime, evaluate_core_program, first_slice_derivation_index,
 };
 use super::{
     authorize_current_target, authorize_identity_collision, check_action_envelope, check_kind,
@@ -335,16 +341,47 @@ fn validate_stored_patch<X>(
     Ok(())
 }
 
-fn row_expression_context(input: &JsonObject, proposed: &JsonObject) -> Result<ExprValue, String> {
-    let input = expr_value(&JsonValue::Object(input.clone()))
-        .map_err(|reason| format!("row action input could not be evaluated: {reason}"))?;
-    let proposed = expr_value(&JsonValue::Object(proposed.clone()))
-        .map_err(|reason| format!("proposed row could not be evaluated: {reason}"))?;
-    Ok(ExprValue::object([("input", input), ("self", proposed)]))
+fn row_self_root(input: &JsonObject, proposed: &JsonObject) -> JsonObject {
+    let mut self_root: JsonObject = proposed
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "input" | "self"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    self_root.insert("input".to_owned(), JsonValue::Object(input.clone()));
+    self_root.insert("self".to_owned(), JsonValue::Object(proposed.clone()));
+    self_root
+}
+
+fn validate_row_program_reads(
+    effective_child: &norn_checker::EffectiveObjectType,
+    program: &CoreProgram,
+    excluded: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let props = core_owned_row_self_properties(program)
+        .map_err(|()| "row expression uses an unsupported alias or parameter".to_owned())?
+        .ok_or_else(|| "row expression cannot read `self` as an opaque object".to_owned())?;
+    for prop in props {
+        if excluded.get(prop.as_str()).is_some() {
+            return Err(format!(
+                "row expression cannot read derived property `{prop}`"
+            ));
+        }
+        let Some(declared) = effective_child.property(&prop) else {
+            return Err(format!(
+                "row expression reads undeclared property `{prop}` on `{}`",
+                effective_child.name.as_str()
+            ));
+        };
+        if declared.is_computed() {
+            return Err(format!(
+                "row expression cannot read computed property `{prop}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn derive_row_values<X>(
-    action: &ActionRoot,
     catalog: &TypeCatalog<'_>,
     collection: &OwnedChildCollection,
     config: &OwnedCollectionAction,
@@ -352,35 +389,16 @@ fn derive_row_values<X>(
     mut proposed: JsonObject,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<JsonObject, ActionRefusal<X>> {
-    if catalog.effective_type(&collection.child_type).is_none() {
+    let Some(effective_child) = catalog.effective_type(&collection.child_type) else {
         return Err(ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
             reason: format!(
                 "owned child type {:?} has no effective schema",
                 collection.child_type.as_str()
             ),
         }));
-    }
-    let base_env = catalog
-        .base_expression_environment()
-        .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
-    let excluded = config
-        .derive
-        .keys()
-        .map(|property| property.as_str().to_owned())
-        .collect();
-    let base_env = base_env
-        .bind_self_to_stored_fields(&collection.child_type, &excluded)
-        .map_err(|error| {
-            ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
-                reason: error.to_string(),
-            })
-        })?;
-    let env =
-        norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
-            .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
-    for (property, expression) in &config.derive {
-        let context = row_expression_context(input, &proposed)
-            .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
+    };
+    let excluded: BTreeSet<&str> = config.derive.keys().map(PropertyId::as_str).collect();
+    for (property, program) in &config.derive {
         let invalid = |reason| {
             ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
                 reason: format!(
@@ -389,31 +407,24 @@ fn derive_row_values<X>(
                 ),
             })
         };
-        let expected = catalog
-            .expression_environment(&collection.child_type)
-            .ok()
-            .and_then(|env| {
-                env.record(collection.child_type.as_str())
-                    .and_then(|record| record.fields.get(property.as_str()))
-                    .map(|field| field.ty.clone())
-            })
-            .ok_or_else(|| invalid("unknown derived property type".into()))?;
-        let evaluated = evaluate_row_expression(
-            expression.as_str(),
-            &context,
-            remaining_fuel,
-            &env,
-            &expected,
-            invalid,
-        )?;
-        let value = expression_value_to_runtime(&evaluated).map_err(invalid)?;
+        if effective_child.property(property.as_str()).is_none() {
+            return Err(invalid("unknown derived property type".to_owned()));
+        }
+        validate_row_program_reads(effective_child, program, &excluded).map_err(&invalid)?;
+        let self_root = row_self_root(input, &proposed);
+        let roots = CoreRoots {
+            self_root: &self_root,
+            aliases: BTreeMap::from([("input", input)]),
+        };
+        let evaluated =
+            evaluate_row_expression(catalog, program, &roots, false, remaining_fuel, invalid)?;
+        let value = core_value_to_runtime(&evaluated).map_err(&invalid)?;
         proposed.insert(property.as_str().to_owned(), value);
     }
     Ok(proposed)
 }
 
 fn check_row_preconditions<X>(
-    action: &ActionRoot,
     catalog: &TypeCatalog<'_>,
     child_type: &ObjectTypeName,
     config: &OwnedCollectionAction,
@@ -428,56 +439,59 @@ fn check_row_preconditions<X>(
         config
             .preconditions
             .first()
-            .map_or_else(String::new, |expression| expression.as_str().to_owned())
+            .map_or_else(String::new, core_program_identity)
     };
-    let context = row_expression_context(input, proposed).map_err(|reason| {
-        ActionRefusal::PreconditionEvaluationError {
+    let Some(effective_child) = catalog.effective_type(child_type) else {
+        return Err(ActionRefusal::PreconditionEvaluationError {
             precondition: first_precondition(),
-            reason,
-        }
-    })?;
-    let base_env = catalog
-        .base_expression_environment()
-        .and_then(|env| {
-            env.bind_self_to_stored_fields(child_type, &BTreeSet::new())
-                .map_err(|e| e.to_string())
-        })
-        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
-            precondition: first_precondition(),
-            reason,
-        })?;
-    let env = norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
-        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
-        precondition: first_precondition(),
-        reason,
-    })?;
+            reason: format!(
+                "owned child type {:?} has no effective schema",
+                child_type.as_str()
+            ),
+        });
+    };
+    let empty_excluded = BTreeSet::new();
+    let self_root = row_self_root(input, proposed);
+    let roots = CoreRoots {
+        self_root: &self_root,
+        aliases: BTreeMap::from([("input", input)]),
+    };
     for (index, precondition) in config.preconditions.iter().enumerate() {
+        let id = core_program_identity(precondition);
         let eval_error = |reason| ActionRefusal::PreconditionEvaluationError {
-            precondition: precondition.as_str().to_owned(),
+            precondition: id.clone(),
             reason,
         };
+        validate_row_program_reads(effective_child, precondition, &empty_excluded)
+            .map_err(&eval_error)?;
         let evaluated = evaluate_row_expression(
-            precondition.as_str(),
-            &context,
+            catalog,
+            precondition,
+            &roots,
+            true,
             remaining_fuel,
-            &env,
-            &norn_expr::Type::Bool,
             eval_error,
         )?;
         super::trace::observe_row_precondition(catalog, index, &evaluated);
         match evaluated {
-            ExprValue::Bool(true) => {}
-            ExprValue::Bool(false) => {
+            CoreValue::Bool(true) => {}
+            CoreValue::Bool(false) => {
                 return Err(ActionRefusal::PreconditionFailed {
-                    precondition: precondition.as_str().to_owned(),
+                    precondition: id,
                     reason: None,
                 });
             }
-            ExprValue::Null
-            | ExprValue::Number(_)
-            | ExprValue::String(_)
-            | ExprValue::Array(_)
-            | ExprValue::Object(_) => {
+            CoreValue::Int(_)
+            | CoreValue::Dec(_)
+            | CoreValue::Text(_)
+            | CoreValue::Date(_)
+            | CoreValue::Instant(_)
+            | CoreValue::Duration(_)
+            | CoreValue::None
+            | CoreValue::Some(_)
+            | CoreValue::List(_)
+            | CoreValue::Record(_)
+            | CoreValue::Json(_) => {
                 return Err(eval_error(
                     "the expression did not evaluate to a boolean".to_owned(),
                 ));
@@ -488,36 +502,27 @@ fn check_row_preconditions<X>(
 }
 
 fn evaluate_row_expression<X>(
-    source: &str,
-    context: &ExprValue,
+    catalog: &TypeCatalog<'_>,
+    program: &CoreProgram,
+    roots: &CoreRoots<'_>,
+    require_bool: bool,
     remaining_fuel: &mut TurnFuel,
-    env: &norn_expr::ZenTypeEnv,
-    expected: &norn_expr::Type,
     invalid: impl Fn(String) -> ActionRefusal<X>,
-) -> Result<ExprValue, ActionRefusal<X>> {
-    let expression = Expression::compile(source).map_err(|error| invalid(error.to_string()))?;
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let root_bounds = norn_expr::owned_row_expression_root_bounds(env, &limits);
-    let attempt = remaining_fuel.spend(|budget| {
-        expression.evaluate_admitted_metered_with_bounds(
-            context,
-            budget,
-            env,
-            expected,
-            &limits,
-            &root_bounds,
-        )
-    });
-    let evaluated = attempt.result.map_err(|error| {
-        if matches!(error, norn_expr::ExprError::BudgetExhausted { .. }) {
-            ActionRefusal::ExpressionBudgetExceeded {
-                limit: remaining_fuel.limit(),
-            }
-        } else {
-            invalid(error.to_string())
-        }
-    })?;
-    Ok(evaluated.into_value())
+) -> Result<CoreValue, ActionRefusal<X>> {
+    evaluate_core_program(
+        Some(catalog),
+        program,
+        CoreScope::OwnedRow,
+        roots,
+        require_bool,
+        remaining_fuel,
+    )
+    .map_err(|error| match error {
+        CoreEvalError::BudgetExceeded => ActionRefusal::ExpressionBudgetExceeded {
+            limit: remaining_fuel.limit(),
+        },
+        CoreEvalError::Failed(reason) => invalid(reason),
+    })
 }
 
 fn stale_action<X>(key: FactKey, expected: FactVersion, current: FactVersion) -> ActionRefusal<X> {
@@ -709,7 +714,7 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    if norn_expr::schema::first_slice_derivation_index(call.action).is_some() {
+    if first_slice_derivation_index(call.action).is_some() {
         return Err(ActionRefusal::UnsupportedEffect {
             action_id: call.action.action_id.clone(),
         });
@@ -1483,7 +1488,6 @@ where
                     || order_changed;
                 if recompute_derived {
                     values = derive_row_values::<H::Error>(
-                        call.action,
                         catalog,
                         collection,
                         snapshot_config(&configs, collection_id)?,
@@ -1674,7 +1678,6 @@ where
             })?
             .child_type;
         check_row_preconditions::<H::Error>(
-            call.action,
             catalog,
             child_type,
             snapshot_config(&configs, collection_id)?,

@@ -5,6 +5,7 @@ use crate::{
     table_analysis::{MAX_CONTEXTS, MAX_DOMAIN_BYTES, MAX_EVALUATIONS, Unknown},
 };
 use norn_expr::{Value, schema::Schema};
+use norn_ir::v2::core::CoreProgram;
 use std::collections::BTreeSet;
 
 /// Versioned fragment, independent of any future SMT backend.
@@ -26,7 +27,7 @@ impl FiniteOracle {
     /// alongside the schema and closed-world assumption in every diagnosis.
     /// # Errors
     /// Unsupported domains, non-Boolean results or exhaustion return unknown.
-    pub fn new(schema: &Schema, predicates: &[&str]) -> Result<Self, Unknown> {
+    pub fn new(schema: &Schema, predicates: &[&CoreProgram]) -> Result<Self, Unknown> {
         let inputs = domain(schema)?;
         if inputs.values.len().saturating_mul(predicates.len()) > MAX_EVALUATIONS {
             return Err(Unknown::Limit);

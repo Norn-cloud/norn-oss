@@ -365,8 +365,8 @@ export const MaterializeWindow = Norn.decision({
     dst_policy: Schema.Literals(["reject", "earlier", "later"]),
   }),
   output: Schema.Struct({
-    starts_at: Schema.String,
-    ends_at: Schema.String,
+    starts_at: Norn.timestamp("utc"),
+    ends_at: Norn.timestamp("utc"),
     duration_seconds: Schema.Finite,
     proper_interval: Schema.Boolean,
   }),
@@ -395,11 +395,11 @@ export const MaterializeInterval = Norn.action({
     id: Schema.String,
     calendar_id: Schema.String,
     working_window_id: Schema.String,
-    calendar_date: Schema.String,
+    calendar_date: Norn.date(),
     start_local_at: Schema.String,
     end_local_at: Schema.String,
-    starts_at: Schema.String,
-    ends_at: Schema.String,
+    starts_at: Norn.timestamp("utc"),
+    ends_at: Norn.timestamp("utc"),
     timezone: Schema.String,
     dst_policy: Schema.Literals(["reject", "earlier", "later"]),
     tzdb_version: Schema.Literals(["2025b"]),
@@ -425,9 +425,9 @@ export const MaterializeInterval = Norn.action({
     ),
     Norn.expression(
       Schema.Struct({
-        input: Schema.Struct({ timezone: Schema.String, dst_policy: Schema.String, tzdb_version: Schema.String }),
+        input: Schema.Struct({ timezone: Schema.String, dst_policy: Schema.Literals(["reject", "earlier", "later"]), tzdb_version: Schema.String }),
         slice: Schema.Struct({
-          calendar: Schema.Struct({ iana_timezone: Schema.String, dst_policy: Schema.String, tzdb_version: Schema.String }),
+          calendar: Schema.Struct({ iana_timezone: Schema.String, dst_policy: Schema.Literals(["reject", "earlier", "later"]), tzdb_version: Schema.String }),
         }),
       }),
       (ctx) =>
@@ -438,43 +438,58 @@ export const MaterializeInterval = Norn.action({
     ),
     Norn.expression(
       Schema.Struct({
-        input: Schema.Struct({ calendar_date: Schema.String, start_local_at: Schema.String }),
+        input: Schema.Struct({ calendar_date: Norn.date(), start_local_at: Schema.String }),
         slice: Schema.Struct({
           working_window: Schema.Struct({ start_local: Schema.String }),
         }),
       }),
       (ctx) =>
-        ctx.input.start_local_at ===
-        Norn.take(ctx.input.calendar_date, 10) +
-          "T" +
-          (Norn.byteLength(ctx.slice.working_window.start_local) === 5
-            ? Norn.take(ctx.slice.working_window.start_local, 5) + ":00"
-            : Norn.take(ctx.slice.working_window.start_local, 8)),
+        Norn.byteLength(ctx.input.start_local_at) === 19 &&
+        Norn.resolveLocalTimestamp(ctx.input.start_local_at, "UTC", "reject") ===
+          Norn.addSeconds(
+            Norn.resolveLocalTimestamp(
+              "2024-01-01T" +
+                (Norn.byteLength(ctx.slice.working_window.start_local) === 5
+                  ? Norn.take(ctx.slice.working_window.start_local, 5) + ":00"
+                  : Norn.take(ctx.slice.working_window.start_local, 8)),
+              "UTC",
+              "reject",
+            ),
+            Norn.daysBetween("2024-01-01", ctx.input.calendar_date) * 86400,
+          ),
       { root: "context" },
     ),
     // end_local is read on calendar_date + end_day_offset civil days: the end wall time is
     // the window's end_local and its date lies exactly end_day_offset days after the start date.
     Norn.expression(
       Schema.Struct({
-        input: Schema.Struct({ calendar_date: Schema.String, end_local_at: Schema.String }),
+        input: Schema.Struct({ calendar_date: Norn.date(), end_local_at: Schema.String }),
         slice: Schema.Struct({
           working_window: Schema.Struct({ end_local: Schema.String, end_day_offset: Schema.Int }),
         }),
       }),
       (ctx) =>
         [0, 1].includes(ctx.slice.working_window.end_day_offset) &&
-        Norn.daysBetween(ctx.input.calendar_date, Norn.take(ctx.input.end_local_at, 10)) === ctx.slice.working_window.end_day_offset &&
-        ctx.input.end_local_at ===
-          Norn.take(ctx.input.end_local_at, 10) +
-            "T" +
-            (Norn.byteLength(ctx.slice.working_window.end_local) === 5
-              ? Norn.take(ctx.slice.working_window.end_local, 5) + ":00"
-              : Norn.take(ctx.slice.working_window.end_local, 8)),
+        Norn.byteLength(ctx.input.end_local_at) === 19 &&
+        Norn.resolveLocalTimestamp(ctx.input.end_local_at, "UTC", "reject") ===
+          Norn.addSeconds(
+            Norn.resolveLocalTimestamp(
+              "2024-01-01T" +
+                (Norn.byteLength(ctx.slice.working_window.end_local) === 5
+                  ? Norn.take(ctx.slice.working_window.end_local, 5) + ":00"
+                  : Norn.take(ctx.slice.working_window.end_local, 8)),
+              "UTC",
+              "reject",
+            ),
+            (Norn.daysBetween("2024-01-01", ctx.input.calendar_date) +
+              (ctx.slice.working_window.end_day_offset === 1 ? 1 : 0)) *
+              86400,
+          ),
       { root: "context" },
     ),
     Norn.expression(
       Schema.Struct({
-        input: Schema.Struct({ calendar_date: Schema.String }),
+        input: Schema.Struct({ calendar_date: Norn.date() }),
         slice: Schema.Struct({
           working_window: Schema.Struct({
             weekday: Schema.Literals(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]),
@@ -501,9 +516,9 @@ export const MaterializeInterval = Norn.action({
     ),
     Norn.expression(
       Schema.Struct({
-        input: Schema.Struct({ start_local_at: Schema.String, end_local_at: Schema.String, starts_at: Schema.String, ends_at: Schema.String }),
+        input: Schema.Struct({ start_local_at: Schema.String, end_local_at: Schema.String, starts_at: Norn.timestamp("utc"), ends_at: Norn.timestamp("utc") }),
         slice: Schema.Struct({
-          calendar: Schema.Struct({ iana_timezone: Schema.String, dst_policy: Schema.String }),
+          calendar: Schema.Struct({ iana_timezone: Schema.String, dst_policy: Schema.Literals(["reject", "earlier", "later"]) }),
         }),
       }),
       (ctx) =>

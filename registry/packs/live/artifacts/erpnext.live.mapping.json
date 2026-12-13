@@ -47,22 +47,127 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.norn_ref"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "norn_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "code",
-            "value": "input.code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "label",
-            "value": "input.label"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "label"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Item"
         },
-        "sourceRecord": "input.name",
-        "subject": "input.norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Item.entity",
           "interface": "canon.Catalog.interface"

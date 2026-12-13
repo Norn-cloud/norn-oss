@@ -22,7 +22,7 @@ use super::law_core::{
     subject_from_value_schema, validate_law_core_program,
 };
 use super::types::{CompileError, is_string_literal_like};
-use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::value_schema::{ExpansionBudget, ObjectSchema, TemporalSchema, ValueSchema};
 use super::value_types::PropertyType;
 
 struct SubjectAcc<'a> {
@@ -473,11 +473,11 @@ impl DefinitionCompiler<'_> {
                 PropertyType::Enum { values } => {
                     ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect())
                 }
-                PropertyType::Text { .. }
-                | PropertyType::Timestamp { .. }
-                | PropertyType::Date
-                | PropertyType::Duration
-                | PropertyType::Ref { .. } => ValueSchema::text(),
+                PropertyType::Timestamp { .. } => ValueSchema::temporal(TemporalSchema::Timestamp),
+                PropertyType::Date => ValueSchema::temporal(TemporalSchema::Date),
+                PropertyType::Text { .. } | PropertyType::Duration | PropertyType::Ref { .. } => {
+                    ValueSchema::text()
+                }
             };
             properties.insert(
                 prop.id,

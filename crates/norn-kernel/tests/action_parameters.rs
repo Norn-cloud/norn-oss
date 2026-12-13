@@ -8,7 +8,8 @@
 use crate::support::Cell;
 use crate::support::{
     AllowAll as Allow, HookCell, add_link, array_schema, assert_hegel, closed_schema, commit_links,
-    demo_scope, fact_values, jv, key, main_turn, pick, put_commit, rec, scalar_schema,
+    core_cmp_dec, core_dec_ty, core_empty_list, core_prog, core_text_ty, demo_scope, fact_values,
+    jv, key, main_turn, pick, put_commit, rec, scalar_schema,
 };
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
@@ -53,7 +54,7 @@ fn action(optional_registry: bool) -> ActionRoot {
         {"name":"invoice","objectType":INVOICE,"key":{"property":{"from":"input","property":"id"}}},
         {"name":"tax","objectType":SETTING,"key":{"parameter":{"from":"settings","settingKey":"billing.vat_rate","effectiveAt":"effective_at",
         "precedence":[{"orgId":"org_demo","environmentId":"dev"},{"orgId":"org_demo"},{}]}}} ],
-        "preconditions":["slice.tax.value >= 0"],
+        "preconditions":[core_cmp_dec("slice", &["tax"], "value", 4, "ge", "0.0000")],
         "synchronousRule":{"artifactId":"billing.invoice.compute_tax.rule","version":"1.0.0"},
         "writes":[{"entityKind":INVOICE,"change":"modified"}],
         "effectProgram":{"kind":"fire_transition","objectKind":INVOICE,"objectIdField":"id","lifecycle":"status","transition":"post",
@@ -105,6 +106,30 @@ fn tax_rule() -> SynchronousRule {
         &["op", "objectType", "key", "property", "value"],
     );
     let empty = array_schema(scalar_schema(&[]));
+    let (t64, d2, d4, d6) = (
+        core_text_ty(),
+        core_dec_ty(2),
+        core_dec_ty(4),
+        core_dec_ty(6),
+    );
+    let ft = json!({"kind":"record","members":{"key":t64,"objectType":t64,"op":t64,"property":t64,"value":d6}});
+    let facts_prog = core_prog(
+        vec![
+            json!({"id":0,"ty":t64,"op":{"kind":"read","path":{"alias":"slice","hops":["invoice"],"property":"id"}}}),
+            json!({"id":1,"ty":d2,"op":{"kind":"read","path":{"alias":"slice","hops":["invoice"],"property":"net"}}}),
+            json!({"id":2,"ty":d4,"op":{"kind":"read","path":{"alias":"slice","hops":["tax"],"property":"value"}}}),
+            json!({"id":3,"ty":d6,"op":{"kind":"bin","fun":"mul","lhs":1,"rhs":2}}),
+            json!({"id":4,"ty":d6,"op":{"kind":"bin","fun":"add","lhs":1,"rhs":3}}),
+            json!({"id":5,"ty":t64,"op":{"kind":"const","value":{"kind":"text","value":"set"}}}),
+            json!({"id":6,"ty":t64,"op":{"kind":"const","value":{"kind":"text","value":INVOICE}}}),
+            json!({"id":7,"ty":t64,"op":{"kind":"const","value":{"kind":"text","value":"tax"}}}),
+            json!({"id":8,"ty":t64,"op":{"kind":"const","value":{"kind":"text","value":"gross"}}}),
+            json!({"id":9,"ty":ft,"op":{"kind":"record","fields":{"key":0,"objectType":6,"op":5,"property":7,"value":3}}}),
+            json!({"id":10,"ty":ft,"op":{"kind":"record","fields":{"key":0,"objectType":6,"op":5,"property":8,"value":4}}}),
+            json!({"id":11,"ty":{"kind":"list","elem":ft,"maxLen":2},"op":{"kind":"list","items":[9,10]}}),
+        ],
+        11,
+    );
     let root: RuleRoot = jv(json!({
         "ruleVersion":"2.0","ruleId":"billing.invoice.compute_tax","contract":"decide","scopeRequired":["orgId","environmentId"],
         "inputSchema":closed_schema(json!({"slice":slice,"event":event}), &["slice","event"]),
@@ -112,8 +137,8 @@ fn tax_rule() -> SynchronousRule {
         "graph":{"contentType":"application/vnd.gorules.decision","nodes":[
         {"id":"in","type":"inputNode","name":"input"},
         {"id":"x","type":"expressionNode","name":"compute","content":{"expressions":[
-        {"id":"facts","key":"facts","value":"[{op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'tax', value:slice.invoice.net * slice.tax.value}, {op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'gross', value:slice.invoice.net + slice.invoice.net * slice.tax.value}]"},
-        {"id":"commands","key":"commands","value":"[]"}, {"id":"timers","key":"timers","value":"[]"} ]}},
+        {"id":"facts","key":"facts","value":facts_prog},
+        {"id":"commands","key":"commands","value":core_empty_list()}, {"id":"timers","key":"timers","value":core_empty_list()} ]}},
         {"id":"out","type":"outputNode","name":"output"}],
         "edges":[{"id":"a","sourceId":"in","targetId":"x"},{"id":"b","sourceId":"x","targetId":"out"}]}
     }));
@@ -125,7 +150,7 @@ fn tax_rule() -> SynchronousRule {
         &root,
         &BTreeMap::new(),
         DecisionBinding {
-            profile_id: "norn-zen/6".into(),
+            profile_id: norn_expr::CHECKER_PROFILE.into(),
             environment_hash: "test-env".into(),
         },
     )

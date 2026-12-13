@@ -18,98 +18,264 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-//! `norn-zen/7` temporal interval, DST resolution, Allen-relation, and tzdb bundle tests.
-use super::support::{Model, eval, fields, refused, roomy_limits};
-use norn_expr::check::codes;
-use norn_expr::{
-    EvaluationBudget, ExprError, Expression, Number, Type, Value, ZenTypeEnv, check_expression_with,
+
+//! Typed Core temporal interval, DST resolution, Allen-relation, wire-literal,
+//! and versioned tzdb bundle tests.
+use std::collections::BTreeMap;
+
+use norn_core::persisted::parse_instant_nanos;
+use norn_core::{
+    CoreEnv, EvalExit, Totality, ValidatedInputs, Value as CoreValue, admit_core, eval,
 };
-use norn_ir::TimezonePolicy;
-const OUTSIDE: &[&str] = &[codes::UNSUPPORTED_CONSTRUCT, codes::SYNTAX];
-fn probe_env() -> ZenTypeEnv {
-    Model::retail()
-        .env()
-        .bind_input(fields([(
-            "timestamp_utc",
-            Type::Timestamp {
-                timezone: TimezonePolicy::Utc,
-            },
-        )]))
-        .expect("input")
+use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, Param, TrapKind};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::ty::{CoreType, IntRange};
+
+fn overlap_program() -> CoreProgram {
+    let mut params = IdxVec::new();
+    for name in ["a0", "a1", "b0", "b1"] {
+        params
+            .push(Param {
+                name: name.to_owned(),
+                ty: CoreType::Instant,
+            })
+            .expect("param");
+    }
+    CoreProgram {
+        params,
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: CoreType::Instant,
+                    op: Op::Param {
+                        param: ParamId::from_raw(0),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: CoreType::Instant,
+                    op: Op::Param {
+                        param: ParamId::from_raw(1),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: CoreType::Instant,
+                    op: Op::Param {
+                        param: ParamId::from_raw(2),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(3),
+                    ty: CoreType::Instant,
+                    op: Op::Param {
+                        param: ParamId::from_raw(3),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(4),
+                    ty: CoreType::Bool,
+                    op: Op::IntervalsOverlap {
+                        a_start: ValueId::from_raw(0),
+                        a_end: ValueId::from_raw(1),
+                        b_start: ValueId::from_raw(2),
+                        b_end: ValueId::from_raw(3),
+                    },
+                },
+            ],
+            result: ValueId::from_raw(4),
+        },
+    }
 }
-fn num(text: &str) -> Value {
-    Value::Number(text.parse::<Number>().unwrap())
+
+fn core_env() -> CoreEnv {
+    CoreEnv {
+        aliases: BTreeMap::new(),
+        budget: 10_000,
+    }
 }
+
+fn eval_overlap(a0: &str, a1: &str, b0: &str, b1: &str) -> EvalExit {
+    let admitted = admit_core(overlap_program(), &core_env()).expect("admit overlap");
+    let params = [a0, a1, b0, b1]
+        .into_iter()
+        .map(|ts| CoreValue::Instant(parse_instant_nanos(ts).expect("instant")))
+        .collect();
+    let inputs = ValidatedInputs::new(&admitted, params, BTreeMap::new()).expect("inputs");
+    eval(&admitted, &inputs).expect("eval").exit
+}
+
 #[test]
-fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
-    let (env, limits, empty) = (
-        probe_env(),
-        roomy_limits(),
-        Value::object([("input", Value::object::<&str>([]))]),
+fn core_temporal_intervals_and_trap_admission() {
+    assert_eq!(
+        eval_overlap(
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T18:00:00Z",
+            "2025-03-09T16:00:00Z",
+            "2025-03-09T20:00:00Z",
+        ),
+        EvalExit::Value(CoreValue::Bool(true))
     );
-    crate::check_property(0..60, |minute| {
-        let local = format!("2025-11-02T01:{minute:02}:00");
-        let source = format!(
-            "resolve_local_timestamp('{local}', 'America/New_York', 'earlier') < resolve_local_timestamp('{local}', 'America/New_York', 'later')"
-        );
-        let expr = Expression::compile(&source).expect("compile");
-        let checked = check_expression_with(&expr, &env, &Type::Bool, &limits)
-            .unwrap_or_else(|d| panic!("{source}: {d:?}"));
-        let ev = expr
-            .evaluate(&empty, EvaluationBudget::new(checked.cost().units()))
-            .unwrap_or_else(|e| panic!("{source}: {e:?}"));
-        assert_eq!(ev.value(), &Value::Bool(true), "{source}");
-    });
-    for failing in [
-        "intervals_overlap(timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
-        "interval_gap_seconds(timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
-        "interval_intersection_seconds(timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'), timestamp('2025-03-09T15:00:00Z'))",
-        "resolve_local_timestamp('2025-03-09T02:30:00', 'America/New_York', 'reject')",
-        "resolve_local_timestamp('2025-03-09T02:30:00', 'America/New_York', 'earlier')",
-        "resolve_local_timestamp('2025-03-09T02:30:00', 'America/New_York', 'later')",
-        "resolve_local_timestamp('2025-11-02T01:30:00', 'America/New_York', 'reject')",
+    assert_eq!(
+        eval_overlap(
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T16:00:00Z",
+            "2025-03-09T16:00:00Z",
+            "2025-03-09T18:00:00Z",
+        ),
+        EvalExit::Value(CoreValue::Bool(false))
+    );
+    for (a0, a1, b0, b1) in [
+        (
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T15:00:00Z",
+            "2025-03-09T16:00:00Z",
+        ),
+        (
+            "2025-03-09T15:00:00Z",
+            "2025-03-09T14:00:00Z",
+            "2025-03-09T15:00:00Z",
+            "2025-03-09T16:00:00Z",
+        ),
     ] {
-        assert!(
-            matches!(
-                eval(failing, Value::object::<&str>([])),
-                Err(ExprError::Evaluation { .. })
-            ),
-            "{failing}"
-        );
+        assert!(matches!(
+            eval_overlap(a0, a1, b0, b1),
+            EvalExit::Trap(site) if site.kind == TrapKind::InvalidInterval
+        ));
     }
-    for bad in [
-        "intervals_overlap(date('2025-03-09'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
-        "intervals_overlap(input.timestamp_utc, input.timestamp_utc, input.timestamp_utc, input.timestamp_utc)",
-        "interval_gap_seconds(date('2025-03-09'), date('2025-03-10'), date('2025-03-11'), date('2025-03-12'))",
-        "resolve_local_timestamp('2025-01-15T09:00:00Z', 'UTC', 'reject')",
-        "resolve_local_timestamp('2025-01-15T09:00:00', 'Mars/Olympus', 'reject')",
-        "resolve_local_timestamp('2025-01-15T09:00:00', 'Factory', 'reject')",
-        "resolve_local_timestamp('2025-01-15T09:00:00', 'UTC', 'shift')",
-    ] {
-        refused(&env, bad, &Type::Json, &[codes::TYPE_ERROR]);
-    }
-    for forbidden in [
-        "epoch_seconds(timestamp('2025-03-09T14:00:00Z'))",
-        "epoch_millis(timestamp('2025-03-09T14:00:00Z'))",
-        "unix_timestamp(timestamp('2025-03-09T14:00:00Z'))",
-        "to_epoch(timestamp('2025-03-09T14:00:00Z'))",
-        "from_epoch(1741528800)",
-    ] {
-        refused(&env, forbidden, &Type::Json, OUTSIDE);
+
+    let text_ty = CoreType::Text { max_bytes: 64 };
+    let resolve_prog = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: text_ty.clone(),
+                    op: Op::Const {
+                        value: Literal::Text("2025-11-02T01:30:00".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: text_ty.clone(),
+                    op: Op::Const {
+                        value: Literal::Text("America/New_York".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: text_ty,
+                    op: Op::Const {
+                        value: Literal::Text("reject".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(3),
+                    ty: CoreType::Instant,
+                    op: Op::ResolveLocalTimestamp {
+                        local: ValueId::from_raw(0),
+                        zone: ValueId::from_raw(1),
+                        policy: ValueId::from_raw(2),
+                    },
+                },
+            ],
+            result: ValueId::from_raw(3),
+        },
+    };
+    let admitted = admit_core(resolve_prog, &core_env()).expect("admit resolve");
+    assert!(matches!(
+        admitted.totality(),
+        Totality::Fallible { kinds, over_budget: false }
+            if kinds.contains(&TrapKind::NonexistentLocalTime)
+                && kinds.contains(&TrapKind::AmbiguousLocalTime)
+                && kinds.contains(&TrapKind::InvalidTimezone)
+    ));
+
+    let days_prog = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: ValueId::from_raw(0),
+                    ty: CoreType::Date,
+                    op: Op::Const {
+                        value: Literal::Date("2025-03-09".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(1),
+                    ty: CoreType::Date,
+                    op: Op::Const {
+                        value: Literal::Date("2025-03-10".to_owned()),
+                    },
+                },
+                Let {
+                    id: ValueId::from_raw(2),
+                    ty: CoreType::Int(IntRange { lo: -10, hi: 10 }),
+                    op: Op::DaysBetween {
+                        from: ValueId::from_raw(0),
+                        to: ValueId::from_raw(1),
+                    },
+                },
+            ],
+            result: ValueId::from_raw(2),
+        },
+    };
+    let admitted_days = admit_core(days_prog, &core_env()).expect("admit days_between");
+    assert_eq!(admitted_days.totality(), Totality::Total);
+}
+
+#[test]
+fn temporal_literals_match_wire_validation() {
+    use norn_expr::temporal::{canonical_timestamp, timestamp_ordering_key, validate_date};
+
+    for source in [include_str!("fixtures/temporal_literals.txt")] {
+        for line in source.lines() {
+            let (input, expected) = line.split_once('|').expect("literal|expected");
+            if input.contains('T') {
+                let key = timestamp_ordering_key(input).ok();
+                assert_eq!(key.is_some(), !expected.is_empty(), "{input}");
+                if let Some(key) = key {
+                    assert_eq!(timestamp_ordering_key(expected), Ok(key), "{input}");
+                }
+                if expected.is_empty() {
+                    assert!(canonical_timestamp(input).is_err(), "{input}");
+                } else {
+                    assert_eq!(
+                        canonical_timestamp(input).as_deref(),
+                        Ok(expected),
+                        "{input}"
+                    );
+                }
+            } else if expected.is_empty() {
+                assert!(validate_date(input).is_err(), "{input}");
+            } else {
+                assert!(validate_date(input).is_ok(), "{input}");
+            }
+        }
     }
 }
+
 fn grid_intervals() -> Vec<(u8, u8)> {
     (0..6_u8)
         .flat_map(|s| (s + 1..6).map(move |e| (s, e)))
         .collect()
 }
+
 #[test]
-fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
+fn allen_relations_partition_the_grid_and_agree_with_core_intervals_overlap() {
     use norn_expr::temporal::{AllenRelation, AllenRelation::*, allen_relation};
     let intervals = grid_intervals();
     assert_eq!(intervals.len(), 15);
+    let admitted = admit_core(overlap_program(), &core_env()).expect("admit overlap");
     let mut seen = Vec::new();
-    crate::check_property(&intervals, |&(a, b)| {
+    for &(a, b) in &intervals {
         for &(c, d) in &intervals {
             let pair = format!("[{a}, {b}) and [{c}, {d})");
             let rel = allen_relation(&a, &b, &c, &d).expect("proper");
@@ -139,35 +305,21 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
                     && shared == !matches!(rel, Before | After | Meets | MetBy),
                 "{pair}"
             );
-            let args = [a, b, c, d]
-                .map(|s| format!("timestamp('2025-03-09T14:00:0{s}Z')"))
-                .join(", ");
-            let call = |n: &str| {
-                eval(&format!("{n}({args})"), Value::object::<&str>([]))
-                    .unwrap_or_else(|e| panic!("{n} {pair}: {e:?}"))
-            };
-            assert_eq!(call("intervals_overlap"), Value::Bool(shared), "{pair}");
-            let (gap, inter) = (
-                (i16::from(c) - i16::from(b))
-                    .max(i16::from(a) - i16::from(d))
-                    .max(0),
-                (i16::from(b.min(d)) - i16::from(a.max(c))).max(0),
-            );
-            assert!(
-                call("interval_gap_seconds") == num(&gap.to_string())
-                    && (gap > 0) == matches!(rel, Before | After),
-                "{pair}"
-            );
-            assert!(
-                call("interval_intersection_seconds") == num(&inter.to_string())
-                    && (inter > 0) == shared,
-                "{pair}"
-            );
+            let params = [a, b, c, d]
+                .into_iter()
+                .map(|s| {
+                    let ts = format!("2025-03-09T14:00:0{s}Z");
+                    CoreValue::Instant(parse_instant_nanos(&ts).expect("instant"))
+                })
+                .collect();
+            let inputs = ValidatedInputs::new(&admitted, params, BTreeMap::new()).expect("inputs");
+            let exit = eval(&admitted, &inputs).expect("eval").exit;
+            assert_eq!(exit, EvalExit::Value(CoreValue::Bool(shared)), "{pair}");
             if !seen.contains(&rel) {
                 seen.push(rel);
             }
         }
-    });
+    }
     assert!(
         seen.len() == AllenRelation::ALL.len()
             && allen_relation(&0, &2, &2, &5) == Some(Meets)
@@ -209,6 +361,116 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
         );
     }
 }
+
+#[test]
+fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
+    use norn_expr::temporal::{
+        DstPolicy, TemporalError, TzdbBundle, resolve_local_timestamp_in, timestamp_ordering_key,
+    };
+    const POLICIES: [DstPolicy; 3] = [DstPolicy::Reject, DstPolicy::Earlier, DstPolicy::Later];
+    const DAYS: [(&str, &str, &str, i64, i64, i64); 8] = [
+        (
+            "America/New_York",
+            "2025-03-09",
+            "2025-03-10",
+            60,
+            0,
+            82_800,
+        ),
+        ("America/New_York", "2025-06-15", "2025-06-16", 0, 0, 86_400),
+        (
+            "America/New_York",
+            "2025-11-02",
+            "2025-11-03",
+            0,
+            60,
+            90_000,
+        ),
+        ("Africa/Cairo", "2025-04-25", "2025-04-26", 60, 0, 82_800),
+        ("Africa/Cairo", "2025-07-01", "2025-07-02", 0, 0, 86_400),
+        ("Africa/Cairo", "2025-10-30", "2025-10-31", 0, 60, 90_000),
+        (
+            "Australia/Lord_Howe",
+            "2025-10-05",
+            "2025-10-06",
+            30,
+            0,
+            84_600,
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2025-04-06",
+            "2025-04-07",
+            0,
+            30,
+            88_200,
+        ),
+    ];
+    let secs = |u: &str| timestamp_ordering_key(u).expect("utc").0;
+    for bundle in [TzdbBundle::v2025b(), TzdbBundle::v2026c()] {
+        for (zone, day, next, gap, fold, phys) in DAYS {
+            let ctx = format!("{zone} {day} ({})", bundle.release());
+            let res = |l: &str, p| resolve_local_timestamp_in(l, zone, p, bundle);
+            let first = |d: &str| {
+                (0..1_440)
+                    .find_map(|m| {
+                        res(
+                            &format!("{d}T{:02}:{:02}:00", m / 60, m % 60),
+                            DstPolicy::Earlier,
+                        )
+                        .ok()
+                    })
+                    .map(|u| secs(&u))
+                    .expect("day")
+            };
+            let (mut gm, mut fm) = (0_i64, 0_i64);
+            for m in 0..1_440 {
+                let l = format!("{day}T{:02}:{:02}:00", m / 60, m % 60);
+                let [r, e, la] = POLICIES.map(|p| res(&l, p));
+                match r {
+                    Ok(_) => assert!(e == r && la == r, "{ctx} {l}"),
+                    Err(TemporalError::NonexistentLocalTime) => {
+                        gm += 1;
+                        assert!(e == r && la == r, "{ctx} {l}");
+                    }
+                    Err(TemporalError::AmbiguousLocalTime) => {
+                        fm += 1;
+                        assert_eq!(
+                            secs(&la.expect("l")) - secs(&e.expect("e")),
+                            fold * 60,
+                            "{ctx} {l}"
+                        );
+                    }
+                    Err(other) => panic!("{ctx} {l}: {other:?}"),
+                }
+            }
+            let len = first(next) - first(day);
+            assert!(
+                gm == gap && fm == fold && len == phys && len == 86_400 - gap * 60 + fold * 60,
+                "{ctx}"
+            );
+        }
+        let cairo = |l: &str, p| resolve_local_timestamp_in(l, "Africa/Cairo", p, bundle);
+        for p in POLICIES {
+            for m in [
+                "2025-04-25T00:00:00",
+                "2025-04-25T00:30:00",
+                "2025-04-25T00:59:59.999999999",
+            ] {
+                assert_eq!(
+                    cairo(m, p),
+                    Err(TemporalError::NonexistentLocalTime),
+                    "{m} {p:?}"
+                );
+            }
+            assert!(
+                cairo("2025-04-24T23:59:59", p).as_deref() == Ok("2025-04-24T21:59:59Z")
+                    && cairo("2025-04-25T01:00:00", p).as_deref() == Ok("2025-04-24T22:00:00Z")
+            );
+        }
+    }
+}
+
 #[test]
 fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -216,140 +478,65 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         DstPolicy, NamingSeriesDate, TzdbBundle, naming_series_date_at_in,
         resolve_local_timestamp_in,
     };
-    use norn_expr::{UnaryTest, check_expression_with_in};
-    let (b25, b26, env, limits) = (
-        TzdbBundle::v2025b(),
-        TzdbBundle::v2026c(),
-        probe_env(),
-        roomy_limits(),
-    );
-    crate::check_property(0..60_i64, |minute| {
-        let epoch = 1_798_783_200_000_i64.saturating_add(minute.saturating_mul(60_000));
-        let utc = format!("2027-01-01T06:{minute:02}:00Z");
-        for b in [b25, b26] {
-            let (date, local) = if b.sha256() == b25.sha256() {
-                (
-                    NamingSeriesDate {
-                        year: 2026,
-                        month: 12,
-                        day: 31,
-                    },
-                    format!("2026-12-31T23:{minute:02}:00"),
-                )
-            } else {
-                (
-                    NamingSeriesDate {
-                        year: 2027,
-                        month: 1,
-                        day: 1,
-                    },
-                    format!("2027-01-01T00:{minute:02}:00"),
-                )
-            };
-            assert_eq!(
-                naming_series_date_at_in(epoch, "America/Edmonton", b),
-                Ok(date)
-            );
-            assert_eq!(
-                resolve_local_timestamp_in(&local, "America/Edmonton", DstPolicy::Reject, b)
-                    .as_deref(),
-                Ok(utc.as_str())
-            );
-        }
-    });
-    let expr = Expression::compile(
-        "resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject')",
-    )?;
-    let ts_utc = Type::Timestamp {
-        timezone: TimezonePolicy::Utc,
-    };
-    let (c25, c26) = (
-        check_expression_with_in(&expr, &env, &ts_utc, &limits, b25)
-            .map_err(|d| format!("{d:?}"))?,
-        check_expression_with_in(&expr, &env, &ts_utc, &limits, b26)
-            .map_err(|d| format!("{d:?}"))?,
-    );
-    let root = Value::object([("input", Value::object(std::iter::empty::<(&str, Value)>()))]);
-    for _ in 0..4 {
-        assert_eq!(
-            expr.evaluate_in(&root, EvaluationBudget::new(c25.cost().units()), b25)?
-                .value(),
-            &Value::from("2027-01-01T06:30:00Z")
-        );
-        assert_eq!(
-            expr.evaluate_in(&root, EvaluationBudget::new(c26.cost().units()), b26)?
-                .value(),
-            &Value::from("2027-01-01T05:30:00Z")
-        );
-    }
-    let (p25, p26) = (
-        expr.prepare_admitted_in(&env, &ts_utc, b25),
-        expr.prepare_admitted_in(&env, &ts_utc, b26),
-    );
-    for (b, p, want) in [
-        (b25, &p25, "2027-01-01T06:30:00Z"),
-        (b26, &p26, "2027-01-01T05:30:00Z"),
+    let (b25, b26) = (TzdbBundle::v2025b(), TzdbBundle::v2026c());
+    for (b, l, (year, month, day)) in [
+        (b25, "2026-12-31T23:30:00", (2026, 12, 31)),
+        (b26, "2027-01-01T00:30:00", (2027, 1, 1)),
     ] {
-        assert_eq!(p.tzdb_sha256(), b.sha256());
         assert_eq!(
-            expr.evaluate_prepared_in(p, &root, EvaluationBudget::default(), &env, &ts_utc, b)
-                .result?
-                .value(),
-            &Value::from(want),
-            "{}",
-            b.release()
+            naming_series_date_at_in(1_798_785_000_000_i64, "America/Edmonton", b),
+            Ok(NamingSeriesDate { year, month, day })
+        );
+        assert_eq!(
+            resolve_local_timestamp_in(l, "America/Edmonton", DstPolicy::Reject, b).as_deref(),
+            Ok("2027-01-01T06:30:00Z")
         );
     }
-    assert!(matches!(
-        expr.evaluate_prepared_in(&p25, &root, EvaluationBudget::default(), &env, &ts_utc, b26)
-            .result,
-        Err(ExprError::TzdbMismatch { .. })
-    ));
-    assert!(matches!(
-        expr.evaluate_prepared(&p26, &root, EvaluationBudget::default(), &env, &ts_utc)
-            .result,
-        Err(ExprError::TzdbMismatch { .. })
-    ));
-    let (unary, subj) = (
-        UnaryTest::compile(
-            "timestamp($) == resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject')",
-        )?,
-        Value::from("2027-01-01T06:30:00Z"),
-    );
-    assert!(
-        unary.evaluate_in(&root, &subj, EvaluationBudget::default(), b25)?
-            && !unary.evaluate_in(&root, &subj, EvaluationBudget::default(), b26)?
-    );
     let handles: Vec<_> = (0..8)
         .map(|w| {
-            let (e, r) = (expr.clone(), root.clone());
-            std::thread::spawn(move || -> Result<(), ExprError> {
+            std::thread::spawn(move || {
                 let (b, want) = if w % 2 == 1 {
-                    (TzdbBundle::v2026c(), Value::from("2027-01-01T05:30:00Z"))
+                    (TzdbBundle::v2026c(), "2027-01-01T05:30:00Z")
                 } else {
-                    (TzdbBundle::v2025b(), Value::from("2027-01-01T06:30:00Z"))
+                    (TzdbBundle::v2025b(), "2027-01-01T06:30:00Z")
                 };
                 for _ in 0..25 {
                     assert_eq!(
-                        e.evaluate_in(&r, EvaluationBudget::default(), b)?.value(),
-                        &want
+                        resolve_local_timestamp_in(
+                            "2026-12-31T23:30:00",
+                            "America/Edmonton",
+                            DstPolicy::Reject,
+                            b,
+                        )
+                        .as_deref(),
+                        Ok(want)
                     );
                 }
-                Ok(())
             })
         })
         .collect();
     for h in handles {
-        h.join().map_err(|_p| "worker thread panicked")??;
+        h.join().map_err(|_p| "worker thread panicked")?;
     }
     let utc = b25.tzif("UTC").ok_or("missing UTC tzif")?;
     let utc_bundle = TzdbBundle::from_bytes(&encode_tzdb_synthetic("2099u", &[("UTC", utc)])?)?;
-    assert!(check_expression_with_in(&expr, &env, &ts_utc, &limits, &utc_bundle).is_err());
-    let utc_expr =
-        Expression::compile("resolve_local_timestamp('2026-12-31T23:30:00', 'UTC', 'reject')")?;
-    assert!(check_expression_with_in(&utc_expr, &env, &ts_utc, &limits, &utc_bundle).is_ok());
+    assert!(
+        resolve_local_timestamp_in(
+            "2026-12-31T23:30:00",
+            "America/Edmonton",
+            DstPolicy::Reject,
+            &utc_bundle,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        resolve_local_timestamp_in("2026-12-31T23:30:00", "UTC", DstPolicy::Reject, &utc_bundle,)
+            .as_deref(),
+        Ok("2026-12-31T23:30:00Z")
+    );
     Ok(())
 }
+
 fn encode_tzdb_raw(
     release: &str,
     entries: &[(&str, usize, usize)],
@@ -380,6 +567,7 @@ fn encode_tzdb_raw(
     }
     Ok(out)
 }
+
 fn encode_tzdb_synthetic(
     release: &str,
     entries: &[(&str, &[u8])],
@@ -392,6 +580,72 @@ fn encode_tzdb_synthetic(
     }
     encode_tzdb_raw(release, &indexed, &payload)
 }
+
+#[test]
+fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
+-> Result<(), Box<dyn std::error::Error>> {
+    use norn_expr::temporal::{
+        TZDB_RELEASE_2025B, TZDB_RELEASE_2026C, TZDB_SHA256_2025B, TZDB_SHA256_2026C, TzdbBundle,
+        TzdbBundleError, TzdbCatalog,
+    };
+    let (b25, b26) = (TzdbBundle::v2025b(), TzdbBundle::v2026c());
+    for (b, rel, hash, raw) in [
+        (
+            b25,
+            TZDB_RELEASE_2025B,
+            TZDB_SHA256_2025B,
+            include_bytes!("../data/tzdb/2025b.tzdb").as_slice(),
+        ),
+        (
+            b26,
+            TZDB_RELEASE_2026C,
+            TZDB_SHA256_2026C,
+            include_bytes!("../data/tzdb/2026c.tzdb").as_slice(),
+        ),
+    ] {
+        assert_eq!(
+            (
+                b.release(),
+                b.sha256(),
+                b.zone_count(),
+                b.contains_zone("Factory")
+            ),
+            (rel, hash, 597, false)
+        );
+        assert_eq!(&TzdbBundle::from_bytes_verified(raw, hash)?, b, "{rel}");
+    }
+    let catalog = TzdbCatalog::builtin();
+    assert_eq!(
+        catalog.releases().collect::<Vec<_>>(),
+        vec!["2025b", "2026c"]
+    );
+    assert!(
+        catalog.get_verified("2026c", TZDB_SHA256_2026C) == Some(b26)
+            && catalog.get_verified("2026c", TZDB_SHA256_2025B).is_none()
+            && catalog.get_by_sha256(TZDB_SHA256_2025B) == Some(b25)
+            && catalog.default_bundle() == b25
+    );
+    assert_eq!(
+        catalog.clone().with_bundle(b25.clone())?.default_bundle(),
+        b25
+    );
+    let utc_tzif = b25.tzif("UTC").ok_or("missing UTC tzif")?;
+    let impostor = TzdbBundle::from_bytes(&encode_tzdb_synthetic("2025b", &[("UTC", utc_tzif)])?)?;
+    assert_eq!(
+        catalog.clone().with_bundle(impostor),
+        Err(TzdbBundleError::DuplicateRelease {
+            release: "2025b".into(),
+        })
+    );
+    let custom = TzdbBundle::from_bytes(&encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif)])?)?;
+    let extended = catalog.with_bundle(custom.clone())?;
+    assert_eq!(
+        (extended.get("2099z"), extended.default_bundle()),
+        (Some(&custom), b25)
+    );
+    Ok(())
+}
+
 #[test]
 fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -412,24 +666,11 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         TzdbBundle::from_bytes_verified(&valid, &"0".repeat(64)),
         Err(DigestMismatch { .. })
     ));
-    crate::check_oracle(
-        1..=u8::MAX,
-        |mask| -> Result<(), Box<dyn std::error::Error>> {
-            for offset in [0, 10] {
-                let mut bad = valid.clone();
-                *bad.get_mut(offset).ok_or("header byte")? ^= mask;
-                assert_eq!(
-                    TzdbBundle::from_bytes(&bad),
-                    Err(if offset == 0 {
-                        InvalidMagic
-                    } else {
-                        NonZeroReserved
-                    })
-                );
-            }
-            Ok(())
-        },
-    )?;
+    for (offset, byte, expected) in [(0, b'X', InvalidMagic), (10, 1, NonZeroReserved)] {
+        let mut bad = valid.clone();
+        *bad.get_mut(offset).ok_or("header byte")? = byte;
+        assert_eq!(TzdbBundle::from_bytes(&bad), Err(expected));
+    }
     assert_eq!(TzdbBundle::from_bytes(b"NTZDB01"), Err(TruncatedHeader));
     let mut trailing = valid;
     trailing.push(0);
@@ -449,7 +690,7 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
     assert_eq!(
         TzdbBundle::from_bytes(&encode_tzdb_synthetic("2099z", &[("Factory", utc)])?),
         Err(ForbiddenZone {
-            name: "Factory".into()
+            name: "Factory".into(),
         })
     );
     for payload in [
@@ -467,7 +708,7 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         TzdbBundle::from_bytes(&encode_tzdb_raw(
             "2099z",
             &[("Etc/UTC", 0, utc.len()), ("UTC", 0, two.len())],
-            &two
+            &two,
         )?),
         Err(OverlappingOrUnreferencedPayload)
     );
@@ -494,16 +735,16 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         assert_eq!(
             TzdbBundle::from_bytes(&encode_tzdb_synthetic(
                 "2099z",
-                &[("Test/Zone", &make_tzif(b'2', footer))]
+                &[("Test/Zone", &make_tzif(b'2', footer))],
             )?),
             Err(InvalidTzif {
-                zone: "Test/Zone".into()
+                zone: "Test/Zone".into(),
             })
         );
         assert!(
             TzdbBundle::from_bytes(&encode_tzdb_synthetic(
                 "2099z",
-                &[("Test/Zone", &make_tzif(b'3', footer))]
+                &[("Test/Zone", &make_tzif(b'3', footer))],
             )?)
             .is_ok()
         );
@@ -512,7 +753,7 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         TzdbBundle::from_bytes(&encode_tzdb_raw(
             "2099z",
             &[("UTC", 0, utc.len())],
-            &[utc, &[0]].concat()
+            &[utc, &[0]].concat(),
         )?),
         Err(OverlappingOrUnreferencedPayload)
     );

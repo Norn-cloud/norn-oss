@@ -1,16 +1,16 @@
-//! Lowers JDM decision tables with literal unary-test cells to v2
+//! Lowers JDM decision tables with typed literal [`CoreProgram`] cells to v2
 //! [`MatchTable`]s, so `norn-match` can prove coverage, reachability and
 //! `unique` disjointness and compile a decision DAG.
 //!
 //! One input column becomes one match column of the caller-supplied
-//! [`CoreType`]; one row becomes one unguarded arm in row order. A cell is
-//! empty (`_`), `null` (an `option` column), `true`/`false`, a number,
-//! a comparison (`<`, `<=`, `>`, `>=`, `==` a number), an interval
-//! (`[a..b]`, `(a..b)`, `[a..b)`, `(a..b]`), or a comma-separated list of
-//! quoted strings (`enum` and `text` columns). Open numeric bounds become the
-//! nearest unit at the column scale. Anything else and an input without a
-//! field path are refused with a [`LowerError`]. A `collect` table lowers to
-//! a `collect` match table.
+//! [`CoreType`]; one row becomes one unguarded arm in row order. An absent
+//! input cell is a wildcard (`_`). Present input cells are typed
+//! [`CoreProgram`]s over `Param(0)` named `"$"`: `null` checks on `option`
+//! columns, boolean equality/negation, numeric comparisons and bounded
+//! intervals, or equality/disjunction over text/enum literals. Open numeric
+//! bounds become the nearest unit at the column scale. Malformed present cells
+//! and inputs without a strict field path are refused with a [`LowerError`].
+//! A `collect` table lowers to a `collect` match table.
 //!
 //! An arm yields the row ordinal, one literal, or a closed record of literals
 //! for multiple distinct flat output fields. Nested paths and array-collect
@@ -18,17 +18,16 @@
 //! callers embedding the table in a larger program must renumber the ids.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use crate::decimal::{Round, format_units, to_units, to_units_exact};
 use norn_ir::jdm::{
     JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableOutput, JdmTableRow,
 };
-use norn_ir::v2::core::{Block, Let, Literal, Op};
-use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, UnOp};
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
-use norn_ir::{DecimalLiteral, ZenExpression};
-use std::fmt;
 
 /// A lowered decision table: the match table and each arm's row `_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +95,7 @@ pub enum LowerError {
         row: String,
         /// The input id.
         input: String,
-        /// The cell source.
+        /// The cell summary.
         cell: String,
         /// Why it has no pattern.
         reason: CellReason,
@@ -153,7 +152,7 @@ impl std::error::Error for LowerError {}
 /// # Errors
 ///
 /// [`LowerError`] for a column count mismatch, ambiguous outputs, or a cell
-/// outside the literal grammar.
+/// outside the typed literal pattern grammar.
 pub fn lower_decision_table(
     content: &JdmDecisionTableContent,
     columns: &[CoreType],
@@ -201,14 +200,17 @@ pub fn lower_decision_table(
     for (at, row) in content.rules.iter().enumerate() {
         let mut pats = Vec::with_capacity(columns.len());
         for (input, ty) in content.inputs.iter().zip(columns) {
-            let cell = row.cells.get(&input.id).map_or("", ZenExpression::as_str);
-            let pat =
-                lower_cell(cell.trim(), ty).map_err(|reason| LowerError::UnsupportedCell {
-                    row: row.id.clone(),
-                    input: input.id.clone(),
-                    cell: cell.to_owned(),
-                    reason,
-                })?;
+            let pat = match row.cells.get(&input.id) {
+                None => Pat::Wild,
+                Some(program) => {
+                    lower_cell(program, ty).map_err(|reason| LowerError::UnsupportedCell {
+                        row: row.id.clone(),
+                        input: input.id.clone(),
+                        cell: summarize_program(program),
+                        reason,
+                    })?
+                }
+            };
             pats.push(pat);
         }
         let slot = u32::try_from(at).map_err(|_overflow| LowerError::TooManyRows)?;
@@ -266,6 +268,10 @@ pub fn lower_graph(
         .collect()
 }
 
+fn summarize_program(program: &CoreProgram) -> String {
+    format!("{program:?}")
+}
+
 fn validate_keys(row: &JdmTableRow, ids: &BTreeSet<&str>) -> Result<(), LowerError> {
     if let Some(column) = row.cells.keys().find(|key| !ids.contains(key.as_str())) {
         return Err(LowerError::UnknownColumn {
@@ -279,14 +285,20 @@ fn validate_keys(row: &JdmTableRow, ids: &BTreeSet<&str>) -> Result<(), LowerErr
 /// Allocate one slot per literal and a final record slot for multi-output rows.
 fn row_body(row: &JdmTableRow, outputs: &[JdmTableOutput], slot: u32) -> Result<Block, LowerError> {
     let literal = |output: &JdmTableOutput, id| {
-        let cell = row.cells.get(&output.id).map_or("", ZenExpression::as_str);
-        let (ty, value) =
-            output_literal(cell.trim()).ok_or_else(|| LowerError::UnsupportedCell {
+        let Some(program) = row.cells.get(&output.id) else {
+            return Err(LowerError::UnsupportedCell {
                 row: row.id.clone(),
                 input: output.id.clone(),
-                cell: cell.to_owned(),
+                cell: String::new(),
                 reason: CellReason::NotLiteral,
-            })?;
+            });
+        };
+        let (ty, value) = output_literal(program).ok_or_else(|| LowerError::UnsupportedCell {
+            row: row.id.clone(),
+            input: output.id.clone(),
+            cell: summarize_program(program),
+            reason: CellReason::NotLiteral,
+        })?;
         Ok::<_, LowerError>(Let {
             id,
             ty,
@@ -352,31 +364,62 @@ fn literal_scale(text: &str) -> Option<u8> {
     DecimalTy::fits_exact(to_units(text, scale, Round::Floor)?, scale).then_some(scale)
 }
 
-/// The exact type and value of a literal output cell.
-fn output_literal(cell: &str) -> Option<(CoreType, Literal)> {
-    if cell == "true" || cell == "false" {
-        return Some((CoreType::Bool, Literal::Bool(cell == "true")));
+/// The exact type and value of a literal output cell [`CoreProgram`].
+fn output_literal(program: &CoreProgram) -> Option<(CoreType, Literal)> {
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return None;
     }
-    if let Some((text, "")) = quoted(cell) {
-        let max_bytes = u32::try_from(text.len()).ok()?;
-        return Some((CoreType::Text { max_bytes }, Literal::Text(text.to_owned())));
+    let [only] = program.body.lets.as_slice() else {
+        return None;
+    };
+    if only.id != program.body.result {
+        return None;
     }
-    let scale = literal_scale(cell)?;
-    if let Ok(int) = cell.parse::<i64>() {
-        let range = IntRange { lo: int, hi: int };
-        return Some((CoreType::Int(range), Literal::Int(int)));
+    let Op::Const { value } = &only.op else {
+        return None;
+    };
+    match value {
+        Literal::Bool(flag) => Some((CoreType::Bool, Literal::Bool(*flag))),
+        Literal::Text(text) => {
+            let max_bytes = u32::try_from(text.len()).ok()?;
+            Some((CoreType::Text { max_bytes }, Literal::Text(text.clone())))
+        }
+        Literal::Enum(variant) => Some((
+            CoreType::Enum {
+                values: BTreeSet::from([variant.clone()]),
+            },
+            Literal::Enum(variant.clone()),
+        )),
+        Literal::Int(int) => Some((
+            CoreType::Int(IntRange { lo: *int, hi: *int }),
+            Literal::Int(*int),
+        )),
+        Literal::Decimal(literal) => {
+            let scale = literal_scale(literal.as_str())?;
+            if scale == 0
+                && let Ok(int) = literal.as_str().parse::<i64>()
+            {
+                return Some((
+                    CoreType::Int(IntRange { lo: int, hi: int }),
+                    Literal::Int(int),
+                ));
+            }
+            if scale > 0 {
+                let ty = DecimalTy {
+                    scale,
+                    lo: literal.clone(),
+                    hi: literal.clone(),
+                    rounding: None,
+                };
+                return Some((
+                    CoreType::Decimal(Box::new(ty)),
+                    Literal::Decimal(literal.clone()),
+                ));
+            }
+            None
+        }
+        Literal::Date(_) | Literal::None => None,
     }
-    if scale > 0 {
-        let literal = DecimalLiteral(cell.to_owned());
-        let ty = DecimalTy {
-            scale,
-            lo: literal.clone(),
-            hi: literal.clone(),
-            rounding: None,
-        };
-        return Some((CoreType::Decimal(Box::new(ty)), Literal::Decimal(literal)));
-    }
-    None
 }
 
 /// Only dotted names have a stable field identity in the column type map.
@@ -401,22 +444,195 @@ fn input_field<'a>(id: &str, field: Option<&'a str>) -> Result<&'a str, LowerErr
         })
 }
 
-fn lower_cell(cell: &str, ty: &CoreType) -> Result<Pat, CellReason> {
-    if cell.is_empty() {
-        return Ok(Pat::Wild);
-    }
+fn column_supported(ty: &CoreType) -> bool {
     match ty {
-        CoreType::Option { .. } if cell == "null" => Ok(Pat::None),
-        CoreType::Option { inner } => Ok(Pat::Some {
-            inner: Box::new(lower_cell(cell, inner)?),
-        }),
-        CoreType::Bool => match cell {
-            "true" => Ok(Pat::Bool { value: true }),
-            "false" => Ok(Pat::Bool { value: false }),
-            _ => Err(CellReason::NotLiteral),
-        },
+        CoreType::Option { inner } => column_supported(inner),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Enum { .. }
+        | CoreType::Text { .. } => true,
+        CoreType::Currency
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
+fn param_matches_column(param: &CoreType, column: &CoreType) -> bool {
+    match (param, column) {
+        (CoreType::Option { inner: p }, CoreType::Option { inner: c }) => {
+            param_matches_column(p, c)
+        }
+        (CoreType::Bool, CoreType::Bool)
+        | (CoreType::Int(_), CoreType::Int(_))
+        | (CoreType::Enum { .. }, CoreType::Enum { .. })
+        | (CoreType::Text { .. }, CoreType::Text { .. }) => true,
+        (CoreType::Decimal(p), CoreType::Decimal(c)) => p.scale == c.scale,
+        (CoreType::Quantity(p), CoreType::Quantity(c)) => {
+            p.amount.scale == c.amount.scale && p.unit == c.unit
+        }
+        (
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Instant
+            | CoreType::Date
+            | CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt,
+            _,
+        ) => false,
+    }
+}
+
+/// Structural SSA view of a pure unary-test [`Block`].
+#[derive(Clone)]
+struct Scope<'a> {
+    bindings: BTreeMap<ValueId, &'a Let>,
+}
+
+impl<'a> Scope<'a> {
+    fn extend(&self, block: &'a Block) -> Result<Self, CellReason> {
+        let mut bindings = self.bindings.clone();
+        for binding in &block.lets {
+            if !allowed_op(&binding.op) {
+                return Err(CellReason::NotLiteral);
+            }
+            if bindings.insert(binding.id, binding).is_some() {
+                return Err(CellReason::NotLiteral);
+            }
+        }
+        if !bindings.contains_key(&block.result) {
+            return Err(CellReason::NotLiteral);
+        }
+        Ok(Self { bindings })
+    }
+
+    fn get(&self, id: ValueId) -> Result<&'a Let, CellReason> {
+        self.bindings
+            .get(&id)
+            .copied()
+            .ok_or(CellReason::NotLiteral)
+    }
+
+    fn is_subject(&self, id: ValueId, unwrap_option: bool) -> bool {
+        let Ok(binding) = self.get(id) else {
+            return false;
+        };
+        if unwrap_option {
+            matches!(&binding.op, Op::Unwrap { value } if self.is_param_zero(*value))
+        } else {
+            self.is_param_zero(id)
+        }
+    }
+
+    fn is_param_zero(&self, id: ValueId) -> bool {
+        matches!(
+            self.get(id).map(|binding| &binding.op),
+            Ok(Op::Param { param }) if *param == ParamId::from_raw(0)
+        )
+    }
+
+    fn is_some_subject(&self, id: ValueId) -> bool {
+        matches!(
+            self.get(id).map(|binding| &binding.op),
+            Ok(Op::Un { fun: UnOp::IsSome, arg }) if self.is_param_zero(*arg)
+        )
+    }
+
+    fn const_bool(&self, block: &'a Block) -> Option<bool> {
+        let scope = self.extend(block).ok()?;
+        if let Op::Const {
+            value: Literal::Bool(flag),
+        } = scope.get(block.result).ok()?.op
+        {
+            Some(flag)
+        } else {
+            None
+        }
+    }
+}
+
+fn allowed_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Un {
+                fun: UnOp::Not | UnOp::IsSome,
+                ..
+            }
+            | Op::Bin {
+                fun: BinOp::Eq
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            }
+            | Op::If { .. }
+            | Op::Unwrap { .. }
+    )
+}
+
+fn lower_cell(program: &CoreProgram, ty: &CoreType) -> Result<Pat, CellReason> {
+    if !column_supported(ty) {
+        return Err(CellReason::ColumnType);
+    }
+    if !program.tables.is_empty() || program.params.len() != 1 {
+        return Err(CellReason::NotLiteral);
+    }
+    let Some(param) = program.params.get(ParamId::from_raw(0)) else {
+        return Err(CellReason::NotLiteral);
+    };
+    if param.name != "$" {
+        return Err(CellReason::NotLiteral);
+    }
+    if !param_matches_column(&param.ty, ty) {
+        return Err(CellReason::ColumnType);
+    }
+    let root = Scope {
+        bindings: BTreeMap::new(),
+    };
+    let scope = root.extend(&program.body)?;
+    lower_expr(&scope, program.body.result, ty, false)
+}
+
+fn lower_expr(
+    scope: &Scope<'_>,
+    id: ValueId,
+    ty: &CoreType,
+    unwrap_option: bool,
+) -> Result<Pat, CellReason> {
+    match ty {
+        CoreType::Option { inner } => {
+            if unwrap_option {
+                return Err(CellReason::ColumnType);
+            }
+            lower_option(scope, id, inner)
+        }
+        CoreType::Bool => lower_bool(scope, id, unwrap_option),
         CoreType::Int(range) => {
-            let (lo, hi) = numeric(cell, 0, (i128::from(range.lo), i128::from(range.hi)))?;
+            let (lo, hi) = lower_numeric(
+                scope,
+                id,
+                0,
+                (i128::from(range.lo), i128::from(range.hi)),
+                unwrap_option,
+            )?;
             let narrow =
                 |units: i128| i64::try_from(units).map_err(|_wide| CellReason::Unrepresentable);
             Ok(Pat::IntRange(IntRange {
@@ -424,10 +640,18 @@ fn lower_cell(cell: &str, ty: &CoreType) -> Result<Pat, CellReason> {
                 hi: narrow(hi)?,
             }))
         }
-        CoreType::Decimal(decimal) => decimal_cell(cell, decimal),
-        CoreType::Quantity(quantity) => decimal_cell(cell, &quantity.amount),
-        CoreType::Enum { .. } => strings(cell).map(|values| Pat::EnumIn { values }),
-        CoreType::Text { .. } => strings(cell).map(|values| Pat::TextIn { values }),
+        CoreType::Decimal(decimal) => decimal_cell(scope, id, decimal, unwrap_option),
+        CoreType::Quantity(quantity) => decimal_cell(scope, id, &quantity.amount, unwrap_option),
+        CoreType::Enum { .. } => {
+            let mut values = BTreeSet::new();
+            collect_strings(scope, id, unwrap_option, &mut values)?;
+            Ok(Pat::EnumIn { values })
+        }
+        CoreType::Text { .. } => {
+            let mut values = BTreeSet::new();
+            collect_strings(scope, id, unwrap_option, &mut values)?;
+            Ok(Pat::TextIn { values })
+        }
         CoreType::Currency
         | CoreType::Instant
         | CoreType::Date
@@ -438,11 +662,121 @@ fn lower_cell(cell: &str, ty: &CoreType) -> Result<Pat, CellReason> {
     }
 }
 
-fn decimal_cell(cell: &str, ty: &DecimalTy) -> Result<Pat, CellReason> {
+fn lower_option(scope: &Scope<'_>, id: ValueId, inner: &CoreType) -> Result<Pat, CellReason> {
+    let op = &scope.get(id)?.op;
+    if let Op::Un {
+        fun: UnOp::Not,
+        arg,
+    } = op
+        && scope.is_some_subject(*arg)
+    {
+        return Ok(Pat::None);
+    }
+    if let Op::Bin {
+        fun: BinOp::Eq,
+        lhs,
+        rhs,
+    } = op
+        && ((scope.is_param_zero(*lhs)
+            && matches!(
+                scope.get(*rhs)?.op,
+                Op::Const {
+                    value: Literal::None
+                }
+            ))
+            || (scope.is_param_zero(*rhs)
+                && matches!(
+                    scope.get(*lhs)?.op,
+                    Op::Const {
+                        value: Literal::None
+                    }
+                )))
+    {
+        return Ok(Pat::None);
+    }
+    if let Op::If {
+        cond,
+        then,
+        otherwise,
+    } = op
+        && scope.is_some_subject(*cond)
+        && scope.const_bool(otherwise) == Some(false)
+    {
+        let then_scope = scope.extend(then)?;
+        let pat = lower_expr(&then_scope, then.result, inner, true)?;
+        return Ok(Pat::Some {
+            inner: Box::new(pat),
+        });
+    }
+    if let Op::Bin {
+        fun: BinOp::And,
+        lhs,
+        rhs,
+    } = op
+    {
+        if scope.is_some_subject(*lhs) {
+            let pat = lower_expr(scope, *rhs, inner, true)?;
+            return Ok(Pat::Some {
+                inner: Box::new(pat),
+            });
+        }
+        if scope.is_some_subject(*rhs) {
+            let pat = lower_expr(scope, *lhs, inner, true)?;
+            return Ok(Pat::Some {
+                inner: Box::new(pat),
+            });
+        }
+    }
+    Err(CellReason::NotLiteral)
+}
+
+fn lower_bool(scope: &Scope<'_>, id: ValueId, unwrap_option: bool) -> Result<Pat, CellReason> {
+    if scope.is_subject(id, unwrap_option) {
+        return Ok(Pat::Bool { value: true });
+    }
+    let op = &scope.get(id)?.op;
+    if let Op::Un {
+        fun: UnOp::Not,
+        arg,
+    } = op
+        && scope.is_subject(*arg, unwrap_option)
+    {
+        return Ok(Pat::Bool { value: false });
+    }
+    if let Op::Bin {
+        fun: BinOp::Eq,
+        lhs,
+        rhs,
+    } = op
+    {
+        if scope.is_subject(*lhs, unwrap_option)
+            && let Op::Const {
+                value: Literal::Bool(value),
+            } = &scope.get(*rhs)?.op
+        {
+            return Ok(Pat::Bool { value: *value });
+        }
+        if scope.is_subject(*rhs, unwrap_option)
+            && let Op::Const {
+                value: Literal::Bool(value),
+            } = &scope.get(*lhs)?.op
+        {
+            return Ok(Pat::Bool { value: *value });
+        }
+    }
+    Err(CellReason::NotLiteral)
+}
+
+fn decimal_cell(
+    scope: &Scope<'_>,
+    id: ValueId,
+    ty: &DecimalTy,
+    unwrap_option: bool,
+) -> Result<Pat, CellReason> {
     let column = to_units(ty.lo.as_str(), ty.scale, Round::Ceil)
         .zip(to_units(ty.hi.as_str(), ty.scale, Round::Floor))
         .ok_or(CellReason::Unrepresentable)?;
-    let (lo, hi) = numeric(cell, ty.scale, column)?;
+    let (lo, hi) = lower_numeric(scope, id, ty.scale, column, unwrap_option)?;
     Ok(Pat::DecInterval {
         scale: ty.scale,
         lo: format_units(lo, ty.scale),
@@ -450,11 +784,47 @@ fn decimal_cell(cell: &str, ty: &DecimalTy) -> Result<Pat, CellReason> {
     })
 }
 
-/// The inclusive unit bounds of a numeric cell at `scale`, with the column's
-/// own bounds for an open side.
-fn numeric(cell: &str, scale: u8, column: (i128, i128)) -> Result<(i128, i128), CellReason> {
+fn numeric_literal(scope: &Scope<'_>, id: ValueId) -> Option<String> {
+    let Op::Const { value } = &scope.get(id).ok()?.op else {
+        return None;
+    };
+    match value {
+        Literal::Int(int) => Some(int.to_string()),
+        Literal::Decimal(dec) => Some(dec.as_str().to_owned()),
+        Literal::Bool(_)
+        | Literal::Text(_)
+        | Literal::Enum(_)
+        | Literal::Date(_)
+        | Literal::None => None,
+    }
+}
+
+fn flip_cmp(op: BinOp) -> Option<BinOp> {
+    match op {
+        BinOp::Eq => Some(BinOp::Eq),
+        BinOp::Lt => Some(BinOp::Gt),
+        BinOp::Le => Some(BinOp::Ge),
+        BinOp::Gt => Some(BinOp::Lt),
+        BinOp::Ge => Some(BinOp::Le),
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Ne
+        | BinOp::And
+        | BinOp::Or => None,
+    }
+}
+
+fn lower_numeric(
+    scope: &Scope<'_>,
+    id: ValueId,
+    scale: u8,
+    column: (i128, i128),
+    unwrap_option: bool,
+) -> Result<(i128, i128), CellReason> {
     let units = |text: &str, round| {
-        let text = text.trim();
         literal_scale(text).ok_or(CellReason::Unrepresentable)?;
         to_units(text, scale, round).ok_or(CellReason::Unrepresentable)
     };
@@ -468,60 +838,124 @@ fn numeric(cell: &str, scale: u8, column: (i128, i128)) -> Result<(i128, i128), 
             .checked_sub(1)
             .ok_or(CellReason::Unrepresentable)
     };
-    if let Some(inner) = cell.strip_prefix(['[', '(']) {
-        let inner = inner
-            .strip_suffix([']', ')'])
-            .ok_or(CellReason::NotLiteral)?;
-        let (from, to) = inner.split_once("..").ok_or(CellReason::NotLiteral)?;
-        let lo = if cell.starts_with('[') {
-            units(from, Round::Ceil)?
-        } else {
-            above(from)?
-        };
-        let hi = if cell.ends_with(']') {
-            units(to, Round::Floor)?
-        } else {
-            below(to)?
-        };
-        return Ok((lo, hi));
+    let op = &scope.get(id)?.op;
+    if let Op::Bin {
+        fun: BinOp::And,
+        lhs,
+        rhs,
+    } = op
+    {
+        let (l_lo, l_hi) = lower_numeric(scope, *lhs, scale, column, unwrap_option)?;
+        let (r_lo, r_hi) = lower_numeric(scope, *rhs, scale, column, unwrap_option)?;
+        return Ok((l_lo.max(r_lo), l_hi.min(r_hi)));
     }
-    if let Some(rest) = cell.strip_prefix(">=") {
-        return Ok((units(rest, Round::Ceil)?, column.1));
+    if let Op::If {
+        cond,
+        then,
+        otherwise,
+    } = op
+        && scope.const_bool(otherwise) == Some(false)
+    {
+        let (l_lo, l_hi) = lower_numeric(scope, *cond, scale, column, unwrap_option)?;
+        let then_scope = scope.extend(then)?;
+        let (r_lo, r_hi) = lower_numeric(&then_scope, then.result, scale, column, unwrap_option)?;
+        return Ok((l_lo.max(r_lo), l_hi.min(r_hi)));
     }
-    if let Some(rest) = cell.strip_prefix("<=") {
-        return Ok((column.0, units(rest, Round::Floor)?));
-    }
-    if let Some(rest) = cell.strip_prefix('>') {
-        return Ok((above(rest)?, column.1));
-    }
-    if let Some(rest) = cell.strip_prefix('<') {
-        return Ok((column.0, below(rest)?));
-    }
-    let point = cell.strip_prefix("==").unwrap_or(cell).trim();
-    literal_scale(point).ok_or(CellReason::Unrepresentable)?;
-    let exact = to_units_exact(point, scale).ok_or(CellReason::Unrepresentable)?;
-    Ok((exact, exact))
-}
-
-/// Read exactly one quoted literal, leaving any list separator to the caller.
-fn quoted(cell: &str) -> Option<(&str, &str)> {
-    let quote = cell.chars().next().filter(|&c| matches!(c, '"' | '\''))?;
-    let (text, rest) = cell.strip_prefix(quote)?.split_once(quote)?;
-    (!text.contains('\\')).then_some((text, rest.trim_start()))
-}
-
-/// Input sets may repeat a member. An output never passes through this set.
-fn strings(mut cell: &str) -> Result<BTreeSet<String>, CellReason> {
-    let mut out = BTreeSet::new();
-    loop {
-        let (text, rest) = quoted(cell).ok_or(CellReason::NotLiteral)?;
-        out.insert(text.to_owned());
-        if rest.is_empty() {
-            return Ok(out);
+    let Op::Bin { fun, lhs, rhs } = op else {
+        return Err(CellReason::NotLiteral);
+    };
+    let (cmp, text) = if scope.is_subject(*lhs, unwrap_option) {
+        (
+            *fun,
+            numeric_literal(scope, *rhs).ok_or(CellReason::NotLiteral)?,
+        )
+    } else if scope.is_subject(*rhs, unwrap_option) {
+        let flipped = flip_cmp(*fun).ok_or(CellReason::NotLiteral)?;
+        (
+            flipped,
+            numeric_literal(scope, *lhs).ok_or(CellReason::NotLiteral)?,
+        )
+    } else {
+        return Err(CellReason::NotLiteral);
+    };
+    match cmp {
+        BinOp::Ge => Ok((units(&text, Round::Ceil)?, column.1)),
+        BinOp::Le => Ok((column.0, units(&text, Round::Floor)?)),
+        BinOp::Gt => Ok((above(&text)?, column.1)),
+        BinOp::Lt => Ok((column.0, below(&text)?)),
+        BinOp::Eq => {
+            literal_scale(&text).ok_or(CellReason::Unrepresentable)?;
+            let exact = to_units_exact(&text, scale).ok_or(CellReason::Unrepresentable)?;
+            Ok((exact, exact))
         }
-        cell = rest
-            .strip_prefix(',')
-            .ok_or(CellReason::NotLiteral)?
-            .trim_start();
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::Max
+        | BinOp::Ne
+        | BinOp::And
+        | BinOp::Or => Err(CellReason::NotLiteral),
     }
+}
+
+fn string_literal(scope: &Scope<'_>, id: ValueId) -> Option<String> {
+    let Op::Const { value } = &scope.get(id).ok()?.op else {
+        return None;
+    };
+    match value {
+        Literal::Text(text) | Literal::Enum(text) => Some(text.clone()),
+        Literal::Bool(_)
+        | Literal::Int(_)
+        | Literal::Decimal(_)
+        | Literal::Date(_)
+        | Literal::None => None,
+    }
+}
+
+fn collect_strings(
+    scope: &Scope<'_>,
+    id: ValueId,
+    unwrap_option: bool,
+    out: &mut BTreeSet<String>,
+) -> Result<(), CellReason> {
+    let op = &scope.get(id)?.op;
+    if let Op::Bin {
+        fun: BinOp::Or,
+        lhs,
+        rhs,
+    } = op
+    {
+        collect_strings(scope, *lhs, unwrap_option, out)?;
+        return collect_strings(scope, *rhs, unwrap_option, out);
+    }
+    if let Op::If {
+        cond,
+        then,
+        otherwise,
+    } = op
+        && scope.const_bool(then) == Some(true)
+    {
+        collect_strings(scope, *cond, unwrap_option, out)?;
+        let else_scope = scope.extend(otherwise)?;
+        return collect_strings(&else_scope, otherwise.result, unwrap_option, out);
+    }
+    if let Op::Bin {
+        fun: BinOp::Eq,
+        lhs,
+        rhs,
+    } = op
+    {
+        let text = if scope.is_subject(*lhs, unwrap_option) {
+            string_literal(scope, *rhs)
+        } else if scope.is_subject(*rhs, unwrap_option) {
+            string_literal(scope, *lhs)
+        } else {
+            None
+        }
+        .ok_or(CellReason::NotLiteral)?;
+        out.insert(text);
+        return Ok(());
+    }
+    Err(CellReason::NotLiteral)
 }

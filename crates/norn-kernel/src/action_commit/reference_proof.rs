@@ -194,7 +194,7 @@ pub(super) fn action_alias_reads<'a>(
     let mut entries: BTreeMap<&str, &SliceDeclaration> = BTreeMap::new();
     let mut full_aliases: BTreeSet<&str> = BTreeSet::new();
     let mut alias_properties: BTreeMap<&'a str, BTreeSet<String>> = BTreeMap::new();
-    let post_slice_fields: BTreeSet<&str> = norn_expr::schema::first_slice_derivation_index(action)
+    let post_slice_fields: BTreeSet<&str> = super::work::first_slice_derivation_index(action)
         .and_then(|split| action.derive.get(split..))
         .into_iter()
         .flatten()
@@ -270,9 +270,11 @@ pub(super) fn action_alias_reads<'a>(
         .chain(action.derive.iter().map(|step| &step.expression))
         .chain(command_expressions);
     for expression in expressions {
-        for path in
-            norn_expr::expression_read_paths_with_closures(expression.as_str(), "slice").ok()?
-        {
+        let reads = super::work::core_root_reads(expression, "slice").ok()?;
+        if reads.whole_root {
+            return None;
+        }
+        for path in reads.paths {
             let head = path.first()?;
             if has_str(&full_aliases, head.as_str()) {
                 continue;

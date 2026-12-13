@@ -103,17 +103,16 @@ pub enum AdmissionError {
         /// What is wrong.
         reason: String,
     },
-    /// An executable JDM source violates the fail-closed syntax bounds used
-    /// by the evaluator, including bounded-string builtin literal controls.
+    /// A typed Core program or strict path in the JDM graph failed admission.
     #[error("rule `{rule_id}` {path}: expression admission failed ({code}): {message}")]
     InvalidExpression {
         /// The rule containing the expression.
         rule_id: String,
-        /// Path to the JDM expression source.
+        /// Path to the JDM Core program or field path.
         path: String,
-        /// Stable diagnostic code from `norn-expr`.
+        /// Stable diagnostic code.
         code: String,
-        /// Human-readable detail from `norn-expr`.
+        /// Human-readable detail.
         message: String,
     },
 }
@@ -212,7 +211,7 @@ pub enum DecisionError {
         node_id: String,
         /// The column (table) or statement (switch) id.
         id: String,
-        /// The failing expression source.
+        /// Canonical identity of the failing Core program or strict path.
         expression: String,
         /// Engine diagnostic (not a stable contract).
         message: String,
@@ -237,7 +236,7 @@ pub enum DecisionError {
         message: String,
     },
     /// The engine produced a value with no Norn value representation (for
-    /// example a date).
+    /// example a duration or out-of-range timestamp).
     #[error("the decision produced a `{type_name}` value, which has no Norn value representation")]
     UnsupportedValue {
         /// Engine type name.

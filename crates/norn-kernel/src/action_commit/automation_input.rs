@@ -387,21 +387,52 @@ fn check_supplied_values(
 )]
 mod tests {
     use super::*;
+
     fn sample_action() -> ActionRoot {
         serde_json::from_value(serde_json::json!({
-            "actionId": "demo.order.adjust", "scopeRequired": [], "idempotent": true, "ledgered": false,
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} }, "inputSchema": {
-            "type": "object", "additionalProperties": false, "required": ["orderId", "amount", "updatedBy", "meta"],
-            "properties": { "orderId": { "type": "string" },
-            "amount": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } },
-            "updatedBy": { "type": "string" }, "meta": { "type": "object", "additionalProperties": false,
-            "required": ["reason"], "properties": { "reason": { "type": "string" } } }, "tags": { "type": "array",
-            "items": { "type": "string" } } } }, "derive": [ { "field": "updatedBy", "expression": "actor.subjectId",
-            "inputRequired": false } ], "effectProgram": { "kind": "upsert_input_object", "objectIdField": "orderId",
-            "objectKind": "demo.Order", "entityArtifactId": "demo.Order.entity", "entityArtifactVersion": "0.1.0" }
+            "actionId": "demo.order.adjust",
+            "scopeRequired": [],
+            "idempotent": true,
+            "ledgered": false,
+            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orderId", "amount", "updatedBy", "meta"],
+                "properties": {
+                    "orderId": { "type": "string" },
+                    "amount": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } },
+                    "updatedBy": { "type": "string" },
+                    "meta": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["reason"],
+                        "properties": {
+                            "reason": { "type": "string" }
+                        }
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                }
+            },
+            "derive": [{
+                "field": "updatedBy",
+                "expression": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "record", "members": {"subjectId": {"kind": "text", "maxBytes": 4096}}}, "op": {"kind": "read", "path": {"alias": "self", "property": "actor"}}}, {"id": 1, "ty": {"kind": "text", "maxBytes": 4096}, "op": {"kind": "field", "record": 0, "field": "subjectId"}}], "result": 1}},
+                "inputRequired": false
+            }],
+            "effectProgram": {
+                "kind": "upsert_input_object",
+                "objectIdField": "orderId",
+                "objectKind": "demo.Order",
+                "entityArtifactId": "demo.Order.entity",
+                "entityArtifactVersion": "0.1.0"
+            }
         }))
         .expect("sample action")
     }
+
     #[test]
     fn validates_required_nested_decimal_and_injected_fields() {
         norn_testkit::finite::check_property(3..=9, |precision| {
@@ -438,6 +469,7 @@ mod tests {
             }
         });
     }
+
     fn input_with_tag(tag: String) -> JsonObject {
         JsonObject::from([
             ("amount".to_owned(), RuntimeValue::String("12.50".into())),
@@ -454,6 +486,11 @@ mod tests {
             ),
         ])
     }
+
+    /// when the target id schema is an enum, admission
+    /// measures the legal id with the smallest canonical encoding, not a
+    /// one-byte placeholder. With `AB` the shortest legal id, an input that
+    /// would fit with `_` but not with `AB` can never run, so it is refused.
     #[test]
     fn measures_the_shortest_legal_enum_target_id() {
         norn_testkit::finite::check_property(2..=6_usize, |width| {

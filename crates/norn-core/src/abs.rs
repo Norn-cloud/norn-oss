@@ -174,7 +174,8 @@ impl Abs {
         match (self, value) {
             (Self::Bool, Value::Bool(_))
             | (Self::Instant, Value::Instant(_))
-            | (Self::Duration, Value::Duration(_)) => true,
+            | (Self::Duration, Value::Duration(_))
+            | (Self::Json, Value::Record(_)) => true,
             (Self::Json, Value::Json(raw)) => norn_ir::RuntimeValue::from_json_text(raw)
                 .is_ok_and(|parsed| limits.check_runtime_value(&parsed).is_ok()),
             (Self::Int { lo, hi }, Value::Int(n)) => (lo..=hi).contains(&n),
@@ -486,7 +487,7 @@ pub(crate) fn fit(
         (Abs::Currency, CoreType::Currency) => Abs::Currency,
         (Abs::Instant, CoreType::Instant) => Abs::Instant,
         (Abs::Duration, CoreType::Duration) => Abs::Duration,
-        (Abs::Json, CoreType::JsonExt) => Abs::Json,
+        (Abs::Json | Abs::Record(_), CoreType::JsonExt) => Abs::Json,
         (Abs::Date { lo, hi }, CoreType::Date) => Abs::Date { lo: *lo, hi: *hi },
         (Abs::Int { lo, hi }, CoreType::Int(range)) => {
             let (lo, hi) = within(
@@ -581,7 +582,8 @@ pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
         | (value @ Value::Instant(_), CoreType::Instant)
         | (value @ Value::Duration(_), CoreType::Duration)
         | (value @ Value::Date(_), CoreType::Date)
-        | (value @ Value::None, CoreType::Option { .. }) => Ok(value),
+        | (value @ Value::None, CoreType::Option { .. })
+        | (value @ Value::Record(_), CoreType::JsonExt) => Ok(value),
         (Value::Json(raw), CoreType::JsonExt) => {
             let limits = norn_ir::ValueLimits::DEFAULT;
             let parsed =

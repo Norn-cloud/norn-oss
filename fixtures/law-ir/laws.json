@@ -27,7 +27,130 @@
       },
       "rationale": "No order ships unpaid.",
       "response": {
-        "expression": "self.status == 'shipped' and self.paid == false",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "status"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "open",
+                    "shipped"
+                  ]
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "enum",
+                    "value": "shipped"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "shipped"
+                  ]
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "eq",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 7,
+                "op": {
+                  "cond": 2,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 6,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 6
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "paid"
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "fun": "eq",
+                          "kind": "bin",
+                          "lhs": 3,
+                          "rhs": 4
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 5
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 7
+          },
+          "params": []
+        },
         "kind": "predicate"
       },
       "scope": {
@@ -68,7 +191,59 @@
     "name": "Approved PO amount never changes from the exact approval snapshot.",
     "namespace": "erpnext",
     "payload": {
-      "condition": "self.status == 'approved'",
+      "condition": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "status"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "approved",
+                  "draft"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "approved"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "approved"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "id": "erpnext.approved_amount",
       "lawVersion": "0.1",
       "modality": {
@@ -81,7 +256,56 @@
       },
       "rationale": "Approved PO amount never changes from the exact approval snapshot.",
       "response": {
-        "expression": "self.amount != self.approved_amount",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "amount"
+                  }
+                },
+                "ty": {
+                  "hi": "9223372036854775807",
+                  "kind": "int",
+                  "lo": "-9223372036854775808"
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "approved_amount"
+                  }
+                },
+                "ty": {
+                  "hi": "9223372036854775807",
+                  "kind": "int",
+                  "lo": "-9223372036854775808"
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "ne",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
         "kind": "predicate"
       },
       "scope": {
@@ -134,7 +358,139 @@
       },
       "rationale": "Every request eventually reaches a terminal state within 30 days.",
       "response": {
-        "expression": "self.status == 'accepted' or self.status == 'rejected'",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "status"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "accepted",
+                    "rejected",
+                    "requested"
+                  ]
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "enum",
+                    "value": "accepted"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "accepted"
+                  ]
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "eq",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 7,
+                "op": {
+                  "cond": 2,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "status"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "accepted",
+                            "rejected",
+                            "requested"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "enum",
+                            "value": "rejected"
+                          }
+                        },
+                        "ty": {
+                          "kind": "enum",
+                          "values": [
+                            "rejected"
+                          ]
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "op": {
+                          "fun": "eq",
+                          "kind": "bin",
+                          "lhs": 4,
+                          "rhs": 5
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 6
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 3,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": true
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 3
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 7
+          },
+          "params": []
+        },
         "kind": "predicate"
       },
       "scope": {
@@ -186,7 +542,52 @@
       "lawVersion": "0.1",
       "modality": {
         "kind": "until",
-        "predicate": "self.paid == true"
+        "predicate": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "paid"
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "bool",
+                    "value": true
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "eq",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        }
       },
       "owner": "erpnext.controls",
       "provenance": {
@@ -195,7 +596,59 @@
       },
       "rationale": "An order stays open until paid (strong until).",
       "response": {
-        "expression": "self.status == 'open'",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "status"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "open",
+                    "shipped"
+                  ]
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "enum",
+                    "value": "open"
+                  }
+                },
+                "ty": {
+                  "kind": "enum",
+                  "values": [
+                    "open"
+                  ]
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "eq",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
         "kind": "predicate"
       },
       "scope": {

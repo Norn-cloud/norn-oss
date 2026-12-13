@@ -116,6 +116,7 @@ pub use action::{
     ActionUiEffect, ActionUiEffects, ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP,
     MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, SliceReadPolicy,
     TraceContext, TraceContextError, V2_EXTENSION_SLOT, V2ActionEnvelope, WriteChange,
+    is_actor_subject_stamp, is_clock_now_iso_stamp, is_clock_now_millis_stamp, is_clock_stamp,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{
@@ -257,7 +258,7 @@ pub use view::{
     JoinNode, JoinOn, KeyJoin, LinkJoin, Measure, OrderKey, PrimitiveBasisClass, ProjectColumn,
     ProjectNode, RefreshPolicy, RelationalPlan, ScanNode, SortDirection, TemporalScope,
     TemporalScopeMode, UnionNode, ViewInputKind, ViewInputRef, ViewIrPayload, ViewMaintenance,
-    ViewNode, ViewRefresh, WindowColumn, WindowFn, WindowNode,
+    ViewNode, ViewRefresh, WindowColumn, WindowFn, WindowNode, direct_input_column,
 };
 pub use widget::{
     WidgetActionBinding, WidgetDataDependency, WidgetPermission, WidgetProjectionHints,
@@ -267,20 +268,20 @@ pub use widget_ux::{
     ArtifactRef as WidgetArtifactRef, PropertyRef, WIDGET_UX_V1_VERSION, WidgetActionConfirmation,
     WidgetActionLocation, WidgetActionPlacement, WidgetActionSeverity, WidgetApp, WidgetBehavior,
     WidgetCallOutcome, WidgetCatalogEntry, WidgetCatalogEvent, WidgetCatalogRef, WidgetComponent,
-    WidgetConfirmationStrength, WidgetConflictBehavior, WidgetContextParam, WidgetContextRead,
-    WidgetControlInput, WidgetDataBinding, WidgetDataQuery, WidgetDensity, WidgetDismissalMethod,
-    WidgetEffectHandler, WidgetExpressionInputs, WidgetFieldControl, WidgetFieldFormat,
-    WidgetFieldPresentation, WidgetFieldTarget, WidgetFilter, WidgetFilterOperator,
-    WidgetFilterValue, WidgetForm, WidgetFormMode, WidgetFormSubmit, WidgetKeyValue,
-    WidgetLifecycleAssumption, WidgetLifecycleSync, WidgetMachine, WidgetMachineCall,
-    WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource, WidgetMachineField,
-    WidgetMachineLifecycle, WidgetMachineState, WidgetMachineTransition, WidgetNativeProjection,
-    WidgetNavigationDestination, WidgetNavigationItem, WidgetNode, WidgetOutcomeState,
-    WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds, WidgetPageRef,
-    WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection, WidgetSectionKind,
-    WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection, WidgetStateRole,
-    WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding, WidgetValueType,
-    WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
+    WidgetCondition, WidgetConfirmationStrength, WidgetConflictBehavior, WidgetContextParam,
+    WidgetContextRead, WidgetControlInput, WidgetDataBinding, WidgetDataQuery, WidgetDensity,
+    WidgetDismissalMethod, WidgetEffectHandler, WidgetExpressionInputs, WidgetFieldControl,
+    WidgetFieldFormat, WidgetFieldPresentation, WidgetFieldTarget, WidgetFilter,
+    WidgetFilterOperator, WidgetFilterValue, WidgetForm, WidgetFormMode, WidgetFormSubmit,
+    WidgetKeyValue, WidgetLifecycleAssumption, WidgetLifecycleSync, WidgetMachine,
+    WidgetMachineCall, WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource,
+    WidgetMachineField, WidgetMachineLifecycle, WidgetMachineState, WidgetMachineTransition,
+    WidgetNativeProjection, WidgetNavigationDestination, WidgetNavigationItem, WidgetNode,
+    WidgetOutcomeState, WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds,
+    WidgetPageRef, WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection,
+    WidgetSectionKind, WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection,
+    WidgetStateRole, WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding,
+    WidgetValueType, WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject,
 };
 
 /// Representation-independent JSON numbers and deterministic per-thread work counters.
@@ -562,26 +563,6 @@ impl norn_canonical::JsonTree for JsonValue {
     }
 }
 
-/// Source text of one ZEN Expression (the IR's single expression language):
-/// a decision-table cell, switch condition, expression
-/// assignment, or action precondition.
-///
-/// Stored verbatim; parsing and type checking belong to `norn-expr` and
-/// `norn-checker`.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(transparent)]
-pub struct ZenExpression(pub String);
-
-impl ZenExpression {
-    /// The expression source.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// Closed, declarative authority-bearing operations admitted by ActionIR.
 ///
 /// This is intentionally an enum rather than an open callback or expression
@@ -677,12 +658,12 @@ pub struct ReceiptAcceptance {
 pub struct OwnedCollectionAction {
     /// The collection link declared by the target entity type.
     pub id: LinkId,
-    /// Boolean ZEN expressions evaluated against every touched row.
+    /// Boolean Core programs evaluated against every touched row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preconditions: Vec<ZenExpression>,
-    /// Trusted ZEN expressions used to derive row values.
+    pub preconditions: Vec<v2::core::CoreProgram>,
+    /// Trusted Core programs used to derive row values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub derive: BTreeMap<PropertyId, ZenExpression>,
+    pub derive: BTreeMap<PropertyId, v2::core::CoreProgram>,
 }
 
 /// Write guard for an action's object upsert.
@@ -1184,7 +1165,7 @@ define_payload_root!(ActionPayload {
         title => "title" as String,
         description => "description" as String,
         ledger_category => "ledgerCategory" as String,
-        preconditions => "preconditions" as Vec<ZenExpression>,
+        preconditions => "preconditions" as Vec<v2::core::CoreProgram>,
         slice => "slice" as Vec<SliceDeclaration>,
         aggregates => "aggregates" as Vec<ActionAggregateInput>,
         derive => "derive" as Vec<ActionInputDerivation>,

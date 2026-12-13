@@ -148,25 +148,76 @@ struct SeedActionParts {
     derive: Vec<Value>,
     slice: Vec<Value>,
     create_links: Vec<Value>,
-    preconditions: Vec<String>,
+    preconditions: Vec<Value>,
     resolved_targets: Vec<String>,
     write_mode: SeedWriteMode,
     unit_deps: Vec<(String, String)>,
 }
 
-fn server_derived_expression(
-    index: &EntityIndex,
-    prop: &norn_ir::Property,
-) -> Option<&'static str> {
+fn stamp_core_program(root: &str, field: &str, ty: &Value) -> Value {
+    json!({
+        "params": [],
+        "body": {
+            "lets": [
+                {
+                    "id": 0,
+                    "ty": { "kind": "record", "members": { field: ty } },
+                    "op": { "kind": "read", "path": { "alias": "self", "property": root } }
+                },
+                {
+                    "id": 1,
+                    "ty": ty,
+                    "op": { "kind": "field", "record": 0, "field": field }
+                }
+            ],
+            "result": 1
+        }
+    })
+}
+
+fn is_reversal_false_program() -> Value {
+    json!({
+        "params": [],
+        "body": {
+            "lets": [
+                {
+                    "id": 0,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "read", "path": { "alias": "input", "property": "is_reversal" } }
+                },
+                {
+                    "id": 1,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "const", "value": { "kind": "bool", "value": false } }
+                },
+                {
+                    "id": 2,
+                    "ty": { "kind": "bool" },
+                    "op": { "kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1 }
+                }
+            ],
+            "result": 2
+        }
+    })
+}
+
+fn server_derived_expression(index: &EntityIndex, prop: &norn_ir::Property) -> Option<Value> {
+    let text_ty = json!({ "kind": "text", "maxBytes": 256 });
     match prop.origin {
-        Some(PropertyOrigin::Actor) => Some("actor.subjectId"),
+        Some(PropertyOrigin::Actor) => Some(stamp_core_program("actor", "subjectId", &text_ty)),
         Some(PropertyOrigin::Clock) => Some(if index.property_is_integer(prop) {
-            "clock.nowMillis"
+            stamp_core_program(
+                "clock",
+                "nowMillis",
+                &json!({ "kind": "int", "lo": 0, "hi": 9_007_199_254_740_991_i64 }),
+            )
+        } else if index.property_is_timestamp(prop) {
+            stamp_core_program("clock", "nowIso", &json!({ "kind": "instant" }))
         } else {
-            "clock.nowIso"
+            stamp_core_program("clock", "nowIso", &text_ty)
         }),
         None | Some(PropertyOrigin::Caller) if prop.protected && index.property_is_text(prop) => {
-            Some("actor.subjectId")
+            Some(stamp_core_program("actor", "subjectId", &text_ty))
         }
         _ => None,
     }
@@ -265,7 +316,7 @@ fn collect_seed_parts(
         if !required.iter().any(|v| v.as_str() == Some("is_reversal")) {
             required.push(Value::String("is_reversal".to_owned()));
         }
-        preconditions.push("input.is_reversal == false".to_owned());
+        preconditions.push(is_reversal_false_program());
     }
 
     let write_mode =
@@ -1050,7 +1101,11 @@ mod tests {
             ];
             let order = |values: &[(&str, &str)]| synth(&arts, key("demo.Order", &[], values));
             let fulfilled = order(&[("status", &s2), ("approval", "ok")])?;
-            let derive = json!([{"field":"created_at","expression":"clock.nowIso","inputRequired":false},{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]);
+            let tx = json!({"kind": "text", "maxBytes": 256});
+            let derive = json!([
+                {"field": "created_at", "expression": stamp_core_program("clock", "nowIso", &tx), "inputRequired": false},
+                {"field": "created_by", "expression": stamp_core_program("actor", "subjectId", &tx), "inputRequired": false}
+            ]);
             for upsert in [&order(&[("status", &s0)])?[0], &fulfilled[0]] {
                 assert_eq!(
                     (
@@ -1080,7 +1135,7 @@ mod tests {
                     &plain["inputSchema"]["properties"]["is_reversal"]
                 ),
                 (
-                    &json!(["input.is_reversal == false"]),
+                    &json!([is_reversal_false_program()]),
                     &json!({"type": "boolean"})
                 )
             );

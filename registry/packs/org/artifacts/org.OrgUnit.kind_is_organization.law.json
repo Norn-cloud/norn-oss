@@ -26,7 +26,58 @@
     },
     "rationale": "An organizational unit is always an organization agent, never a person or system.",
     "response": {
-      "expression": "self.kind == 'organization'",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "kind"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "organization"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "organization"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "organization"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

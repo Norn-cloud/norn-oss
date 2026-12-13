@@ -70,7 +70,7 @@ export function valueSchemaToCoreType(schema: ValueSchema): CoreType {
       return { kind: "decimal", ...widestDecimal(DEFAULT_NUMBER_SCALE) }
     }
     case "string":
-      if (schema.enum && schema.enum.length > 0) return { kind: "enum", values: [...schema.enum] }
+      if (schema.enum && schema.enum.length > 0) return { kind: "enum", values: [...new Set(schema.enum)].sort() }
       return { kind: "text", maxBytes: DEFAULT_TEXT_MAX_BYTES }
     case "null":
       return untypedNone()
@@ -387,8 +387,19 @@ class CoreLowerer {
       }
       const [lhsId, lhsTy] = yield* this.lower(left, scope, depth)
       const [rhsId, rhsTy] = yield* this.lower(right, scope, depth)
-      if (op === "+" && lhsTy.kind === "text" && rhsTy.kind === "text") {
-        return this.bind({ kind: "text", maxBytes: lhsTy.maxBytes + rhsTy.maxBytes }, { kind: "bin", fun: "add", lhs: lhsId, rhs: rhsId })
+      if (op === "+") {
+        const textBytes = (ty: CoreType): readonly [number, boolean] | undefined => {
+          if (ty.kind === "text") return [ty.maxBytes, false]
+          if (ty.kind === "option" && ty.inner.kind === "text") return [ty.inner.maxBytes, true]
+          return undefined
+        }
+        const lt = textBytes(lhsTy)
+        const rt = textBytes(rhsTy)
+        if (lt && rt) {
+          const aId = lt[1] ? this.bind({ kind: "text", maxBytes: lt[0] }, { kind: "unwrap", value: lhsId })[0] : lhsId
+          const bId = rt[1] ? this.bind({ kind: "text", maxBytes: rt[0] }, { kind: "unwrap", value: rhsId })[0] : rhsId
+          return this.bind({ kind: "text", maxBytes: lt[0] + rt[0] }, { kind: "bin", fun: "add", lhs: aId, rhs: bId })
+        }
       }
       if (this.scaled && !(lhsTy.kind === "int" && rhsTy.kind === "int") && isNumericCoreTy(lhsTy) && isNumericCoreTy(rhsTy)) {
         const scaledFun: CoreWireScaledOp = op === "+" ? "add" : op === "-" ? "subtract" : "multiply"

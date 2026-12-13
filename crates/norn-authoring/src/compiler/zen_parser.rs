@@ -142,6 +142,52 @@ impl CoreLowerer {
         )
     }
 
+    fn try_lower_text_concat(
+        &mut self,
+        lhs: &Lowered,
+        rhs: &Lowered,
+    ) -> Result<Option<Lowered>, ExprError> {
+        let Some((lhs_bytes, lhs_opt)) = text_or_opt_text_bytes(&lhs.1) else {
+            return Ok(None);
+        };
+        let Some((rhs_bytes, rhs_opt)) = text_or_opt_text_bytes(&rhs.1) else {
+            return Ok(None);
+        };
+        let lhs_id = if lhs_opt {
+            self.bind(
+                CoreType::Text {
+                    max_bytes: lhs_bytes,
+                },
+                Op::Unwrap { value: lhs.0 },
+            )?
+            .0
+        } else {
+            lhs.0
+        };
+        let rhs_id = if rhs_opt {
+            self.bind(
+                CoreType::Text {
+                    max_bytes: rhs_bytes,
+                },
+                Op::Unwrap { value: rhs.0 },
+            )?
+            .0
+        } else {
+            rhs.0
+        };
+        self.bind(
+            CoreType::Text {
+                max_bytes: lhs_bytes.saturating_add(rhs_bytes),
+            },
+            Op::Bin {
+                fun: BinOp::Add,
+                lhs: lhs_id,
+                rhs: rhs_id,
+            },
+        )
+        .map(Some)
+    }
+
     pub(super) fn lower_binary(
         &mut self,
         op: BinaryOp,
@@ -187,21 +233,26 @@ impl CoreLowerer {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 let (lhs_id, lhs_ty) = self.lower(left, scope, depth)?;
                 let (rhs_id, rhs_ty) = self.lower(right, scope, depth)?;
-                let (lhs, rhs) = self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?;
-                if op == BinaryOp::Add
-                    && let (CoreType::Text { max_bytes: a }, CoreType::Text { max_bytes: b }) =
-                        (&lhs.1, &rhs.1)
-                {
-                    return self.bind(
-                        CoreType::Text {
-                            max_bytes: a.saturating_add(*b),
-                        },
-                        Op::Bin {
-                            fun: BinOp::Add,
-                            lhs: lhs.0,
-                            rhs: rhs.0,
-                        },
+                let preserve_int_scale = op == BinaryOp::Mul
+                    && matches!(
+                        (&lhs_ty, &rhs_ty),
+                        (
+                            CoreType::Decimal(_) | CoreType::Quantity(_),
+                            CoreType::Int(_)
+                        ) | (
+                            CoreType::Int(_),
+                            CoreType::Decimal(_) | CoreType::Quantity(_)
+                        )
                     );
+                let (lhs, rhs) = if preserve_int_scale {
+                    ((lhs_id, lhs_ty), (rhs_id, rhs_ty))
+                } else {
+                    self.align_operands((lhs_id, lhs_ty), (rhs_id, rhs_ty))?
+                };
+                if op == BinaryOp::Add
+                    && let Some(concat) = self.try_lower_text_concat(&lhs, &rhs)?
+                {
+                    return Ok(concat);
                 }
                 if let Some(profile) = self.scaled
                     && !matches!((&lhs.1, &rhs.1), (CoreType::Int(_), CoreType::Int(_)))
@@ -309,7 +360,16 @@ impl CoreLowerer {
                 CoreType::Bool,
             ));
         }
-        let (list_id, list_ty) = self.lower(right, scope, depth)?;
+        let (list_expr, mapped) = match right {
+            Expr::Closure {
+                func: ClosureFn::Map,
+                list,
+                binder,
+                body,
+            } => (list.as_ref(), Some((*binder, body.as_ref()))),
+            other => (other, None),
+        };
+        let (list_id, list_ty) = self.lower(list_expr, scope, depth)?;
         let CoreType::List { elem, .. } = list_ty else {
             return Err(ExprError::new(
                 "NORN-FLOW-TYPE",
@@ -326,7 +386,15 @@ impl CoreLowerer {
         let elem_id = self.fresh()?;
         let outer = std::mem::take(&mut self.lets);
         let step_res = (|| -> Result<ValueId, ExprError> {
-            let (lhs, rhs) = self.align_operands(needle, (elem_id, *elem))?;
+            let candidate = if let Some((binder, body)) = mapped {
+                self.binders.push((binder, elem_id, *elem));
+                let res = self.lower(body, scope, depth);
+                self.binders.pop();
+                res?
+            } else {
+                (elem_id, *elem)
+            };
+            let (lhs, rhs) = self.align_operands(needle, candidate)?;
             let (eq, _) = self.bind(
                 CoreType::Bool,
                 Op::Bin {
@@ -868,4 +936,17 @@ pub(crate) fn decimal_to_unscaled_core(field: &str, scale: usize) -> CoreProgram
     }
 }
 
+fn text_or_opt_text_bytes(ty: &CoreType) -> Option<(u32, bool)> {
+    if let CoreType::Text { max_bytes } = ty {
+        Some((*max_bytes, false))
+    } else if let CoreType::Option { inner } = ty
+        && let CoreType::Text { max_bytes } = inner.as_ref()
+    {
+        Some((*max_bytes, true))
+    } else {
+        None
+    }
+}
+
 mod calls;
+mod temporal;

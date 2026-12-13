@@ -7,10 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use zen_expression::meter::Meter;
-use zen_expression::temporal::TzdbLookup;
-use zen_expression::{Isolate, Variable};
+use crate::Value;
+use crate::temporal::TzdbBundle;
 
+use super::super::core_eval::{DecisionMeter, EvalContext, eval_core_program, merge_values};
 use super::{
     Edge, Node, NodeKind, Statement, StrictErrorSite, StrictEvaluationError, ValidationError,
 };
@@ -206,8 +206,8 @@ impl Topology {
 /// view of it its caller's `$nodes` are visible through.
 pub(super) struct NodeData {
     pub(super) name: Arc<str>,
-    pub(super) data: Variable,
-    pub(super) nodes_view: Option<Variable>,
+    pub(super) data: Value,
+    pub(super) nodes_view: Option<Value>,
 }
 
 /// The walk: a node is yielded once every predecessor has been, and a
@@ -220,14 +220,14 @@ pub(super) struct GraphWalker {
     to_visit: Vec<usize>,
     visited_switches: BTreeSet<usize>,
     error: Option<(usize, StrictEvaluationError)>,
-    meter: Meter,
-    tzdb: Option<Arc<dyn TzdbLookup>>,
+    meter: DecisionMeter,
+    tzdb: TzdbBundle,
 }
 
 const MAX_RESTARTS: usize = 1_000;
 
 impl GraphWalker {
-    pub(super) fn new(graph: &Topology, meter: Meter, tzdb: Option<Arc<dyn TzdbLookup>>) -> Self {
+    pub(super) fn new(graph: &Topology, meter: DecisionMeter, tzdb: TzdbBundle) -> Self {
         let mut walker = Self {
             restarts: 0,
             node_data: BTreeMap::new(),
@@ -270,51 +270,49 @@ impl GraphWalker {
     }
 
     /// The merged outputs of every visited sink.
-    pub(super) fn ending_variables(&self, graph: &Topology) -> Variable {
+    pub(super) fn ending_variables(&self, graph: &Topology) -> Value {
         graph
             .node_indices()
             .filter(|index| {
                 BTreeSet::contains(&self.ordered, index) && !graph.has_successors(*index)
             })
-            .fold(Variable::empty_object(), |mut merged, index| {
+            .fold(Value::Object(BTreeMap::new()), |merged, index| {
                 match self.node_data.get(&index) {
                     None => merged,
-                    Some(data) => merged.merge(&data.data),
+                    Some(data) => merge_values(merged, &data.data),
                 }
             })
     }
 
     /// `$nodes`: every executed node's output by node name, in node order.
-    pub(super) fn nodes_context(&self) -> Variable {
-        Variable::from_object(
+    pub(super) fn nodes_context(&self) -> Value {
+        Value::Object(
             self.node_data
                 .values()
                 .map(|data| {
                     let value = data.nodes_view.clone().unwrap_or_else(|| data.data.clone());
-                    (Variable::key(&data.name), value)
+                    (data.name.to_string(), value)
                 })
                 .collect(),
         )
     }
 
     /// The merged outputs of `index`'s predecessors, newest edge first.
-    pub(super) fn incoming_node_data(&self, graph: &Topology, index: usize) -> Variable {
+    pub(super) fn incoming_node_data(&self, graph: &Topology, index: usize) -> Value {
         let mut incoming = graph
             .neighbors(index, Direction::Incoming)
             .into_iter()
             .filter_map(|source| self.node_data.get(&source));
         let Some(first) = incoming.next() else {
-            return Variable::empty_object();
+            return Value::Object(BTreeMap::new());
         };
         let head = match &first.data {
-            Variable::Object(_) | Variable::Array(_) => first.data.clone(),
-            Variable::Null
-            | Variable::Bool(_)
-            | Variable::Number(_)
-            | Variable::String(_)
-            | Variable::Dynamic(_) => Variable::empty_object(),
+            Value::Object(_) | Value::Array(_) => first.data.clone(),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                Value::Object(BTreeMap::new())
+            }
         };
-        incoming.fold(head, |mut merged, data| merged.merge_clone(&data.data))
+        incoming.fold(head, |merged, data| merge_values(merged, &data.data))
     }
 
     /// The next node to execute, or `None` when the walk is over (or a switch
@@ -387,13 +385,11 @@ impl GraphWalker {
         collect: bool,
         statements: &[Statement],
     ) -> Result<BTreeSet<Arc<str>>, StrictEvaluationError> {
-        let mut isolate = Isolate::with_environment(self.incoming_node_data(graph, index));
-        isolate.set_meter(Some(self.meter.clone()));
-        isolate.set_tzdb(self.tzdb.clone());
-        isolate.set_local(Variable::nodes_key(), self.nodes_context());
+        let input = self.incoming_node_data(graph, index);
+        let nodes = self.nodes_context();
         let mut selected = BTreeSet::new();
         for statement in statements {
-            if holds(&mut isolate, statement)? {
+            if holds(&input, &nodes, &self.meter, &self.tzdb, statement)? {
                 selected.insert(Arc::clone(&statement.id));
                 if !collect {
                     break;
@@ -404,24 +400,47 @@ impl GraphWalker {
     }
 }
 
-/// A switch condition: empty holds; a failure or a non-boolean is an error.
-fn holds(isolate: &mut Isolate, statement: &Statement) -> Result<bool, StrictEvaluationError> {
-    if statement.condition.is_empty() {
+/// A switch condition: a default statement holds; a failure or a non-boolean is
+/// a strict error.
+fn holds(
+    input: &Value,
+    nodes: &Value,
+    meter: &DecisionMeter,
+    tzdb: &TzdbBundle,
+    statement: &Statement,
+) -> Result<bool, StrictEvaluationError> {
+    if statement.is_default {
         return Ok(true);
     }
-    let condition = statement.condition.as_ref();
+    let digest = statement.condition.digest.as_ref();
     let error = |message: String| {
         StrictEvaluationError::new(
             StrictErrorSite::SwitchCondition,
             &statement.id,
-            condition,
+            digest,
             message,
         )
     };
-    let value = isolate
-        .run_standard(condition)
+    let eval_ctx = EvalContext {
+        input,
+        dollar: None,
+        unary_subject: None,
+        nodes,
+    };
+    let value = eval_core_program(&statement.condition.core, &eval_ctx, meter, tzdb)
         .map_err(|err| error(err.to_string()))?;
-    value
-        .as_bool()
-        .ok_or_else(|| error(format!("expected a boolean, got {}", value.type_name())))
+    let Value::Bool(flag) = value else {
+        return Err(error(format!(
+            "expected a boolean, got {}",
+            match value {
+                Value::Null => "null",
+                Value::Bool(_) => "bool",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            }
+        )));
+    };
+    Ok(flag)
 }

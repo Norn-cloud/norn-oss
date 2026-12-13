@@ -108,7 +108,126 @@
       "type": "object"
     },
     "preconditions": [
-      "(timestamp(slice.activity.ends_at) <= timestamp(input.known_at)) and (timestamp(input.effective_at) <= timestamp(input.known_at))"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "activity"
+                  ],
+                  "property": "ends_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "known_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "le",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "effective_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "known_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 7
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

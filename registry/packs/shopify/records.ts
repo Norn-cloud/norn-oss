@@ -1,6 +1,7 @@
+import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 import { Agent, AgentRole, Resource, Commitment, EconomicEvent } from "../rea/rea.ts"
-import { Catalog, Item, Party, PartyRole, Holding, OrderLine, Delivery, Settlement, SettlementObservation, ISO_4217_CODE_SET } from "../canon/records.ts"
+import { Catalog, Item, Party, PartyRole, Holding, OrderLine, Delivery, Settlement, SettlementObservation, ISO_4217, ISO_4217_CODE_SET } from "../canon/records.ts"
 
 export const Source = Norn.sourceSchema({
   id: "shopify.three.source",
@@ -83,6 +84,33 @@ export const Source = Norn.sourceSchema({
   ]
 })
 
+const EmptyRow = Schema.Struct({})
+const ItemRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, code: Schema.String, label: Schema.String,
+})
+const HoldingRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, resource_code: Schema.String, quantity: Norn.decimal(6),
+  unit: Schema.Literals(["g"]), location: Schema.String, item_ref: Schema.String, owner_ref: Schema.String,
+  custodian_ref: Schema.String, updated_at: Norn.timestamp("utc"),
+})
+const PartyRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, label: Schema.String, role: Schema.String,
+})
+const OrderRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, quantity: Norn.decimal(6), unit: Schema.Literals(["g"]),
+  due_at: Norn.timestamp("utc"), provider_ref: Schema.String, receiver_ref: Schema.String, holding_ref: Schema.String,
+})
+const DeliveryRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, quantity: Norn.decimal(6), unit: Schema.Literals(["g"]),
+  occurred_at: Norn.timestamp("utc"), provider_ref: Schema.String, receiver_ref: Schema.String,
+  holding_ref: Schema.String, order_ref: Schema.String,
+})
+const SettlementRow = Schema.Struct({
+  id: Schema.String, metafield_norn_ref: Schema.String, amount: Norn.decimal(6),
+  currency: Schema.Literals(ISO_4217), kind: Schema.Literals(["payment", "refund"]),
+  payer_ref: Schema.String, payee_ref: Schema.String,
+})
+
 export const Mapping = Norn.mapping({
   id: "shopify.three.mapping",
   title: "shopify synthetic observations to the REA canon",
@@ -95,28 +123,36 @@ export const Mapping = Norn.mapping({
       id: "item",
       source: {dataset: "ProductVariant"},
       target: {type: Item, interface: Catalog},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/ProductVariant/' + input.id",
-      properties: [{property: "id", value: "input.metafield_norn_ref"}, {property: "code", value: "input.code"}, {property: "label", value: "input.label"}],
+      subject: Norn.expression(ItemRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(ItemRow, input => "shopify/demo/ProductVariant/" + input.id),
+      properties: [
+        {property: "id", value: Norn.expression(ItemRow, input => input.metafield_norn_ref)},
+        {property: "code", value: Norn.expression(ItemRow, input => input.code)},
+        {property: "label", value: Norn.expression(ItemRow, input => input.label)},
+      ],
       ignoredFields: [{field: "sku", reason: "Alias only; duplicate SKUs do not establish identity."}, {field: "price", reason: "Sales price is not stock cost, valuation or a ledger effect."}]
     },
     {
       id: "holding",
       source: {dataset: "InventoryLevel"},
       target: {type: Holding, interface: Resource},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/InventoryLevel/' + input.id",
+      subject: Norn.expression(HoldingRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(HoldingRow, input => "shopify/demo/InventoryLevel/" + input.id),
       properties: [
-        {property: "resource_code", value: "input.resource_code"},
-        {property: "quantity", value: "input.quantity"},
-        {property: "observed_at", value: "timestamp(input.updated_at)"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "valuation_method", value: "null"},
-        {property: "location", value: "input.location"},
-        {property: "quantity_basis", value: "'available'"}
+        {property: "resource_code", value: Norn.expression(HoldingRow, input => input.resource_code)},
+        {property: "quantity", value: Norn.expression(HoldingRow, input => input.quantity)},
+        {property: "observed_at", value: Norn.expression(HoldingRow, input => input.updated_at)},
+        {property: "unit", value: Norn.expression(HoldingRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valuation_method", value: Norn.expression(EmptyRow, () => null)},
+        {property: "location", value: Norn.expression(HoldingRow, input => input.location)},
+        {property: "quantity_basis", value: Norn.expression(EmptyRow, () => "available")}
       ],
-      links: [{link: "item", targetMap: "item", key: "input.item_ref"}, {link: "owner", targetMap: "party", key: "input.owner_ref"}, {link: "custodian", targetMap: "party", key: "input.custodian_ref"}],
+      links: [
+        {link: "item", targetMap: "item", key: Norn.expression(HoldingRow, input => input.item_ref)},
+        {link: "owner", targetMap: "party", key: Norn.expression(HoldingRow, input => input.owner_ref)},
+        {link: "custodian", targetMap: "party", key: Norn.expression(HoldingRow, input => input.custodian_ref)},
+      ],
       gaps: [
         {member: "stock_cost", reason: "not_in_source", note: "Shopify availability supplies neither original cost, cost currency nor a valuation method. Authoritative stock valuation coverage is incomplete."},
         {member: "cost_currency", reason: "not_in_source", note: "Shopify availability supplies neither original cost, cost currency nor a valuation method. Authoritative stock valuation coverage is incomplete."}
@@ -126,19 +162,26 @@ export const Mapping = Norn.mapping({
       id: "party",
       source: {dataset: "Customer"},
       target: {type: Party, interface: Agent},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/Customer/' + input.id",
-      properties: [{property: "display_name", value: "input.label"}, {property: "kind", value: "'organization'"}],
+      subject: Norn.expression(PartyRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(PartyRow, input => "shopify/demo/Customer/" + input.id),
+      properties: [
+        {property: "display_name", value: Norn.expression(PartyRow, input => input.label)},
+        {property: "kind", value: Norn.expression(EmptyRow, () => "organization")},
+      ],
       ignoredFields: [{field: "role", reason: "Mapped separately as an AgentRole; a customer role is not an Agent subtype."}]
     },
     {
       id: "party_role",
       source: {dataset: "Customer"},
       target: {type: PartyRole, interface: AgentRole},
-      subject: "input.metafield_norn_ref + '/role/' + input.role",
-      sourceRecord: "'shopify/demo/Customer/' + input.id",
-      properties: [{property: "role", value: "input.role"}, {property: "valid_from", value: "null"}, {property: "valid_to", value: "null"}],
-      links: [{link: "agent", targetMap: "party", key: "input.metafield_norn_ref"}],
+      subject: Norn.expression(PartyRow, input => input.metafield_norn_ref + "/role/" + input.role),
+      sourceRecord: Norn.expression(PartyRow, input => "shopify/demo/Customer/" + input.id),
+      properties: [
+        {property: "role", value: Norn.expression(PartyRow, input => input.role)},
+        {property: "valid_from", value: Norn.expression(EmptyRow, () => null)},
+        {property: "valid_to", value: Norn.expression(EmptyRow, () => null)},
+      ],
+      links: [{link: "agent", targetMap: "party", key: Norn.expression(PartyRow, input => input.metafield_norn_ref)}],
       gaps: [{member: "counterparty", reason: "not_in_source", note: "The fixture role is scoped to the demo organisation, not an inferred bilateral legal relationship."}],
       ignoredFields: [{field: "label", reason: "Agent label is mapped by party."}]
     },
@@ -146,31 +189,40 @@ export const Mapping = Norn.mapping({
       id: "order",
       source: {dataset: "OrderLine"},
       target: {type: OrderLine, interface: Commitment},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/OrderLine/' + input.id",
-      properties: [{property: "quantity", value: "input.quantity"}, {property: "unit", value: "input.unit"}, {property: "currency", value: "null"}, {property: "due_at", value: "timestamp(input.due_at)"}],
-      lifecycles: [{property: "status", state: "'promised'"}],
-      links: [{link: "provider", targetMap: "party", key: "input.provider_ref"}, {link: "receiver", targetMap: "party", key: "input.receiver_ref"}, {link: "resource", targetMap: "holding", key: "input.holding_ref"}]
+      subject: Norn.expression(OrderRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(OrderRow, input => "shopify/demo/OrderLine/" + input.id),
+      properties: [
+        {property: "quantity", value: Norn.expression(OrderRow, input => input.quantity)},
+        {property: "unit", value: Norn.expression(OrderRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "due_at", value: Norn.expression(OrderRow, input => input.due_at)},
+      ],
+      lifecycles: [{property: "status", state: Norn.expression(EmptyRow, () => "promised")}],
+      links: [
+        {link: "provider", targetMap: "party", key: Norn.expression(OrderRow, input => input.provider_ref)},
+        {link: "receiver", targetMap: "party", key: Norn.expression(OrderRow, input => input.receiver_ref)},
+        {link: "resource", targetMap: "holding", key: Norn.expression(OrderRow, input => input.holding_ref)},
+      ]
     },
     {
       id: "delivery",
       source: {dataset: "FulfillmentLine"},
       target: {type: Delivery, interface: EconomicEvent},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/FulfillmentLine/' + input.id",
+      subject: Norn.expression(DeliveryRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(DeliveryRow, input => "shopify/demo/FulfillmentLine/" + input.id),
       properties: [
-        {property: "quantity", value: "input.quantity"},
-        {property: "unit", value: "input.unit"},
-        {property: "currency", value: "null"},
-        {property: "action", value: "'transfer_ownership'"},
-        {property: "occurred_at", value: "timestamp(input.occurred_at)"}
+        {property: "quantity", value: Norn.expression(DeliveryRow, input => input.quantity)},
+        {property: "unit", value: Norn.expression(DeliveryRow, input => input.unit)},
+        {property: "currency", value: Norn.expression(EmptyRow, () => null)},
+        {property: "action", value: Norn.expression(EmptyRow, () => "transfer_ownership")},
+        {property: "occurred_at", value: Norn.expression(DeliveryRow, input => input.occurred_at)}
       ],
       gaps: [{member: "reverses", reason: "not_in_source", note: "Only completed forward deliveries; returns and corrections require explicit original-event evidence."}],
       links: [
-        {link: "provider", targetMap: "party", key: "input.provider_ref"},
-        {link: "receiver", targetMap: "party", key: "input.receiver_ref"},
-        {link: "resource", targetMap: "holding", key: "input.holding_ref"},
-        {link: "fulfils", targetMap: "order", key: "input.order_ref"}
+        {link: "provider", targetMap: "party", key: Norn.expression(DeliveryRow, input => input.provider_ref)},
+        {link: "receiver", targetMap: "party", key: Norn.expression(DeliveryRow, input => input.receiver_ref)},
+        {link: "resource", targetMap: "holding", key: Norn.expression(DeliveryRow, input => input.holding_ref)},
+        {link: "fulfils", targetMap: "order", key: Norn.expression(DeliveryRow, input => input.order_ref)}
       ],
       ignoredFields: [{field: "posting_state", reason: "Only the explicitly posted synthetic export profile is admitted by its closed source code set."}]
     },
@@ -178,10 +230,17 @@ export const Mapping = Norn.mapping({
       id: "settlement",
       source: {dataset: "Transaction"},
       target: {type: SettlementObservation, interface: Settlement},
-      subject: "input.metafield_norn_ref",
-      sourceRecord: "'shopify/demo/Transaction/' + input.id",
-      properties: [{property: "amount", value: "input.amount"}, {property: "currency", value: "input.currency"}, {property: "kind", value: "input.kind"}],
-      links: [{link: "payer", targetMap: "party", key: "input.payer_ref"}, {link: "payee", targetMap: "party", key: "input.payee_ref"}],
+      subject: Norn.expression(SettlementRow, input => input.metafield_norn_ref),
+      sourceRecord: Norn.expression(SettlementRow, input => "shopify/demo/Transaction/" + input.id),
+      properties: [
+        {property: "amount", value: Norn.expression(SettlementRow, input => input.amount)},
+        {property: "currency", value: Norn.expression(SettlementRow, input => input.currency)},
+        {property: "kind", value: Norn.expression(SettlementRow, input => input.kind)},
+      ],
+      links: [
+        {link: "payer", targetMap: "party", key: Norn.expression(SettlementRow, input => input.payer_ref)},
+        {link: "payee", targetMap: "party", key: Norn.expression(SettlementRow, input => input.payee_ref)},
+      ],
       gaps: [{member: "event", reason: "not_in_source", note: "Payment/refund report alone does not prove cash resource movement, settlement finality or balanced GL posting."}]
     }
   ]

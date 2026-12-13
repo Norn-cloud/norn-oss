@@ -1,7 +1,7 @@
 //! Interaction laws over UI SDK layers, notification surfaces and the authority split.
 //!
 //! A page places a UI SDK primitive as a `catalog` node naming `ui-sdk:<component>`; its props are
-//! the primitive's options as ZEN over the page machine's fields, and `heldIn` names the machine
+//! the primitive's options as typed Core programs over the page machine's fields, and `heldIn` names the machine
 //! states it is open in. The laws read the pinned catalog ([`crate::ui_sdk`]) and the page machine:
 //!
 //! - **L1, dismissal** (`widget.layer.dismissal_refused_without_cause`). A layer refuses dismissal
@@ -39,9 +39,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::{CoreProgram, Literal};
 use norn_ir::{
     ArtifactEnvelope, WidgetComponent, WidgetMachine, WidgetMachineEffect,
-    WidgetMachineEventSource, WidgetNode, WidgetStateRole, WidgetUx, ZenExpression,
+    WidgetMachineEventSource, WidgetNode, WidgetStateRole, WidgetUx,
 };
 use serde_json::Value;
 
@@ -179,7 +180,7 @@ fn descendants<'n>(node: &'n WidgetNode, out: &mut BTreeSet<&'n str>) {
 enum Prop {
     /// Not set: the option's default applies.
     Absent,
-    /// A ZEN expression over the machine's fields, unknown here.
+    /// A typed Core program over the machine's fields, unknown here.
     Computed,
     /// A literal value.
     Literal(Value),
@@ -191,25 +192,31 @@ impl Prop {
     }
 }
 
-fn literal(props: &BTreeMap<String, ZenExpression>, name: &str) -> Prop {
-    let Some(source) = props.get(name).map(|source| source.as_str().trim()) else {
+fn literal(props: &BTreeMap<String, CoreProgram>, name: &str) -> Prop {
+    let Some(program) = props.get(name) else {
         return Prop::Absent;
     };
-    let single = source
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''))
-        .filter(|inner| !inner.contains('\''));
-    let value = match single {
-        Some(inner) => Some(Value::String(inner.to_owned())),
-        None => serde_json::from_str::<Value>(source)
-            .ok()
-            .filter(|value| !value.is_array() && !value.is_object()),
+    let Some(value) = crate::ui_core::const_literal(program) else {
+        return Prop::Computed;
     };
-    value.map_or(Prop::Computed, Prop::Literal)
+    match value {
+        Literal::Bool(flag) => Prop::Literal(Value::Bool(*flag)),
+        Literal::Int(number) => Prop::Literal(Value::Number((*number).into())),
+        Literal::Decimal(decimal) => decimal
+            .as_str()
+            .parse::<serde_json::Number>()
+            .map_or(Prop::Computed, |number| {
+                Prop::Literal(Value::Number(number))
+            }),
+        Literal::Text(text) | Literal::Enum(text) | Literal::Date(text) => {
+            Prop::Literal(Value::String(text.clone()))
+        }
+        Literal::None => Prop::Literal(Value::Null),
+    }
 }
 
 /// Whether a boolean option surely holds: absent and defaulting to `default`, or the literal `true`.
-fn surely(props: &BTreeMap<String, ZenExpression>, name: &str, default: bool) -> bool {
+fn surely(props: &BTreeMap<String, CoreProgram>, name: &str, default: bool) -> bool {
     match literal(props, name) {
         Prop::Absent => default,
         prop @ (Prop::Computed | Prop::Literal(_)) => prop.is(&Value::Bool(true)),
@@ -220,7 +227,7 @@ fn surely(props: &BTreeMap<String, ZenExpression>, name: &str, default: bool) ->
 fn literals(
     component: &str,
     primitive: &Primitive,
-    props: &BTreeMap<String, ZenExpression>,
+    props: &BTreeMap<String, CoreProgram>,
     pointer: &str,
     findings: &mut Vec<Finding>,
 ) {
@@ -261,7 +268,7 @@ fn literals(
 struct Layer<'a> {
     node: &'a WidgetNode,
     primitive: &'a Primitive,
-    props: &'a BTreeMap<String, ZenExpression>,
+    props: &'a BTreeMap<String, CoreProgram>,
     held_in: &'a [String],
     pointer: &'a str,
 }

@@ -13,6 +13,7 @@
 pub mod envelope;
 pub mod locale_maps;
 pub mod ui_catalog;
+pub(crate) mod ui_core;
 pub mod ui_interaction;
 mod ui_laws;
 pub mod ui_layer;

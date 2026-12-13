@@ -149,12 +149,15 @@ fn with(extra: Value) -> Value {
     Value::Object(nodes)
 }
 fn pipeline() -> TransformPlan {
-    admitted(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.flat > 0"},"j":{"op":"join","left":"f","right":"customer","on":{"link":{"column":"id","link":"customer"}},"kind":"left","prefix":"c_"},"p":{"op":"project","input":"j","columns":[{"name":"id","expression":"input.id"},{"name":"region","expression":"input.c_region ?? \"none\""},{"name":"flat","expression":"input.flat"},{"name":"placed_at","expression":"input.placed_at"}]},"a":{"op":"aggregate","input":"p","groupBy":[{"column":"region"},{"column":"placed_at","grain":"week"}],"measures":[{"name":"total","fn":"sum","column":"flat"},{"name":"orders","fn":"count"}]},"w":{"op":"window","input":"a","partitionBy":["region"],"orderBy":[{"column":"placed_at","direction":"asc"}],"columns":[{"name":"rank","fn":"rank"}]}}"#,
-        )),
-        "w",
-    )
+    let flat_gt_0 = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-999999999999999999","hi":"999999999999999999"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"flat"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}"#;
+    let id_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"id"}}}],"result":0}}"#;
+    let flat_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-999999999999999999","hi":"999999999999999999"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"flat"}}}],"result":0}}"#;
+    let placed_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"placed_at"}}}],"result":0}}"#;
+    let region_coalesce = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"c_region"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":[{"id":4,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"const","value":{"kind":"text","value":"none"}}}],"result":4}}}],"result":2}}"#;
+    let body = format!(
+        r#"{{"f":{{"op":"filter","input":"order","predicate":{flat_gt_0}}},"j":{{"op":"join","left":"f","right":"customer","on":{{"link":{{"column":"id","link":"customer"}}}},"kind":"left","prefix":"c_"}},"p":{{"op":"project","input":"j","columns":[{{"name":"id","expression":{id_read}}},{{"name":"region","expression":{region_coalesce}}},{{"name":"flat","expression":{flat_read}}},{{"name":"placed_at","expression":{placed_read}}}]}},"a":{{"op":"aggregate","input":"p","groupBy":[{{"column":"region"}},{{"column":"placed_at","grain":"week"}}],"measures":[{{"name":"total","fn":"sum","column":"flat"}},{{"name":"orders","fn":"count"}}]}},"w":{{"op":"window","input":"a","partitionBy":["region"],"orderBy":[{{"column":"placed_at","direction":"asc"}}],"columns":[{{"name":"rank","fn":"rank"}}]}}}}"#
+    );
+    admitted(with(j(&body)), "w")
 }
 type Order = (String, String, String, String);
 fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<Order> {

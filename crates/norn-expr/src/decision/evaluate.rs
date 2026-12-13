@@ -1,21 +1,20 @@
 //! The synchronous `decide(slice, event) -> { facts, commands, timers }`
-//! evaluation.
+//! evaluation over admitted typed Core decision graphs.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::temporal::TzdbBundle;
 use crate::{EvaluationBudget, Value};
-use zen_expression::Variable;
-use zen_expression::meter::Meter;
-
-use super::admit::ENGINE_MAX_DEPTH;
-use super::engine::{EvaluationError, StrictErrorSite, StrictEvaluationError};
 use norn_ir::{DecisionOutput, FactChange, LinkChange, RuleRoot, RuntimeObject, RuntimeValue};
 
-use super::convert::{from_variable, to_variable, value_to_runtime};
+use super::admit::ENGINE_MAX_DEPTH;
+use super::convert::{normalize_value, value_to_runtime};
+use super::core_eval::{BudgetExhausted, CoreEvalError, DecisionMeter};
+use super::engine::{EvaluationError, StrictErrorSite, StrictEvaluationError};
 use super::schema::Schema;
 use super::{AdmissionError, AdmittedDecision, DecisionBinding, DecisionError, StrictSite};
 
@@ -30,7 +29,7 @@ impl AdmittedDecision {
     /// An [`AdmissionError`] when any admission check fails.
     pub fn admit(
         root: &RuleRoot,
-        sub_decisions: &std::collections::BTreeMap<String, RuleRoot>,
+        sub_decisions: &BTreeMap<String, RuleRoot>,
         binding: DecisionBinding,
     ) -> Result<Self, AdmissionError> {
         Self::admit_in(root, sub_decisions, binding, TzdbBundle::default_bundle())
@@ -43,7 +42,7 @@ impl AdmittedDecision {
     /// An [`AdmissionError`] when any admission check fails.
     pub fn admit_in(
         root: &RuleRoot,
-        sub_decisions: &std::collections::BTreeMap<String, RuleRoot>,
+        sub_decisions: &BTreeMap<String, RuleRoot>,
         binding: DecisionBinding,
         tzdb: &TzdbBundle,
     ) -> Result<Self, AdmissionError> {
@@ -60,7 +59,7 @@ impl AdmittedDecision {
     /// decoded one.
     pub fn admit_with_defaults(
         root: &RuleRoot,
-        sub_decisions: &std::collections::BTreeMap<String, RuleRoot>,
+        sub_decisions: &BTreeMap<String, RuleRoot>,
         binding: DecisionBinding,
         exact_defaults: Option<&RuntimeObject>,
     ) -> Result<Self, AdmissionError> {
@@ -154,9 +153,9 @@ pub struct MatchedRow {
 
 /// Evaluates `decision` on `slice` and `event` within `budget`.
 ///
-/// Synchronous, deterministic, and sans-IO, with a fresh operation meter of
-/// `budget` units shared by the whole sub-decision closure. Any failure
-/// returns no effects at all.
+/// Synchronous, deterministic, and sans-IO, with a fresh fuel meter of
+/// `budget` units shared by the whole sub-decision and ordered-fold closure.
+/// Any failure returns no effects at all.
 ///
 /// # Errors
 ///
@@ -295,48 +294,43 @@ fn evaluate_with(
             decision: decision.rule_id().to_owned(),
         });
     }
-    let event_var = to_variable(&event.value)?;
-    let principal_var = event
+    let event_val = normalize_value(&event.value)?;
+    let principal_val = event
         .principal
         .as_ref()
-        .map(|(_, principal)| to_variable(principal))
+        .map(|(_, principal)| normalize_value(principal))
         .transpose()?;
-    let slice_var = to_variable(&slice.value)?;
-    let input = Variable::empty_object();
-    if let Variable::Object(map) = &input {
-        let mut map = map.borrow_mut();
-        map.insert(Variable::key("event"), event_var);
-        if let Some(principal_var) = principal_var {
-            map.insert(
-                Variable::key(norn_ir::rule::DECIDE_PRINCIPAL_MEMBER),
-                principal_var,
-            );
-        }
-        map.insert(Variable::key("slice"), slice_var);
+    let slice_val = normalize_value(&slice.value)?;
+    let mut members = BTreeMap::new();
+    members.insert("event".to_owned(), event_val);
+    if let Some(principal_val) = principal_val {
+        members.insert(
+            norn_ir::rule::DECIDE_PRINCIPAL_MEMBER.to_owned(),
+            principal_val,
+        );
     }
-    let meter = Meter::new(budget.units());
+    members.insert("slice".to_owned(), slice_val);
+    let input = Value::Object(members);
+    let meter = DecisionMeter::new(budget.units());
     let rows = trace.then(|| Rc::new(RefCell::new(Vec::new())));
-    let outcome = decision.decision().evaluate(
-        &input,
-        meter.clone(),
-        ENGINE_MAX_DEPTH,
-        Some(crate::expression::zen_tzdb(tzdb)),
-        rows.clone(),
-    );
+    let outcome =
+        decision
+            .decision()
+            .evaluate(&input, meter.clone(), ENGINE_MAX_DEPTH, rows.clone(), tzdb);
     if let Some(exhausted) = meter.exhausted() {
         return Err(DecisionError::BudgetExhausted {
             limit: exhausted.limit,
             used: exhausted.used,
         });
     }
-    let result = from_variable(&outcome.map_err(|error| map_engine_error(&error))?)?;
+    let result = outcome.map_err(|error| map_engine_error(&error))?;
     let mut evaluated = output(decision, result, meter.used(), check_fact)?;
     evaluated.matched_rows = rows.map_or_else(Vec::new, |rows| rows.take());
     Ok(evaluated)
 }
 
 /// Applies output defaults, validates against the output schema, and splits
-/// the record into its three effect lists.
+/// the record into its effect lists.
 fn output(
     decision: &AdmittedDecision,
     result: Value,
@@ -486,6 +480,24 @@ fn map_engine_error(error: &EvaluationError) -> DecisionError {
                 used: exhausted.used,
             };
         }
+        if let Some(exhausted) = current.downcast_ref::<BudgetExhausted>() {
+            return DecisionError::BudgetExhausted {
+                limit: exhausted.limit,
+                used: exhausted.used,
+            };
+        }
+        if let Some(core_error) = current.downcast_ref::<CoreEvalError>() {
+            match core_error {
+                CoreEvalError::Budget(exhausted) => {
+                    return DecisionError::BudgetExhausted {
+                        limit: exhausted.limit,
+                        used: exhausted.used,
+                    };
+                }
+                CoreEvalError::Decision(decision_error) => return decision_error.clone(),
+                CoreEvalError::Contract(_) => {}
+            }
+        }
         cause = current.source();
     }
     DecisionError::Engine {
@@ -497,7 +509,7 @@ fn map_engine_error(error: &EvaluationError) -> DecisionError {
 /// The members of a `patch` record.
 const PATCH_MEMBERS: [&str; 4] = ["op", "objectType", "key", "patch"];
 
-/// The canonical fact changes one decide-output `facts` record stands for
+/// The canonical fact changes one decide-output `facts` record stands for:
 /// a `patch` record lowers to one [`FactChange::Set`] per property
 /// of its `patch` record, in property-id order; any other record decodes as
 /// one [`FactChange`].

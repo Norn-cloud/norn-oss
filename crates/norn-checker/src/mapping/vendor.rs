@@ -88,10 +88,9 @@ type Fields = BTreeSet<(String, String)>;
 fn reads(
     fields: &mut Fields,
     dataset: &str,
-    expression: &norn_ir::ZenExpression,
+    program: &norn_ir::v2::core::CoreProgram,
 ) -> Result<(), String> {
-    let read = norn_expr::expression_reads(expression.as_str(), "input")
-        .map_err(|error| format!("invalid source expression: {error:?}"))?;
+    let read = crate::core_expr::program_reads(program, "input");
     if read.whole_root {
         return Err("vendor mappings must name source fields explicitly".into());
     }

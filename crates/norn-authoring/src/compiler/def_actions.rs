@@ -873,7 +873,7 @@ impl DefinitionCompiler<'_> {
         let closed = self.schemas.closed(
             &read,
             NullableMode::Scalar,
-            TemporalWire::text_if(temporal_wire),
+            TemporalWire::typed_if(temporal_wire),
             expansion,
         )?;
         match closed {

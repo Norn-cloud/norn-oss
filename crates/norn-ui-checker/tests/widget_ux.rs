@@ -190,11 +190,21 @@ fn integer_literals() {
         let nonzero = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
         let mut doc = widget();
         let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
-        patches(&mut doc, &format!("{pointer} = \"{whole}\""));
+        let dec = format!("{whole}.{digits:02}{nonzero}");
+        patches(
+            &mut doc,
+            &format!(
+                "{pointer} = {}",
+                json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":whole,"hi":whole},"op":{"kind":"const","value":{"kind":"int","value":whole}}}],"result":0}})
+            ),
+        );
         assert_eq!(widget_findings(doc.clone()), Vec::new());
         patches(
             &mut doc,
-            &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""),
+            &format!(
+                "{pointer} = {}",
+                json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":3,"lo":dec,"hi":dec},"op":{"kind":"const","value":{"kind":"decimal","value":dec}}}],"result":0}})
+            ),
         );
         let found = widget_findings(doc);
         assert!(

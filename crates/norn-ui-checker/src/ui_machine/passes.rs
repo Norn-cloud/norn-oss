@@ -262,7 +262,7 @@ impl<'m> MachineChecker<'m> {
                     if let Some(env) = env {
                         for (member, expression) in input {
                             self.check_expression_with_env(
-                                expression.as_str(),
+                                expression,
                                 env,
                                 &Type::Json,
                                 format!("{at}/input/{member}"),
@@ -440,12 +440,7 @@ impl<'m> MachineChecker<'m> {
         if let Some(guard) = &transition.guard
             && let Some(env) = &env
         {
-            self.check_expression_with_env(
-                guard.as_str(),
-                env,
-                &Type::Bool,
-                format!("{pointer}/guard"),
-            );
+            self.check_expression_with_env(guard, env, &Type::Bool, format!("{pointer}/guard"));
         }
         for (field, expression) in &transition.assign {
             match field_types.get(field) {
@@ -457,7 +452,7 @@ impl<'m> MachineChecker<'m> {
                 Some(expected) => {
                     if let Some(env) = &env {
                         self.check_expression_with_env(
-                            expression.as_str(),
+                            expression,
                             env,
                             expected,
                             format!("{pointer}/assign/{field}"),

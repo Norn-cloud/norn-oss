@@ -1,22 +1,23 @@
-//! Record-level ZEN guard expression admission and budgeted evaluation for
+//! Record-level typed Core guard admission and budgeted evaluation for
 //! declarative definitions such as automations (`AUTOMATION-1`).
 //!
-//! Uses `norn-expr` directly so every guard is checked under the exact same
-//! `ZenTypeEnv` and `norn-zen` profile as laws and actions, and evaluated
+//! Uses `norn-core` directly against the derived [`norn_expr::ZenTypeEnv`] so every guard
+//! is checked over stored properties of `self` only and evaluated
 //! deterministically under an explicit fuel budget.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{
-    ACTOR_VARIABLE, EntityDefinitions, EnvOptions, EvaluationBudget, Expression, FieldSource,
-    SELF_VARIABLE, Type, Value, ZenTypeEnv, check_expression, expression_reads,
+    ACTOR_VARIABLE, EntityDefinitions, EnvOptions, FieldSource, SELF_VARIABLE, Type, ZenTypeEnv,
+    program_reads,
 };
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{InterfaceDef, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, RuntimeValue};
 
-/// Fuel budget for evaluating one record guard expression.
+/// Fuel budget for evaluating one record guard program.
 pub const GUARD_EVALUATION_BUDGET: u64 = 10_000;
 
-/// Check that `source` is a well-typed boolean ZEN expression over `self`'s
+/// Check that `program` is a well-typed boolean [`CoreProgram`] over `self`'s
 /// **stored properties** of `object_type` under the declared entity model.
 ///
 /// The transactional automation outbox snapshots stored property values only
@@ -27,14 +28,14 @@ pub const GUARD_EVALUATION_BUDGET: u64 = 10_000;
 ///
 /// # Errors
 /// Returns human-readable diagnostic messages when the environment cannot be
-/// derived, `source` fails to parse or compile, references computed fields,
-/// links, or `actor`, or fails type/profile checking.
+/// derived, `program` fails Core admission, references computed fields,
+/// links, or `actor`, or fails type/budget checking.
 pub fn check_record_guard(
     object_types: &[ObjectTypeDef],
     interfaces: &[InterfaceDef],
     property_types: &[PropertyTypeDef],
     object_type: &str,
-    source: &str,
+    program: &CoreProgram,
 ) -> Result<(), Vec<String>> {
     let definitions = EntityDefinitions {
         property_types,
@@ -72,71 +73,57 @@ pub fn check_record_guard(
     let env = base
         .bind_self_to_stored_fields(&ObjectTypeName(object_type.to_owned()), &BTreeSet::new())
         .map_err(|error| vec![error.to_string()])?;
-    let expression = Expression::compile(source).map_err(|error| vec![error.to_string()])?;
 
     let mut shape_errors = Vec::new();
-    if let Ok(actor_reads) = expression_reads(source, ACTOR_VARIABLE)
-        && (actor_reads.whole_root || !actor_reads.fields.is_empty())
-    {
+    let actor_reads = program_reads(program, ACTOR_VARIABLE);
+    if actor_reads.whole_root || !actor_reads.fields.is_empty() {
         shape_errors.push(
             "guard expression cannot reference `actor`; only stored properties on `self` are available"
                 .to_owned(),
         );
     }
-    if let Ok(self_reads) = expression_reads(source, SELF_VARIABLE) {
-        for field in &self_reads.fields {
-            if computed_fields.contains(field) {
-                shape_errors.push(format!(
-                    "guard expression cannot read computed property `{field}` on `{object_type}`; only stored properties are available"
-                ));
-            } else if link_fields.contains(field) {
-                shape_errors.push(format!(
-                    "guard expression cannot traverse link `{field}` on `{object_type}`; only stored properties are available"
-                ));
-            }
+    let self_reads = program_reads(program, SELF_VARIABLE);
+    for field in &self_reads.fields {
+        if computed_fields.contains(field) {
+            shape_errors.push(format!(
+                "guard expression cannot read computed property `{field}` on `{object_type}`; only stored properties are available"
+            ));
+        } else if link_fields.contains(field) {
+            shape_errors.push(format!(
+                "guard expression cannot traverse link `{field}` on `{object_type}`; only stored properties are available"
+            ));
         }
     }
     if !shape_errors.is_empty() {
         return Err(shape_errors);
     }
 
-    check_expression(&expression, &env, &Type::Bool).map_err(|diagnostics| {
-        diagnostics
-            .into_iter()
-            .map(|diagnostic| diagnostic.message)
-            .collect::<Vec<_>>()
-    })?;
+    crate::core_expr::admit_program_against_env(
+        program,
+        &env,
+        &Type::Bool,
+        GUARD_EVALUATION_BUDGET,
+    )
+    .map_err(|error| vec![error.message])?;
     Ok(())
 }
 
-/// Evaluate an admitted boolean ZEN expression `source` against one record's
-/// property values (`self`).
+/// Evaluate an admitted boolean [`CoreProgram`] `program` against one record's
+/// stored property values (`self`).
 ///
 /// # Errors
-/// Returns an error string when compilation fails, values cannot be converted,
-/// the fuel budget is exhausted, evaluation fails, or the result is not boolean.
+/// Returns an error string when admission fails, values cannot be converted,
+/// the fuel budget is exhausted, evaluation traps, or the result is not boolean.
 pub fn evaluate_record_guard(
-    source: &str,
+    program: &CoreProgram,
     values: &BTreeMap<String, RuntimeValue>,
 ) -> Result<bool, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let mut self_fields = BTreeMap::new();
-    for (key, value) in values {
-        let converted = Value::try_from(value).map_err(|error| error.to_string())?;
-        self_fields.insert(key.clone(), converted);
-    }
-    let context = Value::object([("self", Value::Object(self_fields))]);
-    let evaluation = expression
-        .evaluate(&context, EvaluationBudget::new(GUARD_EVALUATION_BUDGET))
+    let admitted = crate::core_expr::admit_program_standalone(program, GUARD_EVALUATION_BUDGET)
         .map_err(|error| error.to_string())?;
-    match evaluation.value() {
-        Value::Bool(flag) => Ok(*flag),
-        other @ (Value::Null
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => Err(format!(
-            "guard expression returned {other:?}, expected bool"
-        )),
-    }
+    let (value, _) =
+        crate::core_expr::eval_core_with_runtime_row(&admitted, SELF_VARIABLE, values)?;
+    let norn_core::Value::Bool(flag) = value else {
+        return Err(format!("guard program returned {value:?}, expected bool"));
+    };
+    Ok(flag)
 }

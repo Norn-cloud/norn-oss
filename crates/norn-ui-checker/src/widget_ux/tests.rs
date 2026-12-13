@@ -2,19 +2,22 @@
 
 #[cfg(test)]
 mod decimal_wire_tests {
-    use norn_expr::InferredType;
+    use std::collections::BTreeSet;
+
     use norn_expr::schema::Schema;
+    use norn_ir::v2::core::Literal;
+    use norn_ir::v2::ty::CoreType;
 
-    use super::super::types::inferred_matches_schema;
+    use crate::ui_core::core_type_matches_schema;
 
-    fn accepts(inferred: &InferredType) -> Result<(), String> {
+    fn accepts(actual: &CoreType, literal: Option<&Literal>) -> Result<(), String> {
         let schema = Schema::parse_action(
             &serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":2}}"#)
                 .map_err(|error| format!("{error:?}"))?,
             "amount",
         )
         .map_err(|error| format!("{error:?}"))?;
-        inferred_matches_schema(inferred, &schema, None, &mut |_, _| false, "amount")
+        core_type_matches_schema(actual, literal, &schema, "amount")
     }
 
     #[test]
@@ -24,10 +27,14 @@ mod decimal_wire_tests {
             let coefficient = tc.draw(gs::integers::<u32>().min_value(0).max_value(999_999));
             let fraction = tc.draw(gs::integers::<u8>().min_value(0).max_value(99));
             let text = format!("{coefficient}.{fraction:02}");
-            assert!(accepts(&InferredType::Const(text.clone())).is_ok());
-            assert!(accepts(&InferredType::Enum(vec![text.clone()])).is_ok());
+            let tx = CoreType::Text { max_bytes: 64 };
+            let en = CoreType::Enum {
+                values: BTreeSet::from([text.clone()]),
+            };
+            assert!(accepts(&tx, Some(&Literal::Text(text.clone()))).is_ok());
+            assert!(accepts(&en, None).is_ok());
             let invalid = format!("{text}1");
-            assert!(accepts(&InferredType::Const(invalid)).is_err());
+            assert!(accepts(&tx, Some(&Literal::Text(invalid))).is_err());
         });
     }
 }

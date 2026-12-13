@@ -1,6 +1,6 @@
 //! Compiled link rule descriptors for `MappingIR` application.
 
-use norn_expr::Expression;
+use norn_core::AdmittedCore;
 use norn_ir::{LinkId, ObjectTypeName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,12 +22,12 @@ impl LinkBindingKind {
 #[derive(Debug, Clone)]
 pub(in crate::mapping) struct CompiledLink {
     pub(in crate::mapping) link: LinkId,
-    pub(in crate::mapping) expression: Expression,
+    pub(in crate::mapping) expression: AdmittedCore,
     pub(in crate::mapping) target_type: ObjectTypeName,
     pub(in crate::mapping) binding: LinkBindingKind,
     pub(in crate::mapping) required: bool,
     pub(in crate::mapping) reviewed_references: Vec<norn_ir::mapping_evidence::ReviewedReference>,
-    pub(in crate::mapping) chunks: Vec<Expression>,
+    pub(in crate::mapping) chunks: Vec<AdmittedCore>,
     pub(in crate::mapping) source_fields: Vec<String>,
 }
 

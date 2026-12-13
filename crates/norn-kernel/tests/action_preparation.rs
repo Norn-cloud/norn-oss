@@ -4,8 +4,11 @@
     clippy::panic,
     reason = "focused action preparation regression"
 )]
-use crate::support::{demo_scope, main_turn};
-use norn_ir::{ActionRoot, ObjectTypeDef, ZenExpression};
+use crate::support::{
+    core_actor_stamp, core_clock_iso_stamp, core_cmp_int, core_int_ty, core_prog, core_read,
+    core_text_ty, core_trim_input, demo_scope, jv, main_turn,
+};
+use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthzRequest, ActionCall, ActionDenial, ActionInputPreparation, ActionOutcome, CellHost,
@@ -24,7 +27,14 @@ impl norn_kernel::ActionAuthorizer for Allow {
     }
 }
 fn action() -> ActionRoot {
-    serde_json::from_str(r#"{"actionId":"test.target.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"code":{"type":"string"}},"required":["code"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":[{"field":"code","expression":"upper(trim(input.code))"}],"writes":[{"entityKind":"test.Target","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"test.Target","objectIdField":"code","entityArtifactId":"test.Target.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}"#).unwrap()
+    jv(json!({
+        "actionId":"test.target.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
+        "inputSchema":{"type":"object","additionalProperties":false,"properties":{"code":{"type":"string"}},"required":["code"]},
+        "outputSchema":{"type":"object","additionalProperties":false,"properties":{}},
+        "derive":[{"field":"code","expression":core_trim_input("code")}],
+        "writes":[{"entityKind":"test.Target","change":"created"}],
+        "effectProgram":{"kind":"upsert_input_object","objectKind":"test.Target","objectIdField":"code","entityArtifactId":"test.Target.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}
+    }))
 }
 fn types() -> Vec<ObjectTypeDef> {
     serde_json::from_str(
@@ -101,7 +111,7 @@ fn action_actor_is_identical_in_derivation_pdp_and_retained_receipt() {
         let prep = prepare(&action, &raw, "test:caller").unwrap();
         assert_rejected_preparation("different principal", prep, &impostor, &catalog);
         assert!(prepare(&action, &raw, "").is_err());
-        let expression = ZenExpression("actor.subjectId".into());
+        let expression = jv(core_actor_stamp());
         let (field, input_required) = ("code".into(), false);
         action.derive = vec![norn_ir::ActionInputDerivation {
             field,
@@ -193,7 +203,7 @@ fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {
         let extra = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
         let act = action();
         let mut changed = act.clone();
-        changed.derive[0].expression = ZenExpression("lower(trim(input.code))".into());
+        changed.derive[0].expression = jv(core_read("input", &[], "code", core_text_ty()));
         let defs = types();
         let catalog = TypeCatalog::new(&defs);
         let raw = input(" c26 ");
@@ -258,8 +268,9 @@ fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
         "upsert_input_object",
         json!({"writeMode":{"kind":"create_only"}}),
     );
-    create.derive =
-        jv(json!([{"field":"stamped_at","expression":"clock.nowIso","inputRequired":false}]));
+    create.derive = jv(
+        json!([{"field":"stamped_at","expression":core_clock_iso_stamp(),"inputRequired":false}]),
+    );
     let fail = build(
         "fail",
         "modified",
@@ -277,10 +288,17 @@ fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
     retry.slice = jv(
         json!([{"name":"old","objectType":PAYOUT,"key":{"property":{"from":"input","property":"id"}}}]),
     );
-    retry.derive = jv(
-        json!([{"field":"next_generation","expression":"slice.old.generation + 1","inputRequired":false}]),
+    let next_gen = core_prog(
+        vec![
+            json!({"id":0,"ty":core_int_ty(),"op":{"kind":"read","path":{"alias":"self","hops":["slice","old"],"property":"generation"}}}),
+            json!({"id":1,"ty":{"kind":"int","lo":1,"hi":1},"op":{"kind":"const","value":{"kind":"int","value":1}}}),
+            json!({"id":2,"ty":core_int_ty(),"op":{"kind":"bin","fun":"add","lhs":0,"rhs":1}}),
+        ],
+        2,
     );
-    retry.preconditions = vec![ZenExpression("input.next_generation == 2".into())];
+    retry.derive =
+        jv(json!([{"field":"next_generation","expression":next_gen,"inputRequired":false}]));
+    retry.preconditions = vec![jv(core_cmp_int("input", &[], "next_generation", "eq", 2))];
     let tamper = build(
         "tamper",
         "modified",

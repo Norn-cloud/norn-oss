@@ -16,7 +16,9 @@ pub mod sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, Expression, InferredType, ZenTypeEnv};
+use norn_core::{Abs, AdmittedCore};
+use norn_expr::{EnvOptions, ZenTypeEnv};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     AggregateFn, ArtifactEnvelope, ArtifactKind, ArtifactPayload, CalcExpr, DedupeKeep, JoinKind,
     JoinOn, Normalization, OrderKey, PropertyAdditivity, PropertyType, PropertyTypeName,
@@ -204,12 +206,12 @@ pub struct ScanInput {
     pub properties: Vec<String>,
 }
 
-/// An admitted ZEN expression with the environment and expected type it was
+/// An admitted typed Core program with the environment and expected type it was
 /// checked under; evaluation reuses exactly both.
 #[derive(Debug, Clone)]
 pub struct TypedExpression {
-    /// The compiled source.
-    pub expression: Expression,
+    /// The admitted Core program.
+    pub core: Box<AdmittedCore>,
     /// The row environment (`input` bound to the node's columns).
     pub env: ZenTypeEnv,
     /// The expected result type at admission.
@@ -221,9 +223,7 @@ impl TypedExpression {
     /// `None` when it uses anything outside that subset (VIEW-ENGINE-1).
     #[must_use]
     pub fn row_tree(&self) -> Option<RowExpr> {
-        norn_expr::row_expression(self.expression.source(), ROW_ROOT)
-            .ok()
-            .flatten()
+        norn_expr::row_expression(self.core.program(), ROW_ROOT)
     }
 }
 
@@ -999,66 +999,48 @@ impl Builder<'_, '_> {
     fn typed(
         &mut self,
         schema: &NodeSchema,
-        source: &str,
+        program: &CoreProgram,
         expected: &Type,
         at: &str,
-    ) -> Option<(TypedExpression, InferredType)> {
+    ) -> Option<(TypedExpression, Abs)> {
         let env = self.env_for(schema, at)?;
-        let expression = match Expression::compile(source) {
-            Ok(expression) => expression,
-            Err(error) => {
-                self.fail(
-                    codes::TYPE_MISMATCH,
-                    format!("expression does not compile: {error}"),
-                    at,
-                );
-                return None;
-            }
+        let budget = self.context.limits.turn.fuel_units;
+        let admitted = if *expected == Type::Json {
+            crate::core_expr::admit_program_against_env_any(program, &env, budget)
+        } else {
+            crate::core_expr::admit_program_against_env(program, &env, expected, budget)
         };
-        let checked = expression.check_typed_with(&env, expected, &self.context.limits);
-        match checked {
-            Ok(checked) => {
-                let inferred = checked.into_inferred();
+        match admitted {
+            Ok(core) => {
+                let range = core.range().clone();
                 Some((
                     TypedExpression {
-                        expression,
+                        core: Box::new(core),
                         env,
                         expected: expected.clone(),
                     },
-                    inferred,
+                    range,
                 ))
             }
-            Err(findings) => {
-                let message = findings
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                self.fail(codes::TYPE_MISMATCH, message, at);
+            Err(error) => {
+                self.fail(codes::TYPE_MISMATCH, error.to_string(), at);
                 None
             }
         }
     }
 
-    fn read_columns(&mut self, schema: &NodeSchema, source: &str, at: &str) -> Vec<Column> {
-        match crate::model_privacy::expression_columns(schema, source) {
-            Ok(columns) => columns.into_iter().cloned().collect(),
-            Err(error) => {
-                self.fail(
-                    codes::TYPE_MISMATCH,
-                    format!("expression reads are unbounded: {error}"),
-                    at,
-                );
-                schema.columns.clone()
-            }
-        }
+    fn read_columns(schema: &NodeSchema, program: &CoreProgram) -> Vec<Column> {
+        crate::model_privacy::expression_columns(schema, program)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
-    fn filter(&mut self, input: &str, predicate: &str, at: &str) -> Option<AdmittedNode> {
+    fn filter(&mut self, input: &str, predicate: &CoreProgram, at: &str) -> Option<AdmittedNode> {
         let schema = self.schema(input)?.clone();
         let predicate_at = format!("{at}/predicate");
         let (predicate_expr, _) = self.typed(&schema, predicate, &Type::Bool, &predicate_at)?;
-        let read = self.read_columns(&schema, predicate, &predicate_at);
+        let read = Self::read_columns(&schema, predicate);
         if !self.read_markings(read.iter(), &predicate_at)?.is_empty() {
             self.fail(
                 metric_codes::MARKED_FIELD,
@@ -1101,7 +1083,7 @@ impl Builder<'_, '_> {
                 );
                 continue;
             }
-            if let Some(source) = passthrough(&column.expression) {
+            if let Some(source) = passthrough(column) {
                 let Some(found) = schema.column(source) else {
                     self.fail(
                         codes::UNKNOWN_COLUMN,
@@ -1125,12 +1107,12 @@ impl Builder<'_, '_> {
             let Some(ty) = column_type(&inferred) else {
                 self.fail(
                     codes::TYPE_MISMATCH,
-                    format!("a computed column is a scalar, not {inferred}"),
+                    format!("a computed column is a scalar, not {inferred:?}"),
                     format!("{pointer}/expression"),
                 );
                 continue;
             };
-            let reads = self.read_columns(&schema, &column.expression, &pointer);
+            let reads = Self::read_columns(&schema, &column.expression);
             let mut computed = Column::derived(&column.name, ty, PropertyAdditivity::Undeclared {});
             computed.markings = self.read_markings(reads.iter(), &pointer)?;
             for read in reads {

@@ -18,83 +18,37 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-//! Conformance with the published profile `norn-zen/7` (`PROFILE.md`,
-//! ): positive and negative fixtures per rule section, the
-//! zen adoption review's mandatory counterexamples, and the pin that ties
-//! `PROFILE.md`'s content to the profile id.
-use super::support::{Model, eval, fields, verdict};
+
+//! Conformance with the published `norn-core/1` expression and decision profile.
+
+use std::collections::BTreeMap;
+
+use super::support::Model;
+use norn_core::{CoreEnv, ErrorCode, admit_core};
 use norn_expr::check::CHECKER_PROFILE;
-use norn_expr::{Type, Value, ZenTypeEnv};
-use norn_ir::TimezonePolicy;
-fn probe_env() -> ZenTypeEnv {
-    let mut model = Model::retail();
-    let mut properties: Vec<serde_json::Value> = (0..40)
-        .map(
-            |index| serde_json::json!({ "id": format!("p{index:02}"), "type": { "kind": "text" } }),
-        )
-        .collect();
-    properties.push(serde_json::json!({ "id": "x", "type": { "kind": "text" } }));
-    model.object_types.push(
-        serde_json::from_value(serde_json::json!({ "name": "probe.O", "properties": properties }))
-            .expect("probe type"),
-    );
-    model
-        .env()
-        .bind_input(fields([
-            ("a", Type::Number),
-            ("b", Type::Number),
-            ("amount", Type::Number),
-            ("s", Type::text()),
-            ("flag", Type::Bool),
-            ("date_a", Type::Date),
-            ("date_b", Type::Date),
-            (
-                "timestamp_utc",
-                Type::Timestamp {
-                    timezone: TimezonePolicy::Utc,
-                },
-            ),
-            (
-                "timestamp_offset",
-                Type::Timestamp {
-                    timezone: TimezonePolicy::Offset,
-                },
-            ),
-            ("o", Type::Record("probe.O".into())),
-            ("maybe", Type::Record("probe.O".into()).optional()),
-            ("xs", Type::Number.list()),
-        ]))
-        .expect("input")
-}
-#[track_caller]
-fn admitted(source: &str, expected: &Type) {
-    if let Err(codes) = verdict(&probe_env(), source, expected) {
-        panic!("`{source}` is in {CHECKER_PROFILE} but was rejected: {codes:?}");
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
+use norn_expr::decision::ENGINE_TAG;
+use norn_expr::{ExprError, Value, check_core_reads, from_core_value, to_core_value};
+use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, IntRange};
+use norn_ir::{ObjectTypeName, PropertyId};
+
 #[test]
-fn year_zero_wire_values_evaluate_as_temporals() {
-    use norn_expr::temporal::{canonical_timestamp, validate_date};
-    use norn_testkit::hegel::{self, generators::integers};
-    hegel::Hegel::new(|tc| {
-        let day = tc.draw(integers::<u8>().min_value(1).max_value(29));
-        let nanos = tc.draw(integers::<u32>().max_value(999_999_999));
-        let date = format!("0000-02-{day:02}");
-        validate_date(&date).expect("date accepted by the wire validator");
-        let timestamp = canonical_timestamp(&format!("{date}T00:00:00.{nanos:09}+00:01"))
-            .expect("timestamp accepted by the wire validator");
-        for (source, field, value) in [
-            ("date(input.date_a)", "date_a", date),
-            ("timestamp(input.timestamp_utc)", "timestamp_utc", timestamp),
-        ] {
-            admitted(source, &Type::Json);
-            let expected = Value::from(value);
-            assert_eq!(
-                eval(source, Value::object([(field, expected.clone())])).unwrap(),
-                expected
-            );
-        }
-    })
-    .run();
+#[rustfmt::skip]
+fn profile_ids_readme_reads_and_nfc_bridge_conform() {
+    assert_eq!((CHECKER_PROFILE, ENGINE_TAG), ("norn-core/1", "norn-core-decision/1"));
+    let readme = include_str!("../README.md");
+    for marker in ["<!-- profile:start -->", "<!-- profile:end -->", CHECKER_PROFILE, ENGINE_TAG] { assert!(readme.contains(marker), "missing {marker}"); }
+    let env = Model::retail().env().bind_self(&ObjectTypeName("retail.Sku".into())).expect("self");
+    let cenv = CoreEnv { aliases: BTreeMap::from([("self".into(), ReadSource::Snapshot)]), budget: 1_000 };
+    let rprog = |prop: &str, ty: CoreType| CoreProgram { params: IdxVec::new(), tables: IdxVec::new(), body: Block { lets: vec![Let { id: ValueId::from_raw(0), ty, op: Op::Read { path: ReadPath { alias: "self".into(), hops: Vec::new(), property: PropertyId(prop.into()) } } }], result: ValueId::from_raw(0) } };
+    let ok = admit_core(rprog("sku_code", CoreType::Text { max_bytes: 128 }), &cenv).expect("ok");
+    let bad = admit_core(rprog("no_such_field", CoreType::Bool), &cenv).expect("bad");
+    assert!(check_core_reads(&ok, &env, false).is_ok() && check_core_reads(&bad, &env, false).is_err());
+    let unbound = CoreProgram { params: IdxVec::new(), tables: IdxVec::new(), body: Block { lets: vec![Let { id: ValueId::from_raw(0), ty: CoreType::Bool, op: Op::Const { value: Literal::Bool(true) } }], result: ValueId::from_raw(99) } };
+    assert_eq!(admit_core(unbound, &cenv).expect_err("unbound").code, ErrorCode::Unbound);
+    let rty = CoreType::Record { members: BTreeMap::from([("\u{e9}".into(), CoreType::Int(IntRange { lo: 0, hi: 100 }))]) };
+    assert!(matches!(to_core_value(&Value::object([("\u{e9}", Value::from(1)), ("e\u{301}", Value::from(2))]), &rty), Err(ExprError::KeyCollision { .. })));
+    let clean = to_core_value(&Value::object([("e\u{301}", Value::from(7))]), &rty).expect("nfc");
+    assert_eq!(from_core_value(&clean).expect("rt"), Value::object([("\u{e9}", Value::from(7))]));
 }

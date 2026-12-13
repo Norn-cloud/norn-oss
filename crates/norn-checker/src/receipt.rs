@@ -60,10 +60,9 @@ pub const CHECKER_NAME: &str = "norn-checker";
 /// The checker version a receipt records (this crate's version).
 pub const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The ZEN Expression checker profile a receipt records beside the type
-/// environment: `norn_expr::check::CHECKER_PROFILE`, the versioned Norn
-/// profile `norn-zen/7` published in `crates/norn-expr/README.md`
-pub const EXPR_PROFILE: &str = norn_expr::check::CHECKER_PROFILE;
+/// The expression checker profile a receipt records beside the type
+/// environment: `norn_expr::CHECKER_PROFILE` (`"norn-core/1"`).
+pub const EXPR_PROFILE: &str = norn_expr::CHECKER_PROFILE;
 
 /// The hash profile of every hash in a receipt.
 pub const RECEIPT_HASH_PROFILE: HashProfile = HashProfile::Norn1;
@@ -73,6 +72,7 @@ const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
     ("0.1.0", "norn-zen/4"),
     ("0.1.0", "norn-zen/5"),
     ("0.2.0", "norn-zen/6"),
+    ("0.2.0", "norn-zen/7"),
 ];
 
 /// Checker 0.1.0 receipts bound complete envelopes, including inline JDM

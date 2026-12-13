@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::{CoreProgram, Op};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::{
     ConsumptionMode, UiSemanticAnchor, WidgetCatalogEntry, WidgetComponent, WidgetNode,
     WidgetOverrideValue, WidgetTrust, WidgetUx, WidgetViewSubject,
@@ -12,17 +14,6 @@ use super::pool::OntologyPool;
 use super::{APPROVAL_ANCESTORS, CheckCtx, PROVENANCE_ANCESTORS, codes};
 
 const RAW_PAYLOAD_TOKENS: &[&str] = &["rawPayload", "raw_payload", "$raw"];
-const CLIENT_AGG_FNS: &[&str] = &[
-    "sum",
-    "avg",
-    "mean",
-    "min",
-    "max",
-    "reduce",
-    "fold",
-    "groupBy",
-    "aggregate",
-];
 const COLLECTION_TOKENS: &[&str] = &[
     "selection",
     "records",
@@ -243,15 +234,15 @@ impl CheckCtx<'_> {
             if let Some(machine) = &page.machine {
                 for (tr_idx, tr) in machine.transitions.iter().enumerate() {
                     if let Some(guard) = &tr.guard {
-                        scan_expr_escape(
-                            guard.as_str(),
+                        scan_program_escape(
+                            guard,
                             &format!("{base}/machine/transitions/{tr_idx}/guard"),
                             &mut findings,
                         );
                     }
                     for (field, expr) in &tr.assign {
-                        scan_expr_escape(
-                            expr.as_str(),
+                        scan_program_escape(
+                            expr,
                             &format!("{base}/machine/transitions/{tr_idx}/assign/{field}"),
                             &mut findings,
                         );
@@ -262,8 +253,8 @@ impl CheckCtx<'_> {
 
         for (idx, binding) in self.ux.action_bindings.iter().enumerate() {
             for (input_name, expr) in &binding.input_mapping {
-                scan_expr_escape(
-                    expr.as_str(),
+                scan_program_escape(
+                    expr,
                     &format!("/payload/ux/actionBindings/{idx}/inputMapping/{input_name}"),
                     &mut findings,
                 );
@@ -272,8 +263,8 @@ impl CheckCtx<'_> {
 
         for (idx, placement) in self.ux.action_placements.iter().enumerate() {
             if let Some(cond) = &placement.enabled_when {
-                scan_expr_escape(
-                    cond.expression.as_str(),
+                scan_program_escape(
+                    &cond.expression,
                     &format!("/payload/ux/actionPlacements/{idx}/enabledWhen/expression"),
                     &mut findings,
                 );
@@ -282,8 +273,8 @@ impl CheckCtx<'_> {
 
         for (idx, ov) in self.ux.overrides.iter().enumerate() {
             if let WidgetOverrideValue::Visibility { condition } = &ov.value {
-                scan_expr_escape(
-                    condition.expression.as_str(),
+                scan_program_escape(
+                    &condition.expression,
                     &format!("/payload/ux/overrides/{idx}/value/condition/expression"),
                     &mut findings,
                 );
@@ -501,11 +492,10 @@ fn scan_node_escapes(
                 });
         for (prop_name, expr) in props {
             let prop_ptr = format!("{pointer}/component/props/{prop_name}");
-            scan_expr_escape(expr.as_str(), &prop_ptr, out);
+            scan_program_escape(expr, &prop_ptr, out);
             if is_custom_or_opaque && !unsealed_measure_props.is_empty() {
-                let stripped = strip_string_literals(expr.as_str());
                 for field in unsealed_measure_props {
-                    if accesses_member(&stripped, field) {
+                    if program_accesses_member(expr, field) {
                         out.push((
                             prop_ptr.clone(),
                             format!(
@@ -529,174 +519,105 @@ fn scan_node_escapes(
     }
 }
 
-fn scan_expr_escape(expr: &str, pointer: &str, out: &mut Vec<(String, String)>) {
-    let stripped = strip_string_literals(expr);
-    if has_raw_payload_access(&stripped) {
+fn scan_program_escape(program: &CoreProgram, pointer: &str, out: &mut Vec<(String, String)>) {
+    if has_raw_payload_access(program) {
         out.push((
             pointer.to_owned(),
-            format!(
-                "expression {expr:?} accesses unsealed raw payload data instead of a typed semantic anchor or projection"
-            ),
+            "expression accesses unsealed raw payload data instead of a typed semantic anchor or projection"
+                .to_owned(),
         ));
     }
-    if let Some(agg_fn) = client_side_aggregation(&stripped) {
+    if client_side_aggregation(program) {
         out.push((
             pointer.to_owned(),
-            format!(
-                "expression {expr:?} performs client-side aggregation `{agg_fn}(...)` over a domain collection instead of binding a declarative View/Transform/Question projection"
-            ),
+            "expression performs client-side aggregation `fold(...)` over a domain collection instead of binding a declarative View/Transform/Question projection"
+                .to_owned(),
         ));
     }
 }
 
-fn strip_string_literals(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in src.chars() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
+fn has_raw_payload_access(program: &CoreProgram) -> bool {
+    let mut found = false;
+    crate::ui_core::each_binding(program, &mut |binding| {
+        if found {
+            return;
+        }
+        if let Op::Read { path } | Op::Exists { path } = &binding.op {
+            let raw_token = RAW_PAYLOAD_TOKENS.contains(&path.alias.as_str())
+                || RAW_PAYLOAD_TOKENS.contains(&path.property.as_str())
+                || path
+                    .hops
+                    .iter()
+                    .any(|hop| RAW_PAYLOAD_TOKENS.contains(&hop.as_str()));
+            let input_payload = path.alias == "input"
+                && (path.property.as_str() == "payload"
+                    || path
+                        .hops
+                        .first()
+                        .is_some_and(|hop| hop.as_str() == "payload"));
+            if raw_token || input_payload {
+                found = true;
             }
-            out.push(' ');
-        } else if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            out.push(' ');
-        } else {
-            out.push(ch);
+        } else if let Op::Field { field, .. } = &binding.op
+            && RAW_PAYLOAD_TOKENS.contains(&field.as_str())
+        {
+            found = true;
         }
-    }
-    out
+    });
+    found
 }
 
-fn has_raw_payload_access(stripped: &str) -> bool {
-    if RAW_PAYLOAD_TOKENS
-        .iter()
-        .any(|tok| contains_ident(stripped, tok))
-    {
-        return true;
-    }
-    accesses_receiver_member(stripped, "input", "payload")
-}
-
-fn client_side_aggregation(stripped: &str) -> Option<&'static str> {
-    CLIENT_AGG_FNS
-        .iter()
-        .copied()
-        .find(|func| aggregates_collection(stripped, func))
-}
-
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
-
-fn contains_ident(src: &str, ident: &str) -> bool {
-    let bytes = src.as_bytes();
-    let len = ident.len();
-    for (idx, _) in src.match_indices(ident) {
-        let left_ok = idx == 0
-            || !bytes
-                .get(idx.saturating_sub(1))
-                .copied()
-                .is_some_and(is_ident_byte);
-        let right_ok = !bytes
-            .get(idx.saturating_add(len))
-            .copied()
-            .is_some_and(is_ident_byte);
-        if left_ok && right_ok {
-            return true;
+fn program_accesses_member(program: &CoreProgram, member: &str) -> bool {
+    let mut found = false;
+    crate::ui_core::each_binding(program, &mut |binding| {
+        if found {
+            return;
         }
-    }
-    false
-}
-
-fn accesses_receiver_member(src: &str, receiver: &str, member: &str) -> bool {
-    let bytes = src.as_bytes();
-    let recv_len = receiver.len();
-    let mem_len = member.len();
-    for (idx, _) in src.match_indices(receiver) {
-        let left_ok = idx == 0
-            || !bytes
-                .get(idx.saturating_sub(1))
-                .copied()
-                .is_some_and(|b| is_ident_byte(b) || b == b'.');
-        if !left_ok {
-            continue;
-        }
-        let after_recv = src
-            .get(idx.saturating_add(recv_len)..)
-            .unwrap_or("")
-            .trim_start();
-        let after_dot = after_recv
-            .strip_prefix("?.")
-            .or_else(|| after_recv.strip_prefix('.'));
-        let Some(after_dot) = after_dot else {
-            continue;
-        };
-        let rest = after_dot.trim_start();
-        if let Some(tail) = rest.strip_prefix(member) {
-            let right_ok = !tail.as_bytes().first().copied().is_some_and(is_ident_byte);
-            if right_ok && mem_len > 0 {
-                return true;
+        if let Op::Read { path } | Op::Exists { path } = &binding.op {
+            if path.property.as_str() == member
+                || path.hops.iter().any(|hop| hop.as_str() == member)
+            {
+                found = true;
             }
+        } else if let Op::Field { field, .. } = &binding.op
+            && field == member
+        {
+            found = true;
         }
-    }
-    false
+    });
+    found
 }
 
-fn accesses_member(src: &str, member: &str) -> bool {
-    let needle = format!(".{member}");
-    let bytes = src.as_bytes();
-    let len = needle.len();
-    for (idx, _) in src.match_indices(&needle) {
-        let right_ok = !bytes
-            .get(idx.saturating_add(len))
-            .copied()
-            .is_some_and(is_ident_byte);
-        if right_ok {
-            return true;
-        }
-    }
-    false
-}
-
-fn aggregates_collection(src: &str, func: &str) -> bool {
-    let bytes = src.as_bytes();
-    let len = func.len();
-    for (idx, _) in src.match_indices(func) {
-        let left_ok = idx == 0
-            || !bytes
-                .get(idx.saturating_sub(1))
-                .copied()
-                .is_some_and(is_ident_byte);
-        if !left_ok {
-            continue;
-        }
-        let rest = src.get(idx.saturating_add(len)..).unwrap_or("");
-        if let Some(args) = rest.trim_start().strip_prefix('(') {
-            let mut depth = 1_usize;
-            for (end, ch) in args.char_indices() {
-                match ch {
-                    '(' => depth = depth.saturating_add(1),
-                    ')' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                if depth == 0 {
-                    if args.get(..end).is_some_and(|args| {
-                        COLLECTION_TOKENS
-                            .iter()
-                            .any(|token| contains_ident(args, token))
-                    }) {
-                        return true;
-                    }
-                    break;
-                }
+fn client_side_aggregation(program: &CoreProgram) -> bool {
+    let mut collections: BTreeSet<ValueId> = BTreeSet::new();
+    let mut aggregated = false;
+    crate::ui_core::each_binding(program, &mut |binding| {
+        if let Op::Read { path } = &binding.op {
+            let is_collection = COLLECTION_TOKENS.contains(&path.property.as_str())
+                || path
+                    .hops
+                    .iter()
+                    .any(|hop| COLLECTION_TOKENS.contains(&hop.as_str()));
+            if is_collection {
+                collections.insert(binding.id);
             }
+        } else if let Op::Field { field, .. } = &binding.op {
+            if COLLECTION_TOKENS.contains(&field.as_str()) {
+                collections.insert(binding.id);
+            }
+        } else if let Op::Unwrap { value } = &binding.op {
+            if collections.contains(value) {
+                collections.insert(binding.id);
+            }
+        } else if let Op::ListConcat { lhs, rhs } = &binding.op {
+            if collections.contains(lhs) || collections.contains(rhs) {
+                collections.insert(binding.id);
+            }
+        } else if let Op::Fold { list, .. } = &binding.op
+            && collections.contains(list)
+        {
+            aggregated = true;
         }
-    }
-    false
+    });
+    aggregated
 }

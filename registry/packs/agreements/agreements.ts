@@ -104,8 +104,8 @@ const RegisterAgreementInput = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   status: AgreementStatus,
-  effective_from: Schema.String,
-  effective_to: Schema.NullOr(Schema.String),
+  effective_from: Norn.date(),
+  effective_to: Schema.NullOr(Norn.date()),
 })
 
 export const RegisterAgreement = Norn.action({
