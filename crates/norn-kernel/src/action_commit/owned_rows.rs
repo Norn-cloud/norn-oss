@@ -361,7 +361,7 @@ fn validate_row_program_reads(
         .map_err(|()| "row expression uses an unsupported alias or parameter".to_owned())?
         .ok_or_else(|| "row expression cannot read `self` as an opaque object".to_owned())?;
     for prop in props {
-        if excluded.contains(prop.as_str()) {
+        if excluded.get(prop.as_str()).is_some() {
             return Err(format!(
                 "row expression cannot read derived property `{prop}`"
             ));

@@ -527,6 +527,14 @@ pub(super) fn footprint(
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
             | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::DaysBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

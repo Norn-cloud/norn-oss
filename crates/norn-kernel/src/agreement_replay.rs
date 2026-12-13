@@ -325,7 +325,7 @@ fn predict(
             return Err("the precondition reads outside the modeled input".into());
         }
         let model = agreement::model(guard, &fields)?;
-        if !matches!(model.root.as_str(), "input" | "self") && !model.symbols.is_empty() {
+        if model.root != "input" && !model.symbols.is_empty() {
             return Err("the precondition reads outside the modeled input".into());
         }
         let point: Option<Point> = model
