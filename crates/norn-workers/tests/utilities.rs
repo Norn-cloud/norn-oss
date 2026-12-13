@@ -140,7 +140,7 @@ fn bilingual_rank_vat_date_and_qr(n in 1i64..10000, day in 1i8..28) {
     assert_eq!(ranked.first().expect("rank").id, "1");
     let net = n.saturating_mul(10).saturating_add(5);
     assert_eq!(invoice::vat(net,1000,Rounding::HalfEven).expect("even"), n.saturating_add(n%2));
-    assert_eq!(invoice::vat(-net,1000,Rounding::HalfUp).expect("up"), n.saturating_neg().saturating_sub(1));
+    assert_eq!(invoice::vat(net.saturating_neg(),1000,Rounding::HalfUp).expect("up"), n.saturating_neg().saturating_sub(1));
     let date = Date::new(2025,3,day).expect("date");
     let hijri = HijriDate::from_gregorian(date).expect("Hijri date");
     assert_eq!(hijri.to_gregorian().expect("round trip"), date);

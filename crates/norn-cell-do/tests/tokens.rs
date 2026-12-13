@@ -124,11 +124,10 @@ fn signed_session_authority_matches_the_scope_and_credential_model() {
         for role in ["owner", "admin", "member", "viewer", "analyst"] {
             for (kind, amr) in [("user", "password"), ("service", "api_key")] {
                 let allowed = org == "org_demo"
-                    && if kind == "service" {
-                        matches!(role, "viewer" | "member")
-                    } else {
-                        role != "analyst"
-                    };
+                    && norn_api::principal::STUDIO_ROLES
+                        .entries
+                        .iter()
+                        .any(|&(name, _, service)| name == role && (kind == "user" || service));
                 let claims = claims(kind, org, role, amr);
                 check(&sign(1, "k1", &claims), allowed);
                 check(&sign(9, "k1", &claims), false);
@@ -191,24 +190,19 @@ fn access(demo: &Demo, query: &str, authorization: Option<&str>) -> server::Resp
 }
 
 #[test]
-fn access_documents_agree_with_the_role_grant_model() {
+fn access_documents_agree_with_declared_grants() {
     let demo = demo();
     let member = sign(1, "k1", &claims("user", "org_demo", "member", "password"));
-    let object_type = &demo.object_types[0];
-    let response = access(
-        &demo,
-        &format!("{SCOPE}&objectType={object_type}"),
-        Some(&member),
-    );
+    let object_type = demo.object_types.first().unwrap();
+    let query = format!("{SCOPE}&objectType={object_type}");
+    let response = access(&demo, &query, Some(&member));
     assert_eq!(response.status, 200);
     let page: Value = serde_json::from_str(&response.body).unwrap();
     assert_eq!(page["objectType"], json!(object_type));
     assert_eq!(page["roles"].as_array().unwrap().len(), 4);
     assert_eq!(page["roles"][0]["actions"], json!([]));
-    for (rank, role) in ["viewer", "member", "admin", "owner"]
-        .into_iter()
-        .enumerate()
-    {
+    use norn_api::authz::ReadCapability::{Population, Sources, Values};
+    for (rank, &(role, grants)) in DEMO_GRANTS.entries.iter().enumerate() {
         let token = sign(1, "k1", &claims("user", "org_demo", role, "password"));
         let response = access(&demo, SCOPE, Some(&token));
         assert_eq!(response.status, 200);
@@ -220,8 +214,12 @@ fn access_documents_agree_with_the_role_grant_model() {
         assert_eq!(doc["policy"], "demo.host.read");
         assert_eq!(doc["grantTable"], "norn-cell-do-grants/3");
         assert_eq!(page["roles"][rank]["role"], role);
-        for (min, name) in ["population", "values", "sources"].into_iter().enumerate() {
-            let permit = rank >= min;
+        for (name, capability) in [
+            ("population", Population),
+            ("values", Values),
+            ("sources", Sources),
+        ] {
+            let permit = grants.contains(&capability);
             let decision = if permit { "permit" } else { "deny" };
             let rule = permit.then(|| format!("norn-cell-do-grants/3:{role}"));
             assert_eq!(page["roles"][rank]["read"][name]["decision"], decision);

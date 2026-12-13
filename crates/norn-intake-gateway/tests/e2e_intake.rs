@@ -393,11 +393,11 @@ fn assert_non_member_and_widening_controls(
     vault: &ScopedIntakeVault,
     scope: &GroupScope,
     alex: MemberId,
-    sam: MemberId,
+    sam: &MemberId,
     outsider: MemberId,
     product_query: &MultimodalEmbedding,
 ) -> TestResult {
-    for id in [&alex, &sam, &outsider] {
+    for id in [&alex, sam, &outsider] {
         for env in ["prod", "staging"] {
             for granted in [false, true] {
                 let caller = CallerPrincipal {
@@ -429,27 +429,24 @@ fn assert_non_member_and_widening_controls(
                     assert_eq!(decision, ScopeDecision::Allow);
                     continue;
                 }
-                assert!(vault.messages_for(&caller).is_empty());
-                assert!(vault.system_messages_for(&caller).is_empty());
-                assert!(vault.observations_for(&caller).is_empty());
-                assert!(vault.inbox_reviews_for(&caller).is_empty());
-                assert!(vault.linked_pricing_for(&caller).is_empty());
-                assert!(vault.evidence_handles_for(&caller).is_empty());
-                assert!(vault.thread_pairs_for(&caller).is_empty());
-                assert!(
-                    vault
-                        .search_embeddings(&caller, product_query, 10)
-                        .is_empty()
-                );
+                assert_eq!(vault.messages_for(&caller).len(), 0);
+                assert_eq!(vault.system_messages_for(&caller).len(), 0);
+                assert_eq!(vault.observations_for(&caller).len(), 0);
+                assert_eq!(vault.inbox_reviews_for(&caller).len(), 0);
+                assert_eq!(vault.linked_pricing_for(&caller).len(), 0);
+                assert_eq!(vault.evidence_handles_for(&caller).len(), 0);
+                assert_eq!(vault.thread_pairs_for(&caller).len(), 0);
+                assert_eq!(vault.search_embeddings(&caller, product_query, 10).len(), 0);
             }
         }
     }
     assert_eq!(vault.embedding_index().visible_len_for(&outsider), 0);
-    assert!(
+    assert_eq!(
         vault
             .embedding_index()
             .search(&outsider, product_query, 10)
-            .is_empty()
+            .len(),
+        0
     );
 
     let widened_audience = BTreeSet::from([alex.clone(), outsider.clone()]);
@@ -538,7 +535,7 @@ fn end_to_end_whatsapp_zip_intake_and_strict_membership_scope() -> TestResult {
 
     assert_member_artifacts(&vault, &alex_caller)?;
     assert_linked_pricing_and_search(&vault, &alex_caller, &product_query)?;
-    assert_non_member_and_widening_controls(&vault, &scope, alex, sam, outsider, &product_query)?;
+    assert_non_member_and_widening_controls(&vault, &scope, alex, &sam, outsider, &product_query)?;
     Ok(())
 }
 
