@@ -163,42 +163,80 @@ fn complete_ok(cell: &mut Cell, cmd: &Command<JsonObject>, val: serde_json::Valu
 }
 
 #[test]
-fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed() -> TestResult
-{
+fn outbox_payload_and_proof_integrity_across_generations() {
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &(-100_000i64..100_000),
+        |amount| {
+            let run = || -> TestResult {
+                same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
+                    amount,
+                )?;
+                ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(amount)?;
+                late_outcome_attaches_via_dispatch_proof_without_settling_active_head(amount)?;
+                fork_cannot_reconcile_compensate_or_record_late_outcome(amount)?;
+                v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount)?;
+                v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount)?;
+                conflicting_complete_perform_on_settled_head_fails_closed(amount)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+}
+
+fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
-    let g0 = make_command("charge-1", 0, 100, None)?;
+    let g0 = make_command("charge-1", 0, amount.saturating_add(100), None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     enqueue_cmd(&mut cell, g0.clone())?;
-    let r = enqueue_cmd(&mut cell, make_command("charge-1", 0, 200, None)?);
+    let r = enqueue_cmd(
+        &mut cell,
+        make_command("charge-1", 0, amount.saturating_add(200), None)?,
+    );
     assert_reissue_refused(&r, 0);
     let r = enqueue_cmd(
         &mut cell,
-        make_command("charge-1", 0, 100, Some("operationKeyIdempotent"))?,
+        make_command(
+            "charge-1",
+            0,
+            amount.saturating_add(100),
+            Some("operationKeyIdempotent"),
+        )?,
     );
     assert_reissue_refused(&r, 0);
 
-    let g1 = make_command("charge-1", 1, 150, None)?;
+    let g1 = make_command("charge-1", 1, amount.saturating_add(150), None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
-    let r = enqueue_cmd(&mut cell, make_command("charge-1", 0, 999, None)?);
+    let r = enqueue_cmd(
+        &mut cell,
+        make_command("charge-1", 0, amount.saturating_add(999), None)?,
+    );
     assert_reissue_refused(&r, 0);
     enqueue_cmd(&mut cell, g0)?;
 
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
     complete_ok(&mut cell, &g1, json!({ "ok": true }))?;
     consume_result(&mut cell, &g1.id, g1.generation.0)?;
-    let r = enqueue_cmd(&mut cell, make_command("charge-1", 1, 151, None)?);
+    let r = enqueue_cmd(
+        &mut cell,
+        make_command("charge-1", 1, amount.saturating_add(151), None)?,
+    );
     assert_reissue_refused(&r, 1);
     enqueue_cmd(&mut cell, g1)?;
     Ok(())
 }
 
-#[test]
-fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -> TestResult {
+fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("cell.sqlite");
     let mut cell = open_cell(&path)?;
-    let g0 = make_command("pay-1", 0, 50, None)?;
+    let g0 = make_command("pay-1", 0, amount.saturating_add(50), None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
     drop(cell);
@@ -208,7 +246,7 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
         cell.claim_perform()?,
         ClaimOutcome::OutcomeUnknown(g0.clone())
     );
-    let g1 = make_command("pay-1", 1, 50, None)?;
+    let g1 = make_command("pay-1", 1, amount.saturating_add(50), None)?;
     assert_reissue_refused(&enqueue_cmd(&mut cell, g1.clone()), 1);
 
     authorize_reissue(&mut cell, &g0.id, 0, 1)?;
@@ -217,15 +255,30 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
     complete_ok(&mut cell, &g1, json!({ "ok": true }))?;
     consume_result(&mut cell, &g1.id, g1.generation.0)?;
 
-    let idem0 = make_command("idem-1", 0, 75, Some("operationKeyIdempotent"))?;
+    let idem0 = make_command(
+        "idem-1",
+        0,
+        amount.saturating_add(75),
+        Some("operationKeyIdempotent"),
+    )?;
     enqueue_cmd(&mut cell, idem0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem0));
-    let idem1 = make_command("idem-1", 1, 75, Some("operationKeyIdempotent"))?;
+    let idem1 = make_command(
+        "idem-1",
+        1,
+        amount.saturating_add(75),
+        Some("operationKeyIdempotent"),
+    )?;
     enqueue_cmd(&mut cell, idem1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem1));
     let r = enqueue_cmd(
         &mut cell,
-        make_command("idem-1", 2, 76, Some("operationKeyIdempotent"))?,
+        make_command(
+            "idem-1",
+            2,
+            amount.saturating_add(76),
+            Some("operationKeyIdempotent"),
+        )?,
     );
     assert_reissue_refused(&r, 2);
     let ledger = ledger_of(&cell, "idem-1")?;
@@ -236,17 +289,18 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
     Ok(())
 }
 
-#[test]
-fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> TestResult {
+fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
-    let g0 = make_command("wire-1", 0, 500, None)?;
+    let g0 = make_command("wire-1", 0, amount.saturating_add(500), None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
     let proof0 = proof_of(&cell, "wire-1", 0)?;
 
     authorize_reissue(&mut cell, &g0.id, 0, 1)?;
-    let g1 = make_command("wire-1", 1, 500, None)?;
+    let g1 = make_command("wire-1", 1, amount.saturating_add(500), None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
 
@@ -289,11 +343,10 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
     Ok(())
 }
 
-#[test]
-fn fork_cannot_reconcile_compensate_or_record_late_outcome() -> TestResult {
+fn fork_cannot_reconcile_compensate_or_record_late_outcome(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
-    let cmd = make_command("fork-cmd", 0, 10, None)?;
+    let cmd = make_command("fork-cmd", 0, amount.saturating_add(10), None)?;
     enqueue_cmd(&mut cell, cmd.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(cmd));
     let proof = proof_of(&cell, "fork-cmd", 0)?;
@@ -317,15 +370,14 @@ fn fork_cannot_reconcile_compensate_or_record_late_outcome() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers() -> TestResult {
+fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("upgrade-v10.sqlite");
     let mut cell = open_cell(&path)?;
     let (consumed, claimed, pending) = (
-        make_command("done-1", 0, 10, None)?,
-        make_command("claim-1", 0, 20, None)?,
-        make_command("wait-1", 0, 30, None)?,
+        make_command("done-1", 0, amount.saturating_add(10), None)?,
+        make_command("claim-1", 0, amount.saturating_add(20), None)?,
+        make_command("wait-1", 0, amount.saturating_add(30), None)?,
     );
     enqueue_cmd(&mut cell, consumed.clone())?;
     enqueue_cmd(&mut cell, claimed.clone())?;
@@ -352,18 +404,25 @@ fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers() -> TestResult {
         ledger_of(&upgraded, "wait-1")?.head_projection().state,
         OutboxState::ReconciliationRequired { fenced_at: 0 }
     );
-    let r = enqueue_cmd(&mut upgraded, make_command("claim-1", 1, 20, None)?);
+    let r = enqueue_cmd(
+        &mut upgraded,
+        make_command("claim-1", 1, amount.saturating_add(20), None)?,
+    );
     assert_reissue_refused(&r, 1);
     Ok(())
 }
 
-#[test]
-fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> TestResult {
+fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("upgrade-prior.sqlite");
     let mut cell = open_cell(&path)?;
-    let g0 = make_command("multi-1", 0, 40, None)?;
-    let g1 = make_command("multi-1", 1, 99, Some("operationKeyIdempotent"))?;
+    let g0 = make_command("multi-1", 0, amount.saturating_add(40), None)?;
+    let g1 = make_command(
+        "multi-1",
+        1,
+        amount.saturating_add(99),
+        Some("operationKeyIdempotent"),
+    )?;
     let expected_g0_digest = payload_digest(&norn_ir::runtime::encode(&g0)?)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
@@ -411,11 +470,10 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     Ok(())
 }
 
-#[test]
-fn conflicting_complete_perform_on_settled_head_fails_closed() -> TestResult {
+fn conflicting_complete_perform_on_settled_head_fails_closed(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
-    let cmd = make_command("op-conflict", 0, 10, None)?;
+    let cmd = make_command("op-conflict", 0, amount.saturating_add(10), None)?;
     enqueue_cmd(&mut cell, cmd.clone())?;
     let first = rv(json!({ "ok": false, "tag": 0 }))?;
     assert!(cell.complete_perform(&cmd, first.clone())?.is_some());
