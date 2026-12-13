@@ -197,6 +197,8 @@ fn valid_reference(report: &Report) -> bool {
         return false;
     }
     let mut applicable = BTreeSet::new();
+    let mut instances = BTreeSet::new();
+    let mut shapes = BTreeMap::new();
     for f in &report.findings {
         if f.requirement_id.trim().is_empty()
             || f.assertion_id.trim().is_empty()
@@ -207,8 +209,24 @@ fn valid_reference(report: &Report) -> bool {
         {
             return false;
         }
+        let id = (&f.requirement_id, &f.assertion_id);
+        let gap = f.reason == Reason::UnsupportedTransition;
+        if !instances.insert((id, gap, &f.trigger_ref)) {
+            return false;
+        }
+        let shape = (
+            f.trigger_ref.is_some(),
+            f.analysis,
+            f.capability,
+            f.binding_status,
+            &f.implementation_ids,
+            &f.missing_bindings,
+        );
+        if !gap && shapes.insert(id, shape).is_some_and(|prior| prior != shape) {
+            return false;
+        }
         if f.verdict != Verdict::Excluded && f.reason != Reason::UnknownApplicability {
-            applicable.insert((&f.requirement_id, &f.assertion_id));
+            applicable.insert(id);
         }
     }
     u64::try_from(applicable.len()) == Ok(report.applicable_assertions)

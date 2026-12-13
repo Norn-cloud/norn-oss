@@ -188,6 +188,13 @@ try {
     rejectSelfMatch(invalid, key);
   }
   for (const [label, corrupt] of Object.entries({
+    duplicateTrigger: r => r.findings.push(structuredClone(r.findings[0])),
+    conflictingTrigger: r => r.findings.push({ ...r.findings[0], verdict: "satisfied", reason: "matched" }),
+    changedAnalysis: r => r.findings.push({ ...r.findings[0], triggerRef: "another", analysis: "decision" }),
+    contradictoryWindow: r => r.findings.unshift({
+      ...r.findings[0], triggerRef: undefined, verdict: "not_triggered", reason: "no_trigger",
+      evidence: [{ ref: r.windowRef, origin: r.origin, grade: "structural" }],
+    }),
     denominator: r => { r.applicableAssertions++; },
     empty: r => { r.findings = []; },
     assertion: r => { r.findings[0].assertionId = " "; },
@@ -204,6 +211,10 @@ try {
     corrupt(invalid);
     rejectSelfMatch(invalid, label);
   }
+  const multiple = structuredClone(reference);
+  multiple.findings.push({ ...multiple.findings[0], triggerRef: "another" });
+  const distinct = exercise("web", "allowed", { projection: multiple });
+  assert.equal(JSON.parse(abi.compareClient(JSON.stringify(multiple), JSON.stringify(distinct))).verdict, "match");
   const emptyRef = structuredClone(probe);
   emptyRef.evidence[0].observations[0].versionRefs.push(" ");
   assert.throws(() => abi.compareCompleteness(JSON.stringify(emptyRef)), /empty observation version reference/);
