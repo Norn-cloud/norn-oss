@@ -102,8 +102,29 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
 
 use crate::suites::quantity_support as quantity_v2_support;
 
-#[tokio::test]
-async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults() {
+#[test]
+fn retry_binds_the_original_quantity_across_definition_changes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(10i128..80),
+        |funding| {
+            runtime.block_on(
+                quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
+                    funding,
+                ),
+            );
+            Ok(())
+        },
+    );
+}
+
+async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
+    funding: i128,
+) {
     use norn_kernel::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime};
     let original = quantity_retry_model("first-default");
     let mut cell = RetryCell::new(
@@ -116,7 +137,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     cell.advance_to(LogicalTime::from_millis(2));
     cell.commit_quantity(&quantity_v2_support::define(), "define")
         .expect("define quantity");
-    let mut quantity = quantity_v2_support::post(0, "fund", "fund", 20);
+    let mut quantity = quantity_v2_support::post(0, "fund", "fund", funding);
     quantity.balance_versions = cell
         .owner()
         .read()

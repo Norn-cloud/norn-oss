@@ -587,59 +587,56 @@ const LINE_FACT: &str = r#"{"row_id":"line-1","idx":1,"label":"line"}"#;
 const MANIFEST_FACT: &str =
     r#"{"parentType":"defs.Parent","parentKey":"parent-1","collectionId":"lines","rowIds":[]}"#;
 
-#[test]
-fn live_owned_collections_allow_only_bound_widening() {
-    let kr = norn_cell::kernel_record_types();
-    let owned_rec = json!(kr.into_iter().find(|r| r.name.as_str() == OWNED_ROWS_TYPE));
-    let mk = |owned: bool| {
-        let mut p = j(PARENT_TY);
-        if owned {
-            p["ownedCollections"] = j(OWNED_COLL);
-        }
-        model_from_json(vec![p, j(LINE_TY), owned_rec.clone()])
-    };
-    let (plain, owned) = (mk(false), mk(true));
-    let changed = |max_rows, casc| {
-        let mut snap = owned.definitions_snapshot();
-        for t in &mut snap.object_types {
-            for c in &mut t.owned_collections {
-                c.max_rows = WholeNumber(max_rows);
-                c.cascade_on_parent_delete = casc;
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn live_owned_collections_allow_only_bound_widening(wider in 11u64..100) {
+        let kr = norn_cell::kernel_record_types();
+        let owned_rec = json!(kr.into_iter().find(|r| r.name.as_str() == OWNED_ROWS_TYPE));
+        let mk = |owned: bool| {
+            let mut p = j(PARENT_TY);
+            if owned {
+                p["ownedCollections"] = j(OWNED_COLL);
             }
-        }
-        Model::from_snapshot(&snap).expect("m")
-    };
-    let parent = || json_fact("defs.Parent", "parent-1", json!({"title": "order"}));
-    let line = || json_fact("defs.Line", "line-1", j(LINE_FACT));
-    let manifest = || json_fact(OWNED_ROWS_TYPE, "manifest", j(MANIFEST_FACT));
-    for pre in [false, true] {
-        let mut s = seeded(&plain, "plain");
-        if pre {
-            s.put_at(line(), 2);
-        }
-        assert_migration(&mut s, &owned, 1, 3, !pre);
-    }
-    for with_rows in [false, true] {
-        let mut s = seeded(&owned, "owned");
-        let links = if with_rows {
-            vec![typed_link(
-                "defs.Parent",
-                "lines",
-                "parent-1",
-                "line-1",
-                "defs.Line",
-            )]
-        } else {
-            vec![]
+            model_from_json(vec![p, j(LINE_TY), owned_rec.clone()])
         };
-        let child = if with_rows { line() } else { manifest() };
-        seed_batch(&mut s, 2, MAIN_WORLD, vec![parent(), child], links);
-        assert_migration(&mut s, &plain, 1, 3, false);
-        assert_migration(&mut s, &changed(20, true), 1, 4, true);
-        assert_migration(&mut s, &changed(10, true), 2, 5, false);
-        assert_migration(&mut s, &changed(20, false), 2, 5, false);
-        if with_rows {
-            assert!(s.obj(MAIN_WORLD, "defs.Line", "line-1").is_some());
+        let (plain, owned) = (mk(false), mk(true));
+        let changed = |max_rows, casc| {
+            let mut snap = owned.definitions_snapshot();
+            for t in &mut snap.object_types {
+                for c in &mut t.owned_collections {
+                    c.max_rows = WholeNumber(max_rows);
+                    c.cascade_on_parent_delete = casc;
+                }
+            }
+            Model::from_snapshot(&snap).expect("m")
+        };
+        let parent = || json_fact("defs.Parent", "parent-1", json!({"title": "order"}));
+        let line = || json_fact("defs.Line", "line-1", j(LINE_FACT));
+        let manifest = || json_fact(OWNED_ROWS_TYPE, "manifest", j(MANIFEST_FACT));
+        for pre in [false, true] {
+            let mut s = seeded(&plain, "plain");
+            if pre {
+                s.put_at(line(), 2);
+            }
+            assert_migration(&mut s, &owned, 1, 3, !pre);
+        }
+        for with_rows in [false, true] {
+            let mut s = seeded(&owned, "owned");
+            let links = if with_rows {
+                vec![typed_link("defs.Parent", "lines", "parent-1", "line-1", "defs.Line")]
+            } else {
+                vec![]
+            };
+            let child = if with_rows { line() } else { manifest() };
+            seed_batch(&mut s, 2, MAIN_WORLD, vec![parent(), child], links);
+            assert_migration(&mut s, &plain, 1, 3, false);
+            assert_migration(&mut s, &changed(wider, true), 1, 4, true);
+            assert_migration(&mut s, &changed(10, true), 2, 5, false);
+            assert_migration(&mut s, &changed(wider, false), 2, 5, false);
+            if with_rows {
+                assert!(s.obj(MAIN_WORLD, "defs.Line", "line-1").is_some());
+            }
         }
     }
 }
@@ -647,84 +644,55 @@ fn live_owned_collections_allow_only_bound_widening() {
 const ADDED_INV: &str = r#"{"name":"defs.Added","extends":"defs.Item","invariants":[{"id":"non_negative_total","classification":"integrity","rule":{"ruleId":"non_negative_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be non-negative"}]}"#;
 const QUAL_INV: &str = r#"{"name":"defs.Item","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[{"id":"name_invariant","classification":"quality","rule":{"ruleId":"name_invariant","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":0}}},"message":"q"}]}"#;
 
-#[test]
-fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
-    use CellError::{
-        DefinitionInvariantBudgetExceeded as Budget, DefinitionInvariantViolation as Viol,
-    };
-    let tm = |inv| total_invariant_model(true, None, inv);
-    for unchanged in [false, true] {
-        let base = tm(unchanged);
-        let other = if unchanged {
-            json!({"name": "defs.Added"})
-        } else {
-            j(ADDED_INV)
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn invariant_scans_skip_unaffected_types_and_enforce_budgets(population in 4097usize..4140) {
+        use CellError::{
+            DefinitionInvariantBudgetExceeded as Budget, DefinitionInvariantViolation as Viol,
         };
-        let mut objs = base.definitions_snapshot().object_types;
-        objs.push(from_v(other));
-        let mut s = seeded(&base, "old");
-        s.put_at(total_fact(ITEM, "known-bad", -1), 2);
-        let cand = Model::from_definitions(&objs, &[]).expect("m");
-        assert_eq!(
-            check_and_install(&mut s, &cand, 1, 3).expect("ok").version,
-            2
-        );
-    }
-    let row = |i, v: &str| put_type(ITEM, &format!("row-{i}"), v, None);
-    let named = |n: usize, v: &str| (0..n).map(|i| row(i, v)).collect::<Vec<_>>();
-    let mut s = seeded(&model(false), "old");
-    seed_batch(&mut s, 2, MAIN_WORLD, named(4097, "legacy"), vec![]);
-    let qual = model_from_json(vec![j(QUAL_INV)]);
-    assert_eq!(
-        check_and_install(&mut s, &qual, 1, 3).expect("q").version,
-        2
-    );
-    assert!(s.obj(MAIN_WORLD, ITEM, "row-0").is_some());
+        let tm = |inv| total_invariant_model(true, None, inv);
+        for unchanged in [false, true] {
+            let base = tm(unchanged);
+            let other = if unchanged { json!({"name": "defs.Added"}) } else { j(ADDED_INV) };
+            let mut objs = base.definitions_snapshot().object_types;
+            objs.push(from_v(other));
+            let mut s = seeded(&base, "old");
+            s.put_at(total_fact(ITEM, "known-bad", -1), 2);
+            let cand = Model::from_definitions(&objs, &[]).expect("m");
+            assert_eq!(check_and_install(&mut s, &cand, 1, 3).expect("ok").version, 2);
+        }
+        let row = |i, v: &str| put_type(ITEM, &format!("row-{i}"), v, None);
+        let named = |n: usize, v: &str| (0..n).map(|i| row(i, v)).collect::<Vec<_>>();
+        let mut s = seeded(&model(false), "old");
+        seed_batch(&mut s, 2, MAIN_WORLD, named(population, "legacy"), vec![]);
+        let qual = model_from_json(vec![j(QUAL_INV)]);
+        assert_eq!(check_and_install(&mut s, &qual, 1, 3).expect("q").version, 2);
+        assert!(s.obj(MAIN_WORLD, ITEM, "row-0").is_some());
 
-    let rules = j(include_str!("../../../fixtures/law-ir/name-scan.json"));
-    for (rows, len, case) in [
-        (35, 1, "reject"),
-        (4_096, 1, "accept"),
-        (4_097, 1, "accept"),
-        (128, 10_000, "length"),
-    ] {
-        let mut s = seeded(&model(false), "u");
-        seed_batch(&mut s, 2, MAIN_WORLD, named(rows, &"n".repeat(len)), vec![]);
-        let mut def = item_type(vec![text_property("name")]);
-        def["invariants"] = json!([{"id":"name_invariant","classification":"integrity","rule":rules[case],"message":"m"}]);
-        match (
-            rows,
-            check_and_install(&mut s, &model_from_json(vec![def]), 1, 3),
-        ) {
-            (
-                35,
-                Err(Viol {
-                    violations,
-                    truncated: true,
-                }),
-            ) => assert_eq!(violations.len(), 32),
-            (4_096, Ok(inst)) => assert_eq!(inst.version, 2),
-            (
-                4_097,
-                Err(Budget {
-                    resource: Rows,
-                    limit: 4_096,
-                    scanned: 4_096,
-                    object: None,
-                }),
-            ) => {}
-            (
-                128,
-                Err(Budget {
-                    resource: Fuel,
-                    limit: 1_000_000,
-                    scanned,
-                    object: Some(_),
-                }),
-            ) => {
-                assert!(scanned <= 128);
+        let rules = j(include_str!("../../../fixtures/law-ir/name-scan.json"));
+        for (rows, len, case) in
+            [(35, 1, "reject"), (4_096, 1, "accept"), (4_097, 1, "accept"), (128, 10_000, "length")]
+        {
+            let mut s = seeded(&model(false), "u");
+            seed_batch(&mut s, 2, MAIN_WORLD, named(rows, &"n".repeat(len)), vec![]);
+            let mut def = item_type(vec![text_property("name")]);
+            def["invariants"] = json!([{"id":"name_invariant","classification":"integrity","rule":rules[case],"message":"m"}]);
+            match (rows, check_and_install(&mut s, &model_from_json(vec![def]), 1, 3)) {
+                (35, Err(Viol { violations, truncated: true })) => assert_eq!(violations.len(), 32),
+                (4_096, Ok(inst)) => assert_eq!(inst.version, 2),
+                (
+                    4_097,
+                    Err(Budget { resource: Rows, limit: 4_096, scanned: 4_096, object: None }),
+                ) => {}
+                (
+                    128,
+                    Err(Budget { resource: Fuel, limit: 1_000_000, scanned, object: Some(_) }),
+                ) => {
+                    assert!(scanned <= 128);
+                }
+                other => panic!("unexpected {other:?}"),
             }
-            other => panic!("unexpected {other:?}"),
         }
     }
 }
@@ -732,93 +700,85 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
 const EXTRA_COLS: &str = r#"[{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"},{"id":"zz_record","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2}}]},"constraints":{"nullable":true},"default":{"amount":"1.25"}},{"id":"tag","type":{"kind":"text"},"default":"backfilled"},{"id":"enabled","type":{"kind":"boolean"},"default":true}]"#;
 const ROWID_COLS: &str = r#"[{"id":"rowid","type":{"kind":"text"},"default":"property-rowid"},{"id":"enabled","type":{"kind":"boolean"},"default":true},{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]"#;
 
-#[test]
-fn backfilled_values_preserve_defaults_and_rowid_aliases() {
-    let extra_cols: Vec<Json> = from_v(j(EXTRA_COLS));
-    for extra in [0, 110] {
-        let orig = model_from_json(vec![item_type(item_fields(extra).collect())]);
-        let props = item_fields(extra).chain(extra_cols.clone()).collect();
-        let cand = model_from_json(vec![item_type(props)]);
-        let tbl = cand.schema().object_table(ITEM).expect("t");
-        let mut s = seeded(&orig, "before");
-        s.put_at(put("original", None), 2);
-        check_and_install(&mut s, &cand, 1, 3).expect("ok");
-        let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
-        let rec = Value::from_json_text(r#"{"amount":1.25}"#).expect("r");
-        let exp = [
-            ("occurred_at", Value::from("2024-02-29T10:00:00Z")),
-            ("zz_record", rec),
-            ("tag", Value::from("backfilled")),
-            ("enabled", Value::Bool(true)),
-        ];
-        for (id, val) in exp {
-            let cols = &tbl.columns;
-            let col = cols.iter().find(|c| c.property.as_str() == id).expect("c");
-            assert_eq!(
-                (col.column.is_none(), row.values.get(id)),
-                (extra > 0, Some(&val))
-            );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn backfilled_values_preserve_defaults_and_rowid_aliases(original in "[a-z]{1,29}") {
+        let extra_cols: Vec<Json> = from_v(j(EXTRA_COLS));
+        for extra in [0, 110] {
+            let orig = model_from_json(vec![item_type(item_fields(extra).collect())]);
+            let props = item_fields(extra).chain(extra_cols.clone()).collect();
+            let cand = model_from_json(vec![item_type(props)]);
+            let tbl = cand.schema().object_table(ITEM).expect("t");
+            let mut s = seeded(&orig, "before");
+            s.put_at(put(original.as_str(), None), 2);
+            check_and_install(&mut s, &cand, 1, 3).expect("ok");
+            let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
+            let rec = Value::from_json_text(r#"{"amount":1.25}"#).expect("r");
+            let exp = [
+                ("occurred_at", Value::from("2024-02-29T10:00:00Z")),
+                ("zz_record", rec),
+                ("tag", Value::from("backfilled")),
+                ("enabled", Value::Bool(true)),
+            ];
+            for (id, val) in exp {
+                let cols = &tbl.columns;
+                let col = cols.iter().find(|c| c.property.as_str() == id).expect("c");
+                assert_eq!((col.column.is_none(), row.values.get(id)), (extra > 0, Some(&val)));
+            }
+            let upd =
+                json_fact(ITEM, "item-1", json!({"name": original.as_str(), "enabled": false}));
+            s.put_at(upd, 4);
+            let got = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
+            assert_eq!(got.values.get("enabled"), Some(&Value::Bool(false)));
         }
-        let upd = json_fact(
-            ITEM,
-            "item-1",
-            json!({"name": "original", "enabled": false}),
-        );
-        s.put_at(upd, 4);
-        let got = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
-        assert_eq!(got.values.get("enabled"), Some(&Value::Bool(false)));
-    }
 
-    let rowid_m = |add: bool| {
-        let mut p: Vec<_> = item_fields(92).collect();
-        if add {
-            p.extend(from_v::<Vec<Json>>(j(ROWID_COLS)));
+        let rowid_m = |add: bool| {
+            let mut p: Vec<_> = item_fields(92).collect();
+            if add {
+                p.extend(from_v::<Vec<Json>>(j(ROWID_COLS)));
+            }
+            model_from_json(vec![item_type(p)])
+        };
+        let mut s = seeded(&rowid_m(false), "b");
+        s.put_at(put("rowid-shadow", None), 2);
+        check_and_install(&mut s, &rowid_m(true), 1, 3).expect("ovf");
+        let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
+        for (id, v) in [
+            ("rowid", Value::from("property-rowid")),
+            ("enabled", Value::Bool(true)),
+            ("extra", Value::Null),
+        ] {
+            assert_eq!(row.values.get(id), Some(&v));
         }
-        model_from_json(vec![item_type(p)])
-    };
-    let mut s = seeded(&rowid_m(false), "b");
-    s.put_at(put("rowid-shadow", None), 2);
-    check_and_install(&mut s, &rowid_m(true), 1, 3).expect("ovf");
-    let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
-    for (id, v) in [
-        ("rowid", Value::from("property-rowid")),
-        ("enabled", Value::Bool(true)),
-        ("extra", Value::Null),
-    ] {
-        assert_eq!(row.values.get(id), Some(&v));
     }
 }
 
-#[test]
-fn additivity_only_changes_skip_scanning_stored_values() {
-    let add_m = |int: bool, scale: u64, add: bool| {
-        let mut snap = model(false).definitions_snapshot();
-        let a = if add { "additive" } else { "undeclared" };
-        let ty = if int {
-            json!({"kind": "integer", "additivity": {"kind": a}})
-        } else {
-            json!({"kind": "decimal", "scale": scale, "additivity": {"kind": a}})
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
+    #[test]
+    fn additivity_only_changes_skip_scanning_stored_values(population in 4097..4140) {
+        let add_m = |int: bool, scale: u64, add: bool| {
+            let mut snap = model(false).definitions_snapshot();
+            let a = if add { "additive" } else { "undeclared" };
+            let ty = if int {
+                json!({"kind": "integer", "additivity": {"kind": a}})
+            } else {
+                json!({"kind": "decimal", "scale": scale, "additivity": {"kind": a}})
+            };
+            snap.object_types[0].properties.push(from_v(json!({"id": "amount", "type": ty})));
+            Model::from_snapshot(&snap).expect("m")
         };
-        snap.object_types[0]
-            .properties
-            .push(from_v(json!({"id": "amount", "type": ty})));
-        Model::from_snapshot(&snap).expect("m")
-    };
-    for (int, scale, ok) in [(true, 3, true), (false, 3, true), (false, 2, false)] {
-        let mut s = seeded(&add_m(int, 3, false), "na");
-        let mk = |i| {
-            json_fact(
-                ITEM,
-                &format!("row-{i}"),
-                json!({"name": "item", "amount": 1}),
-            )
-        };
-        seed_batch(&mut s, 2, MAIN_WORLD, (0..4097).map(mk).collect(), vec![]);
-        let r = check_and_install(&mut s, &add_m(int, scale, true), 1, 3);
-        if ok {
-            assert_eq!(r.expect("ok").version, 2);
-        } else {
-            assert_mig_msg(r, "4,096-row migration scan limit");
+        for (int, scale, ok) in [(true, 3, true), (false, 3, true), (false, 2, false)] {
+            let mut s = seeded(&add_m(int, 3, false), "na");
+            let mk = |i| json_fact(ITEM, &format!("row-{i}"), json!({"name": "item", "amount": 1}));
+            seed_batch(&mut s, 2, MAIN_WORLD, (0..population).map(mk).collect(), vec![]);
+            let r = check_and_install(&mut s, &add_m(int, scale, true), 1, 3);
+            if ok {
+                assert_eq!(r.expect("ok").version, 2);
+            } else {
+                assert_mig_msg(r, "4,096-row migration scan limit");
+            }
         }
     }
 }
@@ -869,167 +829,162 @@ fn retained_law_history_rejects_substituted_models() {
     });
 }
 
-#[test]
-fn law_scope_and_modality_are_checked_before_rows() {
-    let (base, base_in) = governing_law_input("self.name != 'bad'", 1);
-    let mut snap = base.definitions_snapshot();
-    snap.object_types
-        .push(from_v(json!({"name": "defs.Child", "extends": ITEM})));
-    let inh = Model::from_snapshot(&snap).expect("m");
-    assert_eq!(
-        inh.governing_laws("defs.Child").expect("c"),
-        inh.governing_laws(ITEM).expect("i")
-    );
-    let with_law = |patch: fn(&mut Json)| {
-        let mut ms = snap.clone();
-        let mut l = serde_json::to_value(&ms.law_artifacts[0]).expect("l");
-        patch(&mut l);
-        ms.law_artifacts[0] = from_v(l);
-        Model::from_snapshot(&ms).expect("m")
-    };
-    let app_root: fn(&mut Json) = |l| {
-        l["payload"]["scope"]["root"] = json!({"kind": "app", "id": "defs"});
-    };
-    let mixed = with_law(|l| l["payload"]["scope"]["objectTypes"] = json!([ITEM, "defs.Child"]));
-    let err = mixed.governing_laws("defs.Child").expect_err("mixed");
-    let unsup = "core.laws.unsupported_semantics";
-    assert!(matches!(err, CellError::UnsupportedLawScope { .. }));
-    assert!(err.to_string().contains(unsup));
-    assert!(matches!(
-        with_law(app_root).governing_laws(ITEM),
-        Err(CellError::UnsupportedLawScope { .. })
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn law_scope_and_modality_are_checked_before_rows(at in 2u64..40) {
+        let (base, base_in) = governing_law_input("self.name != 'bad'", 1);
+        let mut snap = base.definitions_snapshot();
+        snap.object_types.push(from_v(json!({"name": "defs.Child", "extends": ITEM})));
+        let inh = Model::from_snapshot(&snap).expect("m");
+        assert_eq!(
+            inh.governing_laws("defs.Child").expect("c"),
+            inh.governing_laws(ITEM).expect("i")
+        );
+        let with_law = |patch: fn(&mut Json)| {
+            let mut ms = snap.clone();
+            let mut l = serde_json::to_value(&ms.law_artifacts[0]).expect("l");
+            patch(&mut l);
+            ms.law_artifacts[0] = from_v(l);
+            Model::from_snapshot(&ms).expect("m")
+        };
+        let app_root: fn(&mut Json) = |l| {
+            l["payload"]["scope"]["root"] = json!({"kind": "app", "id": "defs"});
+        };
+        let mixed =
+            with_law(|l| l["payload"]["scope"]["objectTypes"] = json!([ITEM, "defs.Child"]));
+        let err = mixed.governing_laws("defs.Child").expect_err("mixed");
+        let unsup = "core.laws.unsupported_semantics";
+        assert!(matches!(err, CellError::UnsupportedLawScope { .. }));
+        assert!(err.to_string().contains(unsup));
+        assert!(matches!(
+            with_law(app_root).governing_laws(ITEM),
+            Err(CellError::UnsupportedLawScope { .. })
+        ));
 
-    let mut s = HostStore::open_in_memory(base.clone()).expect("s");
-    s.install_definitions(base, base_in, Some(0), SCOPE)
-        .expect("v1");
-    let patches: [fn(&mut Json); 2] = [app_root, |l| {
-        l["payload"]["modality"] = json!({"kind": "eventually"});
-    }];
-    for patch in patches {
-        let (cand, mut inp) = governing_law_input("self.name != 'bad'", 2);
-        let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-        patch(arts.iter_mut().find(|a| a["kind"] == "law").expect("l"));
-        let envs: Vec<ArtifactEnvelope> = from_v(Json::Array(arts));
-        inp.canonical_set = canon_of(&envs);
-        let m = cand.with_governing_laws(&envs).expect("m");
-        match s.install_definitions(m, inp, Some(1), SCOPE) {
-            Err(CellError::DefinitionLawRefused {
-                checked: 0,
-                findings,
-                ..
-            }) => {
-                assert!(findings.iter().any(|f| f.message.contains(unsup)));
+        let mut s = HostStore::open_in_memory(base.clone()).expect("s");
+        s.install_definitions(base, base_in, Some(0), SCOPE).expect("v1");
+        let patches: [fn(&mut Json); 2] = [app_root, |l| {
+            l["payload"]["modality"] = json!({"kind": "eventually"});
+        }];
+        for patch in patches {
+            let (cand, mut inp) = governing_law_input("self.name != 'bad'", at);
+            let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
+            patch(arts.iter_mut().find(|a| a["kind"] == "law").expect("l"));
+            let envs: Vec<ArtifactEnvelope> = from_v(Json::Array(arts));
+            inp.canonical_set = canon_of(&envs);
+            let m = cand.with_governing_laws(&envs).expect("m");
+            match s.install_definitions(m, inp, Some(1), SCOPE) {
+                Err(CellError::DefinitionLawRefused { checked: 0, findings, .. }) => {
+                    assert!(findings.iter().any(|f| f.message.contains(unsup)));
+                }
+                other => panic!("got {other:?}"),
             }
-            other => panic!("got {other:?}"),
         }
     }
 }
 
 const CORRUPT_ROOT: &str = r"UPDATE _norn_fact_values SET root_type='defs.Child' WHERE object_type='defs.Child' AND version=1";
 
-#[test]
-fn historical_identity_survives_type_removal_and_reparenting() {
-    let lim = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
-    let mk = |parent: Option<&str>| {
-        let mut d = vec![
-            json!({"name": "defs.A", "properties": [text_property("name")]}),
-            json!({"name": "defs.B", "properties": [text_property("name")]}),
-        ];
-        if let Some(p) = parent {
-            d.push(json!({"name": "defs.Child", "extends": p}));
-        }
-        model_from_json(d)
-    };
-    let wr = |k: &str| json_fact(k, "same", json!({"name": "retained"}));
-    for (old_r, new_r) in [("defs.B", "defs.A"), ("defs.A", "defs.B")] {
-        for unrelated in 1_u64..=4 {
-            let orig = mk(Some(old_r));
-            let dir = tempfile::tempdir().expect("dir");
-            let path = dir.path().join("cell.sqlite");
-            let mut s = open_at(&path, orig.clone());
-            s.inst(&orig, "id-v1", 1, Some(0));
-            for v in 1..=unrelated {
-                s.put_at(wr(new_r), v.saturating_add(1));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn historical_identity_survives_type_removal_and_reparenting(unrelated in 1_u64..12) {
+        let lim = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
+        let mk = |parent: Option<&str>| {
+            let mut d = vec![
+                json!({"name": "defs.A", "properties": [text_property("name")]}),
+                json!({"name": "defs.B", "properties": [text_property("name")]}),
+            ];
+            if let Some(p) = parent {
+                d.push(json!({"name": "defs.Child", "extends": p}));
             }
-            let at = unrelated.saturating_add(2);
-            s.put_at(wr("defs.Child"), at);
-            let cut = KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(at),
-                frontier: at,
-            };
-            s.put_at(delete_row("defs.Child", "same"), at.saturating_add(1));
-            let load_ev = |s: &HostStore, kind| {
-                let mut bud = DecodeBudget::new(&lim);
-                s.read()
-                    .fact_evidence_known_at_with_budget(MAIN_WORLD, kind, "same", cut, &mut bud)
-            };
-            for (idx, parent) in (0_u64..).zip([None, Some(new_r)]) {
-                let cand = mk(parent);
-                let ts = at.saturating_add(idx).saturating_add(2);
-                s.inst(&cand, "id-next", ts, Some(idx.saturating_add(1)));
-                drop(s);
-                s = open_at(&path, cand);
-                for kind in ["defs.Child", old_r] {
-                    let HistoricalEvidence::Found(p) = load_ev(&s, kind).expect("ok") else {
-                        panic!("lost")
-                    };
-                    let snap = p.snapshot();
-                    assert_eq!((snap.root_type.as_str(), snap.version), (old_r, 1));
+            model_from_json(d)
+        };
+        let wr = |k: &str| json_fact(k, "same", json!({"name": "retained"}));
+        for (old_r, new_r) in [("defs.B", "defs.A"), ("defs.A", "defs.B")] {
+            {
+                let orig = mk(Some(old_r));
+                let dir = tempfile::tempdir().expect("dir");
+                let path = dir.path().join("cell.sqlite");
+                let mut s = open_at(&path, orig.clone());
+                s.inst(&orig, "id-v1", 1, Some(0));
+                for v in 1..=unrelated {
+                    s.put_at(wr(new_r), v.saturating_add(1));
                 }
+                let at = unrelated.saturating_add(2);
+                s.put_at(wr("defs.Child"), at);
+                let cut =
+                    KnowledgeCutoff { recorded_at: LogicalTime::from_millis(at), frontier: at };
+                s.put_at(delete_row("defs.Child", "same"), at.saturating_add(1));
+                let load_ev = |s: &HostStore, kind| {
+                    let mut bud = DecodeBudget::new(&lim);
+                    s.read()
+                        .fact_evidence_known_at_with_budget(MAIN_WORLD, kind, "same", cut, &mut bud)
+                };
+                for (idx, parent) in (0_u64..).zip([None, Some(new_r)]) {
+                    let cand = mk(parent);
+                    let ts = at.saturating_add(idx).saturating_add(2);
+                    s.inst(&cand, "id-next", ts, Some(idx.saturating_add(1)));
+                    drop(s);
+                    s = open_at(&path, cand);
+                    for kind in ["defs.Child", old_r] {
+                        let HistoricalEvidence::Found(p) = load_ev(&s, kind).expect("ok") else {
+                            panic!("lost")
+                        };
+                        let snap = p.snapshot();
+                        assert_eq!((snap.root_type.as_str(), snap.version), (old_r, 1));
+                    }
+                }
+                let raw = rusqlite::Connection::open(&path).expect("c");
+                raw.execute(CORRUPT_ROOT, []).expect("u");
+                assert!(load_ev(&s, "defs.Child").is_err());
             }
-            let raw = rusqlite::Connection::open(&path).expect("c");
-            raw.execute(CORRUPT_ROOT, []).expect("u");
-            assert!(load_ev(&s, "defs.Child").is_err());
         }
     }
 }
 
 const SUB_BASE: &str = r#"[{"name":"crm.Customer","properties":[{"id":"customer_number","type":{"kind":"text"}}]},{"name":"crm.KeyAccount","extends":"crm.Customer","properties":[{"id":"account_manager","type":{"kind":"text"}}]},{"name":"test.Sub","extends":"crm.KeyAccount","identity":[]},{"name":"test.Leaf","extends":"test.Sub"}]"#;
 
-#[test]
-fn subtype_composite_keys_track_concrete_rows() {
-    let sub_m = |key: bool| {
-        let mut defs: Vec<Json> = from_v(j(SUB_BASE));
-        if key {
-            let props = ["account_manager", "customer_number"];
-            defs[2]["identity"] = json!([{"name": "by_manager", "properties": props}]);
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn subtype_composite_keys_track_concrete_rows(manager in "mgr-[a-z]{1,20}") {
+        let sub_m = |key: bool| {
+            let mut defs: Vec<Json> = from_v(j(SUB_BASE));
+            if key {
+                let props = ["account_manager", "customer_number"];
+                defs[2]["identity"] = json!([{"name": "by_manager", "properties": props}]);
+            }
+            model_from_json(defs)
+        };
+        let acc = |ty: &str, k: &str, mgr: &str, num: &str| {
+            json_fact(ty, k, json!({"account_manager": mgr, "customer_number": num}))
+        };
+        let mut s = HostStore::open_in_memory(sub_m(true)).expect("s");
+        s.put_at(acc("test.Sub", "a", manager.as_str(), "123"), 1);
+        s.put_at(acc("test.Sub", "b", manager.as_str(), "456"), 2);
+        s.put_at(acc("crm.KeyAccount", "parent", manager.as_str(), "123"), 3);
+        assert_sqlite_err(&mut s, acc("test.Sub", "c", manager.as_str(), "123"), 4);
+        let set_mgr = |m: &str, t| set_fact("crm.KeyAccount", "a", "account_manager", m, t);
+        s.commit(&set_mgr("Pat", 5)).expect("set");
+        s.put_at(acc("test.Sub", "c", manager.as_str(), "123"), 6);
+        for req in [set_mgr(manager.as_str(), 7), batch(acc("test.Sub", "c", "Pat", "123"), 7)] {
+            assert!(matches!(s.commit(&req), Err(CellError::Sqlite(_))));
         }
-        model_from_json(defs)
-    };
-    let acc = |ty: &str, k: &str, mgr: &str, num: &str| {
-        json_fact(
-            ty,
-            k,
-            json!({"account_manager": mgr, "customer_number": num}),
-        )
-    };
-    let mut s = HostStore::open_in_memory(sub_m(true)).expect("s");
-    s.put_at(acc("test.Sub", "a", "Sam", "123"), 1);
-    s.put_at(acc("test.Sub", "b", "Sam", "456"), 2);
-    s.put_at(acc("crm.KeyAccount", "parent", "Sam", "123"), 3);
-    assert_sqlite_err(&mut s, acc("test.Sub", "c", "Sam", "123"), 4);
-    let set_mgr = |m: &str, t| set_fact("crm.KeyAccount", "a", "account_manager", m, t);
-    s.commit(&set_mgr("Pat", 5)).expect("set");
-    s.put_at(acc("test.Sub", "c", "Sam", "123"), 6);
-    for req in [
-        set_mgr("Sam", 7),
-        batch(acc("test.Sub", "c", "Pat", "123"), 7),
-    ] {
-        assert!(matches!(s.commit(&req), Err(CellError::Sqlite(_))));
-    }
-    s.put_at(acc("test.Sub", "c", "Lee", "123"), 8);
-    s.put_at(acc("test.Sub", "d", "Sam", "123"), 9);
-    s.put_at(delete_row("test.Sub", "a"), 10);
-    s.put_at(acc("test.Sub", "e", "Pat", "123"), 11);
+        s.put_at(acc("test.Sub", "c", "Lee", "123"), 8);
+        s.put_at(acc("test.Sub", "d", manager.as_str(), "123"), 9);
+        s.put_at(delete_row("test.Sub", "a"), 10);
+        s.put_at(acc("test.Sub", "e", "Pat", "123"), 11);
 
-    for (num, collides) in [("123", true), ("456", false)] {
-        let mut s = seeded(&sub_m(false), "sv1");
-        s.put_at(acc("test.Sub", "a", "Sam", "123"), 2);
-        s.put_at(acc("test.Leaf", "b", "Sam", num), 3);
-        assert_migration(&mut s, &sub_m(true), 1, 4, !collides);
-        if !collides {
-            assert_sqlite_err(&mut s, acc("test.Sub", "c", "Sam", num), 5);
+        for (num, collides) in [("123", true), ("456", false)] {
+            let mut s = seeded(&sub_m(false), "sv1");
+            s.put_at(acc("test.Sub", "a", manager.as_str(), "123"), 2);
+            s.put_at(acc("test.Leaf", "b", manager.as_str(), num), 3);
+            assert_migration(&mut s, &sub_m(true), 1, 4, !collides);
+            if !collides {
+                assert_sqlite_err(&mut s, acc("test.Sub", "c", manager.as_str(), num), 5);
+            }
         }
     }
 }
@@ -1039,120 +994,105 @@ const EXT_ORIG: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type"
 const EXT_EXT: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[{"id":"body","type":{"kind":"text"}}],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#;
 const EXT_REM: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#;
 
-#[test]
-fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties() {
-    let from_raw = |s: &str| {
-        let mut d: Vec<Json> = from_v(j(s));
-        d.extend(from_v::<Vec<Json>>(j(EXT_DESC)));
-        model_from_json(d)
-    };
-    let [orig, extended, removed] = [EXT_ORIG, EXT_EXT, EXT_REM].map(from_raw);
-    let mut s = seeded(&orig, "ext-v1");
-    let policy = |ty: &str, key: &str, id: &str, title: &str, body: &str| {
-        json_fact(ty, key, json!({"id": id, "title": title, "body": body}))
-    };
-    let rows = vec![
-        json_fact("app.Owner", "o-1", json!({"name": "Legal"})),
-        policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
-        policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
-    ];
-    seed_batch(
-        &mut s,
-        2,
-        MAIN_WORLD,
-        rows,
-        vec![add_link("app.Policy", "owner", "p-1", "o-1")],
-    );
-    let orphan = "removing property `app.Policy.body` would orphan stored values";
-    assert_mig_msg(check_and_install(&mut s, &removed, 1, 3), orphan);
-    let mut big = seeded(&orig, "ext-big");
-    let row = |i: u32| {
-        let k = i.to_string();
-        policy("app.Leaf", &k, &k, &k, "B")
-    };
-    seed_batch(
-        &mut big,
-        2,
-        MAIN_WORLD,
-        (0..2100).map(row).collect(),
-        vec![],
-    );
-    let inp = install_input("ext-big-check", 3, &extended);
-    let over = big.check_definitions_in_scope(&extended, &inp, Some(1), SCOPE);
-    assert_mig_msg(over, "4,096-row");
-    check_and_install(&mut s, &extended, 1, 4).expect("adding extends must migrate cleanly");
-    for ty in ["app.Policy", "gov.Norm"] {
-        let p = s.obj(MAIN_WORLD, ty, "p-1").expect("p-1 readable");
-        let g = |k| p.values.get(k).and_then(Value::as_str);
-        assert_eq!((p.object_type.as_str(), p.version), ("app.Leaf", 1));
-        let got = [g("id"), g("title"), g("body"), g("norm_kind")];
-        assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
-    }
-    let link = s
-        .read()
-        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
-    assert!(link.expect("link").is_some());
-    for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
-        let rd = s.read();
-        assert_eq!(
-            rd.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"),
-            1
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties(owner in "owner-[a-z]{1,20}") {
+        let from_raw = |s: &str| {
+            let mut d: Vec<Json> = from_v(j(s));
+            d.extend(from_v::<Vec<Json>>(j(EXT_DESC)));
+            model_from_json(d)
+        };
+        let [orig, extended, removed] = [EXT_ORIG, EXT_EXT, EXT_REM].map(from_raw);
+        let mut s = seeded(&orig, "ext-v1");
+        let policy = |ty: &str, key: &str, id: &str, title: &str, body: &str| {
+            json_fact(ty, key, json!({"id": id, "title": title, "body": body}))
+        };
+        let rows = vec![
+            json_fact("app.Owner", owner.as_str(), json!({"name": "Legal"})),
+            policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
+            policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
+        ];
+        seed_batch(
+            &mut s,
+            2,
+            MAIN_WORLD,
+            rows,
+            vec![add_link("app.Policy", "owner", "p-1", owner.as_str())],
         );
-        let v = rd
-            .object_at_version(MAIN_WORLD, ty, "p-1", 1)
-            .expect("read");
-        assert_eq!(v.expect("retained").object_type.as_str(), "app.Leaf");
+        let orphan = "removing property `app.Policy.body` would orphan stored values";
+        assert_mig_msg(check_and_install(&mut s, &removed, 1, 3), orphan);
+        let mut big = seeded(&orig, "ext-big");
+        let row = |i: u32| {
+            let k = i.to_string();
+            policy("app.Leaf", &k, &k, &k, "B")
+        };
+        seed_batch(&mut big, 2, MAIN_WORLD, (0..2100).map(row).collect(), vec![]);
+        let inp = install_input("ext-big-check", 3, &extended);
+        let over = big.check_definitions_in_scope(&extended, &inp, Some(1), SCOPE);
+        assert_mig_msg(over, "4,096-row");
+        check_and_install(&mut s, &extended, 1, 4).expect("adding extends must migrate cleanly");
+        for ty in ["app.Policy", "gov.Norm"] {
+            let p = s.obj(MAIN_WORLD, ty, "p-1").expect("p-1 readable");
+            let g = |k| p.values.get(k).and_then(Value::as_str);
+            assert_eq!((p.object_type.as_str(), p.version), ("app.Leaf", 1));
+            let got = [g("id"), g("title"), g("body"), g("norm_kind")];
+            assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
+        }
+        let link = s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", owner.as_str());
+        assert!(link.expect("link").is_some());
+        for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
+            let rd = s.read();
+            assert_eq!(rd.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"), 1);
+            let v = rd.object_at_version(MAIN_WORLD, ty, "p-1", 1).expect("read");
+            assert_eq!(v.expect("retained").object_type.as_str(), "app.Leaf");
+        }
+        assert_sqlite_err(&mut s, policy("app.Leaf", "p-3", "POL-3", "Retention", "dup"), 5);
+        s.commit(&set_fact("app.Policy", "p-1", "body", "Keep 10y", 5)).expect("update");
+        let updated = s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated");
+        assert_eq!(updated.version, 2);
+        s.put_at(delete_row("app.Policy", "p-2"), 6);
+        assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
     }
-    assert_sqlite_err(
-        &mut s,
-        policy("app.Leaf", "p-3", "POL-3", "Retention", "dup"),
-        5,
-    );
-    s.commit(&set_fact("app.Policy", "p-1", "body", "Keep 10y", 5))
-        .expect("update");
-    let updated = s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated");
-    assert_eq!(updated.version, 2);
-    s.put_at(delete_row("app.Policy", "p-2"), 6);
-    assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
-}
 
-#[test]
-#[rustfmt::skip]
-fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
-    let v1 = total_invariant_model(true, None, false);
-    let version = |minimum| {
-        let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
-        let mut inv=non_negative_total();
-        inv[0]["id"]=json!("minimum");
-        inv[0]["rule"]["ruleId"]=json!("minimum");
-        inv[0]["rule"]["program"]["body"]["lets"][1]["op"]["value"]["value"]=json!(minimum);
-        inv[0]["message"]=json!("minimum total");
-        row["invariants"]=inv;
-        model_from_json(vec![row])
-    };
-    let mut store = seeded(&v1, "v1");
-    store.bind("scope", SCOPE).expect("scope");
-    for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
-        store.put_at(total_fact(ITEM, key, total), time);
-    }
-    let snapshot = |s: &HostStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
-    let before = snapshot(&store);
-    let v2 = store.inst(&version(0), "v2", 4, Some(1));
-    assert_eq!(v2.version, 2);
-    let live = snapshot(&store);
-    for (old, mut new) in before.into_iter().zip(live) {
-        assert_eq!(new.values.remove("note"), Some(Value::Null));
-        assert_eq!(new, old);
-    }
-    let state = store.read().dump().expect("state");
-    assert!(matches!(store.try_inst(&version(5), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
-    assert_eq!(store.defs(None), Some(v2));
-    assert_eq!(store.read().dump().expect("state"), state);
+    #[test]
+    #[rustfmt::skip]
+    fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers(minimum in 4i64..=7) {
+        let v1 = total_invariant_model(true, None, false);
+        let version = |minimum| {
+            let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
+            let mut inv=non_negative_total();
+            inv[0]["id"]=json!("minimum");
+            inv[0]["rule"]["ruleId"]=json!("minimum");
+            inv[0]["rule"]["program"]["body"]["lets"][1]["op"]["value"]["value"]=json!(minimum);
+            inv[0]["message"]=json!("minimum total");
+            row["invariants"]=inv;
+            model_from_json(vec![row])
+        };
+        let mut store = seeded(&v1, "v1");
+        store.bind("scope", SCOPE).expect("scope");
+        for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
+            store.put_at(total_fact(ITEM, key, total), time);
+        }
+        let snapshot = |s: &HostStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
+        let before = snapshot(&store);
+        let v2 = store.inst(&version(0), "v2", 4, Some(1));
+        assert_eq!(v2.version, 2);
+        let live = snapshot(&store);
+        for (old, mut new) in before.into_iter().zip(live) {
+            assert_eq!(new.values.remove("note"), Some(Value::Null));
+            assert_eq!(new, old);
+        }
+        let state = store.read().dump().expect("state");
+        assert!(matches!(store.try_inst(&version(minimum), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
+        assert_eq!(store.defs(None), Some(v2));
+        assert_eq!(store.read().dump().expect("state"), state);
 
-    let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
-    let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
-    assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
-    assert_eq!(host.owner().read().dump().expect("state"), state);
+        let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
+        let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
+        assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
+        assert_eq!(host.owner().read().dump().expect("state"), state);
+    }
 }
 
 #[cfg(feature = "native")]
@@ -1209,67 +1149,73 @@ mod mitosis_split {
         let (left, right, proof) = mitosis(&parent, &plan, partition)?; forge(&parent, &left); verify_mitosis(&parent, &left, &right, &proof)
     }
 
+    proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
     #[test]
-    fn mitosis_conserves_both_branches_and_binds_each_child_frontier() {
-        let (mut parent, plan) = parent(false);
-        commit(&mut parent, &lineage([("a-1", "a-2"), ("b-1", "b-2")]));
-        let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
-        verify_mitosis(&parent, &left, &right, &proof).expect("conservation");
-        let provisioned = [&parent, &left, &right].map(|s| s.conn.query_optional("SELECT 1 FROM _norn_meta WHERE key = 'binding:provision'", &[], |_| Ok(())).expect("meta").is_some());
-        assert_eq!((provisioned, proof.left_count, proof.right_count), ([true, false, false], 2, 2));
-        assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
-        assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
-        let (hash, seq) = ("0".repeat(64), proof.right_head_seq + 1);
-        for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
-            MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
-            assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");
+        fn mitosis_conserves_both_branches_and_binds_each_child_frontier(forgery in "[0-9a-f]{64}") {
+            let (mut parent, plan) = parent(false);
+            commit(&mut parent, &lineage([("a-1", "a-2"), ("b-1", "b-2")]));
+            let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
+            verify_mitosis(&parent, &left, &right, &proof).expect("conservation");
+            let provisioned = [&parent, &left, &right].map(|s| s.conn.query_optional("SELECT 1 FROM _norn_meta WHERE key = 'binding:provision'", &[], |_| Ok(())).expect("meta").is_some());
+            assert_eq!((provisioned, proof.left_count, proof.right_count), ([true, false, false], 2, 2));
+            assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
+            assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
+            let (hash, seq) = (forgery, proof.right_head_seq.saturating_add(1));
+            for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
+                MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
+                assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");
+            }
+            let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
+            assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
+            let edge = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
+            let dangling = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
+            let retimed = |_: &HostStore, l: &HostStore| {
+                let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
+                l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
+                let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
+                let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
+                l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
+            let asof_child = |_: &HostStore, l: &HostStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+            let asof_parent = |p: &HostStore, _: &HostStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+            let forges: [(Forge, &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
+            for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
+            for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
+                assert_eq!((child.read().pending_commands().expect("outbox").len(), child.read().pending_timers().expect("timers").len()), (1, 1));
+                let positioned = vec![EffectRow::Enqueue { command: command("late", Some(u64::MAX >> 11)) }];
+                let refused = child.commit(&CommitBatch { effects: positioned, ..writes_batch(SCOPE, 4, Vec::new()) });
+                assert!(matches!(refused, Err(CellError::ComputeRefused("outbox.enqueue_position_reserved"))), "{refused:?}"); child.put_at(put_type(ITEM, id, "updated", None), 4);
+                for version in [None, Some(1)] { assert_eq!(child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage").get("name"), Some(&vec!["restricted".to_owned()])); }
+            }
         }
-        let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
-        assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
-        let edge = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
-        let dangling = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
-        let retimed = |_: &HostStore, l: &HostStore| {
-            let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
-            l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
-            let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
-            let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
-            l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
-        let asof_child = |_: &HostStore, l: &HostStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
-        let asof_parent = |p: &HostStore, _: &HostStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
-        let forges: [(Forge, &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
-        for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
-        for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
-            assert_eq!((child.read().pending_commands().expect("outbox").len(), child.read().pending_timers().expect("timers").len()), (1, 1));
-            let positioned = vec![EffectRow::Enqueue { command: command("late", Some(u64::MAX >> 11)) }];
-            let refused = child.commit(&CommitBatch { effects: positioned, ..writes_batch(SCOPE, 4, Vec::new()) });
-            assert!(matches!(refused, Err(CellError::ComputeRefused("outbox.enqueue_position_reserved"))), "{refused:?}"); child.put_at(put_type(ITEM, id, "updated", None), 4);
-            for version in [None, Some(1)] { assert_eq!(child.read().effective_markings(MAIN_WORLD, ITEM, id, version).expect("markings").expect("lineage").get("name"), Some(&vec!["restricted".to_owned()])); }
-        }
-    }
+}
 
+    proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(3))]
     #[test]
-    fn mitosis_refuses_state_that_no_single_child_can_own() {
-        let cases: [Case; 9] = [
-            (false, |p| commit(p, &links_batch(SCOPE, 3, vec![add_link(ITEM, "children", "a-1", "b-2")])), "mitosis.cross_boundary_link"),
-            (false, |p| commit(p, &lineage([("a-1", "b-2"), ("b-1", "b-2")])), "mitosis.cross_boundary_lineage"),
-            (false, |p| commit(p, &links_batch(SCOPE, 3, vec![norn_cell::LinkChange::Remove { object_type: ITEM.into(), link: "children".into(), source: "a-1".into(), target: "b-2".into(), target_type: None }])), "mitosis.cross_boundary_link"),
-            (false, |p| commit(p, &CommitBatch { idempotency_key: Some("retry".to_owned()), ..touch() }), "mitosis.idempotency_fence"),
-            (false, |p| commit(p, &CommitBatch { marking_predicate_reads: vec![(from_v(json!(ITEM)), vec!["name".to_owned()])], ..touch() }), "mitosis.cross_boundary_lineage"),
-            (false, |p| {
-                let change: MarkingDeclassification = from_v(json!({"objectType": ITEM, "key": "a-1", "property": "name", "expectedVersion": 1,
-                    "markings": ["restricted"], "actor": "officer", "reason": "approved disclosure"}));
-                let events = vec![change.ledger_event().expect("declassification event")];
-                commit(p, &CommitBatch { events, marking_declassifications: vec![change], ..writes_batch(SCOPE, 3, Vec::new()) });
-            }, "mitosis.requires_declassification_evidence"),
-            (false, |p| p.conn.execute_batch("CREATE TABLE stray (x); INSERT INTO stray VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
-            (false, |p| p.conn.execute_batch("CREATE TABLE sqliteXnotes (x); INSERT INTO sqliteXnotes VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
-            (true, |_| {}, "mitosis.cross_partition_invariant"),
-        ];
-        for (identity, mutate, code) in cases {
-            let (mut parent, plan) = parent(identity);
-            mutate(&mut parent);
-            let refused = mitosis(&parent, &plan, partition).map(|(_, _, proof)| proof);
-            assert!(matches!(refused, Err(CellError::ComputeRefused(found)) if found == code), "{code}: {refused:?}");
+        fn mitosis_refuses_state_that_no_single_child_can_own(child in "c[0-9a-f]{31}") {
+            let cases: [Case; 9] = [
+                (false, |p| commit(p, &links_batch(SCOPE, 3, vec![add_link(ITEM, "children", "a-1", "b-2")])), "mitosis.cross_boundary_link"),
+                (false, |p| commit(p, &lineage([("a-1", "b-2"), ("b-1", "b-2")])), "mitosis.cross_boundary_lineage"),
+                (false, |p| commit(p, &links_batch(SCOPE, 3, vec![norn_cell::LinkChange::Remove { object_type: ITEM.into(), link: "children".into(), source: "a-1".into(), target: "b-2".into(), target_type: None }])), "mitosis.cross_boundary_link"),
+                (false, |p| commit(p, &CommitBatch { idempotency_key: Some("retry".to_owned()), ..touch() }), "mitosis.idempotency_fence"),
+                (false, |p| commit(p, &CommitBatch { marking_predicate_reads: vec![(from_v(json!(ITEM)), vec!["name".to_owned()])], ..touch() }), "mitosis.cross_boundary_lineage"),
+                (false, |p| {
+                    let change: MarkingDeclassification = from_v(json!({"objectType": ITEM, "key": "a-1", "property": "name", "expectedVersion": 1,
+                        "markings": ["restricted"], "actor": "officer", "reason": "approved disclosure"}));
+                    let events = vec![change.ledger_event().expect("declassification event")];
+                    commit(p, &CommitBatch { events, marking_declassifications: vec![change], ..writes_batch(SCOPE, 3, Vec::new()) });
+                }, "mitosis.requires_declassification_evidence"),
+                (false, |p| p.conn.execute_batch("CREATE TABLE stray (x); INSERT INTO stray VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
+                (false, |p| p.conn.execute_batch("CREATE TABLE sqliteXnotes (x); INSERT INTO sqliteXnotes VALUES (1)").expect("stray"), "mitosis.unsupported_cell_state"),
+                (true, |_| {}, "mitosis.cross_partition_invariant"),
+            ];
+            for (identity, mutate, code) in cases {
+                let (mut parent, mut plan) = parent(identity); plan.left.cell_id=CellId::try_from(child.clone()).expect("generated child");
+                mutate(&mut parent);
+                let refused = mitosis(&parent, &plan, partition).map(|(_, _, proof)| proof);
+                assert!(matches!(refused, Err(CellError::ComputeRefused(found)) if found == code), "{code}: {refused:?}");
+            }
         }
-    }
+}
 }

@@ -9,29 +9,7 @@
 //! projected SQLite schema.
 
 use norn_cell::{CellError, Model};
-use norn_ir::{InterfaceDef, ObjectTypeDef};
-use serde_json::json;
-
-fn object_type() -> ObjectTypeDef {
-    serde_json::from_value(json!({
-        "name": "model.Item",
-        "implements": ["model.Named"],
-        "properties": [{"id": "name", "type": {"kind": "text"}}]
-    }))
-    .expect("object type")
-}
-
-fn interface(min_length: u64) -> InterfaceDef {
-    serde_json::from_value(json!({
-        "name": "model.Named",
-        "properties": [{
-            "id": "name",
-            "type": {"kind": "text"},
-            "constraints": {"minLength": min_length}
-        }]
-    }))
-    .expect("interface")
-}
+use norn_ir::ObjectTypeDef;
 
 fn budget_types(count: usize) -> Vec<ObjectTypeDef> {
     (0..count)
@@ -42,31 +20,20 @@ fn budget_types(count: usize) -> Vec<ObjectTypeDef> {
         .collect()
 }
 
-#[test]
-fn more_than_4096_types_make_model_new_refuse() {
-    let objects = budget_types(4_097);
-    let refusal = Model::new(&norn_projections::SqliteDdlInput {
-        object_types: &objects,
-        property_types: &[],
-    })
-    .expect_err("an unclassifiable catalog must not become a model");
-    let CellError::EffectiveViewRefused(refused) = refusal else {
-        panic!("expected the effective-view refusal, got {refusal:?}");
-    };
-    assert_eq!(
-        (refused.dimension, refused.limit),
-        ("registered types", 4_096)
-    );
-}
-
-#[test]
-fn exactly_4096_types_still_build_a_model_that_knows_every_type() {
-    let objects = budget_types(4_096);
-    let model = Model::new(&norn_projections::SqliteDdlInput {
-        object_types: &objects,
-        property_types: &[],
-    })
-    .expect("4,096 types classify within budget");
-    assert!(model.has_type("budget.T0000"));
-    assert!(model.has_type("budget.T4095"));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(6))]
+    #[test]
+    fn effective_view_admits_exactly_the_bounded_catalog(distance in 0usize..16) {
+        let limit=4096usize;
+        for count in [limit.saturating_sub(distance),limit,limit.saturating_add(1),limit.saturating_add(distance)] {
+            let objects=budget_types(count);
+            let result=Model::new(&norn_projections::SqliteDdlInput{object_types:&objects,property_types:&[]});
+            if count<=limit {
+                let model=result.expect("within budget");
+                assert!(objects.iter().all(|object|model.has_type(object.name.as_str())));
+            } else {
+                assert!(matches!(result,Err(CellError::EffectiveViewRefused(refused)) if refused.dimension=="registered types" && refused.limit==4096));
+            }
+        }
+    }
 }

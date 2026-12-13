@@ -70,130 +70,46 @@ fn rq_src(source_type: &str, requires_sources: bool) -> RunQuestionSource {
     }
 }
 
-#[test]
-fn a_start_records_the_run_and_later_writes_refresh_it_in_the_same_commit() {
-    let mut store = store();
-    let s1 = batch(
-        10,
-        vec![put("run-1", "started")],
-        &[start("run-1", "billing.route.flow.rule")],
-    );
-    store.commit(&s1).expect("start");
-    let row = store
-        .read()
-        .flow_run("main", "run-1")
-        .expect("read")
-        .expect("recorded");
-    assert_eq!((row.generation, row.version), (1, 1));
-    assert_eq!(
-        (row.flow.id.as_str(), row.object_type.as_str()),
-        ("billing.route.flow.rule", RUN)
-    );
-    assert_eq!(row.state.as_deref(), Some("started"));
-    assert_eq!((row.created_at_ms, row.updated_at_ms), (10, 10));
-    let started = row.created_commit_seq;
-    assert_eq!(row.updated_commit_seq, started);
-
-    store
-        .commit(&batch(25, vec![put("run-1", "awaiting_perform_load")], &[]))
-        .expect("advance");
-    let row = store
-        .read()
-        .flow_run("main", "run-1")
-        .expect("read")
-        .expect("recorded");
-    assert_eq!(
-        (row.state.as_deref(), row.version),
-        (Some("awaiting_perform_load"), 2)
-    );
-    assert_eq!((row.created_at_ms, row.updated_at_ms), (10, 25));
-    assert_eq!(row.created_commit_seq, started);
-    assert!(row.updated_commit_seq > started);
-
-    store
-        .commit(&batch(30, vec![delete_row(RUN.to_owned(), "run-1")], &[]))
-        .expect("delete");
-    let row = store
-        .read()
-        .flow_run("main", "run-1")
-        .expect("read")
-        .expect("kept");
-    assert_eq!((row.state, row.version), (None, 3));
-}
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn run_projection_tracks_only_committed_transitions(id in "run-[a-z]{1,12}", start_time in 1u64..10000,delay in 1u64..500) {
+        let mut store=store();
+        let flow="billing.route.flow.rule";
+        let initial=||batch(start_time,vec![put(&id,"started")],&[start(&id,flow)]);
+        let reject=|store:&mut HostStore,request:CommitBatch,code:&str|{
+            let before=store.read().dump().expect("before");
+            assert_eq!(refusal(&store.commit(&request).expect_err("refuse")),Some(code));
+            assert_eq!(store.read().dump().expect("after"),before);
+        };
+        reject(&mut store,batch(start_time,Vec::new(),&[start(&id,flow)]),"run.start_invalid");
+        let mut wrong=start(&id,flow);
+        wrong.state_property="run_id".into();
+        wrong.object_type="billing.Other".into();
+        reject(&mut store,batch(start_time,vec![put(&id,"started")],&[wrong]),"run.start_invalid");
+        let mut malformed=initial();
+        malformed.events=vec![RuntimeValue::Object(BTreeMap::from([("type".into(),RuntimeValue::String(norn_cell::flow_run::RUN_STARTED.into()))]))];
+        reject(&mut store,malformed,"run.start_invalid");
+        assert!(store.read().flow_run("main",&id).expect("read").is_none());
+        let next=start_time.saturating_add(delay);
+        for (version,at,state,request) in [
+            (1,start_time,Some("started"),initial()),
+            (2,next,Some("awaiting_perform_load"),batch(next,vec![put(&id,"awaiting_perform_load")],&[])),
+            (3,next.saturating_add(delay),None,batch(next.saturating_add(delay),vec![delete_row(RUN.to_owned(),id.clone())],&[])),
+        ] {
+            store.commit(&request).expect("transition");
+            let row=store.read().flow_run("main",&id).expect("read").expect("row");
+            assert_eq!((row.generation,row.version,row.state.as_deref()),(1,version,state));
+            assert_eq!((row.flow.id.as_str(),row.object_type.as_str()),(flow,RUN));
+            assert_eq!((row.created_at_ms,row.updated_at_ms),(start_time,at));
+            assert_eq!((row.created_commit_seq,row.updated_commit_seq),(1,version));
+            if version==1 {reject(&mut store,initial(),"run.exists");}
+        }
+    }
 
 #[test]
-fn a_start_without_its_creating_write_or_a_repeated_start_commits_nothing() {
-    let mut store = store();
-    let ledger = |s: &HostStore| s.read().ledger(0).expect("ledger").len();
-    let orphan = store
-        .commit(&batch(10, Vec::new(), &[start("run-1", "flow.a")]))
-        .expect_err("no");
-    assert_eq!(
-        (refusal(&orphan), ledger(&store)),
-        (Some("run.start_invalid"), 0)
-    );
-    assert!(
-        store
-            .read()
-            .flow_run("main", "run-1")
-            .expect("read")
-            .is_none()
-    );
-
-    let mut wrong = start("run-1", "flow.a");
-    wrong.state_property = "run_id".into();
-    wrong.object_type = "billing.Other".into();
-    let wrong_b = batch(10, vec![put("run-1", "started")], &[wrong]);
-    let refused = store.commit(&wrong_b).expect_err("no");
-    assert_eq!(
-        (refusal(&refused), ledger(&store)),
-        (Some("run.start_invalid"), 0)
-    );
-    assert!(
-        store
-            .read()
-            .object("main", RUN, "run-1")
-            .expect("read")
-            .is_none()
-    );
-
-    let ok_b = batch(
-        10,
-        vec![put("run-1", "started")],
-        &[start("run-1", "flow.a")],
-    );
-    store.commit(&ok_b).expect("ok");
-    let committed = ledger(&store);
-    let dup = store
-        .commit(&batch(
-            11,
-            vec![put("run-1", "started")],
-            &[start("run-1", "flow.a")],
-        ))
-        .expect_err("already started");
-    assert_eq!(
-        (refusal(&dup), ledger(&store)),
-        (Some("run.exists"), committed)
-    );
-
-    let mut bad = batch(12, vec![put("run-2", "started")], &[]);
-    let tag = RuntimeValue::String(norn_cell::flow_run::RUN_STARTED.to_owned());
-    bad.events = vec![RuntimeValue::Object(BTreeMap::from([("type".into(), tag)]))];
-    assert_eq!(
-        refusal(&store.commit(&bad).expect_err("malformed")),
-        Some("run.start_invalid")
-    );
-    assert!(
-        store
-            .read()
-            .flow_run("main", "run-2")
-            .expect("read")
-            .is_none()
-    );
-}
-
-#[test]
-fn the_typed_commit_reader_skips_run_start_bookkeeping() {
+fn the_typed_commit_reader_skips_run_start_bookkeeping(key in "run-[a-z]{1,12}") {
+    let id=key.as_str();
     let mut cell = SqliteCell::<FactEvent, JsonObject, JsonObject>::open_in_memory(
         model(),
         "tenant/dev",
@@ -201,18 +117,18 @@ fn the_typed_commit_reader_skips_run_start_bookkeeping() {
     )
     .expect("cell");
     let values = BTreeMap::from([
-        ("run_id".into(), RuntimeValue::String("run-1".into())),
+        ("run_id".into(), RuntimeValue::String(id.into())),
         ("status".into(), RuntimeValue::String("started".into())),
     ]);
     let commit = CellCommit {
         writes: vec![FactWrite {
-            key: FactKey::new(RUN, "run-1"),
+            key: FactKey::new(RUN, id),
             expected: FactVersion::ABSENT,
             mutation: FactMutation::Put { values },
         }],
         ..CellCommit::empty()
     };
-    cell.commit_run_start(commit, &start("run-1", "flow.a"))
+    cell.commit_run_start(commit, &start(id, "flow.a"))
         .expect("run start");
     assert_eq!(cell.commits().expect("typed commits").len(), 1);
     let ledger = cell.owner().read().ledger(0).expect("ledger");
@@ -224,7 +140,7 @@ fn the_typed_commit_reader_skips_run_start_bookkeeping() {
 }
 
 #[test]
-fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_taint() {
+fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_taint(secret in r"canon\.[A-Z][a-z]{1,8}",restrict in proptest::bool::ANY) {
     let mut store = store();
     let commit_run = |s: &mut HostStore, time: u64, id: &str, sources: Vec<String>, req: bool| {
         let read = RunQuestionRead {
@@ -251,7 +167,7 @@ fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_t
         vec![RUN.into(), "canon.OrderLine".into()],
         false,
     );
-    commit_run(&mut store, 30, "run-b", vec!["canon.Secret".into()], true);
+    commit_run(&mut store, 30, "run-b", vec![secret.clone()], restrict);
     let reader = store.read();
     assert_eq!(
         reader
@@ -265,20 +181,13 @@ fn run_question_source_types_uses_persisted_per_run_evidence_without_later_run_t
             .expect("run-t"),
         vec![rq_src(RUN, false), rq_src("canon.OrderLine", false)]
     );
-    assert_eq!(
-        reader
-            .object_type_question_source_types("main", RUN)
-            .expect("type-wide"),
-        vec![
-            rq_src(RUN, false),
-            rq_src("canon.OrderLine", false),
-            rq_src("canon.Secret", true)
-        ]
-    );
+    let mut expected = vec![rq_src(RUN, false), rq_src("canon.OrderLine", false), rq_src(&secret, restrict)];
+    expected.sort_by(|a, b| a.source_type.cmp(&b.source_type));
+    assert_eq!(reader.object_type_question_source_types("main", RUN).expect("type-wide"), expected);
 }
 
 #[test]
-fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
+fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes(source in r"canon\.Source[a-z]{1,8}",requires in proptest::bool::ANY) {
     let defs: Vec<ObjectTypeDef> = serde_json::from_str(SUB_DEFS).expect("sub defs");
     let mut store =
         HostStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("m")).expect("store");
@@ -297,8 +206,8 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
     let read = RunQuestionRead {
         run_id: "sub-1".into(),
         object_type: "ops.SubRun".into(),
-        source_types: vec!["canon.OrderLine".into()],
-        requires_sources: false,
+        source_types: vec![source.clone()],
+        requires_sources: requires,
     };
     let vals = BTreeMap::from([
         ("status".into(), RuntimeValue::String("started".into())),
@@ -317,7 +226,7 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
     };
     store.commit(&batch).expect("commit subtype run");
     let reader = store.read();
-    let expected = vec![rq_src("canon.OrderLine", false)];
+    let expected = vec![rq_src(&source,requires)];
     let bulk = reader
         .object_type_question_source_types("main", "ops.BaseRun")
         .expect("ok");
@@ -330,4 +239,5 @@ fn base_type_bulk_and_point_question_source_clearance_includes_run_subtypes() {
         .run_question_source_types("main", "ops.BaseRun", "unrelated-run")
         .expect("ok");
     assert_eq!(other, Vec::new());
+}
 }

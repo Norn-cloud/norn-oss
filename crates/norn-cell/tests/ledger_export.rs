@@ -23,14 +23,45 @@ fn journal_rec(store: &HostStore, seq: u64) -> norn_cell::export::ExportRecord {
     store.export_record(seq).expect("journal").expect("record")
 }
 
-#[tokio::test]
-async fn cold_resume_requires_the_exact_local_journal_and_remote_head() {
+#[test]
+fn ledger_export_preserves_original_event_bytes_and_chain() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &("[a-z0-9]{1,100}"),
+        |payload| {
+            runtime
+                .block_on(cold_resume_requires_the_exact_local_journal_and_remote_head(&payload));
+            publication_phases_share_the_native_envelope_validation(&payload);
+            runtime.block_on(
+                export_verifies_original_ledger_and_empty_event_commits_independently(&payload),
+            );
+            runtime
+                .block_on(changed_blob_missing_blob_and_modified_manifest_are_detected(&payload));
+            runtime.block_on(
+                restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(&payload),
+            );
+            runtime.block_on(
+                hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(&payload),
+            );
+            Ok(())
+        },
+    );
+}
+
+async fn cold_resume_requires_the_exact_local_journal_and_remote_head(payload: &str) {
     use norn_cell::export::ExportError;
 
     let directory = tempfile::tempdir().expect("export directory");
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     store.bind("scope", "org_demo/dev").expect("scope");
-    let input = batch(Some("resume"), vec![json!({"type":"created"})]);
+    let input = batch(
+        Some("resume"),
+        vec![json!({"type":"created", "payload":payload})],
+    );
     store.commit(&input).expect("commit");
     store.commit(&batch(None, vec![])).expect("zero-event");
     let mut exporter = Exporter::local(directory.path()).expect("exporter");
@@ -97,14 +128,16 @@ fn batch(key: Option<&str>, events: Vec<serde_json::Value>) -> CommitBatch {
     }
 }
 
-#[test]
-fn publication_phases_share_the_native_envelope_validation() {
+fn publication_phases_share_the_native_envelope_validation(payload: &str) {
     use norn_cell::export::{ExportError, ExportManifest};
 
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
-        .commit(&batch(None, vec![json!({"type":"created"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"created", "payload":payload})],
+        ))
         .expect("first");
     store.commit(&batch(None, vec![])).expect("empty batch");
     let (first, second) = (journal_rec(&store, 1), journal_rec(&store, 2));
@@ -147,14 +180,13 @@ fn publication_phases_share_the_native_envelope_validation() {
     assert!(matches!(forged, Err(ExportError::ManifestMismatch)));
 }
 
-#[tokio::test]
-async fn export_verifies_original_ledger_and_empty_event_commits_independently() {
+async fn export_verifies_original_ledger_and_empty_event_commits_independently(payload: &str) {
     let directory = tempfile::tempdir().expect("export directory");
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     let batches = [
         batch(
             Some("one"),
-            vec![json!({"type":"created", "amount":"12.30"})],
+            vec![json!({"type":"created", "amount":"12.30", "payload":payload})],
         ),
         batch(None, vec![]),
         batch(None, vec![]),
@@ -205,12 +237,14 @@ async fn export_verifies_original_ledger_and_empty_event_commits_independently()
     );
 }
 
-#[tokio::test]
-async fn changed_blob_missing_blob_and_modified_manifest_are_detected() {
+async fn changed_blob_missing_blob_and_modified_manifest_are_detected(payload: &str) {
     let directory = tempfile::tempdir().expect("export directory");
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     store
-        .commit(&batch(None, vec![json!({"type":"created"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"created", "payload":payload})],
+        ))
         .expect("commit");
     let record = journal_rec(&store, 1);
     let mut exporter = Exporter::local(directory.path()).expect("exporter");
@@ -233,8 +267,7 @@ async fn changed_blob_missing_blob_and_modified_manifest_are_detected() {
     assert!(exporter.verify().await.is_err());
 }
 
-#[tokio::test]
-async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates() {
+async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(payload: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let (path, export_dir) = (
         directory.path().join("cell.sqlite"),
@@ -242,7 +275,10 @@ async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicate
     );
     let mut store =
         HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("s");
-    let first = batch(Some("one"), vec![json!({"type":"first"})]);
+    let first = batch(
+        Some("one"),
+        vec![json!({"type":"first", "payload":payload})],
+    );
     store.commit(&first).expect("commit");
     let record = journal_rec(&store, 1);
     let mut exporter = Exporter::local(&export_dir).expect("exporter");
@@ -284,12 +320,14 @@ async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicate
     );
 }
 
-#[tokio::test]
-async fn hash_chained_envelope_rejects_changed_receipts_scope_and_sequences() {
+async fn hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(payload: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     store
-        .commit(&batch(None, vec![json!({"type":"first"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"first", "payload":payload})],
+        ))
         .expect("commit");
     store
         .commit(&batch(None, vec![json!({"type":"second"})]))

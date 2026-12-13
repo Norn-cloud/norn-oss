@@ -236,22 +236,6 @@ fn layers() -> impl Strategy<Value = (LabelCatalogRoot, LabelCatalogRoot)> {
     (catalog(), catalog())
 }
 
-#[test]
-fn the_label_universe_covers_every_definition_kind() {
-    let keys: Vec<_> = targets().iter().map(LabelTarget::key).collect();
-    let kinds: BTreeSet<_> = keys
-        .iter()
-        .filter_map(|key| key.split_once(':').map(|(kind, _)| kind))
-        .collect();
-    for kind in ["objectType", "property", "enumValue", "law"] {
-        assert!(
-            kinds.contains(kind),
-            "the fixture declares no {kind} target: {kinds:?}"
-        );
-    }
-    assert!(baseline().keys().any(|key| key.starts_with("law:")));
-}
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 

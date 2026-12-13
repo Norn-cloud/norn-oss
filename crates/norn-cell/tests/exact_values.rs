@@ -6,11 +6,6 @@
     reason = "integration-test crate"
 )]
 
-//! the store keeps runtime values exact. A decimal column
-//! stores the canonical decimal text and reads back the exact number; JSON
-//! payloads (ledger events, commands, timers) are parsed exactly; and a file
-//! of the previous store format is refused with a clear error, not migrated.
-
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -19,23 +14,14 @@ use std::collections::BTreeMap;
 use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, StoreOptions};
 use norn_ir::{FactChange, RuntimeValue};
 
-/// A ledger event with numbers beyond `f64`.
-const EVENT: &str =
-    r#"{"type":"priced","amount":9007199254740993,"rate":0.1000000000000000000000000001}"#;
-
 fn exact(text: &str) -> RuntimeValue {
     RuntimeValue::from_json_text(text).expect("exact JSON")
 }
 
-/// A sales order line whose `unit_price` is the token `UNIT_PRICE`.
-const LINE: &str = r#"{"op":"create","objectType":"commerce.SalesOrderLine","key":"SO-1/1","values":{"order_number":"SO-1","line_number":1,"unit_price":UNIT_PRICE,"currency":"EGP"}}"#;
-
-fn line(unit_price: &str) -> FactChange {
-    serde_json::from_str(&LINE.replace("UNIT_PRICE", unit_price)).expect("decodes exactly")
-}
-
-#[test]
-fn a_decimal_beyond_the_engine_range_is_refused_never_rounded() {
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #[test]
+    fn a_decimal_beyond_the_engine_range_is_refused_never_rounded(price in "-?[1-9][0-9]{29,45}\\.[1-9]") {
     let mut store = HostStore::open_in_memory(common::corpus_model()).expect("opens");
     let mut values = BTreeMap::new();
     values.insert("order_number".to_owned(), RuntimeValue::from("SO-1"));
@@ -43,7 +29,7 @@ fn a_decimal_beyond_the_engine_range_is_refused_never_rounded() {
     values.insert("currency".to_owned(), RuntimeValue::from("EGP"));
     values.insert(
         "unit_price".to_owned(),
-        RuntimeValue::from("123456789012345678901234567890.5"),
+        RuntimeValue::from(price.as_str()),
     );
     let fact = FactChange::Create {
         object_type: norn_ir::ObjectTypeName("commerce.SalesOrderLine".to_owned()),
@@ -74,12 +60,12 @@ fn a_decimal_beyond_the_engine_range_is_refused_never_rounded() {
 }
 
 #[test]
-fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
+fn rounding_at_each_declared_site_survives_reopen(whole in 1u32..100_000) {
     use serde_json::json;
     let definition: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
         "name":"value.Sample",
         "properties":[
-            {"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_away_from_zero"},"default":"1.005"},
+            {"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_away_from_zero"},"default":format!("{whole}.005")},
             {"id":"detail","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_even"}}]},"constraints":{"nullable":true}}
         ]
     })).expect("definition");
@@ -96,7 +82,7 @@ fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
             ..CommitBatch::default()
         })
     };
-    let create: FactChange = serde_json::from_str(r#"{"op":"create","objectType":"value.Sample","key":"one","values":{"detail":{"amount":1.005}}}"#).expect("create");
+    let create: FactChange = serde_json::from_str(&r#"{"op":"create","objectType":"value.Sample","key":"one","values":{"detail":{"amount":N.005}}}"#.replace("N.005",&format!("{whole}.005"))).expect("create");
     commit(&mut store, create).expect("default and nested rounding");
     let check = |store: &HostStore, amount: &str| {
         let row = store
@@ -105,17 +91,19 @@ fn val_round_store_defaults_sets_and_record_members_use_the_declared_site() {
             .expect("read")
             .expect("row");
         assert_eq!(row.values["amount"], exact(amount));
-        assert_eq!(row.values["detail"], exact(r#"{"amount":1}"#));
+        assert_eq!(row.values["detail"], exact(&format!(r#"{{"amount":{whole}}}"#)));
     };
-    check(&store, "1.01");
+    check(&store, &format!("{whole}.01"));
     let set: FactChange = serde_json::from_str(
-        r#"{"op":"set","objectType":"value.Sample","key":"one","property":"amount","value":-1.005}"#,
+        &r#"{"op":"set","objectType":"value.Sample","key":"one","property":"amount","value":-N.005}"#.replace("N.005",&format!("{whole}.005")),
     )
     .expect("set");
     commit(&mut store, set).expect("set rounding");
-    check(&store, "-1.01");
+    let negative=format!("-{whole}.01");
+    check(&store,&negative);
     store.read().verify_ledger().expect("ledger");
     drop(store);
     let store = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
-    check(&store, "-1.01");
+    check(&store,&negative);
+}
 }

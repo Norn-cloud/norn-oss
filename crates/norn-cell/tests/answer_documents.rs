@@ -92,8 +92,23 @@ fn scrap_yield_answers_are_the_evaluators_exact_documents() {
         .evaluate_question(&plan, corrected, |_| Ok(true))
         .expect("K2 answer");
     let as_of = store
-        .evaluate_question_known_at(&plan, context, k1, |_| Ok(true))
+        .evaluate_question_known_at(&plan, context.clone(), k1.clone(), |_| Ok(true))
         .expect("K1 as-of answer");
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &(CLOCK..now),
+        |at| {
+            let cutoff = KnowledgeCutoff {
+                recorded_at: LogicalTime::from_millis(at),
+                frontier: k1.frontier,
+            };
+            let recalled = store
+                .evaluate_question_known_at(&plan, context.clone(), cutoff, |_| Ok(true))
+                .expect("between revisions");
+            assert_eq!(live.rows, recalled.result.rows);
+            Ok(())
+        },
+    );
     let drift = [
         retained("scrap-yield.question.json", plan.question()),
         retained("scrap-yield.metrics.json", plan.definitions()),

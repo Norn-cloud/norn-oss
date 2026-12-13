@@ -636,7 +636,31 @@ fn interrupted_commit(store: &mut HostStore, batch: &CommitBatch) -> Result {
 }
 
 #[test]
-fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
+fn reservation_admission_and_replay_bind_amount_intent_and_absences() -> Result {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(1i128..=80),
+        |amount| {
+            let run = || -> Result {
+                quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams(amount)?;
+                sparse_vectors_and_pending_incoming_preserve_disjoint_fences(amount)?;
+                declaration_limits_are_atomic_and_diagnostics_are_bounded(amount)?;
+                caller_intent_cannot_mask_changed_wire_fields(amount)?;
+                runtime.block_on(atomic_groups_fence_absences_and_replay_through_restore(
+                    amount,
+                ))?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+    Ok(())
+}
+
+fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams(amount: i128) -> Result {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("legacy");
     let mut store = open(&path)?;
@@ -667,7 +691,7 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
     ));
     assert_eq!(store.read().dump()?, expected);
     drop(store);
-    let funding = fenced(&legacy_handle, post(0, "fund", "fund", 20));
+    let funding = fenced(&legacy_handle, post(0, "fund", "fund", amount));
     legacy_handle.commit(&batch("fund", funding))?;
     legacy_handle.verified_head()?;
     drop(legacy_handle);
@@ -740,8 +764,7 @@ fn same_vector_netting_requires_both_accounts_to_opt_in() -> Result {
     Ok(())
 }
 
-#[test]
-fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
+fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences(amount: i128) -> Result {
     let mut def = two_lots(true);
     let pack = pack(&mut def);
     let mut sparse = pack.templates.get(1).expect("ship").clone();
@@ -766,7 +789,7 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
     fund(&mut cell, def, 100)?;
     commit(&mut cell, post(0, "fund2", "fund2", 100), "fund2")?;
     let holds = [("a", "ship"), ("b", "ship2")]
-        .map(|(id, template)| fenced(cell.owner(), hold(id, template, 20, 100)));
+        .map(|(id, template)| fenced(cell.owner(), hold(id, template, amount, 100)));
     for (id, req) in ["a", "b"].into_iter().zip(holds) {
         assert_eq!(req.balance_versions.len(), 1);
         let outcome = commit(&mut cell, req, id)?;
@@ -803,14 +826,13 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
     }
     assert_eq!(
         [balance(&cell, "lot")?, balance(&cell, "lot2")?],
-        [(90, 20); 2]
+        [(90, amount); 2]
     );
     assert!(serde_json::from_value::<LedgerFundingPolicy>(json!("implicit")).is_err());
     Ok(())
 }
 
-#[test]
-fn declaration_limits_are_atomic_and_diagnostics_are_bounded() -> Result {
+fn declaration_limits_are_atomic_and_diagnostics_are_bounded(amount: i128) -> Result {
     use norn_checker::quantity_ledger::{
         MAX_LEDGER_DIAGNOSTIC_BYTES, compile_ledger_pack, diagnostic_codes,
     };
@@ -848,7 +870,7 @@ fn declaration_limits_are_atomic_and_diagnostics_are_bounded() -> Result {
         reason(reject(&mut cell, malformed, "define")?),
         Refusal::InvalidContract
     );
-    fund(&mut cell, def, 10)?;
+    fund(&mut cell, def, amount)?;
     let canonical = partition("é", define());
     let noncanon = partition("e\u{301}", define());
     assert_eq!(
@@ -901,12 +923,11 @@ fn proposal() -> CellCommit<Value, String, String> {
     commit
 }
 
-#[test]
-fn caller_intent_cannot_mask_changed_wire_fields() -> Result {
+fn caller_intent_cannot_mask_changed_wire_fields(amount: i128) -> Result {
     let mut store = HostStore::open_in_memory(model())?;
     store.bind("scope", SCOPE)?;
     let mut input = batch("same", define());
-    input.quantity_intent = norn_cell::QuantityIntentPin::Pinned("caller".into());
+    input.quantity_intent = norn_cell::QuantityIntentPin::Pinned(format!("caller-{amount}"));
     let mut wire = serde_json::to_value(&input)?;
     wire["writes"] = serde_json::from_str(BEFORE_WRITE)?;
     let input = serde_json::from_value(wire.clone())?;
@@ -1027,8 +1048,7 @@ fn restore_dump(store: &HostStore, restored: bool) -> Result<Dump> {
     Ok(dump)
 }
 
-#[tokio::test]
-async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
+async fn atomic_groups_fence_absences_and_replay_through_restore(amount: i128) -> Result {
     use CommitError::Host as HostErr;
     use Refusal::InsufficientAvailable as Short;
     let dir = tempfile::tempdir()?;
@@ -1037,7 +1057,7 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
     let reservation = prepare_group(&mut store)?;
     let mut cell = host(store)?;
     let mut proposal = proposal();
-    let absence = marker("missing");
+    let absence = marker(&format!("missing-{amount}"));
     proposal.reads.push(FactExpectation {
         key: absence.key.clone(),
         expected: FactVersion::ABSENT,

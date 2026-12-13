@@ -219,7 +219,9 @@ fn act_rec<X: Debug>(res: ActRes<X>, want_replay: bool) -> VoprResult<ActionCall
     match ok(res)? {
         ActionOutcome::Committed { record, .. } if !want_replay => Ok(record),
         ActionOutcome::Replayed { record } if want_replay => Ok(record),
-        other => Err(format!("unexpected action outcome: {other:?}")),
+        other @ (ActionOutcome::Committed { .. } | ActionOutcome::Replayed { .. }) => {
+            Err(format!("unexpected action outcome: {other:?}"))
+        }
     }
 }
 fn alarm(id: &str, due_ms: u64) -> Effect<String, String> {

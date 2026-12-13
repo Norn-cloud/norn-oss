@@ -90,113 +90,104 @@ fn put(amount: i64) -> CommitBatch {
         )],
     )
 }
-#[test]
-fn graph_classify_changes_membership_without_events_or_obligation_changes() {
-    let (model, input, class) = fixture(10);
-    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-    store
-        .install_definitions(model, input, Some(0), "test")
-        .expect("install");
-    let empty =
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("empty");
-    assert_eq!(empty.members.len(), 0);
-    assert!(
-        empty
-            .dependencies
-            .entries
-            .iter()
-            .any(|d| matches!(d, Dependency::Range { .. }))
-    );
-    let mut activated = put(101);
-    activated.writes.push(put_row(
-        "test.Approval",
-        "approval-1",
-        BTreeMap::from([("state".into(), RuntimeValue::String("activated".into()))]),
-    ));
-    store.commit(&activated).expect("activate");
-    let head = store.verified_head().expect("head");
-    let read =
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("member");
-    assert_eq!(read.members, BTreeSet::from(["lot-7".into()]));
-    assert_eq!(store.verified_head().expect("head"), head);
-    store.commit(&put(99)).expect("permitted reconciliation");
-    let head = store.verified_head().expect("head");
-    assert_eq!(
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible)
-            .expect("exit")
-            .members
-            .len(),
-        0
-    );
-    assert_eq!(
-        store.verified_head().expect("no classification effects"),
-        head
-    );
-    assert_eq!(
-        store
-            .read()
-            .object(MAIN_WORLD, "test.Approval", "approval-1")
-            .expect("read")
-            .expect("durable")
-            .values["state"],
-        RuntimeValue::String("activated".into())
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn graph_classify_changes_membership_without_events_or_obligation_changes(high in 101i64..100_000) {
+        let (model, input, class) = fixture(10);
+        let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
+        store.install_definitions(model, input, Some(0), "test").expect("install");
+        let empty =
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("empty");
+        assert_eq!(empty.members.len(), 0);
+        assert!(empty.dependencies.entries.iter().any(|d| matches!(d, Dependency::Range { .. })));
+        let mut activated = put(high);
+        activated.writes.push(put_row(
+            "test.Approval",
+            "approval-1",
+            BTreeMap::from([("state".into(), RuntimeValue::String("activated".into()))]),
+        ));
+        store.commit(&activated).expect("activate");
+        let head = store.verified_head().expect("head");
+        let read =
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible).expect("member");
+        assert_eq!(read.members, BTreeSet::from(["lot-7".into()]));
+        assert_eq!(store.verified_head().expect("head"), head);
+        store.commit(&put(99)).expect("permitted reconciliation");
+        let head = store.verified_head().expect("head");
+        assert_eq!(
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible)
+                .expect("exit")
+                .members
+                .len(),
+            0
+        );
+        assert_eq!(store.verified_head().expect("no classification effects"), head);
+        assert_eq!(
+            store
+                .read()
+                .object(MAIN_WORLD, "test.Approval", "approval-1")
+                .expect("read")
+                .expect("durable")
+                .values["state"],
+            RuntimeValue::String("activated".into())
+        );
+    }
 }
-#[test]
-fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows() {
-    let (model, input, class) = fixture(10);
-    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-    assert!(matches!(
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
-        Err(ClassificationError::Incomplete)
-    ));
-    store
-        .install_definitions(model, input, Some(0), "test")
-        .expect("install");
-    store.commit(&put(101)).expect("base");
-    assert!(matches!(
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
-            VisibleItem::Exhausted
-        }),
-        Err(ClassificationError::Incomplete)
-    ));
-    let hidden = evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Hidden)
-        .expect("authorized subset");
-    assert_eq!(hidden.members.len(), 0);
-    assert!(
-        hidden
-            .dependencies
-            .entries
-            .iter()
-            .any(|d| matches!(d, Dependency::Object { key, .. } if key == "lot-7"))
-    );
-    let (_, _, foreign) = fixture(9);
-    assert!(matches!(
-        evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| {
-            VisibleItem::Visible
-        }),
-        Err(ClassificationError::Incomplete)
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows(high in 101i64..100_000) {
+        let (model, input, class) = fixture(10);
+        let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
+        assert!(matches!(
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
+            Err(ClassificationError::Incomplete)
+        ));
+        store.install_definitions(model, input, Some(0), "test").expect("install");
+        store.commit(&put(high)).expect("base");
+        assert!(matches!(
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| { VisibleItem::Exhausted }),
+            Err(ClassificationError::Incomplete)
+        ));
+        let hidden = evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Hidden)
+            .expect("authorized subset");
+        assert_eq!(hidden.members.len(), 0);
+        assert!(
+            hidden
+                .dependencies
+                .entries
+                .iter()
+                .any(|d| matches!(d, Dependency::Object { key, .. } if key == "lot-7"))
+        );
+        let (_, _, foreign) = fixture(9);
+        assert!(matches!(
+            evaluate(&store, &foreign, MAIN_WORLD, &mut |_, _| { VisibleItem::Visible }),
+            Err(ClassificationError::Incomplete)
+        ));
+    }
 }
-#[test]
-fn graph_classify_refuses_a_commit_during_visibility() {
-    let (model, input, class) = fixture(10);
-    let dir = tempfile::tempdir().expect("temporary cell");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
-    store
-        .install_definitions(model.clone(), input, Some(0), "test")
-        .expect("install");
-    store.commit(&put(101)).expect("base");
-    let mut writer =
-        HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
-    assert!(matches!(
-        evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
-            writer.commit(&put(99)).expect("concurrent reconciliation");
-            VisibleItem::Visible
-        }),
-        Err(ClassificationError::Incomplete)
-    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn graph_classify_refuses_a_commit_during_visibility(high in 101i64..100_000) {
+        let (model, input, class) = fixture(10);
+        let dir = tempfile::tempdir().expect("temporary cell");
+        let path = dir.path().join("cell.sqlite");
+        let mut store =
+            HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
+        store.install_definitions(model.clone(), input, Some(0), "test").expect("install");
+        store.commit(&put(high)).expect("base");
+        let mut writer =
+            HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
+        assert!(matches!(
+            evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
+                writer.commit(&put(99)).expect("concurrent reconciliation");
+                VisibleItem::Visible
+            }),
+            Err(ClassificationError::Incomplete)
+        ));
+    }
 }
 
 fn catalog_access(
@@ -250,100 +241,91 @@ fn catalog_access(
     );
     (pdp, request)
 }
-#[test]
-fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp() {
-    use norn_cell::catalog::CatalogSnapshot;
-    use norn_cell::reactive::{ReactiveLimits, SliceQuery};
-    use norn_ir::definition_catalog::{Member, MemberRef};
-    let (model, input, _) = fixture(10);
-    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
-    store
-        .install_definitions(model, input, Some(0), "test")
-        .expect("install");
-    let snapshot = CatalogSnapshot::read_active(&store, &BTreeSet::new()).expect("catalog");
-    let head = store.verified_head().expect("head");
-    let limits = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
-    let mut query = SliceQuery {
-        object_type: "norn.catalog.Type".into(),
-        filter: BTreeMap::from([("role".into(), RuntimeValue::String("thing".into()))]),
-        limit: 10,
-        binding: None,
-    };
-    let (pdp, request) = catalog_access(&["norn.read"]);
-    let scope = request.scope().expect("scope");
-    let result = snapshot
-        .read(&query, &limits, &pdp, &request, scope)
-        .expect("ordinary read");
-    assert_eq!(result.items.len(), 2);
-    assert_eq!(result.commit_seq, head.commits);
-    let member: MemberRef = serde_json::from_str(&result.items[1].key).expect("exact MemberRef");
-    assert_eq!(
-        member,
-        MemberRef {
-            artifact_id: "test.Scrap.entity".into(),
-            version: "1.0.0".into(),
-            member: Member::Type {
-                type_name: "test.Scrap".into()
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp(budget in 10u32..100) {
+        use norn_cell::catalog::CatalogSnapshot;
+        use norn_cell::reactive::{ReactiveLimits, SliceQuery};
+        use norn_ir::definition_catalog::{Member, MemberRef};
+        let (model, input, _) = fixture(budget);
+        let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
+        store.install_definitions(model, input, Some(0), "test").expect("install");
+        let snapshot = CatalogSnapshot::read_active(&store, &BTreeSet::new()).expect("catalog");
+        let head = store.verified_head().expect("head");
+        let limits = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
+        let mut query = SliceQuery {
+            object_type: "norn.catalog.Type".into(),
+            filter: BTreeMap::from([("role".into(), RuntimeValue::String("thing".into()))]),
+            limit: 10,
+            binding: None,
+        };
+        let (pdp, request) = catalog_access(&["norn.read"]);
+        let scope = request.scope().expect("scope");
+        let result = snapshot.read(&query, &limits, &pdp, &request, scope).expect("ordinary read");
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.commit_seq, head.commits);
+        let member: MemberRef =
+            serde_json::from_str(&result.items[1].key).expect("exact MemberRef");
+        assert_eq!(
+            member,
+            MemberRef {
+                artifact_id: "test.Scrap.entity".into(),
+                version: "1.0.0".into(),
+                member: Member::Type { type_name: "test.Scrap".into() }
             }
-        }
-    );
-    query.object_type = "norn.catalog.Property".into();
-    query.filter.clear();
-    assert_eq!(
-        snapshot
-            .read(&query, &limits, &pdp, &request, scope)
-            .expect("properties")
-            .items
-            .len(),
-        3
-    );
-    let (denied, _) = catalog_access(&["norn.admin"]);
-    assert_eq!(
-        snapshot
-            .read(&query, &limits, &denied, &request, scope)
-            .expect("capability denial")
-            .items,
-        []
-    );
-    let wrong = {
-        use norn_kernel::authz::{AccessRequest, Binding, UnboundProfile, VerifiedPrincipal};
-        AccessRequest::new(
-            &VerifiedPrincipal::from_input(request.principal().clone()),
-            request.scope().cloned(),
-            request.capability(),
-            "norn.write",
-            request.resource().clone(),
-            request.context().clone(),
-            Binding::Unbound(UnboundProfile::HostedRead),
-        )
-    };
-    assert!(snapshot.read(&query, &limits, &pdp, &wrong, scope).is_err());
-    let mut truncated = limits;
-    truncated.max_canonical_bytes = 1;
-    assert!(
-        !snapshot
-            .read(&query, &truncated, &pdp, &request, scope)
-            .expect("byte bound")
-            .complete
-    );
-    truncated = limits;
-    for (scan, limit, complete) in [(1, 1, true), (0, 1, false), (1, 2, false)] {
-        truncated.max_scan = scan;
-        query.limit = limit;
+        );
+        query.object_type = "norn.catalog.Property".into();
+        query.filter.clear();
+        assert_eq!(
+            snapshot.read(&query, &limits, &pdp, &request, scope).expect("properties").items.len(),
+            3
+        );
+        let (denied, _) = catalog_access(&["norn.admin"]);
         assert_eq!(
             snapshot
-                .read(&query, &truncated, &pdp, &request, scope)
-                .expect("scan bound")
-                .complete,
-            complete
+                .read(&query, &limits, &denied, &request, scope)
+                .expect("capability denial")
+                .items,
+            []
         );
+        let wrong = {
+            use norn_kernel::authz::{AccessRequest, Binding, UnboundProfile, VerifiedPrincipal};
+            AccessRequest::new(
+                &VerifiedPrincipal::from_input(request.principal().clone()),
+                request.scope().cloned(),
+                request.capability(),
+                "norn.write",
+                request.resource().clone(),
+                request.context().clone(),
+                Binding::Unbound(UnboundProfile::HostedRead),
+            )
+        };
+        assert!(snapshot.read(&query, &limits, &pdp, &wrong, scope).is_err());
+        let mut truncated = limits;
+        truncated.max_canonical_bytes = 1;
+        assert!(
+            !snapshot.read(&query, &truncated, &pdp, &request, scope).expect("byte bound").complete
+        );
+        truncated = limits;
+        for (scan, limit, complete) in [(1, 1, true), (0, 1, false), (1, 2, false)] {
+            truncated.max_scan = scan;
+            query.limit = limit;
+            assert_eq!(
+                snapshot
+                    .read(&query, &truncated, &pdp, &request, scope)
+                    .expect("scan bound")
+                    .complete,
+                complete
+            );
+        }
+        let mut forbidden = put(0);
+        forbidden.writes = vec![put_row(
+            query.object_type.clone(),
+            result.items[0].key.clone(),
+            result.items[0].values.clone(),
+        )];
+        assert!(store.commit(&forbidden).is_err());
+        assert_eq!(store.verified_head().expect("read emits nothing"), head);
     }
-    let mut forbidden = put(0);
-    forbidden.writes = vec![put_row(
-        query.object_type.clone(),
-        result.items[0].key.clone(),
-        result.items[0].values.clone(),
-    )];
-    assert!(store.commit(&forbidden).is_err());
-    assert_eq!(store.verified_head().expect("read emits nothing"), head);
 }

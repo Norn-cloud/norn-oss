@@ -58,6 +58,7 @@ async fn restore_cell(
 
 async fn export_claimed_pair(
     dir: &Path,
+    amount: i64,
 ) -> Result<
     (
         Exporter,
@@ -68,8 +69,13 @@ async fn export_claimed_pair(
     Box<dyn std::error::Error>,
 > {
     let mut src = open_cell(&dir.join("src.sqlite"))?;
-    let c1 = make_command("fence-1", 0, 100, Some("operationKeyIdempotent"))?;
-    let c2 = make_command("after-1", 0, 200, None)?;
+    let c1 = make_command(
+        "fence-1",
+        0,
+        amount.saturating_add(100),
+        Some("operationKeyIdempotent"),
+    )?;
+    let c2 = make_command("after-1", 0, amount.saturating_add(200), None)?;
     enqueue_cmd(&mut src, c1.clone())?;
     enqueue_cmd(&mut src, c2.clone())?;
     assert_eq!(src.claim_perform()?, ClaimOutcome::Fresh(c1.clone()));
@@ -77,11 +83,47 @@ async fn export_claimed_pair(
     Ok((exporter, bindings, c1, c2))
 }
 
-#[tokio::test]
-async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_head() -> TestResult
-{
+#[test]
+fn restored_outbox_preserves_dispatch_fences_late_evidence_and_queue() -> TestResult {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(5),
+        &(-100_000i64..100_000),
+        |amount| {
+            let run = || -> TestResult {
+                runtime.block_on(
+                    restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_head(
+                        amount,
+                    ),
+                )?;
+                runtime.block_on(
+                    restore_fence_require_compensation_completes_terminal_and_unblocks_fifo(amount),
+                )?;
+                runtime.block_on(second_restore_replays_confirmed_outcome_and_compensation(
+                    amount,
+                ))?;
+                runtime.block_on(export_restore_preserves_mixed_and_unconsumed_late_outcomes(
+                    amount,
+                ))?;
+                runtime.block_on(
+                    v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue(amount),
+                )?;
+                v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue(amount)?;
+                Ok(())
+            };
+            run().map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+    Ok(())
+}
+
+async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_head(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
-    let (mut exporter, bindings, c1, _c2) = export_claimed_pair(dir.path()).await?;
+    let (mut exporter, bindings, c1, _c2) = export_claimed_pair(dir.path(), amount).await?;
     let target = dir.path().join("restored-confirmed.sqlite");
     let opts = StoreOptions {
         journal_mode: JournalMode::Delete,
@@ -101,7 +143,12 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
     assert_reissue_refused(
         &enqueue_cmd(
             &mut cell,
-            make_command("fence-1", 1, 100, Some("operationKeyIdempotent"))?,
+            make_command(
+                "fence-1",
+                1,
+                amount.saturating_add(100),
+                Some("operationKeyIdempotent"),
+            )?,
         ),
         1,
     );
@@ -139,10 +186,11 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
     Ok(())
 }
 
-#[tokio::test]
-async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo() -> TestResult {
+async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
-    let (mut exporter, bindings, c1, c2) = export_claimed_pair(dir.path()).await?;
+    let (mut exporter, bindings, c1, c2) = export_claimed_pair(dir.path(), amount).await?;
     let target = dir.path().join("restored-compensated.sqlite");
     restore_cell(&mut exporter, &target, &bindings, StoreOptions::default()).await?;
 
@@ -164,7 +212,10 @@ async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo
     assert!(done.is_terminal());
 
     assert_reissue_refused(
-        &enqueue_cmd(&mut cell, make_command("fence-1", 1, 100, None)?),
+        &enqueue_cmd(
+            &mut cell,
+            make_command("fence-1", 1, amount.saturating_add(100), None)?,
+        ),
         1,
     );
     assert_eq!(
@@ -177,10 +228,9 @@ async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo
     Ok(())
 }
 
-#[tokio::test]
-async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResult {
+async fn second_restore_replays_confirmed_outcome_and_compensation(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
-    let (mut exp1, bindings, c1, c2) = export_claimed_pair(dir.path()).await?;
+    let (mut exp1, bindings, c1, c2) = export_claimed_pair(dir.path(), amount).await?;
     let first_path = dir.path().join("r1.sqlite");
     restore_cell(&mut exp1, &first_path, &bindings, StoreOptions::default()).await?;
 
@@ -218,14 +268,13 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestResult {
+async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("late-src.sqlite"))?;
     let (m0, m1, m2) = (
-        make_command("mixed-3", 0, 10, None)?,
-        make_command("mixed-3", 1, 10, None)?,
-        make_command("mixed-3", 2, 10, None)?,
+        make_command("mixed-3", 0, amount.saturating_add(10), None)?,
+        make_command("mixed-3", 1, amount.saturating_add(10), None)?,
+        make_command("mixed-3", 2, amount.saturating_add(10), None)?,
     );
     enqueue_cmd(&mut cell, m0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(m0.clone()));
@@ -248,8 +297,8 @@ async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestRe
     consume_result(&mut cell, &m2.id, 2)?;
 
     let (p0, p1) = (
-        make_command("pending-late", 0, 20, None)?,
-        make_command("pending-late", 1, 20, None)?,
+        make_command("pending-late", 0, amount.saturating_add(20), None)?,
+        make_command("pending-late", 1, amount.saturating_add(20), None)?,
     );
     enqueue_cmd(&mut cell, p0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(p0.clone()));
@@ -275,15 +324,22 @@ async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
-async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue() -> TestResult {
+async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue(
+    amount: i64,
+) -> TestResult {
     let dir = tempfile::tempdir()?;
     let src_path = dir.path().join("unclaimed-src.sqlite");
     let mut src = open_cell(&src_path)?;
-    let g0 = make_command("unclaimed-1", 0, 10, None)?;
+    let g0 = make_command("unclaimed-1", 0, amount.saturating_add(10), None)?;
     enqueue_cmd(&mut src, g0.clone())?;
-    enqueue_cmd(&mut src, make_command("unclaimed-1", 2, 20, None)?)?;
-    enqueue_cmd(&mut src, make_command("unclaimed-1", 1, 15, None)?)?;
+    enqueue_cmd(
+        &mut src,
+        make_command("unclaimed-1", 2, amount.saturating_add(20), None)?,
+    )?;
+    enqueue_cmd(
+        &mut src,
+        make_command("unclaimed-1", 1, amount.saturating_add(15), None)?,
+    )?;
     let (mut exp, bindings) = export_cell(&src, &dir.path().join("unclaimed-exp")).await?;
     drop(src);
 
@@ -303,10 +359,10 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     );
     assert!(ul.generation(0).is_some() && ul.generation(1).is_none() && rl.generation(1).is_none());
 
-    let diverged = make_command("unclaimed-1", 0, 999, None)?;
+    let diverged = make_command("unclaimed-1", 0, amount.saturating_add(999), None)?;
     assert_reissue_refused(&enqueue_cmd(&mut upgraded, diverged.clone()), 0);
     assert_reissue_refused(&enqueue_cmd(&mut restored, diverged), 0);
-    let skipped = make_command("unclaimed-1", 1, 888, None)?;
+    let skipped = make_command("unclaimed-1", 1, amount.saturating_add(888), None)?;
     enqueue_cmd(&mut upgraded, skipped.clone())?;
     enqueue_cmd(&mut restored, skipped)?;
     enqueue_cmd(&mut upgraded, g0.clone())?;
@@ -314,12 +370,11 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     Ok(())
 }
 
-#[test]
-fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> TestResult {
+fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue(amount: i64) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("queue-flip.sqlite");
     let mut cell = open_cell(&path)?;
-    let fifo_g0 = make_command("qflip-1", 0, 10, None)?;
+    let fifo_g0 = make_command("qflip-1", 0, amount.saturating_add(10), None)?;
     enqueue_cmd(&mut cell, fifo_g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(fifo_g0.clone()));
     assert!(

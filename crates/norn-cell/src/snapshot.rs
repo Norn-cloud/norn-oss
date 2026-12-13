@@ -267,87 +267,85 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn a_main_snapshot_pins_the_head_it_reads_and_a_fork_snapshot_is_refused_on_main() {
-        let mut main = store();
-        put(&mut main, "a", 1);
-        let pin = main
-            .snapshot::<Main, _>(|snapshot| {
-                assert_eq!(snapshot.pin().revision, snapshot.head().commits);
-                assert_eq!(
-                    snapshot.pin().revision.checked_add(1),
-                    Some(snapshot.store.read().next_commit_seq()?)
-                );
-                assert!(snapshot.head_command()?.is_none());
-                assert!(snapshot.object(THING, "a")?.is_some());
-                Ok(snapshot.pin().clone())
-            })
-            .unwrap();
-        assert_eq!(pin.world, WorldId::Main);
-        assert_eq!(pin.revision, 1);
-        assert_eq!(pin.cell, main.cell_id().unwrap().unwrap());
-        assert_eq!(pin.definitions.model_hash, main.model().model_hash());
-        let refused = main.snapshot::<Fork, _>(|_| Ok(())).unwrap_err();
-        assert!(
-            matches!(refused, CellError::SnapshotWorldMismatch { expected: "a fork", ref found } if found == "main"),
-            "{refused}"
-        );
-    }
-
-    #[test]
-    fn a_fork_snapshot_is_bound_to_its_base_and_never_moves_main() {
-        let mut main = store();
-        put(&mut main, "a", 1);
-        let base = main.verified_head().unwrap();
-        let mut fork = main.fork("what-if", &base).unwrap();
-        put(&mut fork, "b", 2);
-        let world = fork.world_id().unwrap();
-        let WorldId::Fork(id) = &world else {
-            panic!("a fork store serves a fork world, got {world}");
-        };
-        assert_eq!(id.name(), "what-if");
-        assert_eq!(
-            id.base(),
-            &LedgerAnchor::new(base.seq, base.hash.clone()).unwrap()
-        );
-        let pin = fork
-            .snapshot::<Fork, _>(|snapshot| {
-                assert_eq!(snapshot.horizon(), id.base());
-                assert!(snapshot.object(THING, "a")?.is_some());
-                assert!(snapshot.object(THING, "b")?.is_some());
-                Ok(snapshot.pin().clone())
-            })
-            .unwrap();
-        assert_eq!(pin.world, world);
-        assert_eq!(Some(pin.revision), base.commits.checked_add(1));
-        assert!(matches!(
-            fork.snapshot::<Main, _>(|_| Ok(())),
-            Err(CellError::SnapshotWorldMismatch {
-                expected: "main",
-                ..
-            })
-        ));
-        let after = main
-            .snapshot::<Main, _>(|snapshot| {
-                assert!(snapshot.object(THING, "b")?.is_none());
-                Ok(snapshot.pin().revision)
-            })
-            .unwrap();
-        assert_eq!(after, base.commits);
-        assert_eq!(main.verified_head().unwrap(), base);
-        assert_eq!(fork.world_id().unwrap(), world);
-    }
-
-    #[test]
-    fn an_unqualified_cell_cannot_pin_a_snapshot() {
-        let legacy = HostStore::open_in_memory(model()).unwrap();
-        if legacy.cell_id().unwrap().is_none() {
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+        #[test]
+        fn snapshots_refine_isolated_world_histories(prefix in 1u64..10, suffix in 1u64..10, name in "fork-[a-z]{1,12}") {
+            let mut main = store();
+            for time in 1..=prefix {put(&mut main,&format!("a{time}"),time);}
+            let pin = main
+                .snapshot::<Main, _>(|snapshot| {
+                    assert_eq!(snapshot.pin().revision, snapshot.head().commits);
+                    assert_eq!(
+                        snapshot.pin().revision.checked_add(1),
+                        Some(snapshot.store.read().next_commit_seq()?)
+                    );
+                    assert!(snapshot.head_command()?.is_none());
+                    for i in 1..=prefix {assert!(snapshot.object(THING,&format!("a{i}"))?.is_some());}
+                    Ok(snapshot.pin().clone())
+                })
+                .unwrap();
+            assert_eq!(pin.world, WorldId::Main);
+            assert_eq!(pin.revision, prefix);
+            assert_eq!(pin.cell, main.cell_id().unwrap().unwrap());
+            assert_eq!(pin.definitions.model_hash, main.model().model_hash());
+            let refused = main.snapshot::<Fork, _>(|_| Ok(())).unwrap_err();
+            assert!(
+                matches!(refused, CellError::SnapshotWorldMismatch { expected: "a fork", ref found } if found == "main"),
+                "{refused}"
+            );
+            let base = main.verified_head().unwrap();
+            let mut fork = main.fork(&name, &base).unwrap();
+            for i in 1..=suffix {put(&mut fork,&format!("b{i}"),prefix.saturating_add(i));}
+            let world = fork.world_id().unwrap();
+            let WorldId::Fork(id) = &world else {
+                panic!("a fork store serves a fork world, got {world}");
+            };
+            assert_eq!(id.name(), name);
+            assert_eq!(
+                id.base(),
+                &LedgerAnchor::new(base.seq, base.hash.clone()).unwrap()
+            );
+            let pin = fork
+                .snapshot::<Fork, _>(|snapshot| {
+                    assert_eq!(snapshot.horizon(), id.base());
+                    for i in 1..=prefix {assert!(snapshot.object(THING,&format!("a{i}"))?.is_some());}
+                    for i in 1..=suffix {assert!(snapshot.object(THING,&format!("b{i}"))?.is_some());}
+                    Ok(snapshot.pin().clone())
+                })
+                .unwrap();
+            assert_eq!(pin.world, world);
+            assert_eq!(Some(pin.revision), base.commits.checked_add(suffix));
             assert!(matches!(
-                legacy.snapshot::<Main, _>(|_| Ok(())),
-                Err(CellError::Encoding(_))
+                fork.snapshot::<Main, _>(|_| Ok(())),
+                Err(CellError::SnapshotWorldMismatch {
+                    expected: "main",
+                    ..
+                })
             ));
-        } else {
-            assert!(legacy.snapshot::<Main, _>(|_| Ok(())).is_ok());
+            let after = main
+                .snapshot::<Main, _>(|snapshot| {
+                    for i in 1..=suffix {assert!(snapshot.object(THING,&format!("b{i}"))?.is_none());}
+                    Ok(snapshot.pin().revision)
+                })
+                .unwrap();
+            assert_eq!(after, base.commits);
+            assert_eq!(main.verified_head().unwrap(), base);
+            assert_eq!(fork.world_id().unwrap(), world);
+        }
+
+        #[test]
+        fn only_qualified_cells_can_pin_a_snapshot(count in 0u64..10) {
+            let mut legacy = HostStore::open_in_memory(model()).unwrap();
+            for i in 1..=count {put(&mut legacy,&format!("legacy{i}"),i);}
+            if legacy.cell_id().unwrap().is_none() {
+                assert!(matches!(
+                    legacy.snapshot::<Main, _>(|_| Ok(())),
+                    Err(CellError::Encoding(_))
+                ));
+            } else {
+                assert!(legacy.snapshot::<Main, _>(|_| Ok(())).is_ok());
+            }
         }
     }
 }

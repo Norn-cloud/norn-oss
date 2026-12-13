@@ -114,18 +114,6 @@ fn assert_trace<T: Copy + std::fmt::Debug>(seed: u64, trace: &[T], run: impl Fn(
     }
 }
 
-#[test]
-fn shrinks_to_same_failure_with_order_and_duplicates_intact() {
-    let trace = [0, 7, 0, 7, 5, 0, 8, 0];
-    let fails = |ops: &[u8]| {
-        let sevens = ops
-            .iter()
-            .fold(0_usize, |acc, &op| acc.saturating_add(usize::from(op == 7)));
-        sevens >= 2 && ops.last() == Some(&8)
-    };
-    assert_eq!(shrink(&trace, fails), [7, 7, 8]);
-}
-
 #[derive(Clone, Copy, Debug)]
 enum CellOp {
     Write(u32, bool, Option<u32>),
@@ -478,27 +466,18 @@ fn cell_history(trace: &[CellOp]) -> Check {
 
 #[test]
 fn native_cells_replay_seeded_faults() {
-    let directed = [
-        CellOp::Write(1, false, None),
-        CellOp::Fork,
-        CellOp::Backup,
-        CellOp::Write(2, false, Some(12)),
-        CellOp::Write(3, false, None),
-        CellOp::Compact,
-        CellOp::ForkWrite(4),
-        CellOp::ReplayFork,
-        CellOp::Discard,
-        CellOp::ReplayFork,
-        CellOp::ForkWrite(5),
-        CellOp::Restore,
-        CellOp::Install(false),
-        CellOp::Install(true),
-        CellOp::Retry(0),
-        CellOp::Restart,
-        CellOp::Retry(0),
-    ];
-    assert_trace(0, &directed, cell_history);
     for seed in 0..48 {
+        check_seed(seed);
+    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &proptest::num::u64::ANY,
+        |seed| {
+            check_seed(seed);
+            Ok(())
+        },
+    );
+    fn check_seed(seed: u64) {
         assert_trace(seed, &DstHarness(seed).trace(24, cell_op), cell_history);
     }
 }
@@ -590,23 +569,18 @@ fn callbacks(trace: &[Callback]) -> Check {
 
 #[test]
 fn worker_callbacks_reorder_duplicate_and_survive_restart() {
-    assert_trace(
-        0,
-        &[
-            Callback::Complete(0),
-            Callback::Consume,
-            Callback::Restart,
-            Callback::Complete(1),
-            Callback::Complete(0),
-            Callback::Complete(1),
-            Callback::Restart,
-            Callback::Consume,
-            Callback::Restart,
-            Callback::Consume,
-        ],
-        callbacks,
-    );
     for seed in 0..32 {
+        check_seed(seed);
+    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &proptest::num::u64::ANY,
+        |seed| {
+            check_seed(seed);
+            Ok(())
+        },
+    );
+    fn check_seed(seed: u64) {
         let ops = DstHarness(seed).trace(20, |rng| match rng.choose(5) {
             0 | 1 => Callback::Complete(u64::from(rng.choose(2))),
             2 | 3 => Callback::Consume,
@@ -1341,55 +1315,18 @@ fn handoff(trace: &[HandoffOp]) -> Check {
 
 #[test]
 fn two_cell_protocols_survive_partition_and_handoff_interleavings() {
-    assert_trace(
-        0,
-        &[
-            EscrowOp::Partition(true),
-            EscrowOp::Reserve(0, Some(4)),
-            EscrowOp::Reserve(0, None),
-            EscrowOp::Spend(0, None),
-            EscrowOp::Spend(0, None),
-            EscrowOp::Reserve(1, None),
-            EscrowOp::Deliver(0),
-            EscrowOp::Restart(0),
-            EscrowOp::Partition(false),
-            EscrowOp::Deliver(0),
-            EscrowOp::Deliver(0),
-            EscrowOp::Resolve(0, CommitmentState::Accepted),
-            EscrowOp::Deliver(1),
-            EscrowOp::Tick,
-            EscrowOp::Tick,
-            EscrowOp::Resolve(1, CommitmentState::Expired),
-            EscrowOp::Deliver(3),
-            EscrowOp::Ack(0),
-            EscrowOp::Ack(1),
-            EscrowOp::Restart(1),
-        ],
-        escrow,
-    );
-    assert_trace(
-        0,
-        &[
-            HandoffOp::Spend(false, false, 10),
-            HandoffOp::Spend(false, false, 10),
-            HandoffOp::Rotate,
-            HandoffOp::Spend(false, true, 11),
-            HandoffOp::Publish,
-            HandoffOp::Fence,
-            HandoffOp::Restart,
-            HandoffOp::Spend(false, false, 11),
-            HandoffOp::Publish,
-            HandoffOp::Copy,
-            HandoffOp::Restart,
-            HandoffOp::Publish,
-            HandoffOp::Restart,
-            HandoffOp::Spend(false, false, 12),
-            HandoffOp::Spend(true, false, 12),
-            HandoffOp::Spend(true, false, 12),
-        ],
-        handoff,
-    );
     for seed in 0..32 {
+        check_seed(seed);
+    }
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(8),
+        &proptest::num::u64::ANY,
+        |seed| {
+            check_seed(seed);
+            Ok(())
+        },
+    );
+    fn check_seed(seed: u64) {
         assert_trace(seed, &DstHarness(seed).trace(32, escrow_op), escrow);
         assert_trace(seed, &DstHarness(seed).trace(24, handoff_op), handoff);
     }

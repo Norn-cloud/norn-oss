@@ -1310,13 +1310,17 @@ mod tests {
             }
             proptest::prop_assert_eq!(whole, paged.finish());
         }
-    }
-
-    #[test]
-    fn tenant_ids_are_scope_digests_never_paths() {
-        let tenant = TenantId::of_scope("org_demo/analytics");
-        assert_eq!(tenant.as_str().len(), 64);
-        assert!(TenantId::try_from("../etc".to_owned()).is_err());
-        assert!(TenantId::try_from("A".repeat(64)).is_err());
+        #[test]
+        fn tenant_ids_are_scope_digests_never_paths(scope in ".{0,96}", index in 0usize..64) {
+            let tenant=TenantId::of_scope(&scope);
+            assert_eq!(tenant.as_str().len(),64);
+            assert_eq!(TenantId::try_from(tenant.as_str().to_owned()),Ok(tenant.clone()));
+            for invalid in ["/",".","A","g","\\"] {
+                let mut candidate=tenant.as_str().to_owned();
+                candidate.replace_range(index..=index,invalid);
+                assert!(TenantId::try_from(candidate).is_err());
+            }
+            assert!(TenantId::try_from(format!("../{scope}")).is_err());
+        }
     }
 }

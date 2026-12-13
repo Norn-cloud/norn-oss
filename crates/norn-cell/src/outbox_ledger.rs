@@ -1035,64 +1035,76 @@ mod tests {
 
     #[test]
     fn load_epochs_rejects_corrupt_or_contradictory_rows() -> Result<(), CellError> {
-        let valid = NativeEngine::open_in_memory()?;
-        valid.execute_batch(DDL)?;
-        let req0 = requested_record("ok-cmd", 0)?;
-        let disp0 = OutboxRecord {
-            operation: req0.operation,
-            generation: 0,
-            kind: OutboxRecordKind::Dispatched {
-                claim_commit_seq: 2,
+        norn_testkit::check_property(
+            &norn_testkit::Settings::new(file!()).cases(6),
+            &(2i64..1_000_000),
+            |forged| {
+                let run = || -> Result<(), CellError> {
+                    let valid = NativeEngine::open_in_memory()?;
+                    valid.execute_batch(DDL)?;
+                    let req0 = requested_record("ok-cmd", 0)?;
+                    let disp0 = OutboxRecord {
+                        operation: req0.operation,
+                        generation: 0,
+                        kind: OutboxRecordKind::Dispatched {
+                            claim_commit_seq: 2,
+                        },
+                    };
+                    let req1 = requested_record("ok-cmd", 1)?;
+                    insert_raw(&valid, "ok-cmd", 0, 1, 0, &req0)?;
+                    insert_raw(&valid, "ok-cmd", 0, 2, 0, &disp0)?;
+                    insert_raw(&valid, "ok-cmd", 1, 1, 1, &req1)?;
+                    let epochs = load_epochs(&valid, "ok-cmd")?;
+                    assert_eq!(epochs.len(), 2);
+
+                    let gen_mismatch = NativeEngine::open_in_memory()?;
+                    gen_mismatch.execute_batch(DDL)?;
+                    insert_raw(&gen_mismatch, "bad-gen", 0, 1, forged, &req0)?;
+                    assert!(matches!(
+                        load_epochs(&gen_mismatch, "bad-gen"),
+                        Err(CellError::LedgerCorrupt { seq: 0, .. })
+                    ));
+
+                    let bad_start_epoch = NativeEngine::open_in_memory()?;
+                    bad_start_epoch.execute_batch(DDL)?;
+                    insert_raw(&bad_start_epoch, "bad-epoch", 1, 1, 0, &req0)?;
+                    assert!(matches!(
+                        load_epochs(&bad_start_epoch, "bad-epoch"),
+                        Err(CellError::LedgerCorrupt { seq: 0, .. })
+                    ));
+
+                    let bad_start_seq = NativeEngine::open_in_memory()?;
+                    bad_start_seq.execute_batch(DDL)?;
+                    insert_raw(&bad_start_seq, "bad-seq0", 0, 0, 0, &req0)?;
+                    assert!(matches!(
+                        load_epochs(&bad_start_seq, "bad-seq0"),
+                        Err(CellError::LedgerCorrupt { seq: 0, .. })
+                    ));
+
+                    let seq_gap = NativeEngine::open_in_memory()?;
+                    seq_gap.execute_batch(DDL)?;
+                    insert_raw(&seq_gap, "seq-gap", 0, 1, 0, &req0)?;
+                    insert_raw(&seq_gap, "seq-gap", 0, 3, 0, &disp0)?;
+                    assert!(matches!(
+                        load_epochs(&seq_gap, "seq-gap"),
+                        Err(CellError::LedgerCorrupt { seq: 0, .. })
+                    ));
+
+                    let epoch_gap = NativeEngine::open_in_memory()?;
+                    epoch_gap.execute_batch(DDL)?;
+                    insert_raw(&epoch_gap, "epoch-gap", 0, 1, 0, &req0)?;
+                    insert_raw(&epoch_gap, "epoch-gap", 2, 1, 1, &req1)?;
+                    assert!(matches!(
+                        load_epochs(&epoch_gap, "epoch-gap"),
+                        Err(CellError::LedgerCorrupt { seq: 0, .. })
+                    ));
+                    Ok(())
+                };
+                let result = run();
+                result
+                    .map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
             },
-        };
-        let req1 = requested_record("ok-cmd", 1)?;
-        insert_raw(&valid, "ok-cmd", 0, 1, 0, &req0)?;
-        insert_raw(&valid, "ok-cmd", 0, 2, 0, &disp0)?;
-        insert_raw(&valid, "ok-cmd", 1, 1, 1, &req1)?;
-        let epochs = load_epochs(&valid, "ok-cmd")?;
-        assert_eq!(epochs.len(), 2);
-
-        let gen_mismatch = NativeEngine::open_in_memory()?;
-        gen_mismatch.execute_batch(DDL)?;
-        insert_raw(&gen_mismatch, "bad-gen", 0, 1, 9, &req0)?;
-        assert!(matches!(
-            load_epochs(&gen_mismatch, "bad-gen"),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
-
-        let bad_start_epoch = NativeEngine::open_in_memory()?;
-        bad_start_epoch.execute_batch(DDL)?;
-        insert_raw(&bad_start_epoch, "bad-epoch", 1, 1, 0, &req0)?;
-        assert!(matches!(
-            load_epochs(&bad_start_epoch, "bad-epoch"),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
-
-        let bad_start_seq = NativeEngine::open_in_memory()?;
-        bad_start_seq.execute_batch(DDL)?;
-        insert_raw(&bad_start_seq, "bad-seq0", 0, 0, 0, &req0)?;
-        assert!(matches!(
-            load_epochs(&bad_start_seq, "bad-seq0"),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
-
-        let seq_gap = NativeEngine::open_in_memory()?;
-        seq_gap.execute_batch(DDL)?;
-        insert_raw(&seq_gap, "seq-gap", 0, 1, 0, &req0)?;
-        insert_raw(&seq_gap, "seq-gap", 0, 3, 0, &disp0)?;
-        assert!(matches!(
-            load_epochs(&seq_gap, "seq-gap"),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
-
-        let epoch_gap = NativeEngine::open_in_memory()?;
-        epoch_gap.execute_batch(DDL)?;
-        insert_raw(&epoch_gap, "epoch-gap", 0, 1, 0, &req0)?;
-        insert_raw(&epoch_gap, "epoch-gap", 2, 1, 1, &req1)?;
-        assert!(matches!(
-            load_epochs(&epoch_gap, "epoch-gap"),
-            Err(CellError::LedgerCorrupt { seq: 0, .. })
-        ));
+        );
         Ok(())
     }
 }
