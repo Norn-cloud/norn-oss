@@ -173,7 +173,7 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "digest": "fae6e53a75be1319ddb58813535870b0f49ba8c59ffbb416353bae7781a63dee",
+        "digest": "062cb1053772810e25594c4beb26b6861ff3fad076bc70f230879be2501c1237",
         "laws": [
           "core.BalancedConversion.inputs_and_outputs",
           "core.DualityExchange.duality_transfers",
@@ -244,7 +244,7 @@
           },
           {
             "artifactId": "core.EconomicEvent.reversal_matches_original.law",
-            "digest": "89563739f5e69ba2067dfb908882f77bff520e7d5cb78b1972c4dbd3b8740887",
+            "digest": "79a686c3e5d64079a579679b6dccb4414a8a2d88a857af93e73dbf42dfb0428b",
             "version": "0.2.0"
           },
           {
@@ -259,7 +259,7 @@
           },
           {
             "artifactId": "core.Hold.measure_matches_resource.law",
-            "digest": "33787a8632fc2f519882a02b2f6ce7090ee82cedfcdd509197e4fa6c6c54fda5",
+            "digest": "eab68976875355aa7473b88cddb4439eebcc45109050dabd55255698389e86c2",
             "version": "0.2.0"
           },
           {
