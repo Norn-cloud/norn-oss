@@ -368,7 +368,7 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
             "name":"test.NumericDefaults",
             "properties":[{"id":"amount","type":at,"default":amt.to_string()},{"id":"rate","type":rt,"default":rate}],
             "invariants":[
-                typed_invariant("ea","amount",json!({"kind":"int","lo":i64::MIN,"hi":i64::MAX}),"eq",json!({"kind":"int","value":i64::from(amt)}),"a",None),
+                typed_invariant("ea","amount",json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()}),"eq",json!({"kind":"int","value":i64::from(amt)}),"a",None),
                 typed_invariant("er","rate",json!({"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"}),"eq",json!({"kind":"decimal","value":rate}),"r",None)
             ]
         }));

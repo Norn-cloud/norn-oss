@@ -27,7 +27,7 @@ import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, de
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
   | { readonly kind: "bool" | "currency" | "instant" | "date" | "duration" | "json-ext" }
-  | { readonly kind: "int"; readonly lo: number; readonly hi: number }
+  | { readonly kind: "int"; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
   | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string }
   | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string } }
   | { readonly kind: "text"; readonly maxBytes: number }

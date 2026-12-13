@@ -7,7 +7,7 @@ const DATA_FRESHNESS_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807}},"op":{"kind":"read","path":{"alias":"self","property":"freshness_sla_ms"}}},
+      {"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"}},"op":{"kind":"read","path":{"alias":"self","property":"freshness_sla_ms"}}},
       {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
       {
         "id": 6,
@@ -17,8 +17,8 @@ const DATA_FRESHNESS_PROGRAM = {
           "cond": 1,
           "then": {
             "lets": [
-              {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"unwrap","value":0}},
-              {"id":3,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+              {"id":2,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"unwrap","value":0}},
+              {"id":3,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
               {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":2,"rhs":3}}
             ],
             "result": 4
@@ -36,8 +36,8 @@ const DATA_SCHEMA_URI_PROGRAM = {
   "body": {
     "lets": [
       {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"schema_uri"}}},
-      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
-      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}
     ],
     "result": 3
@@ -48,11 +48,11 @@ const DATA_COUNTS_PROGRAM = {
   "params": [],
   "body": {
     "lets": [
-      {"id":0,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"record_count"}}},
-      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"record_count"}}},
+      {"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}},
-      {"id":3,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"read","path":{"alias":"self","property":"byte_size"}}},
-      {"id":4,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":3,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"byte_size"}}},
+      {"id":4,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":3,"rhs":4}},
       {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":5}}
     ],
@@ -65,12 +65,12 @@ const DATA_DIGESTS_PROGRAM = {
   "body": {
     "lets": [
       {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"content_sha256"}}},
-      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
-      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}},
       {"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"schema_digest"}}},
-      {"id":5,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":4}},
-      {"id":6,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":5,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":4}},
+      {"id":6,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":5,"rhs":6}},
       {"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":3,"rhs":7}}
     ],
@@ -83,8 +83,8 @@ const DATA_ACTIVITY_CODE_DIGEST_PROGRAM = {
   "body": {
     "lets": [
       {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"code_digest"}}},
-      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
-      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}}
     ],
     "result": 3
@@ -96,16 +96,16 @@ const DATA_OBSERVATION_DIGEST_PROGRAM = {
   "body": {
     "lets": [
       {"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"source_system"}}},
-      {"id":1,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":0}},
-      {"id":2,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":0}},
+      {"id":2,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}},
       {"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"observable_property"}}},
-      {"id":5,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":4}},
-      {"id":6,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":5,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":4}},
+      {"id":6,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":5,"rhs":6}},
       {"id":8,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"payload_digest"}}},
-      {"id":9,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"un","fun":"len","arg":8}},
-      {"id":10,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"const","value":{"kind":"int","value":0}}},
+      {"id":9,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"len","arg":8}},
+      {"id":10,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},
       {"id":11,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":9,"rhs":10}},
       {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":3,"rhs":7}},
       {"id":13,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":12,"rhs":11}}

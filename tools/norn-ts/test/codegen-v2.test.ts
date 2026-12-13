@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { clientSchemaFromOutput, readClientSchema, renderClient } from "../src/codegen/v2.ts"
+import { clientSchemaFromOutput, fieldOf, readClientSchema, renderClient } from "../src/codegen/v2.ts"
+
+test("integer bounds retain exact wire values and reject ambiguous or inverted inputs", () => {
+  const full = { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" } as const
+  expect(fieldOf(full)).toEqual(full)
+  for (const hi of [2 ** 53, "42", "09223372036854775807", "9223372036854775808", -1, null]) {
+    expect(() => fieldOf({ kind: "int", lo: 0, hi })).toThrow()
+  }
+})
 
 const fixture = (module: string, name: string): string => readFileSync(new URL(`../../../fixtures/authoring_v2/${module}/${name}`, import.meta.url), "utf8")
 

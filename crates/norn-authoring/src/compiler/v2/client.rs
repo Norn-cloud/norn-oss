@@ -18,7 +18,7 @@ use super::envelope::EXTENSION_KEY;
 #[derive(Clone)]
 enum Field {
     Plain(String),
-    Int(i64, i64),
+    Int(String, String),
     Decimal(Bounds),
     Quantity(Bounds),
     Text(u64),
@@ -381,10 +381,17 @@ fn field(ty: &Value) -> Result<Field, String> {
     let kind = text(&ty["kind"], "a core type kind")?;
     Ok(match kind.as_str() {
         "bool" | "currency" | "instant" | "date" | "duration" | "json-ext" => Field::Plain(kind),
-        "int" => Field::Int(
-            ty["lo"].as_i64().unwrap_or_default(),
-            ty["hi"].as_i64().unwrap_or_default(),
-        ),
+        "int" => {
+            let norn_ir::v2::ty::CoreType::Int(range) = serde_json::from_value(ty.clone())
+                .map_err(|error| format!("client schema integer bounds: {error}"))?
+            else {
+                return Err("client schema requires an integer".to_owned());
+            };
+            if range.lo > range.hi {
+                return Err("client schema integer bounds are inverted".to_owned());
+            }
+            Field::Int(ty["lo"].to_string(), ty["hi"].to_string())
+        }
         "decimal" => Field::Decimal(bounds(ty)?),
         "quantity" => Field::Quantity(bounds(&ty["amount"])?),
         "text" => Field::Text(number(&ty["maxBytes"])),

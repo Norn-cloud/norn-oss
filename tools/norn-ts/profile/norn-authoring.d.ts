@@ -227,9 +227,9 @@ declare module "@norn/authoring" {
     /** A parameter-free, self-only typed CoreProgram for invariant and lifecycle wire payloads. */
     type CoreWireType =
       | { readonly kind: "bool" }
-      | { readonly kind: "int"; readonly lo: number; readonly hi: number }
+      | { readonly kind: "int"; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
       | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }
-      | { readonly kind: "quantity"; readonly amount: { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }; readonly unit: UnitRef }
+      | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }; readonly unit: UnitRef }
       | { readonly kind: "currency" }
       | { readonly kind: "text"; readonly maxBytes: number }
       | { readonly kind: "enum"; readonly values: ReadonlyArray<string> }

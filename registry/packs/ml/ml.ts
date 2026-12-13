@@ -80,7 +80,7 @@ const ML_VERSION_PRODUCTION_CONSTRAINTS = {
                                                           "lets": [
                                                             {
                                                               "id": 15,
-                                                              "ty": {"kind":"option","inner":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807}},
+                                                              "ty": {"kind":"option","inner":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"}},
                                                               "op": {"kind":"read","path":{"alias":"self","property":"evaluated_artifact_size"}}
                                                             },
                                                             {"id":16,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":15}},
@@ -92,10 +92,10 @@ const ML_VERSION_PRODUCTION_CONSTRAINTS = {
                                                                 "cond": 16,
                                                                 "then": {
                                                                   "lets": [
-                                                                    {"id":17,"ty":{"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},"op":{"kind":"unwrap","value":15}},
+                                                                    {"id":17,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"unwrap","value":15}},
                                                                     {
                                                                       "id": 18,
-                                                                      "ty": {"kind":"int","lo":-9223372036854775808,"hi":9223372036854775807},
+                                                                      "ty": {"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},
                                                                       "op": {"kind":"read","path":{"alias":"self","property":"artifact_size"}}
                                                                     },
                                                                     {"id":19,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":18,"rhs":17}}

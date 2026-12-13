@@ -1,6 +1,7 @@
 //! PROOF-GUARANTEE-1 / PROOF-BIND-1: typed results, never proof authority.
 use super::evidence::{EvidenceRecord, EvidenceTool};
 use crate::UnitRef;
+use crate::integer_text;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -304,44 +305,6 @@ fn nonblank_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
         return Err(serde::de::Error::custom("nonblank Unknown reason required"));
     }
     Ok(text)
-}
-
-mod integer_text {
-    use serde::{Deserialize, Deserializer, Serializer};
-    pub(super) fn schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        fn magnitude(maximum: u64) -> String {
-            let digits = maximum.to_string();
-            let mut alternatives = vec!["[1-9][0-9]{0,17}".to_owned(), digits.clone()];
-            let mut prefix = String::new();
-            for (index, digit) in digits.bytes().enumerate() {
-                let lower = if index == 0 { b'1' } else { b'0' };
-                if digit > lower {
-                    alternatives.push(format!(
-                        "{}[{}-{}][0-9]{{{}}}",
-                        prefix,
-                        char::from(lower),
-                        char::from(digit.saturating_sub(1)),
-                        digits.len().saturating_sub(index).saturating_sub(1)
-                    ));
-                }
-                prefix.push(char::from(digit));
-            }
-            format!("({})", alternatives.join("|"))
-        }
-        schemars::json_schema!({"type": "string", "pattern": format!("^(0|{}|-{})(?![\\s\\S])",
-            magnitude(i64::MAX.unsigned_abs()), magnitude(i64::MIN.unsigned_abs()))})
-    }
-    pub(super) fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
-    }
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let value: i64 = text.parse().map_err(serde::de::Error::custom)?;
-        if value.to_string() != text {
-            return Err(serde::de::Error::custom("canonical integer text required"));
-        }
-        Ok(value)
-    }
 }
 
 #[cfg(test)]

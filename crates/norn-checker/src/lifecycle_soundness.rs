@@ -883,8 +883,8 @@ mod tests {
     #[test]
     fn a_guarded_only_route_is_unknown_not_a_pass() {
         let mut chart = order(&json!({}));
-        chart["transitions"][1]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]);
-        chart["transitions"][0]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN,"hi":i64::MAX},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]);
+        chart["transitions"][1]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}]);
+        chart["transitions"][0]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]);
         let findings = check_machine(&Machine::declared(&lifecycle(chart.clone()), ORDER.to_vec()));
         assert_eq!(findings.iter().map(|f| (f.code, f.info)).collect::<Vec<_>>(), vec![(codes::COMPLETION_UNKNOWN, true)]);
         let mut legacy = chart;

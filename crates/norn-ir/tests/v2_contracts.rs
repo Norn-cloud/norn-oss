@@ -34,6 +34,9 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
         ("originMap", roundtrips::<proof::OriginMap>),
         ("viewIrV2", roundtrips::<view::ViewIrV2>),
     ];
+    for raw in corpus["invalidIntRanges"].as_array().unwrap() {
+        assert!(serde_json::from_value::<norn_ir::v2::ty::IntRange>(raw.clone()).is_err());
+    }
     for (key, roundtrip) in contracts {
         let outcome = roundtrip(&corpus[key]).map_err(|error| error.to_string());
         assert_eq!(outcome, Ok(true), "{key}");
@@ -41,6 +44,15 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
 }
 
 proptest::proptest! {
+    #[test]
+    fn exact_core_integer_roundtrips_through_the_envelope_tree(n in proptest::num::i64::ANY) {
+        let wire = serde_json::to_value(program::Literal::Int(n)).unwrap();
+        proptest::prop_assert_eq!(wire["value"].is_string(), n.unsigned_abs() >= 1_u64 << 53);
+        let tree: norn_ir::JsonValue = serde_json::from_value(wire).unwrap();
+        let value: program::Literal = serde_json::from_slice(&canonical_json_of(&tree).unwrap()).unwrap();
+        proptest::prop_assert_eq!(value, program::Literal::Int(n));
+    }
+
     #[test]
     fn idx_vec_hands_out_dense_ids_with_checked_reads(items in proptest::collection::vec(proptest::num::u32::ANY, 0..16)) {
         let mut values = IdxVec::<ValueId, u32>::new();

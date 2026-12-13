@@ -102,8 +102,20 @@ export function fieldOf(type: unknown): FieldSchema {
     case "duration":
     case "json-ext":
       return { kind }
-    case "int":
-      return { kind, lo: Number(ty["lo"]), hi: Number(ty["hi"]) }
+    case "int": {
+      const bound = (raw: unknown): number | `${bigint}` => {
+        if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw
+        if (typeof raw === "string" && raw.length <= 20 && /^-?[1-9][0-9]+$/.test(raw)) {
+          const n = BigInt(raw)
+          if (String(n) === raw && BigInt.asIntN(64, n) === n && (n < Number.MIN_SAFE_INTEGER || n > Number.MAX_SAFE_INTEGER)) return `${n}`
+        }
+        throw new Error("client schema requires canonical signed integer bounds")
+      }
+      const lo = bound(ty["lo"])
+      const hi = bound(ty["hi"])
+      if (BigInt(lo) > BigInt(hi)) throw new Error("client schema integer bounds are inverted")
+      return { kind, lo, hi }
+    }
     case "decimal":
       return { kind, ...bounds(ty) }
     case "quantity":

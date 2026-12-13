@@ -60,7 +60,14 @@ pub struct RulePayloadV3 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DerivationBound {
     /// Every result lies in `lo..=hi`.
-    Bounded { lo: i64, hi: i64 },
+    Bounded {
+        #[serde(with = "crate::integer_text::exact")]
+        #[schemars(with = "crate::integer_text::exact::CoreInteger")]
+        lo: i64,
+        #[serde(with = "crate::integer_text::exact")]
+        #[schemars(with = "crate::integer_text::exact::CoreInteger")]
+        hi: i64,
+    },
     /// Every result is at least zero.
     NonNegative,
 }
@@ -305,7 +312,11 @@ pub struct Let {
 )]
 pub enum Literal {
     Bool(bool),
-    Int(i64),
+    Int(
+        #[serde(with = "crate::integer_text::exact")]
+        #[schemars(with = "crate::integer_text::exact::CoreInteger")]
+        i64,
+    ),
     Decimal(DecimalLiteral),
     Text(String),
     Enum(String),

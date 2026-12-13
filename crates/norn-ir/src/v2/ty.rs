@@ -13,13 +13,17 @@ use serde::{Deserialize, Serialize};
 use crate::Rounding;
 use crate::entity_v2::property::{DecimalLiteral, UnitRef};
 
-/// An inclusive `i64` range.
+/// An inclusive `i64` range. Bounds outside the safe JSON integer range use canonical decimal strings.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntRange {
+    #[serde(with = "crate::integer_text::exact")]
+    #[schemars(with = "crate::integer_text::exact::CoreInteger")]
     pub lo: i64,
+    #[serde(with = "crate::integer_text::exact")]
+    #[schemars(with = "crate::integer_text::exact::CoreInteger")]
     pub hi: i64,
 }
 

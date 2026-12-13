@@ -65,6 +65,7 @@ pub mod flow_source_map;
 pub mod function;
 pub mod i18n;
 pub mod identifier_limits;
+mod integer_text;
 pub mod interval;
 pub use interval::{ImproperInterval, Interval, IntervalOrdering};
 pub mod jdm;

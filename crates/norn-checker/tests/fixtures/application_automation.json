@@ -70,7 +70,7 @@
     "name": "demo.Application",
     "properties": [
       {"id": "score", "type": {"kind": "integer"}, "constraints": {"min": "-4611686018427387904", "max": "4611686018427387903"}},
-      {"id": "weightedScore", "type": {"kind": "integer"}, "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "int", "lo": -4611686018427387904, "hi": 4611686018427387903}, "op": {"kind": "read", "path": {"alias": "self", "property": "score"}}}, {"id": 1, "ty": {"kind": "int", "lo": 2, "hi": 2}, "op": {"kind": "const", "value": {"kind": "int", "value": 2}}}, {"id": 2, "ty": {"kind": "int", "lo": -9223372036854775808, "hi": 9223372036854775806}, "op": {"kind": "bin", "fun": "mul", "lhs": 0, "rhs": 1}}], "result": 2}}}
+      {"id": "weightedScore", "type": {"kind": "integer"}, "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "int", "lo": -4611686018427387904, "hi": 4611686018427387903}, "op": {"kind": "read", "path": {"alias": "self", "property": "score"}}}, {"id": 1, "ty": {"kind": "int", "lo": 2, "hi": 2}, "op": {"kind": "const", "value": {"kind": "int", "value": 2}}}, {"id": 2, "ty": {"kind": "int", "lo": "-9223372036854775808", "hi": 9223372036854775806}, "op": {"kind": "bin", "fun": "mul", "lhs": 0, "rhs": 1}}], "result": 2}}}
     ],
     "links": [
       {

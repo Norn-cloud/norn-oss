@@ -6,7 +6,7 @@ export type CoreRounding = "refuse" | "toward_zero" | "half_even" | "half_away_f
 
 export type CoreType =
   | { readonly kind: "bool" }
-  | { readonly kind: "int"; readonly lo: number; readonly hi: number }
+  | { readonly kind: "int"; readonly lo: number | `${bigint}`; readonly hi: number | `${bigint}` }
   | { readonly kind: "decimal"; readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: CoreRounding }
   | { readonly kind: "quantity"; readonly amount: { readonly scale: number; readonly lo: string; readonly hi: string; readonly rounding?: CoreRounding }; readonly unit: { readonly system: "ucum" | "qudt"; readonly code: string } }
   | { readonly kind: "currency" }
@@ -26,7 +26,7 @@ export type CoreBinOp = "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "l
 
 type CoreLiteral =
   | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "int"; readonly value: number }
+  | { readonly kind: "int"; readonly value: number | `${bigint}` }
   | { readonly kind: "decimal" | "text" | "enum" | "date"; readonly value: string }
   | { readonly kind: "none"; readonly value?: never }
 
