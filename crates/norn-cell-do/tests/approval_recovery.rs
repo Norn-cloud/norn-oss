@@ -195,7 +195,7 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
         let id = approved(&path);
         let mut cell = cell_on(file(&path), false);
         let mut expected_commits = commit_count(&path);
-        let mut executed = false;
+        let mut status = not_executed();
         let generated =
             tc.draw(vecs(sampled_from(vec![Reopen, Wake, Approver, Requester])).max_size(8));
         let steps = [Reopen, Wake, Approver]
@@ -215,39 +215,27 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
                 Approver => {
                     let replayed = assert_status(approve(&cell, &id), 200);
                     assert_eq!(replayed["outcome"], "replayed");
-                    assert_eq!(
-                        replayed["call"],
-                        if executed {
-                            committed()
-                        } else {
-                            not_executed()
-                        }
-                    );
+                    assert_eq!(replayed["call"], status);
                 }
                 Requester => {
                     let receipt = assert_status(retry(&cell), 200);
-                    assert_eq!(
-                        receipt["outcome"],
-                        if executed { "replayed" } else { "committed" }
-                    );
+                    let executed = status == committed();
+                    let expected = if executed { "replayed" } else { "committed" };
+                    assert_eq!(receipt["outcome"], expected);
                     if !executed {
                         let recorded = commit_count(&path);
                         assert!(recorded > expected_commits, "{receipt}");
                         expected_commits = recorded;
-                        executed = true;
+                        status = committed();
                     }
                 }
             }
-            assert_eq!(melt(&cell).0, if executed { 200 } else { 404 }, "{step:?}");
             assert_eq!(
-                standing(&cell, &id),
-                if executed {
-                    committed()
-                } else {
-                    not_executed()
-                },
+                melt(&cell).0,
+                if status == committed() { 200 } else { 404 },
                 "{step:?}"
             );
+            assert_eq!(standing(&cell, &id), status, "{step:?}");
             assert_eq!(commit_count(&path), expected_commits, "{step:?}");
         }
     });
@@ -320,55 +308,55 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
     });
 }
 
-/// A rival call can commit under the same key or make the original action
-/// inapplicable under a different key. The original approval stays refused.
 #[test]
 fn a_rivals_commit_cannot_be_attributed_to_the_original_approval() {
-    let directory = tempfile::tempdir().unwrap();
-    for rival_key in ["operator-1", "operator-other"] {
-        let path = directory.path().join(format!("{rival_key}.sqlite"));
-        let id = approved(&path);
-        let cell = cell_on(file(&path), false);
-        let other = assert_status(melt_call(&cell, "11", rival_key), 202);
-        let other_id = other["decision"]["id"].as_str().unwrap();
-        assert_ne!(other_id, id);
-        assert_status(decide_with(&cell, other_id, "approve-other"), 200);
-        assert_status(melt_call(&cell, "11", rival_key), 200);
+    crate::hosted::with_command_id(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        for rival_key in ["operator-1", command_id] {
+            let path = directory.path().join(format!("{rival_key}.sqlite"));
+            let id = approved(&path);
+            let cell = cell_on(file(&path), false);
+            let other = assert_status(melt_call(&cell, "11", rival_key), 202);
+            let other_id = other["decision"]["id"].as_str().unwrap();
+            assert_ne!(other_id, id);
+            assert_status(decide_with(&cell, other_id, "approve-other"), 200);
+            assert_status(melt_call(&cell, "11", rival_key), 200);
 
-        if rival_key == "operator-1" {
-            let conflict = json!({ "committed": false, "code": "action.idempotency_conflict",
+            if rival_key == "operator-1" {
+                let conflict = json!({ "committed": false, "code": "action.idempotency_conflict",
                 "state": "refused" });
-            assert_eq!(standing(&cell, &id), conflict);
-            let before = commit_count(&path);
-            let replayed = assert_status(approve(&cell, &id), 200);
-            assert_eq!(replayed["call"], conflict, "{replayed}");
-            assert_eq!(commit_count(&path), before);
-            assert_eq!(melt(&cell).1["values"]["input_fine_g"], json!(11));
-        } else {
-            let (status, refused) = retry(&cell);
-            assert!(status >= 400, "{refused}");
-            let code = &refused["code"];
-            let category = &refused["category"];
-            let recorded = json!({ "committed": false, "code": code, "state": "refused" });
-            let assert_refusal = |cell: &Cell| {
-                assert_eq!(standing(cell, &id), recorded);
-                let (got, doc) = retry(cell);
-                assert_eq!(
-                    (got, &doc["code"], &doc["category"]),
-                    (status, code, category),
-                    "{doc}"
-                );
-            };
-            assert_refusal(&cell);
-            drop(cell);
-            let target = directory.path().join("restored.sqlite");
-            restore(&path, &target, directory.path());
-            let restored = cell_on(file(&target), false);
-            assert_refusal(&restored);
-            assert_eq!(melt(&restored).1["values"]["input_fine_g"], json!(11));
-            assert_eq!(next_due(&restored.host).unwrap(), None);
+                assert_eq!(standing(&cell, &id), conflict);
+                let before = commit_count(&path);
+                let replayed = assert_status(approve(&cell, &id), 200);
+                assert_eq!(replayed["call"], conflict, "{replayed}");
+                assert_eq!(commit_count(&path), before);
+                assert_eq!(melt(&cell).1["values"]["input_fine_g"], json!(11));
+            } else {
+                let (status, refused) = retry(&cell);
+                assert!(status >= 400, "{refused}");
+                let code = &refused["code"];
+                let category = &refused["category"];
+                let recorded = json!({ "committed": false, "code": code, "state": "refused" });
+                let assert_refusal = |cell: &Cell| {
+                    assert_eq!(standing(cell, &id), recorded);
+                    let (got, doc) = retry(cell);
+                    assert_eq!(
+                        (got, &doc["code"], &doc["category"]),
+                        (status, code, category),
+                        "{doc}"
+                    );
+                };
+                assert_refusal(&cell);
+                drop(cell);
+                let target = directory.path().join("restored.sqlite");
+                restore(&path, &target, directory.path());
+                let restored = cell_on(file(&target), false);
+                assert_refusal(&restored);
+                assert_eq!(melt(&restored).1["values"]["input_fine_g"], json!(11));
+                assert_eq!(next_due(&restored.host).unwrap(), None);
+            }
         }
-    }
+    });
 }
 
 /// The gate's next revision: the same approval, asking another question.
@@ -780,6 +768,16 @@ fn attempt_ended() -> Value {
     json!({ "committed": false, "code": "approval.attempt_ended", "state": "refused" })
 }
 
+fn retried_step(path: &Path, retries: u8) -> String {
+    let id = parked_step(path);
+    for _ in 0..retries % 4 {
+        let cell = cell_on(file(path), false);
+        assert_status(start(&cell), 200);
+        assert_eq!(pending_ids(&cell), vec![id.clone()]);
+    }
+    id
+}
+
 fn drive_racing_approval(
     cell: &Cell,
     during_dispatch: impl Fn(),
@@ -826,20 +824,22 @@ fn drive_racing_approval(
 /// runs, and the step stays pending for its requester.
 #[test]
 fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_consumed() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked_step(&path);
-    let cell = cell_on(file(&path), false);
-    drive_racing_approval(
-        &cell,
-        || {
-            assert_status(approve(&cell, &id), 200);
-        },
-        |_| {},
-    );
-    assert_eq!(melt(&cell).0, 404, "never on the starter's recorded roles");
-    assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
-    assert_eq!(standing(&cell, &id), not_executed());
+    crate::hosted::assert_hegel(5, |case| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let id = retried_step(&path, case.draw(hegel::generators::integers::<u8>()));
+        let cell = cell_on(file(&path), false);
+        drive_racing_approval(
+            &cell,
+            || {
+                assert_status(approve(&cell, &id), 200);
+            },
+            |_| {},
+        );
+        assert_eq!(melt(&cell).0, 404, "never on the starter's recorded roles");
+        assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
+        assert_eq!(standing(&cell, &id), not_executed());
+    });
 }
 
 /// S6b: a step's call carries its exact attempt from the moment it parks.
@@ -848,17 +848,19 @@ fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_c
 /// runs.
 #[test]
 fn an_attempt_that_ended_before_the_decision_never_gets_its_call_run() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked_step(&path);
-    let (step, _key) = step_and_key(&path);
-    end_attempt(&path, &step);
-    let cell = cell_on(file(&path), false);
-    let decided = assert_status(approve(&cell, &id), 200);
-    assert_eq!(decided["call"], attempt_ended(), "{decided}");
-    let _run = start(&cell);
-    assert_eq!(melt(&cell).0, 404);
-    assert_eq!(standing(&cell, &id), attempt_ended());
+    crate::hosted::assert_hegel(5, |case| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let id = retried_step(&path, case.draw(hegel::generators::integers::<u8>()));
+        let (step, _key) = step_and_key(&path);
+        end_attempt(&path, &step);
+        let cell = cell_on(file(&path), false);
+        let decided = assert_status(approve(&cell, &id), 200);
+        assert_eq!(decided["call"], attempt_ended(), "{decided}");
+        let _run = start(&cell);
+        assert_eq!(melt(&cell).0, 404);
+        assert_eq!(standing(&cell, &id), attempt_ended());
+    });
 }
 
 /// The approver approves `id` through the decide service, and `before` runs
@@ -896,33 +898,35 @@ fn approve_racing_a_revision<E: SqlEngine>(cell: &Cell<E>, id: &str) {
 /// first: its commit, run by the starter's next retry, is the step's outcome.
 #[test]
 fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let first = parked_step(&path);
-    let cell = cell_on(file(&path), false);
-    approve_racing_a_revision(&cell, &first);
-    let mut seen = vec![first.clone()];
-    let mut later = None;
-    for revision in 2..=17 {
-        assert_status(start(&cell), 200);
-        let parked: Vec<String> = pending_ids(&cell)
-            .into_iter()
-            .filter(|id| !seen.contains(id))
-            .collect();
-        assert_eq!(parked.len(), 1, "{parked:?}");
-        let id = parked[0].clone();
-        if id < first {
-            later = Some(id);
-            break;
+    crate::hosted::with_command_id(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let first = parked_step(&path);
+        let cell = cell_on(file(&path), false);
+        approve_racing_a_revision(&cell, &first);
+        let mut seen = vec![first.clone()];
+        let mut later = None;
+        for revision in 2..=17 {
+            assert_status(start(&cell), 200);
+            let parked: Vec<String> = pending_ids(&cell)
+                .into_iter()
+                .filter(|id| !seen.contains(id))
+                .collect();
+            assert_eq!(parked.len(), 1, "{parked:?}");
+            let id = parked[0].clone();
+            if id < first {
+                later = Some(id);
+                break;
+            }
+            seen.push(id);
+            revise_gate_from(&cell, revision);
         }
-        seen.push(id);
-        revise_gate_from(&cell, revision);
-    }
-    let later = later.expect("a revision whose call id sorts first");
-    assert_approval_waiting(decide_with(&cell, &later, "approve-later"));
-    let run = assert_status(start(&cell), 200);
-    assert_eq!(run["state"], json!("completed"), "{run}");
-    assert_eq!(standing(&cell, &later), committed());
+        let later = later.expect("a revision whose call id sorts first");
+        assert_approval_waiting(decide_with(&cell, &later, command_id));
+        let run = assert_status(start(&cell), 200);
+        assert_eq!(run["state"], json!("completed"), "{run}");
+        assert_eq!(standing(&cell, &later), committed());
+    });
 }
 
 /// S6c: each commit is attributed to the approval it consumed. A refusal
@@ -931,21 +935,23 @@ fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
 /// approval.
 #[test]
 fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked(&path);
-    let cell = cell_on(file(&path), false);
-    approve_racing_a_revision(&cell, &id);
-    let changed = json!({ "committed": false, "code": "approval.definition_changed",
+    crate::hosted::with_command_id(|command_id| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let id = parked(&path);
+        let cell = cell_on(file(&path), false);
+        approve_racing_a_revision(&cell, &id);
+        let changed = json!({ "committed": false, "code": "approval.definition_changed",
         "state": "refused" });
-    assert_eq!(standing(&cell, &id), changed);
+        assert_eq!(standing(&cell, &id), changed);
 
-    let other = assert_parked(retry(&cell));
-    assert_ne!(other, id);
-    assert_status(decide_with(&cell, &other, "approve-other"), 200);
-    assert_status(retry(&cell), 200);
-    assert_eq!(standing(&cell, &other), committed());
-    assert_eq!(standing(&cell, &id), changed, "final");
+        let other = assert_parked(retry(&cell));
+        assert_ne!(other, id);
+        assert_status(decide_with(&cell, &other, command_id), 200);
+        assert_status(retry(&cell), 200);
+        assert_eq!(standing(&cell, &other), committed());
+        assert_eq!(standing(&cell, &id), changed, "final");
+    });
 }
 
 /// S7: a stale drive of a step (it read the step before its call was
@@ -956,25 +962,27 @@ fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval()
 /// committed outcome, never the denial.
 #[test]
 fn a_stale_drive_denied_after_the_requesters_commit_delivers_the_commit() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked_step(&path);
-    let cell = cell_on(file(&path), false);
-    drive_racing_approval(
-        &cell,
-        || {
-            let decided = approve_dispatching(&cell, &id, &|| {});
-            assert_eq!(decided, committed(), "{decided}");
-            assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
-        },
-        |answer| {
-            assert!(
-                matches!(answer, Err(refused) if refused.status == 403),
-                "the stale try is denied: {answer:?}"
-            );
-        },
-    );
-    assert_eq!(run_state(&cell), json!("completed"));
-    assert_eq!(melt(&cell).0, 200);
-    assert_eq!(standing(&cell, &id), committed());
+    crate::hosted::assert_hegel(5, |case| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cell.sqlite");
+        let id = retried_step(&path, case.draw(hegel::generators::integers::<u8>()));
+        let cell = cell_on(file(&path), false);
+        drive_racing_approval(
+            &cell,
+            || {
+                let decided = approve_dispatching(&cell, &id, &|| {});
+                assert_eq!(decided, committed(), "{decided}");
+                assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
+            },
+            |answer| {
+                assert!(
+                    matches!(answer, Err(refused) if refused.status == 403),
+                    "the stale try is denied: {answer:?}"
+                );
+            },
+        );
+        assert_eq!(run_state(&cell), json!("completed"));
+        assert_eq!(melt(&cell).0, 200);
+        assert_eq!(standing(&cell, &id), committed());
+    });
 }
