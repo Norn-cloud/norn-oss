@@ -1,14 +1,12 @@
-type Rule = "async" | "promise" | "throw" | "try" | "console" | "environment"
+type Rule = "throw" | "try"
 type Wave2CoreWire = `tools/norn-ts/src/builder/${string}.ts` | "tools/norn-ts/src/client/wire.ts"
-type CompilerProbe = "crates/norn-authoring/tests/fixtures/v2/dx/rejected.ts"
-type Limits = Readonly<Partial<Record<Wave2CoreWire | CompilerProbe, Partial<Record<Rule, number>>>>>
+type Limits = Readonly<Partial<Record<Wave2CoreWire, Partial<Record<Rule, number>>>>>
 
 export function limitsFor(path: string) {
   return Object.hasOwn(limits, path) ? limits[path as keyof Limits] : undefined
 }
 
 export const limits: Limits = {
-  "crates/norn-authoring/tests/fixtures/v2/dx/rejected.ts": {"async": 1},
   "tools/norn-ts/src/builder/bi.ts": {"throw": 1},
   "tools/norn-ts/src/builder/budget.ts": {"throw": 11, "try": 2},
   "tools/norn-ts/src/builder/builtins.ts": {"throw": 9},
