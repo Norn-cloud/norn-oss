@@ -132,8 +132,17 @@ async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -
     Ok(())
 }
 
-#[tokio::test]
-async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> TestResult {
+#[test]
+fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> TestResult {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(4),
+        &(1u64..=40),
+        |spent_north| {
+            let result: TestResult = runtime.block_on(async {
+
     let (_, _, split) = topology()?;
     let dir = tempfile::tempdir()?;
     let store_path = dir.path().join("store.sqlite");
@@ -150,7 +159,7 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let spend = |amount| Cmd::Spend { budget, amount };
     let spent = store.submit(2, 2, spend(25))?;
     assert_eq!(store.submit(2, 3, spend(25))?, spent);
-    wh.submit(2, 2, spend(30))?;
+    wh.submit(2, 2, spend(spent_north))?;
     for (amount, error) in [(0, ZeroAmount), (36, InsufficientSlack)] {
         assert!(matches!(store.submit(3, 3, spend(amount)), Err(Fe::Escrow(e)) if e == error));
     }
@@ -199,7 +208,7 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     assert_eq!(wh.allocation(budget)?, north);
     let east = store.allocation(budget)?;
     assert_eq!((east.value.allocated(), east.value.used()), (50, 25));
-    assert_eq!((north.value.allocated(), north.value.used()), (50, 30));
+    assert_eq!((north.value.allocated(), north.value.used()), (50, spent_north));
     assert!(genesis.conserves([&east.value, &north.value], 0));
     let merged = east.frontier.merge(&north.frontier);
     assert_eq!(merged.map_err(|c| format!("{c:?}"))?.sequences().len(), 2);
@@ -254,51 +263,70 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let retry = source.submit(2, 65, spend(25));
     assert!(matches!(retry, Err(Fe::Redirect(c)) if c == dest));
     Ok(())
+ });
+            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
+    Ok(())
 }
 
 #[test]
 fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
-    let (store, warehouse, split) = topology()?;
-    let prop = json!([{"id": "used", "type": {"kind": "integer"}}]);
-    let raw = [
-        json!({"name": "demo.Store", "properties": &prop, "links": [{"id": "peer",
+    norn_testkit::check_property(
+        &norn_testkit::Settings::new(file!()).cases(6),
+        &(1u64..100),
+        |share| {
+            let run = || -> TestResult {
+                let (store, warehouse, split) = topology()?;
+                let prop = json!([{"id": "used", "type": {"kind": "integer"}}]);
+                let raw = [
+                    json!({"name": "demo.Store", "properties": &prop, "links": [{"id": "peer",
             "target": "demo.Warehouse", "cardinality": {"from": "one", "to": "one"}}]}),
-        json!({"name": "demo.Warehouse", "properties": &prop}),
-    ];
-    let types: Vec<ObjectTypeDef> = serde_json::from_value(Value::Array(raw.into()))?;
-    let artifacts: [ArtifactEnvelope; 4] =
-        serde_json::from_str(include_str!("fixtures/weighted-cuts.json"))?;
-    let graph = PartitionGraph::from_artifacts(types, &artifacts)?;
-    let obj = |name: &str| ObjectTypeName(name.to_owned());
-    let mut constraints = PartitionConstraints {
-        subjects: BTreeMap::from([
-            (obj("demo.Store"), BTreeSet::from([store.clone()])),
-            (obj("demo.Warehouse"), BTreeSet::from([warehouse.clone()])),
-        ]),
-        ..PartitionConstraints::default()
-    };
-    let refused = evaluate(&graph, &split, &constraints);
-    let required = LawClass::RequiresCoordinatorOrCommitment;
-    assert_eq!(refused.laws.get("demo.cap"), Some(&required));
-    assert_eq!(refused.violations.len(), 1);
-    let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
-    let witness = EscrowWitness {
-        law_digest: cap.digest.clone(),
-        metered_actions: cap.writers.clone(),
-        cap: 100,
-        allocations: BTreeMap::from([(store, 60), (warehouse, 40)]),
-    };
-    constraints.escrow.insert(cap.law.id.clone(), witness);
-    let cuts = natural_cuts(&graph, &constraints, split);
-    let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
-    let reversed = pareto_frontier(&graph, &constraints, cuts.into_iter().rev());
-    assert_eq!(frontier, reversed);
-    assert_eq!(frontier.len(), 2);
-    assert!(frontier.iter().all(|p| p.violations.is_empty()));
-    assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
-    let cut = frontier.iter().find(|p| p.cell_count == 2).ok_or("split")?;
-    assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
-    assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
-    assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));
+                    json!({"name": "demo.Warehouse", "properties": &prop}),
+                ];
+                let types: Vec<ObjectTypeDef> = serde_json::from_value(Value::Array(raw.into()))?;
+                let artifacts: [ArtifactEnvelope; 4] =
+                    serde_json::from_str(include_str!("fixtures/weighted-cuts.json"))?;
+                let graph = PartitionGraph::from_artifacts(types, &artifacts)?;
+                let obj = |name: &str| ObjectTypeName(name.to_owned());
+                let mut constraints = PartitionConstraints {
+                    subjects: BTreeMap::from([
+                        (obj("demo.Store"), BTreeSet::from([store.clone()])),
+                        (obj("demo.Warehouse"), BTreeSet::from([warehouse.clone()])),
+                    ]),
+                    ..PartitionConstraints::default()
+                };
+                let refused = evaluate(&graph, &split, &constraints);
+                let required = LawClass::RequiresCoordinatorOrCommitment;
+                assert_eq!(refused.laws.get("demo.cap"), Some(&required));
+                assert_eq!(refused.violations.len(), 1);
+                let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
+                let witness = EscrowWitness {
+                    law_digest: cap.digest.clone(),
+                    metered_actions: cap.writers.clone(),
+                    cap: 100,
+                    allocations: BTreeMap::from([
+                        (store, share),
+                        (warehouse, 100u64.saturating_sub(share)),
+                    ]),
+                };
+                constraints.escrow.insert(cap.law.id.clone(), witness);
+                let cuts = natural_cuts(&graph, &constraints, split);
+                let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
+                let reversed = pareto_frontier(&graph, &constraints, cuts.into_iter().rev());
+                assert_eq!(frontier, reversed);
+                assert_eq!(frontier.len(), 2);
+                assert!(frontier.iter().all(|p| p.violations.is_empty()));
+                assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
+                let cut = frontier.iter().find(|p| p.cell_count == 2).ok_or("split")?;
+                assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
+                assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
+                assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));
+                Ok(())
+            };
+            let result = run();
+            result.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+        },
+    );
     Ok(())
 }
