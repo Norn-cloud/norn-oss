@@ -20,30 +20,33 @@ use crate::lifecycle_guard::Predicate;
 pub(crate) const LAW_CORE_BUDGET: u64 = 10_000;
 
 fn to_one_target(ty: &Type) -> Option<&str> {
-    let inner = match ty {
-        Type::Optional(inner) => inner.as_ref(),
-        other => other,
+    let inner = if let Type::Optional(inner) = ty {
+        inner.as_ref()
+    } else {
+        ty
     };
-    match inner {
-        Type::Record(name) => Some(name.as_str()),
-        _ => None,
+    if let Type::Record(name) = inner {
+        Some(name.as_str())
+    } else {
+        None
     }
 }
 
 fn to_many_element(ty: &Type) -> Option<&str> {
-    match ty {
-        Type::List(inner) => match inner.as_ref() {
-            Type::Record(name) => Some(name.as_str()),
-            _ => None,
-        },
-        _ => None,
+    if let Type::List(inner) = ty
+        && let Type::Record(name) = inner.as_ref()
+    {
+        Some(name.as_str())
+    } else {
+        None
     }
 }
 
 fn setting_type_matches(actual: &CoreType, declared: SettingValueType) -> bool {
-    let inner = match actual {
-        CoreType::Option { inner } => inner.as_ref(),
-        other => other,
+    let inner = if let CoreType::Option { inner } = actual {
+        inner.as_ref()
+    } else {
+        actual
     };
     match declared {
         SettingValueType::Boolean => matches!(inner, CoreType::Bool),
@@ -199,11 +202,38 @@ fn admit_program_with_mode(
             ));
         }
     }
-
     let Some(record) = env.record(subject_name) else {
         return Err(format!("unknown law subject record {subject_name:?}"));
     };
+    check_law_ops(program, record, &setting_by_alias, mode)?;
+    check_law_settings(&core, &setting_by_alias, mode)?;
+    for (path, ty) in core.read_types() {
+        if path.alias != "self" {
+            return Err(format!(
+                "law program read alias {:?} is unsupported; only `self` is bound",
+                path.alias
+            ));
+        }
+        if path.hops.is_empty() {
+            check_direct_read(path, ty, record, subject_name, env, inherited)?;
+        } else if let [link] = path.hops.as_slice() {
+            check_single_hop_read(link, &path.property, ty, record, env, inherited)?;
+        } else {
+            return Err(format!(
+                "LAW-LINK-1: multi-hop read `{}` is forbidden; a law reads at most one to-one link",
+                path_segments(path).join(".")
+            ));
+        }
+    }
+    Ok(core)
+}
 
+fn check_law_ops(
+    program: &CoreProgram,
+    record: &norn_expr::RecordType,
+    setting_by_alias: &BTreeMap<&str, &LawSettingBinding>,
+    mode: LawProgramMode,
+) -> Result<(), String> {
     let mut op_error: Option<String> = None;
     crate::v2_ext::each_op(program, &mut |op| {
         if op_error.is_some() {
@@ -218,15 +248,11 @@ fn admit_program_with_mode(
                     op_error = Some(format!(
                         "until stop program cannot read setting {key:?}; only `self` reads are allowed"
                     ));
-                    return;
-                }
-                if as_of.is_some() {
+                } else if as_of.is_some() {
                     op_error = Some(format!(
                         "setting read {key:?} must omit as_of; host resolves effective_at from binding"
                     ));
-                    return;
-                }
-                if !setting_by_alias.contains_key(key.as_str()) {
+                } else if !setting_by_alias.contains_key(key.as_str()) {
                     op_error = Some(format!(
                         "setting read {key:?} does not match any declared law setting binding alias"
                     ));
@@ -288,10 +314,14 @@ fn admit_program_with_mode(
             | Op::Field { .. } => {}
         }
     });
-    if let Some(error) = op_error {
-        return Err(error);
-    }
+    op_error.map_or(Ok(()), Err)
+}
 
+fn check_law_settings(
+    core: &AdmittedCore,
+    setting_by_alias: &BTreeMap<&str, &LawSettingBinding>,
+    mode: LawProgramMode,
+) -> Result<(), String> {
     for (key, ty) in core.settings() {
         if mode == LawProgramMode::StrictUntil {
             return Err(format!(
@@ -310,116 +340,117 @@ fn admit_program_with_mode(
             ));
         }
     }
+    Ok(())
+}
 
-    for (path, ty) in core.read_types() {
-        if path.alias != "self" {
-            return Err(format!(
-                "law program read alias {:?} is unsupported; only `self` is bound",
-                path.alias
-            ));
+fn check_direct_read(
+    path: &ReadPath,
+    ty: &CoreType,
+    record: &norn_expr::RecordType,
+    subject_name: &str,
+    env: &ZenTypeEnv,
+    inherited: bool,
+) -> Result<(), String> {
+    let name = path.property.as_str();
+    let Some(field) = record.fields.get(name) else {
+        return Err(format!(
+            "law program reads unknown member `self.{name}` on {subject_name:?}"
+        ));
+    };
+    match &field.source {
+        FieldSource::Property { .. } | FieldSource::Builtin => {
+            if !core_type_matches_zen(ty, &field.ty, env, inherited) {
+                return Err(format!(
+                    "law read `self.{name}` has Core type {ty:?} incompatible with declared field type"
+                ));
+            }
         }
-        if path.hops.is_empty() {
-            let name = path.property.as_str();
-            let Some(field) = record.fields.get(name) else {
+        FieldSource::Link { .. } | FieldSource::Inverse { .. } => {
+            let Some(elem_name) = to_many_element(&field.ty) else {
                 return Err(format!(
-                    "law program reads unknown member `self.{name}` on {subject_name:?}"
+                    "bare to-one link `self.{name}` must use Exists, not Read"
                 ));
             };
-            match &field.source {
-                FieldSource::Property { .. } | FieldSource::Builtin => {
-                    if !core_type_matches_zen(ty, &field.ty, env, inherited) {
-                        return Err(format!(
-                            "law read `self.{name}` has Core type {ty:?} incompatible with declared field type"
-                        ));
-                    }
+            let CoreType::List { elem, .. } = ty else {
+                return Err(format!(
+                    "to-many collection `self.{name}` must be read as a bounded List<Record>"
+                ));
+            };
+            let CoreType::Record { members } = elem.as_ref() else {
+                return Err(format!(
+                    "to-many collection `self.{name}` elements must be projected Record types"
+                ));
+            };
+            let Some(elem_record) = env.record(elem_name) else {
+                return Err(format!("unknown element record {elem_name:?}"));
+            };
+            for (member_name, member_ty) in members {
+                let Some(elem_field) = elem_record.fields.get(member_name) else {
+                    return Err(format!(
+                        "LAW-LINK-MANY-1: `self.{name}` element has no field `{member_name}`"
+                    ));
+                };
+                if !matches!(elem_field.source, FieldSource::Property { .. }) {
+                    return Err(format!(
+                        "LAW-LINK-MANY-1: `self.{name}` elements' `{member_name}` is a second hop; a law reads only the collection elements' own properties"
+                    ));
                 }
-                FieldSource::Link { .. } | FieldSource::Inverse { .. } => {
-                    if let Some(elem_name) = to_many_element(&field.ty) {
-                        let CoreType::List { elem, .. } = ty else {
-                            return Err(format!(
-                                "to-many collection `self.{name}` must be read as a bounded List<Record>"
-                            ));
-                        };
-                        let CoreType::Record { members } = elem.as_ref() else {
-                            return Err(format!(
-                                "to-many collection `self.{name}` elements must be projected Record types"
-                            ));
-                        };
-                        let Some(elem_record) = env.record(elem_name) else {
-                            return Err(format!("unknown element record {elem_name:?}"));
-                        };
-                        for (member_name, member_ty) in members {
-                            let Some(elem_field) = elem_record.fields.get(member_name) else {
-                                return Err(format!(
-                                    "LAW-LINK-MANY-1: `self.{name}` element has no field `{member_name}`"
-                                ));
-                            };
-                            if !matches!(elem_field.source, FieldSource::Property { .. }) {
-                                return Err(format!(
-                                    "LAW-LINK-MANY-1: `self.{name}` elements' `{member_name}` is a second hop; a law reads only the collection elements' own properties"
-                                ));
-                            }
-                            if !core_type_matches_zen(member_ty, &elem_field.ty, env, inherited) {
-                                return Err(format!(
-                                    "LAW-LINK-MANY-1: `self.{name}` element field `{member_name}` type mismatch"
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(format!(
-                            "bare to-one link `self.{name}` must use Exists, not Read"
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(format!("unsupported field source for `self.{name}`"));
+                if !core_type_matches_zen(member_ty, &elem_field.ty, env, inherited) {
+                    return Err(format!(
+                        "LAW-LINK-MANY-1: `self.{name}` element field `{member_name}` type mismatch"
+                    ));
                 }
             }
-        } else if let [link] = path.hops.as_slice() {
-            let link_name = link.as_str();
-            let prop_name = path.property.as_str();
-            let Some(link_field) = record.fields.get(link_name) else {
-                return Err(format!(
-                    "law program reads unknown link `self.{link_name}.{prop_name}`"
-                ));
-            };
-            if !matches!(link_field.source, FieldSource::Link { .. }) {
-                return Err(format!(
-                    "LAW-LINK-1: `self.{link_name}.{prop_name}` must traverse a forward to-one link"
-                ));
-            }
-            let Some(target_name) = to_one_target(&link_field.ty) else {
-                return Err(format!(
-                    "LAW-LINK-1: `self.{link_name}.{prop_name}` target is not a to-one link"
-                ));
-            };
-            let Some(target_field) = env
-                .record(target_name)
-                .and_then(|target| target.fields.get(prop_name))
-            else {
-                return Err(format!(
-                    "LAW-LINK-1: `self.{link_name}.{prop_name}` is unknown on {target_name:?}"
-                ));
-            };
-            if !matches!(target_field.source, FieldSource::Property { .. }) {
-                return Err(format!(
-                    "LAW-LINK-1: `self.{link_name}.{prop_name}` is a second hop; a law reads one to-one link and only its target's properties"
-                ));
-            }
-            if !core_type_matches_zen(ty, &target_field.ty, env, inherited) {
-                return Err(format!(
-                    "law read `self.{link_name}.{prop_name}` type mismatch"
-                ));
-            }
-        } else {
-            return Err(format!(
-                "LAW-LINK-1: multi-hop read `{}` is forbidden; a law reads at most one to-one link",
-                path_segments(path).join(".")
-            ));
         }
+        _ => return Err(format!("unsupported field source for `self.{name}`")),
     }
+    Ok(())
+}
 
-    Ok(core)
+fn check_single_hop_read(
+    link: &norn_ir::LinkId,
+    property: &PropertyId,
+    ty: &CoreType,
+    record: &norn_expr::RecordType,
+    env: &ZenTypeEnv,
+    inherited: bool,
+) -> Result<(), String> {
+    let link_name = link.as_str();
+    let prop_name = property.as_str();
+    let Some(link_field) = record.fields.get(link_name) else {
+        return Err(format!(
+            "law program reads unknown link `self.{link_name}.{prop_name}`"
+        ));
+    };
+    if !matches!(link_field.source, FieldSource::Link { .. }) {
+        return Err(format!(
+            "LAW-LINK-1: `self.{link_name}.{prop_name}` must traverse a forward to-one link"
+        ));
+    }
+    let Some(target_name) = to_one_target(&link_field.ty) else {
+        return Err(format!(
+            "LAW-LINK-1: `self.{link_name}.{prop_name}` target is not a to-one link"
+        ));
+    };
+    let Some(target_field) = env
+        .record(target_name)
+        .and_then(|target| target.fields.get(prop_name))
+    else {
+        return Err(format!(
+            "LAW-LINK-1: `self.{link_name}.{prop_name}` is unknown on {target_name:?}"
+        ));
+    };
+    if !matches!(target_field.source, FieldSource::Property { .. }) {
+        return Err(format!(
+            "LAW-LINK-1: `self.{link_name}.{prop_name}` is a second hop; a law reads one to-one link and only its target's properties"
+        ));
+    }
+    if !core_type_matches_zen(ty, &target_field.ty, env, inherited) {
+        return Err(format!(
+            "law read `self.{link_name}.{prop_name}` type mismatch"
+        ));
+    }
+    Ok(())
 }
 
 /// Segments of a `self` read path (`[hop0, ..., property]`).
@@ -678,7 +709,23 @@ pub(crate) fn conservation_terms_core(
                 true
             }
             Predicate::Add(lhs, rhs) => sum_terms(lhs, out) && sum_terms(rhs, out),
-            _ => false,
+            Predicate::Bool(_)
+            | Predicate::Read(_)
+            | Predicate::Sub(..)
+            | Predicate::Not(_)
+            | Predicate::And(..)
+            | Predicate::Or(..)
+            | Predicate::Eq(..)
+            | Predicate::Ne(..)
+            | Predicate::Lt(..)
+            | Predicate::Le(..)
+            | Predicate::Gt(..)
+            | Predicate::Ge(..)
+            | Predicate::Int(_)
+            | Predicate::Decimal(_)
+            | Predicate::Text(_)
+            | Predicate::Enum(_)
+            | Predicate::None => false,
         }
     }
 

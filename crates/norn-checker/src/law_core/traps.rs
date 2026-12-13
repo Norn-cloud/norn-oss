@@ -16,7 +16,7 @@ use norn_expr::temporal::{
 };
 use norn_ir::LawSettingBinding;
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, TrapKind, TrapSite};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{TableId, ValueId};
 use norn_ir::v2::ty::CoreType;
 
 use crate::obligations::prove::congruence::CongruenceClosure;
@@ -119,36 +119,51 @@ fn op_row_dependent<'a>(
             acc,
             elem,
             step,
-        } => {
-            if index.row_deps.contains(list) {
-                index.row_deps.insert(*elem);
+        } => fold_row_dependent((*list, *init), (*acc, *elem), step, program, index),
+        Op::Match { table, scrutinees } => match_row_dependent(*table, scrutinees, program, index),
+    }
+}
+
+fn fold_row_dependent<'a>(
+    (list, init): (ValueId, ValueId),
+    (acc, elem): (ValueId, ValueId),
+    step: &'a Block,
+    program: &'a CoreProgram,
+    index: &mut LawValueIndex<'a>,
+) -> bool {
+    if index.row_deps.contains(&list) {
+        index.row_deps.insert(elem);
+    }
+    if index.row_deps.contains(&init) {
+        index.row_deps.insert(acc);
+    }
+    visit_row_deps(step, program, index);
+    if index.row_deps.contains(&step.result) && index.row_deps.insert(acc) {
+        visit_row_deps(step, program, index);
+    }
+    index.row_deps.contains(&list)
+        || index.row_deps.contains(&init)
+        || index.row_deps.contains(&step.result)
+}
+
+fn match_row_dependent<'a>(
+    table: TableId,
+    scrutinees: &[ValueId],
+    program: &'a CoreProgram,
+    index: &mut LawValueIndex<'a>,
+) -> bool {
+    let mut dep = scrutinees.iter().any(|id| index.row_deps.contains(id));
+    if let Some(spec) = program.tables.get(table) {
+        for arm in spec.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                visit_row_deps(guard, program, index);
+                dep |= index.is_row_dep(guard.result);
             }
-            if index.row_deps.contains(init) {
-                index.row_deps.insert(*acc);
-            }
-            visit_row_deps(step, program, index);
-            if index.row_deps.contains(&step.result) && index.row_deps.insert(*acc) {
-                visit_row_deps(step, program, index);
-            }
-            index.row_deps.contains(list)
-                || index.row_deps.contains(init)
-                || index.row_deps.contains(&step.result)
-        }
-        Op::Match { table, scrutinees } => {
-            let mut dep = scrutinees.iter().any(|id| index.row_deps.contains(id));
-            if let Some(spec) = program.tables.get(*table) {
-                for arm in spec.arms.iter() {
-                    if let Some(guard) = &arm.guard {
-                        visit_row_deps(guard, program, index);
-                        dep |= index.is_row_dep(guard.result);
-                    }
-                    visit_row_deps(&arm.body, program, index);
-                    dep |= index.is_row_dep(arm.body.result);
-                }
-            }
-            dep
+            visit_row_deps(&arm.body, program, index);
+            dep |= index.is_row_dep(arm.body.result);
         }
     }
+    dep
 }
 
 fn collect_law_value_deps(program: &CoreProgram) -> LawValueIndex<'_> {
