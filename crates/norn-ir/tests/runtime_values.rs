@@ -92,7 +92,7 @@ fn ir_numbers_convert_by_shortest_text() {
 
 #[test]
 fn an_in_memory_serde_json_value_never_silently_rounds() {
-    crate::check_property(9007199254740990_u64..=9007199254741024, |n| {
+    crate::check_property(9_007_199_254_740_990_u64..=9_007_199_254_741_024, |n| {
         let exact = RuntimeValue::from_json_text(r#"{"price":0.3000000000000000000000000001}"#)
             .expect("parses");
         assert!(serde_json::to_value(&exact).is_err());
@@ -111,7 +111,7 @@ fn an_in_memory_serde_json_value_never_silently_rounds() {
             serde_json::from_value::<RuntimeValue>(value).expect("back"),
             short
         );
-        let integer = RuntimeValue::from_json_text(&n.to_string()).expect("parses");
+        let integer = RuntimeValue::from_json_text(n.to_string()).expect("parses");
         assert_eq!(
             serde_json::to_value(&integer).expect("u64").as_u64(),
             Some(n)

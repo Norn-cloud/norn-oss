@@ -472,7 +472,7 @@ mod cases {
                 Err(MatchError::GuardProtocol)
             );
             let selected = EvalStep::Selected(id(usize::from(!answer)));
-            assert_eq!(step_match(&mut cursor, Some(answer)), Ok(selected.clone()));
+            assert_eq!(step_match(&mut cursor, Some(answer)), Ok(selected));
             assert_eq!(step_match(&mut cursor, None), Ok(selected));
         });
         let arms = vec![arm(vec![Pat::Wild], true)];

@@ -147,11 +147,10 @@ fn adversarial_farkas_certificates_fail_closed() {
             Err(CertError::ArithmeticOverflow)
         );
     }
-    for malformed in [
-        "2/4 1/0 01 -0 0/3 1/1 +1 1.5 - 1/-2 1/2/3 x 9223372036854775808"
-            .split(' ')
-            .chain([""]),
-    ] {
+    for malformed in "2/4 1/0 01 -0 0/3 1/1 +1 1.5 - 1/-2 1/2/3 x 9223372036854775808"
+        .split(' ')
+        .chain([""])
+    {
         for index in 0..3 {
             let mut values = ["1/2", "1", "1/2"];
             values[index] = malformed;

@@ -2530,12 +2530,11 @@ mod direct_equivalence {
         assert!(direct::to_value(&serde_bytes_like()).is_none());
         let raw_object = serde_json::value::RawValue::from_string("{\"a\":1}".to_owned()).unwrap();
         assert!(direct::to_value(&raw_object).is_none());
-        let mut deep = Value::Null;
-        crate::check_property(0..300, |_| {
-            deep = Value::Array(vec![deep]);
+        crate::check_property(300..=315, |depth| {
+            let deep = (0..depth).fold(Value::Null, |v, _| Value::Array(vec![v]));
+            assert!(direct::to_value(&deep).is_none());
+            assert!(canonical_json_of(&deep).is_err());
         });
-        assert!(direct::to_value(&deep).is_none());
-        assert!(canonical_json_of(&deep).is_err());
     }
 
     fn serde_bytes_like() -> impl Serialize {

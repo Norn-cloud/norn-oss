@@ -42,6 +42,7 @@ fn auto_resolve_clusters_cross_source_duplicates_order_independently() {
             got.push(format!("em={} |", report.em_fitted));
             let clusters = report.clusters.iter().filter(|c| c.member_ids.len() > 1);
             got.extend(clusters.map(|c| c.member_ids.join(",")));
+            let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
             assert_eq!(words(&got.join(" ")), words(expected), "{report:#?}");
             let members: usize = report.clusters.iter().map(|c| c.member_ids.len()).sum();
             assert_eq!(members, records.len());

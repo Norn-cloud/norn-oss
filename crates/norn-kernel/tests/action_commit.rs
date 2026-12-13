@@ -18,8 +18,8 @@
 use crate::support::*;
 use norn_checker::obligations::conservation::{self as cons, CellKey, Delta, Failure, Rational};
 use norn_ir::{
-    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, ObjectTypeName as OTN, PropertyId,
-    UnitRef, UnitSystem, UpsertWriteMode, ZenExpression,
+    ActionEffectProgram as AEP, ActionRoot, ObjectTypeDef, ObjectTypeName as OTN, UnitRef,
+    UnitSystem, UpsertWriteMode, ZenExpression,
 };
 use norn_kernel::agreement_replay::{Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind};
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};

@@ -60,8 +60,8 @@ fn internal_refusals_never_carry_details() {
         assert!(
             CommitError::<Infallible>::Conflict {
                 key,
-                expected: FactVersion(length as u64),
-                current: FactVersion(length.saturating_add(1) as u64)
+                expected: FactVersion(u64::try_from(length).unwrap()),
+                current: FactVersion(u64::try_from(length.saturating_add(1)).unwrap())
             }
             .refusal()
             .retryable

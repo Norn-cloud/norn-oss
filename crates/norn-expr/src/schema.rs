@@ -1119,7 +1119,7 @@ mod tests {
 
     #[test]
     fn action_profile_accepts_bounded_json_and_nullable_scalars() {
-        crate::check_property(0_i32..=8, |invalid| {
+        crate::check_property(0_i64..=8, |invalid| {
             let action = action_record(
                 type_array(&["null", "boolean", "number", "string", "array", "object"]),
                 type_array(&["string", "null"]),

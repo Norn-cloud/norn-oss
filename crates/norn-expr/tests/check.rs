@@ -27,12 +27,95 @@ fn c(s: &str) -> Expression {
 }
 #[test]
 fn exact_arithmetic_rates_temporal_ternary_and_guards() {
+    use norn_expr::{EnvOptions, Type, ZenTypeEnv};
+    use norn_ir::Rounding;
+    use std::collections::BTreeMap;
+    let nm = Type::Number;
+    let bmap = |fields: &[(&str, Type)]| {
+        fields
+            .iter()
+            .map(|(k, t)| ((*k).to_owned(), t.clone()))
+            .collect::<BTreeMap<String, Type>>()
+    };
+    let csrc = || {
+        let property = norn_ir::PropertyId("currency".into());
+        Some(norn_ir::metric::DimensionPath {
+            links: vec![],
+            property,
+        })
+    };
+    let mk_rate = |cur: &str, dn: &str| {
+        let u = |k: &str| norn_ir::UnitRef {
+            system: norn_ir::UnitSystem::Ucum,
+            code: k.into(),
+        };
+        let d = |s, unit, cs, pu| Type::Decimal {
+            scale: s,
+            unit,
+            rounding: Rounding::Refuse,
+            currency_source: cs,
+            per_unit: pu,
+        };
+        let (r, g) = (
+            d(3, None, csrc(), Some(u(dn))),
+            d(3, Some(u("g")), None, None),
+        );
+        let mut m = bmap(&[("rate", r), ("grams", g), ("scalar", nm.clone())]);
+        m.insert("currency".into(), Type::enumeration([cur]));
+        let e = ZenTypeEnv::input_only(m, EnvOptions::default()).expect("e");
+        (e, d(2, None, csrc(), None))
+    };
+
+    crate::check_property(["USD", "EUR", "EGP"], |currency| {
+        for denominator in ["g", "mg", "kg"] {
+            let (env, amount) = mk_rate(currency, denominator);
+            let expression = c("input.rate * input.grams");
+            assert!(expression.check_typed(&env, &nm).is_err());
+            assert_eq!(
+                expression.check_typed(&env, &amount).is_ok(),
+                denominator == "g"
+            );
+            if denominator == "g" {
+                for rate in -4..=4 {
+                    for weight in 0..=8 {
+                        let input = Value::object([
+                            ("currency", Value::from(currency)),
+                            ("rate", num(&rate.to_string())),
+                            ("grams", num(&weight.to_string())),
+                        ]);
+                        let result = expression
+                            .evaluate_typed_metered(
+                                &Value::object([("input", input)]),
+                                EvaluationBudget::default(),
+                                &env,
+                                &amount,
+                            )
+                            .result
+                            .expect("typed rate");
+                        assert_eq!(result.into_value(), num(&(rate * weight).to_string()));
+                    }
+                }
+            }
+        }
+    });
+    crate::check_property(0..=59, |s| {
+        let ts = "timestamp('2026-03-01T00:00:00Z')";
+        let source = format!("seconds_between({ts},add_seconds({ts},{s}))");
+        assert_eq!(
+            c(&source)
+                .evaluate_metered(&Value::Null, EvaluationBudget::default())
+                .result
+                .expect("elapsed")
+                .into_value(),
+            num(&s.to_string())
+        );
+    });
     crate::check_property(-32_i64..=32, |n| {
         for d in -8_i64..=8 {
             let source = format!("round(({n})/({d}),0,'half_even')");
             let expression = c(&source);
             let actual = expression
-                .evaluate_metered(&Value::Null, EvaluationBudget::default())
+                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
                 .result
                 .map(Evaluation::into_value);
             if d == 0 {
@@ -54,7 +137,7 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
             }
             let branch = format!("({d}) == 0 ? 0 : {source}");
             let guarded = c(&branch)
-                .evaluate_metered(&Value::Null, EvaluationBudget::default())
+                .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
                 .result
                 .expect("guard")
                 .into_value();
@@ -64,7 +147,7 @@ fn exact_arithmetic_rates_temporal_ternary_and_guards() {
                     num("0")
                 } else {
                     c(&source)
-                        .evaluate_metered(&Value::Null, EvaluationBudget::default())
+                        .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
                         .result
                         .expect("division")
                         .into_value()
@@ -138,7 +221,7 @@ fn signed_division_matches_the_reference_program() {
                 let req = json!({"program":{"params":[],"body":{"lets":[operand(0,n),operand(1,d),{"id":2,"ty":dec,"op":op}],"result":2}}});
                 let source = format!("round(({n})/({d}),0,'{mode}')");
                 let actual = c(&source)
-                    .evaluate_metered(&Value::Null, EvaluationBudget::default())
+                    .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None)
                     .result
                     .map(Evaluation::into_value);
                 match reference(&req) {

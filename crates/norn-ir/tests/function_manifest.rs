@@ -270,7 +270,7 @@ fn function_manifest_inputs_are_exact_decimals() {
         );
         invocation.input_identity().expect("identity")
     };
-    crate::check_property(9007199254740990_u64..=9007199254741024, |n| {
+    crate::check_property(9_007_199_254_740_990_u64..=9_007_199_254_741_024, |n| {
         let exact = n.to_string();
         assert_eq!(with(&exact), with(&format!("{n}.000")));
         assert_ne!(with(&exact), with(&n.saturating_add(1).to_string()));

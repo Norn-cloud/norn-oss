@@ -294,7 +294,7 @@ fn wide_shallow_multi_bracket_expression_admits_while_deep_nesting_fails() {
     assert!(source.bytes().filter(|b| b"().+-?:<>=".contains(b)).count() > 512);
     let expr = Expression::compile(&source).expect("c");
     let units = check_expression_with(&expr, &env, &Type::Bool, &limits()).expect("ok").cost().units();
-    crate::check_property((-500..=50_000_i32).step_by(500), |taxable| {
+    crate::check_property((-500..=50_000_i64).step_by(500), |taxable| {
         for expected in [taxable,taxable.clamp(0,40_000),taxable+1] {
         let holds=expected==taxable.clamp(0,40_000);
         let ctx = Value::object([("input", Value::object([("taxable", Value::Number(Number::from(taxable))), ("expected", Value::Number(Number::from(expected)))]))]);

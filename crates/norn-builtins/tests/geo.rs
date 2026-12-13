@@ -101,7 +101,7 @@ fn coordinates_decode_to_the_nearest_binary64() -> Result<(), String> {
         let x = format!("{lat}.3615593");
         let expected = RuntimeValue::String(
             geo::h3_cell(
-                point(x.parse::<f64>().map_err(|e| e.to_string())?, -122.0553238)?,
+                point(x.parse::<f64>().map_err(|e| e.to_string())?, -122.055_323_8)?,
                 7,
             )
             .map_err(|e| e.to_string())?,

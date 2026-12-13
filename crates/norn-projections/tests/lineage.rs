@@ -38,8 +38,9 @@ fn lineage_follows_stored_instance_provenance() {
             }],
         });
         let chain = explain(&inp, &fact).expect("stored provenance");
+        let id = format!("fact:crm.CreditExposure/C-77@v{version}");
         let causes: Vec<_> = chain
-            .causes(&format!("fact:crm.CreditExposure/C-77@v{version}"))
+            .causes(&id)
             .map(|e| (e.to.as_str(), e.kind.name()))
             .collect();
         assert_eq!(

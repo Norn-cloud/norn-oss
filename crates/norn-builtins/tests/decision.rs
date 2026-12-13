@@ -215,7 +215,7 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
     }
     let ledger = BTreeSet::from([issued.digest().clone()]);
     let profile = manifest.manifest().execution_profile_digest().unwrap();
-    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
+    let dispatched = DispatchedCommand::pin(invocation, profile).unwrap();
     crate::check_property([issued.receipt(), &forged], |receipt| {
         for ledger in [BTreeSet::new(), ledger.clone()] {
             let result = reconcile_issued(
