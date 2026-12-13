@@ -205,12 +205,12 @@
               {
                 "id": "x_total",
                 "key": "total",
-                "value": "event.quantity * event.unitCost"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"unitCost":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991}}},"op":{"kind":"read","path":{"alias":"input","property":"event"}}},{"id":1,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"field","record":0,"field":"quantity"}},{"id":2,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"field","record":0,"field":"unitCost"}},{"id":3,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"bin","fun":"mul","lhs":1,"rhs":2}}],"result":3}}
               },
               {
                 "id": "x_short",
                 "key": "short",
-                "value": "slice.sku.onHand < slice.sku.reorderPoint"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"sku":{"kind":"record","members":{"onHand":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"reorderPoint":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991}}}}},"op":{"kind":"read","path":{"alias":"input","property":"slice"}}},{"id":1,"ty":{"kind":"record","members":{"onHand":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"reorderPoint":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991}}},"op":{"kind":"field","record":0,"field":"sku"}},{"id":2,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"field","record":1,"field":"onHand"}},{"id":3,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"field","record":1,"field":"reorderPoint"}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"lt","lhs":2,"rhs":3}}],"result":4}}
               }
             ],
             "passThrough": true
@@ -235,11 +235,11 @@
             "statements": [
               {
                 "id": "short",
-                "condition": "short"
+                "condition": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"input","property":"short"}}}],"result":0}}
               },
               {
                 "id": "stocked",
-                "condition": "",
+                "condition": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}},
                 "isDefault": true
               }
             ]
@@ -268,14 +268,13 @@
             "rules": [
               {
                 "_id": "large",
-                "c_total": "> 10000",
-                "o_review": "true"
+                "c_total": {"params":[{"name":"$","ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991}}],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"param","param":0}},{"id":1,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"const","value":{"kind":"int","value":10000}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}},
+                "o_review": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}
               },
               {
                 "_id": "standard",
                 "_description": "everything else",
-                "c_total": "",
-                "o_review": "false"
+                "o_review": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":0}}
               }
             ],
             "passThrough": true
@@ -290,17 +289,17 @@
               {
                 "id": "x_facts",
                 "key": "facts",
-                "value": "short ? [{op: 'set', objectType: 'retail.Sku', key: slice.sku.skuId, property: 'reorder_state', value: 'reordering'}] : []"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"input","property":"short"}}},{"id":1,"ty":{"kind":"record","members":{"sku":{"kind":"record","members":{"skuId":{"kind":"text","maxBytes":256}}}}},"op":{"kind":"read","path":{"alias":"input","property":"slice"}}},{"id":2,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":256},"objectType":{"kind":"text","maxBytes":64},"op":{"kind":"text","maxBytes":64},"property":{"kind":"text","maxBytes":64},"value":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"if","cond":0,"then":{"lets":[{"id":3,"ty":{"kind":"record","members":{"skuId":{"kind":"text","maxBytes":256}}},"op":{"kind":"field","record":1,"field":"sku"}},{"id":4,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"field","record":3,"field":"skuId"}},{"id":5,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"set"}}},{"id":6,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"retail.Sku"}}},{"id":7,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"reorder_state"}}},{"id":8,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"reordering"}}},{"id":9,"ty":{"kind":"record","members":{"key":{"kind":"text","maxBytes":256},"objectType":{"kind":"text","maxBytes":64},"op":{"kind":"text","maxBytes":64},"property":{"kind":"text","maxBytes":64},"value":{"kind":"text","maxBytes":64}}},"op":{"kind":"record","fields":{"key":4,"objectType":6,"op":5,"property":7,"value":8}}},{"id":10,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":256},"objectType":{"kind":"text","maxBytes":64},"op":{"kind":"text","maxBytes":64},"property":{"kind":"text","maxBytes":64},"value":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"list","items":[9]}}],"result":10},"otherwise":{"lets":[{"id":11,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":256},"objectType":{"kind":"text","maxBytes":64},"op":{"kind":"text","maxBytes":64},"property":{"kind":"text","maxBytes":64},"value":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"list","items":[]}}],"result":11}}}],"result":2}}
               },
               {
                 "id": "x_commands",
                 "key": "commands",
-                "value": "short and reviewRequired == false ? [{actionId: 'retail.sku.reorder', skuId: slice.sku.skuId, quantity: event.quantity}] : []"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991}}},"op":{"kind":"read","path":{"alias":"input","property":"event"}}},{"id":1,"ty":{"kind":"option","inner":{"kind":"bool"}},"op":{"kind":"read","path":{"alias":"input","property":"reviewRequired"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"input","property":"short"}}},{"id":3,"ty":{"kind":"record","members":{"sku":{"kind":"record","members":{"skuId":{"kind":"text","maxBytes":256}}}}},"op":{"kind":"read","path":{"alias":"input","property":"slice"}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"if","cond":2,"then":{"lets":[{"id":5,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":1}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"if","cond":5,"then":{"lets":[{"id":7,"ty":{"kind":"bool"},"op":{"kind":"unwrap","value":1}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":7}}],"result":8},"otherwise":{"lets":[{"id":9,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":9}}}],"result":6},"otherwise":{"lets":[{"id":10,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":10}}},{"id":11,"ty":{"kind":"list","elem":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":64},"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"skuId":{"kind":"text","maxBytes":256}}},"maxLen":1},"op":{"kind":"if","cond":4,"then":{"lets":[{"id":12,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"retail.sku.reorder"}}},{"id":13,"ty":{"kind":"record","members":{"skuId":{"kind":"text","maxBytes":256}}},"op":{"kind":"field","record":3,"field":"sku"}},{"id":14,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"field","record":13,"field":"skuId"}},{"id":15,"ty":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"op":{"kind":"field","record":0,"field":"quantity"}},{"id":16,"ty":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":64},"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"skuId":{"kind":"text","maxBytes":256}}},"op":{"kind":"record","fields":{"actionId":12,"quantity":15,"skuId":14}}},{"id":17,"ty":{"kind":"list","elem":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":64},"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"skuId":{"kind":"text","maxBytes":256}}},"maxLen":1},"op":{"kind":"list","items":[16]}}],"result":17},"otherwise":{"lets":[{"id":18,"ty":{"kind":"list","elem":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":64},"quantity":{"kind":"int","lo":-9007199254740991,"hi":9007199254740991},"skuId":{"kind":"text","maxBytes":256}}},"maxLen":1},"op":{"kind":"list","items":[]}}],"result":18}}}],"result":11}}
               },
               {
                 "id": "x_timers",
                 "key": "timers",
-                "value": "short and reviewRequired ? [{timerId: 'review_timeout', dueIn: 'P2D'}] : []"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"bool"}},"op":{"kind":"read","path":{"alias":"input","property":"reviewRequired"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"read","path":{"alias":"input","property":"short"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"if","cond":3,"then":{"lets":[{"id":5,"ty":{"kind":"bool"},"op":{"kind":"unwrap","value":0}}],"result":5},"otherwise":{"lets":[{"id":6,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":6}}}],"result":4},"otherwise":{"lets":[{"id":7,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":7}}},{"id":8,"ty":{"kind":"list","elem":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":64},"timerId":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"if","cond":2,"then":{"lets":[{"id":9,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"review_timeout"}}},{"id":10,"ty":{"kind":"text","maxBytes":64},"op":{"kind":"const","value":{"kind":"text","value":"P2D"}}},{"id":11,"ty":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":64},"timerId":{"kind":"text","maxBytes":64}}},"op":{"kind":"record","fields":{"dueIn":10,"timerId":9}}},{"id":12,"ty":{"kind":"list","elem":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":64},"timerId":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"list","items":[11]}}],"result":12},"otherwise":{"lets":[{"id":13,"ty":{"kind":"list","elem":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":64},"timerId":{"kind":"text","maxBytes":64}}},"maxLen":1},"op":{"kind":"list","items":[]}}],"result":13}}}],"result":8}}
               }
             ]
           }
