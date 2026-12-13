@@ -38,7 +38,6 @@
   "scripts/ci/tool-identity.sh",
   "scripts/ci/wasm-build.sh",
   "scripts/ci/wasm-parity.sh",
-  "scripts/ci/workflow-checks.sh",
   "scripts/dev/fetch-local-runtime.sh",
   "scripts/importers/erpnext_runtime.py",
   "verification/exact-arith-v1/compare_exact_sum_ir.py",

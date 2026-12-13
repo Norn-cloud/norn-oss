@@ -60,7 +60,7 @@ const TOOLCHAIN_JOBS: [(&str, &str); 3] = [
 
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 
-const GUARDS: [&str; 61] = [
+const GUARDS: [&str; 62] = [
     "actor-link-read-boundary",
     "alchemy-only-iac",
     "ascent-no-clock",
@@ -120,6 +120,7 @@ const GUARDS: [&str; 61] = [
     "v2-artifact-parity",
     "v2-runtime-reachability",
     "verus-manifest",
+    "yaml-policy",
     "zen-pin",
     "zen-provenance",
 ];

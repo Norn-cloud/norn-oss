@@ -85,6 +85,7 @@ mod v2_reachability;
 pub mod workspace;
 mod workspace_files;
 mod workspace_policy;
+mod yaml_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

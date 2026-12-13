@@ -124,6 +124,7 @@ guards! {
     TsrsOnly, crate::typescript::tsrs_only::GUARD, WorkspaceFiles;
     TypedInputs, crate::typed_inputs::GUARD, WorkspaceFiles;
     ToolToml, crate::typed_inputs::FILES_GUARD, WorkspaceFiles;
+    YamlPolicy, crate::yaml_policy::GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -501,6 +502,14 @@ impl Workspace<'_> {
         if id == Guard::TsrsOnly {
             return Ok((crate::typescript::tsrs_only::check(self.root, files)?, None));
         }
+        if id == Guard::YamlPolicy {
+            return crate::yaml_policy::check(
+                self.root,
+                self.options.base,
+                self.options.cache,
+                files,
+            );
+        }
         let allowlist = &self.config.script_hygiene.allowlist;
         if id == Guard::ScriptHygiene {
             return Ok((
@@ -653,7 +662,8 @@ impl Workspace<'_> {
                 | Guard::BaselineShrink
                 | Guard::RustFormat
                 | Guard::TypeScript
-                | Guard::TsrsOnly => record(self.check_repo_guard(spec.id, inputs.files)?),
+                | Guard::TsrsOnly
+                | Guard::YamlPolicy => record(self.check_repo_guard(spec.id, inputs.files)?),
                 Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
                     record(check_dependencies(spec.id, inputs.metadata, root)?)
                 }
