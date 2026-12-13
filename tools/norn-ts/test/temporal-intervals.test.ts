@@ -43,15 +43,12 @@ test("exposes norn-zen/6 and norn-zen/7 temporal ops in @norn/authoring with cle
   expect(byKey.resolved_before_end).toBe("resolve_local_timestamp(local_wall, tz, dst_policy) < add_seconds(timestamp(a_end), 60)")
 })
 
-test("legacy string invariants are rejected outside and inside registry packs", () => {
+test.each([".", "registry/packs/demo"])("legacy string invariants are rejected in %s", folder => {
   withTempDir((dir) => {
     const source = `import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 export const Shift = Norn.interfaceType({ name: "demo.Shift", title: "Shift", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, hours: Schema.Int }), invariants: [{ id: "positive_hours", message: "hours must be positive", expression: Norn.unsafeZen<boolean>("self.hours > 0") }] })`
-    const file = join(dir, "escape.ts")
-    writeFileSync(file, source)
-    expect(compilePack(dir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir }).ok).toBe(false)
-    const registryDir = join(dir, "registry", "packs", "demo")
+    const registryDir = join(dir, folder)
     mkdirSync(registryDir, { recursive: true })
     writeFileSync(join(registryDir, "escape.ts"), source)
     expect(compilePack(registryDir, { scope: { orgId: "o1", environmentId: "dev" }, root: dir }).ok).toBe(false)

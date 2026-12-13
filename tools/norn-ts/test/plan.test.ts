@@ -55,9 +55,9 @@ function widget(artifactId: string, widgetId: string, actionArtifactId: string, 
   })
 }
 
-test("lifecycle planning compares typed guards and rejects legacy expression strings", () => {
+test.each([true, false])("lifecycle planning checks typed guard %s and rejects legacy strings", value => {
   const entityWithGuards = (guards: unknown[]) => envelope("demo.Work.entity", "entity", [], { entityVersion: "2.0", objectType: { name: "demo.Work", properties: [{ id: "status", type: { kind: "enum", values: [{ value: "open" }, { value: "closed" }] } }], lifecycles: [{ property: "status", initial: ["open"], transitions: [{ id: "close", from: ["open"], to: "closed", guards }] }] } }) as unknown as Parameters<typeof lifecycleWarnings>[1]
-  const typed = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 0 } }
+  const typed = { params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value } } }], result: 0 } }
   expect(lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards([typed])).map((w) => w.category)).toContain("lifecycle_guard_added")
   expect(() => lifecycleWarnings("demo.Work.entity", entityWithGuards([]), entityWithGuards(["self.status == 'open'"]))).toThrow("typed CorePrograms")
 })

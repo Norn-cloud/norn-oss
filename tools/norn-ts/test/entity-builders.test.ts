@@ -118,23 +118,23 @@ describe("Norn.type / action / access goldens", () => {
   })
 })
 
-test("interface invariants preserve typed rules, classifications, and omitted empty lists", () => {
+test.each([
+  { index: 0, expected: [["non_negative_total", "quality"]] },
+  { index: 1, expected: [["name_present_default_integrity", "integrity"], ["name_present_explicit_integrity", "integrity"]] },
+  { index: 2, expected: undefined },
+])("interface invariants preserve typed rules and omitted empty lists %j", ({ index, expected }) => {
   const file = join(TOOL_ROOT, "fixtures/definitions/interface-invariant.source.ts")
   const result = compileDefinitions(file, { scope, sourcePath: "tools/norn-ts/fixtures/definitions/interface-invariant.source.ts" })
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics, null, 2))
   const iface = (artifact: Json) => (artifact as unknown as { payload: { interface: { invariants?: ReadonlyArray<{ id: string; classification: string; rule: { ruleId: string; program: { body: unknown } } }> } } }).payload.interface
-  expect(iface(result.artifacts[0]!).invariants?.map(({ id, classification, rule }) => [id, classification, rule.ruleId, typeof rule.program.body])).toEqual([
-    ["non_negative_total", "quality", "non_negative_total", "object"],
-  ])
-  expect(iface(result.artifacts[1]!).invariants?.map(({ id, classification, rule }) => [id, classification, rule.ruleId, typeof rule.program.body])).toEqual([
-    ["name_present_default_integrity", "integrity", "name_present_default_integrity", "object"],
-    ["name_present_explicit_integrity", "integrity", "name_present_explicit_integrity", "object"],
-  ])
-  expect(iface(result.artifacts[2]!)).not.toHaveProperty("invariants")
-  if (checker) expect(checker.checkArtifactSet(result.artifacts).admitted).toBe(true)
+  const actual = iface(result.artifacts[index]!)
+  if (!expected) expect(actual).not.toHaveProperty("invariants")
+  else expect(actual.invariants?.map(({ id, classification, rule }) => [id, classification, rule.ruleId, typeof rule.program.body]))
+    .toEqual(expected.map(([id, classification]) => [id, classification, id, "object"]))
+  if (checker && index === 0) expect(checker.checkArtifactSet(result.artifacts).admitted).toBe(true)
 })
 
-test("the direct entity builder carries typed invariant rules without a default classification", () => {
+test.each([true, false])("direct entity builder preserves both classifications with reversed order %s", reverse => {
   const rule = {
     ruleId: "quality", ruleVersion: "3", params: {}, output: { kind: "bool" },
     slice: [{ name: "self", objectType: "commerce.ConstraintBearing", key: "triggerObject" }],
@@ -143,15 +143,16 @@ test("the direct entity builder carries typed invariant rules without a default 
   const invariants = (["quality", "integrity"] as const).map((classification) => ({
     id: classification, classification, rule: { ...rule, ruleId: classification }, message: "valid",
   }))
+  if (reverse) invariants.reverse()
   const built = E.lowerEntity(E.interfaceType({
     name: "commerce.ConstraintBearing", title: "Constraint bearing", version: "0.1.0",
     properties: [E.property("name", E.text())], invariants,
   }), { scope, sourcePath: "tools/norn-ts/test/entity-builders.test.ts" })
   if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
   const payload = built.artifact as unknown as { payload: { interface: { invariants: ReadonlyArray<E.InvariantDecl> } } }
-  expect(payload.payload.interface.invariants.map(({ id, classification, rule: r }) => [id, classification, r.ruleId])).toEqual([
-    ["quality", "quality", "quality"], ["integrity", "integrity", "integrity"],
-  ])
+  const expected = reverse ? ["integrity", "quality"] : ["quality", "integrity"]
+  expect(payload.payload.interface.invariants.map(({ id, classification, rule: r }) => [id, classification, r.ruleId]))
+    .toEqual(expected.map(id => [id, id, id]))
 })
 
 test("ActionIR upsert write modes lower to canonical mode declarations", () => {
