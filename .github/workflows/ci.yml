@@ -337,20 +337,72 @@ jobs:
           )
           check_sha256(ui_toml, "8697cdce33bcba2734d2d7af7121019c0532e83af9d0eb886bc591b345c80a96")
 
-          # Assumed overlay pending final norn-core manifest SHA: jiff =0.2.37, no default features, std.
+          # Exact manifest overlay from held 6865bb35b5 (norn-core jiff =0.2.37, no default features, std, with comments).
           core_toml = scratch / "crates/norn-core/Cargo.toml"
           replace_exact(
               core_toml,
               "[dependencies]\n",
-              '[dependencies]\njiff = { version = "=0.2.37", default-features = false, features = ["std"] }\n',
+              "[dependencies]\n"
+              "# Pure civil calendar and TZif reader for the pinned offline 2025b tzdb bundle\n"
+              "# (never host zoneinfo, host TZ, clock, or runtime `jiff-tzdb`).\n"
+              'jiff = { version = "=0.2.37", default-features = false, features = ["std"] }\n',
           )
-          check_sha256(core_toml, "dc0ee2422a3d94bab2ae16b1e6359062917481511bd13033fccae43758eed4b8")
+          check_sha256(core_toml, "87ec608e3037e9aca9abc3772603c7b78d3ec983c51f6ec7936e8e9618992dad")
           if tomllib.loads(core_toml.read_text(encoding="utf-8"))["dependencies"].get("jiff") != {
               "version": "=0.2.37",
               "default-features": False,
               "features": ["std"],
           }:
               raise SystemExit("crates/norn-core/Cargo.toml: unexpected jiff dependency spec")
+
+          # Verify the scratch archive covers all workspace members, exclusions, lockfiles, and local path deps.
+          scratch_resolved = scratch.resolve()
+          if (scratch / "vendor").exists():
+              raise SystemExit("scratch archive unexpectedly includes vendor/")
+          for lock_rel in ("Cargo.lock", "crates/norn-cell-rivet/Cargo.lock"):
+              if not (scratch / lock_rel).is_file():
+                  raise SystemExit(f"scratch archive missing {lock_rel}")
+
+          def check_local_manifest(base_dir: Path, rel_path: str, label: str) -> Path:
+              target = (base_dir / rel_path).resolve()
+              if not target.is_relative_to(scratch_resolved):
+                  raise SystemExit(f"{label}: path {rel_path!r} escapes scratch archive")
+              manifest = target / "Cargo.toml"
+              if not manifest.is_file():
+                  raise SystemExit(f"{label}: missing {manifest.relative_to(scratch_resolved)}")
+              return manifest
+
+          root_doc = tomllib.loads(root_toml.read_text(encoding="utf-8"))
+          root_ws = root_doc["workspace"]
+          manifests_to_check = [root_toml, scratch / "crates/norn-cell-rivet/Cargo.toml"]
+          for section in ("members", "default-members", "exclude"):
+              for member in root_ws.get(section, []):
+                  manifest = check_local_manifest(scratch, member, f"Cargo.toml workspace.{section}")
+                  if section == "members":
+                      manifests_to_check.append(manifest)
+
+          def iter_dep_tables(doc: dict):
+              for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  if isinstance(doc.get(sec), dict):
+                      yield sec, doc[sec]
+              for tgt, tdoc in doc.get("target", {}).items():
+                  if isinstance(tdoc, dict):
+                      for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+                          if isinstance(tdoc.get(sec), dict):
+                              yield f"target.{tgt}.{sec}", tdoc[sec]
+              ws_deps = doc.get("workspace", {}).get("dependencies")
+              if isinstance(ws_deps, dict):
+                  yield "workspace.dependencies", ws_deps
+              for src, patches in doc.get("patch", {}).items():
+                  if isinstance(patches, dict):
+                      yield f"patch.{src}", patches
+
+          for manifest in manifests_to_check:
+              doc = tomllib.loads(manifest.read_text(encoding="utf-8"))
+              for sec, deps in iter_dep_tables(doc):
+                  for dep_name, spec in deps.items():
+                      if isinstance(spec, dict) and "path" in spec:
+                          check_local_manifest(manifest.parent, spec["path"], f"{manifest.relative_to(scratch)} {sec}.{dep_name}")
           PY
           for manifest in Cargo.toml crates/norn-cell-rivet/Cargo.toml; do
             CARGO_HOME="$scratch/cargo-home" cargo metadata --format-version 1 --manifest-path "$scratch/$manifest" > /dev/null
@@ -362,6 +414,34 @@ jobs:
 
           orig_root, scratch = Path(sys.argv[1]), Path(sys.argv[2])
 
+          def sort_key(item):
+              return tuple("" if v is None else str(v) for v in item)
+
+          def resolve_dep(dep: str, by_name: dict):
+              parts = dep.split()
+              name = parts[0]
+              candidates = by_name.get(name, [])
+              if len(parts) == 1:
+                  if len(candidates) != 1:
+                      raise SystemExit(f"ambiguous dependency entry {dep!r}: {len(candidates)} packages")
+                  p = candidates[0]
+                  return (p["name"], p["version"], p.get("source"))
+              ver = parts[1]
+              if len(parts) == 2:
+                  matches = [p for p in candidates if p["version"] == ver]
+                  if len(matches) != 1:
+                      raise SystemExit(f"ambiguous dependency entry {dep!r}: {len(matches)} packages")
+                  p = matches[0]
+                  return (p["name"], p["version"], p.get("source"))
+              src = " ".join(parts[2:])
+              if src.startswith("(") and src.endswith(")"):
+                  src = src[1:-1]
+              matches = [p for p in candidates if p["version"] == ver and p.get("source") == src]
+              if len(matches) != 1:
+                  raise SystemExit(f"unmatched dependency entry {dep!r}: {len(matches)} packages")
+              p = matches[0]
+              return (p["name"], p["version"], p.get("source"))
+
           def load_lock(path: Path):
               doc = tomllib.loads(path.read_text(encoding="utf-8"))
               pkgs = doc["package"]
@@ -372,22 +452,19 @@ jobs:
               edges = {}
               for p in pkgs:
                   key = (p["name"], p["version"], p.get("source"))
-                  resolved = set()
-                  for dep in p.get("dependencies", []):
-                      parts = dep.split()
-                      ver = by_name[parts[0]][0]["version"] if len(parts) == 1 else parts[1]
-                      resolved.add((parts[0], ver))
-                  edges[key] = resolved
+                  if key in edges:
+                      raise SystemExit(f"{path}: duplicate package key {key}")
+                  edges[key] = {resolve_dep(dep, by_name) for dep in p.get("dependencies", [])}
               return doc.get("version"), ident, edges, by_name
 
           for rel in ("Cargo.lock", "crates/norn-cell-rivet/Cargo.lock"):
-              old_ver, old_ids, old_edges, _ = load_lock(orig_root / rel)
+              old_ver, old_ids, old_edges, old_by_name = load_lock(orig_root / rel)
               new_ver, new_ids, new_edges, new_by_name = load_lock(scratch / rel)
               if new_ver != old_ver:
                   raise SystemExit(f"{rel}: lockfile format version changed {old_ver} -> {new_ver}")
-              added = sorted(new_ids - old_ids)
+              added = sorted(new_ids - old_ids, key=sort_key)
               if added:
-                  raise SystemExit(f"{rel}: unexpected package additions/upgrades/changes: {added}")
+                  raise SystemExit(f"{rel}: unexpected package additions/upgrades/source or checksum changes: {added}")
               zen_left = sorted(n for n in new_by_name if n.startswith("zen-"))
               if zen_left:
                   raise SystemExit(f"{rel}: zen-* packages still present: {zen_left}")
@@ -395,23 +472,48 @@ jobs:
               new_ws = {(n, v) for n, v, src, _ in new_ids if src is None}
               if new_ws != old_ws:
                   raise SystemExit(f"{rel}: workspace package set mismatch: {old_ws ^ new_ws}")
-              for key, new_deps in new_edges.items():
+              jiff_matches = [
+                  (p["name"], p["version"], p.get("source"))
+                  for p in old_by_name.get("jiff", [])
+                  if p["version"] == "0.2.37" and p.get("source") is not None
+              ]
+              if len(jiff_matches) != 1:
+                  raise SystemExit(f"{rel}: expected unique baseline jiff 0.2.37 registry package, found {jiff_matches}")
+              jiff_edge = jiff_matches[0]
+              pruned_edges = []
+              for key, new_deps in sorted(new_edges.items(), key=lambda kv: sort_key(kv[0])):
                   expected = set(old_edges[key])
-                  if key[0] == "norn-expr" and key[2] is None:
-                      expected = (expected - {("zen-expression", "2.0.1")}) | {("norn-core", "0.1.0")}
-                  elif key[0] == "norn-ui-checker" and key[2] is None:
-                      expected = expected | {("norn-core", "0.1.0")}
-                  elif key[0] == "norn-core" and key[2] is None:
-                      expected = expected | {("jiff", "0.2.37")}
-                  if new_deps != expected:
-                      raise SystemExit(
-                          f"{rel}: unexpected dependency edge change for {key[0]} {key[1]}: "
-                          f"added={sorted(new_deps - expected)} removed={sorted(expected - new_deps)}"
-                      )
+                  if key[2] is None:
+                      if key[0] == "norn-expr":
+                          expected = (expected - {("zen-expression", "2.0.1", None)}) | {("norn-core", "0.1.0", None)}
+                      elif key[0] == "norn-ui-checker":
+                          expected = expected | {("norn-core", "0.1.0", None)}
+                      elif key[0] == "norn-core":
+                          expected = expected | {jiff_edge}
+                      if new_deps != expected:
+                          raise SystemExit(
+                              f"{rel}: unexpected workspace dependency edge change for {key[0]} {key[1]}: "
+                              f"added={sorted(new_deps - expected, key=sort_key)} "
+                              f"removed={sorted(expected - new_deps, key=sort_key)}"
+                          )
+                  else:
+                      added_edges = sorted(new_deps - expected, key=sort_key)
+                      if added_edges:
+                          raise SystemExit(
+                              f"{rel}: unexpected transitive dependency edge addition/version/source change "
+                              f"for {key[0]} {key[1]}: added={added_edges}"
+                          )
+                      for dep in sorted(expected - new_deps, key=sort_key):
+                          pruned_edges.append(f"{key[0]} {key[1]} -/-> {dep[0]} {dep[1]}")
               dropped = sorted(f"{n} {v}" for n, v, _, _ in (old_ids - new_ids))
-              print(f"{rel}: verified ({len(old_ids)} -> {len(new_ids)} packages, 0 added/upgraded, {len(dropped)} dropped)")
+              print(
+                  f"{rel}: verified ({len(old_ids)} -> {len(new_ids)} packages, "
+                  f"0 added/upgraded/source-changed, {len(dropped)} dropped, {len(pruned_edges)} pruned transitive edges)"
+              )
               for item in dropped:
                   print(f"  dropped: {item}")
+              for item in pruned_edges:
+                  print(f"  pruned-edge: {item}")
           PY
           git diff --quiet -- Cargo.toml Cargo.lock crates
           install -Dm644 "$scratch/Cargo.lock" "$out/Cargo.lock"
@@ -435,7 +537,7 @@ jobs:
           {
             echo "### Temporary candidate Cargo locks (PR #463, commit $GITHUB_SHA)"
             echo "Artifact: \`candidate-locks-pr463-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT\` (1-day retention; temporary PR #463 helper, revert before merge)."
-            echo "Manifest overlay: \`Cargo.toml\` and \`crates/norn-expr/Cargo.toml\` match held \`80d659ab24\`; \`crates/norn-ui-checker/Cargo.toml\` matches \`fd06a6f6bc\`; \`crates/norn-core/Cargo.toml\` adds assumed \`jiff =0.2.37\` (\`default-features = false, features = [\"std\"]\`) pending final manifest SHA."
+            echo "Manifest overlay: \`Cargo.toml\` and \`crates/norn-expr/Cargo.toml\` match held \`80d659ab24\`; \`crates/norn-ui-checker/Cargo.toml\` matches \`fd06a6f6bc\`; \`crates/norn-core/Cargo.toml\` matches held \`6865bb35b5\`."
             echo '```text'
             cat "$out/SHA256SUMS"
             echo '```'
