@@ -1,5 +1,4 @@
 use std::fmt::Write as _;
-use std::time::Instant;
 
 use norn_ir::Decimal;
 
@@ -17,8 +16,7 @@ use norn_cell::analytics::{
 mod exact_fixture;
 
 #[test]
-#[allow(clippy::print_stdout, reason = "report the benchmark with --nocapture")]
-fn oracle_analytics_vortex_and_parquet_match_exact_cell_question() {
+fn analytics_vortex_and_parquet_match_exact_cell_question() {
     let (mut cell, question, mut context) = exact_fixture::fixture();
     let mut batch = exact_fixture::load_batch();
     batch.world = norn_cell::MAIN_WORLD.to_owned();
@@ -62,37 +60,30 @@ fn oracle_analytics_vortex_and_parquet_match_exact_cell_question() {
         engine
             .load_with_format(&request, &file, format)
             .expect("load");
-        let read = || engine.evaluate(&question).expect("analytics answer");
-        let start = Instant::now();
-        let actual = read();
-        let first = start.elapsed();
-        assert_eq!(actual.buckets.len(), exact.rows.len());
-        for bucket in &actual.buckets {
-            let group = bucket_value(&bucket.group).expect("bucket key");
-            let row = exact
-                .rows
-                .values()
-                .find(|r| r.bucket == group)
-                .expect("row");
-            let totals: Vec<_> = bucket
-                .totals
-                .iter()
-                .map(|t| Decimal::parse(&format!("{t}e-6")).expect("coef"))
-                .collect();
-            assert_eq!(totals, row.totals);
-            assert_eq!(usize::try_from(bucket.count).expect("n"), row.members.len());
-        }
-        let start = Instant::now();
-        assert_eq!(read(), actual);
-        let warm = start.elapsed();
-        let bytes = engine
-            .with(&request.tenant, |tenant| {
-                let (_, f) =
-                    super::dataset::open_files(tenant, &request.table.name, &request.load)?;
-                Ok(super::file_digest(&f.data).expect("stored data file").1)
-            })
-            .expect("data file");
-        let input_bytes = csv.len();
-        println!("{format}: {bytes} B / {input_bytes} input B, first {first:?}, warm {warm:?}");
+        let actual = engine.evaluate(&question).expect("analytics answer");
+        assert_differential(&exact, &actual);
+        assert_eq!(engine.evaluate(&question).expect("warm answer"), actual);
+    }
+}
+
+fn assert_differential(
+    exact: &norn_cell::compute::QueryResult,
+    actual: &norn_cell::analytics::EvaluateResponse,
+) {
+    assert_eq!(actual.buckets.len(), exact.rows.len());
+    for bucket in &actual.buckets {
+        let group = bucket_value(&bucket.group).expect("bucket key");
+        let row = exact
+            .rows
+            .values()
+            .find(|r| r.bucket == group)
+            .expect("row");
+        let totals: Vec<_> = bucket
+            .totals
+            .iter()
+            .map(|t| Decimal::parse(&format!("{t}e-6")).expect("coef"))
+            .collect();
+        assert_eq!(totals, row.totals);
+        assert_eq!(usize::try_from(bucket.count).expect("n"), row.members.len());
     }
 }

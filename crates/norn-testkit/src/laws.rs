@@ -25,12 +25,8 @@ macro_rules! law_eq {
     ($left:expr, $right:expr, $($message:tt)+) => {{
         let (left, right) = (&$left, &$right);
         if left != right {
-            return Err(format!(
-                "{}\n  left: {:?}\n right: {:?}",
-                format_args!($($message)+),
-                left,
-                right
-            ));
+            let message = format!($($message)+);
+            return Err(format!("{message}\n  left: {left:?}\n right: {right:?}"));
         }
     }};
 }

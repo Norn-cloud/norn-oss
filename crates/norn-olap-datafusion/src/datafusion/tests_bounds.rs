@@ -70,32 +70,29 @@ fn check_dictionary_bound(copies: usize) {
 }
 
 /// NB5: field bound matches for CSV and Parquet.
-#[test]
-fn oracle_the_field_bound_is_the_same_for_csv_and_parquet() {
+fn check_field_bound(fields: usize) {
     let (_dir, engine) = engine("64MB");
-    for fields in [MAX_FIELDS, MAX_FIELDS.saturating_add(1)] {
-        let names: Vec<String> = std::iter::once("text".into())
-            .chain((1..fields).map(|at| format!("f{at}")))
-            .collect();
-        let csv = format!("{}\n{}\n", names.join(","), vec!["v"; fields].join(",")).into_bytes();
-        let columns = names
-            .iter()
-            .map(|name| (name, array_ref(StringArray::from_iter_values(["v"])), true));
-        let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("wide");
-        let bytes = parquet(&batch, WriterProperties::builder().build());
-        for (file, format) in [(csv, FileFormat::Csv), (bytes, FileFormat::Parquet)] {
-            let (path, request) = source(&engine, &file, format);
-            let answer = engine.load(&request, &path);
-            if fields == MAX_FIELDS {
-                assert_eq!(answer.expect("at the bound").rows, 1, "{format:?}");
-            } else {
-                let refused = answer.expect_err("past the bound");
-                assert_eq!(
-                    (refused.code.as_str(), refused.detail.as_str()),
-                    (ENCODING, "the file declares too much structure"),
-                    "{format:?}"
-                );
-            }
+    let names: Vec<String> = std::iter::once("text".into())
+        .chain((1..fields).map(|at| format!("f{at}")))
+        .collect();
+    let csv = format!("{}\n{}\n", names.join(","), vec!["v"; fields].join(",")).into_bytes();
+    let columns = names
+        .iter()
+        .map(|name| (name, array_ref(StringArray::from_iter_values(["v"])), true));
+    let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("wide");
+    let bytes = parquet(&batch, WriterProperties::builder().build());
+    for (file, format) in [(csv, FileFormat::Csv), (bytes, FileFormat::Parquet)] {
+        let (path, request) = source(&engine, &file, format);
+        let answer = engine.load(&request, &path);
+        if fields <= MAX_FIELDS {
+            assert_eq!(answer.expect("at the bound").rows, 1, "{format:?}");
+        } else {
+            let refused = answer.expect_err("past the bound");
+            assert_eq!(
+                (refused.code.as_str(), refused.detail.as_str()),
+                (ENCODING, "the file declares too much structure"),
+                "{format:?}"
+            );
         }
     }
 }
@@ -125,6 +122,17 @@ fn load_bounds_survive_skew() {
         check_missing_row_number(tc.draw(gs::integers::<u64>().min_value(1).max_value(999)));
         check_held_slices(tc.draw(gs::integers::<usize>().min_value(34).max_value(48)));
         check_chunk_bound(tc.draw(gs::integers::<usize>().min_value(210).max_value(499)));
+        let wide = gs::integers::<usize>().min_value(MAX_FIELDS.saturating_sub(2));
+        check_field_bound(tc.draw(wide.max_value(MAX_FIELDS.saturating_add(2))));
+        let (big, near) = (9_007_199_254_740_993_i128, 9_007_199_254_740_992);
+        let pool = [Some(big), Some(near), Some(-1), None];
+        let values = std::array::from_fn(|_| tc.draw(gs::sampled_from(&pool[..])));
+        let stamps = std::array::from_fn(|_| {
+            tc.draw(gs::optional(gs::integers().min_value(-2).max_value(1)))
+        });
+        let mut ids = [4_u64, 3, 2, 1, 5];
+        ids.rotate_left(tc.draw(gs::integers::<usize>().max_value(4)));
+        check_scan_order(values, stamps, ids);
     });
 }
 
@@ -225,19 +233,14 @@ fn check_chunk_bound(flush: usize) {
 
 /// Compare engine pins against explicit row order, including tied sort keys,
 /// nullable decimals beyond binary64 precision and both sides of the epoch.
-#[test]
-fn oracle_parquet_scan_matches_arrow_ordering() {
+fn check_scan_order(values: [Option<i128>; 5], stamps: [Option<i64>; 5], ids: [u64; 5]) {
     use super::scan::col;
     use datafusion::arrow::array::{Decimal128Array, TimestampMicrosecondArray, UInt32Array};
     use datafusion::arrow::compute::{concat_batches, take_record_batch};
     use datafusion::common::ScalarValue;
     use datafusion::logical_expr::lit;
     let (_dir, engine) = engine("32MB");
-    let big = Some(9_007_199_254_740_993_i128);
     let adjacent = Some(9_007_199_254_740_992_i128);
-    let values = [big, None, Some(-1), big, adjacent];
-    let stamps = [Some(-1_i64), None, Some(0), Some(1), Some(-2)];
-    let ids = [4_u64, 3, 2, 1, 5];
     let amounts = Decimal128Array::from(values.to_vec());
     let amount = amounts.with_precision_and_scale(20, 4).expect("decimal");
     let time = TimestampMicrosecondArray::from(stamps.to_vec());

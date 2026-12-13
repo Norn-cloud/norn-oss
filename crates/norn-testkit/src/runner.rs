@@ -154,15 +154,6 @@ pub(crate) struct Recording<T> {
     pub(crate) transitions: Vec<T>,
 }
 
-impl<T> Default for Recording<T> {
-    fn default() -> Self {
-        Self {
-            note: None,
-            transitions: Vec::new(),
-        }
-    }
-}
-
 pub(crate) fn drive<T>(
     settings: &Settings,
     mut body: impl FnMut(&TestCase, &RefCell<Recording<T>>),
@@ -170,7 +161,10 @@ pub(crate) fn drive<T>(
     let failing: RefCell<Option<Recording<T>>> = RefCell::new(None);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         Hegel::new(|tc: TestCase| {
-            let recording = RefCell::new(Recording::default());
+            let recording = RefCell::new(Recording {
+                note: None,
+                transitions: Vec::new(),
+            });
             if let Err(panic) = catch_unwind(AssertUnwindSafe(|| body(&tc, &recording))) {
                 *failing.borrow_mut() = Some(recording.into_inner());
                 resume_unwind(panic);
@@ -182,14 +176,15 @@ pub(crate) fn drive<T>(
     match outcome {
         Ok(()) => Ok(()),
         Err(panic) => {
-            let recording = failing.take().unwrap_or_default();
+            let Recording { note, transitions } = failing.take().unwrap_or(Recording {
+                note: None,
+                transitions: Vec::new(),
+            });
             let reason = panic_message(panic.as_ref());
+            let reason = note.map_or_else(|| reason.clone(), |note| format!("{reason}\n{note}"));
             Err(Failure {
-                reason: match recording.note {
-                    Some(note) => format!("{reason}\n{note}"),
-                    None => reason,
-                },
-                transitions: recording.transitions,
+                reason,
+                transitions,
             })
         }
     }

@@ -98,7 +98,12 @@ use crate::runner::{
 const LAW_LAST: u8 = LAW_UNIVERSE - 1;
 const LAW_PAIRS: u8 = LAW_UNIVERSE * LAW_UNIVERSE;
 
-type Options<'a> = Vec<(u32, Box<dyn Fn(&TestCase) -> CellOp + 'a>)>;
+type Weighted<'a> = (u32, Box<dyn Fn(&TestCase) -> CellOp + 'a>);
+type Options<'a> = Vec<Weighted<'a>>;
+
+fn opt<'a>(weight: u32, op: impl Fn(&TestCase) -> CellOp + 'a) -> Weighted<'a> {
+    (weight, Box::new(op))
+}
 
 fn choose(tc: &TestCase, options: &Options<'_>) -> CellOp {
     let weights: Vec<u32> = options.iter().map(|(weight, _)| *weight).collect();
@@ -2328,15 +2333,9 @@ impl CellModel {
                 route,
             }))
         };
-        let mut options: Options<'_> = vec![
-            (
-                mix.dispatch,
-                Box::new(|tc: &TestCase| self.dispatch_op(tc, false)),
-            ),
-            (
-                mix.twin,
-                Box::new(|tc: &TestCase| self.dispatch_op(tc, true)),
-            ),
+        let mut options = vec![
+            opt(mix.dispatch, |tc| self.dispatch_op(tc, false)),
+            opt(mix.twin, |tc| self.dispatch_op(tc, true)),
         ];
         let flying: Vec<(Command<LawCommand>, LawInput)> = self
             .in_flight
@@ -2344,24 +2343,21 @@ impl CellModel {
             .map(|(command, input, _)| (command.clone(), input.clone()))
             .collect();
         if let Some(oldest) = flying.first().cloned() {
-            options.push((
-                mix.deliver,
-                Box::new(move |_: &TestCase| deliver(oldest.clone(), Route::InOrder)),
-            ));
+            options.push(opt(mix.deliver, move |_| {
+                deliver(oldest.clone(), Route::InOrder)
+            }));
             let last = u8::try_from(flying.len())
                 .unwrap_or(u8::MAX)
                 .saturating_sub(1);
-            options.push((
-                mix.lose,
-                Box::new(move |tc: &TestCase| CellOp::Lose(draw::int(tc, 0, last))),
-            ));
+            options.push(opt(mix.lose, move |tc| {
+                CellOp::Lose(draw::int(tc, 0, last))
+            }));
         }
         if let Some(later) = flying.get(1..).filter(|later| !later.is_empty()) {
             let later = later.to_vec();
-            options.push((
-                mix.reorder,
-                Box::new(move |tc: &TestCase| deliver(draw::select(tc, &later), Route::OutOfOrder)),
-            ));
+            options.push(opt(mix.reorder, move |tc| {
+                deliver(draw::select(tc, &later), Route::OutOfOrder)
+            }));
         }
         if !self.sent.is_empty() {
             let sent: Vec<(Command<LawCommand>, LawInput)> = self
@@ -2369,43 +2365,32 @@ impl CellModel {
                 .iter()
                 .map(|(command, input, _)| (command.clone(), input.clone()))
                 .collect();
-            options.push((
-                mix.duplicate,
-                Box::new(move |tc: &TestCase| deliver(draw::select(tc, &sent), Route::Duplicate)),
-            ));
+            options.push(opt(mix.duplicate, move |tc| {
+                deliver(draw::select(tc, &sent), Route::Duplicate)
+            }));
         }
         if let Some(reissue) = self.reissue_head() {
-            options.push((
-                mix.reissue,
-                Box::new(move |_: &TestCase| CellOp::Commit(reissue.clone())),
-            ));
+            options.push(opt(mix.reissue, move |_| CellOp::Commit(reissue.clone())));
         }
         let seen: Vec<u8> = (0..=LAW_UNIVERSE)
             .filter(|n| self.seen.contains(&law_observed(*n, 0).id))
             .collect();
         if !seen.is_empty() {
-            options.push((
-                mix.redeliver,
-                Box::new(move |tc: &TestCase| CellOp::Inject {
-                    id: draw::select(tc, &seen),
-                    payload: draw::any(tc),
-                }),
-            ));
+            let redeliver = move |tc: &TestCase| CellOp::Inject {
+                id: draw::select(tc, &seen),
+                payload: draw::any(tc),
+            };
+            options.push(opt(mix.redeliver, redeliver));
         }
-        options.push((
-            mix.late,
-            Box::new(|tc: &TestCase| CellOp::Reinject(Box::new(self.reinjecting(draw::any(tc))))),
-        ));
-        options.push((
-            mix.exchange,
-            Box::new(|tc: &TestCase| {
-                let n = draw::int(tc, 0, LAW_LAST);
-                match self.exchange(n, draw::any(tc)) {
-                    Some(exchange) => CellOp::Exchange(Box::new(exchange)),
-                    None => tc.reject(),
-                }
-            }),
-        ));
+        options.push(opt(mix.late, |tc| {
+            CellOp::Reinject(Box::new(self.reinjecting(draw::any(tc))))
+        }));
+        options.push(opt(mix.exchange, |tc| {
+            match self.exchange(draw::int(tc, 0, LAW_LAST), draw::any(tc)) {
+                Some(exchange) => CellOp::Exchange(Box::new(exchange)),
+                None => tc.reject(),
+            }
+        }));
         options
     }
 
@@ -2449,26 +2434,10 @@ impl CellModel {
     /// lost with its next generation, or consumes a delivered head result
     /// (if any) and enqueues the next generation of a command.
     fn prepare_perform(&self, tc: &TestCase) -> Option<LawCommit> {
-        if self.fresh_head() {
-            return None;
+        if self.fresh_head() || self.reissue_head().is_some() {
+            return self.prepare_perform_with(0, 0);
         }
-        if let Some(reissue) = self.reissue_head() {
-            return Some(reissue);
-        }
-        let n = draw::int(tc, 0, LAW_LAST);
-        let payload = draw::any(tc);
-        let generation = self
-            .generations
-            .get(&CommandId(format!("c{n}")))
-            .map_or(0, |known| known.0.saturating_add(1));
-        Some(CellCommit {
-            consumes: self.outbox.first().map(|head| Consumed::Result {
-                command: head.id.clone(),
-                generation: head.generation,
-            }),
-            effects: vec![Effect::Perform(law_command(n, generation, payload))],
-            ..CellCommit::empty()
-        })
+        self.prepare_perform_with(draw::int(tc, 0, LAW_LAST), draw::any(tc))
     }
 
     /// [`Self::prepare_perform`]'s commit for command `n` and `payload`,
@@ -2672,24 +2641,24 @@ impl CellModel {
                 1 => draw::int(tc, LAW_PAIRS, 2 * LAW_PAIRS - 1),
                 _ => draw::int(tc, 2 * LAW_PAIRS, LAW_LINKS - 1),
             };
-            let fresh = draw::flag(tc, 0.8);
-            let stale = draw::int(tc, 0_u64, 2);
-            let add = draw::flag(tc, 0.7);
             let key = law_link_key(n);
+            let expected = if draw::flag(tc, 0.8) {
+                self.link_version(&key)
+            } else {
+                FactVersion(draw::int(tc, 0, 2))
+            };
+            let add = LinkMutation::Add {
+                values: JsonObject::new(),
+            };
+            let mutation = if draw::flag(tc, 0.7) {
+                add
+            } else {
+                LinkMutation::Remove
+            };
             LinkWrite {
-                expected: if fresh {
-                    self.link_version(&key)
-                } else {
-                    FactVersion(stale)
-                },
                 key,
-                mutation: if add {
-                    LinkMutation::Add {
-                        values: JsonObject::new(),
-                    }
-                } else {
-                    LinkMutation::Remove
-                },
+                expected,
+                mutation,
             }
         })
     }
@@ -2800,15 +2769,19 @@ impl CellModel {
 
     fn expectation(&self, tc: &TestCase) -> (FactKey, FactVersion) {
         let n = draw::int(tc, 0, LAW_LAST);
-        let fresh = draw::flag(tc, 0.5);
-        let stale = draw::int(tc, 0_u64, 2);
-        let alias = draw::flag(tc, 0.2);
-        let expected = if fresh {
+        let expected = if draw::flag(tc, 0.5) {
             self.version(&law_key(n))
         } else {
-            FactVersion(stale)
+            FactVersion(draw::int(tc, 0, 2))
         };
-        (if alias { law_alias(n) } else { law_key(n) }, expected)
+        (
+            if draw::flag(tc, 0.2) {
+                law_alias(n)
+            } else {
+                law_key(n)
+            },
+            expected,
+        )
     }
 
     fn generic_commit(&self, tc: &TestCase) -> LawCommit {
@@ -2952,39 +2925,27 @@ impl Swarm {
     }
 
     fn transition(&self, model: &CellModel, tc: &TestCase) -> CellOp {
+        let inject = |tc: &TestCase| CellOp::Inject {
+            id: draw::int(tc, 0, LAW_UNIVERSE),
+            payload: draw::any(tc),
+        };
         let mut options: Options<'_> = vec![
-            (
-                self.commit,
-                Box::new(|tc: &TestCase| CellOp::Commit(model.generic_commit(tc))),
-            ),
-            (
-                self.admissible_commit,
-                Box::new(|tc: &TestCase| CellOp::Commit(model.admissible_commit(tc))),
-            ),
-            (self.perform, Box::new(|_: &TestCase| CellOp::Perform)),
-            (self.observe, Box::new(|_: &TestCase| CellOp::Observe)),
-            (self.clock, Box::new(|_: &TestCase| CellOp::Clock)),
-            (
-                self.advance,
-                Box::new(|tc: &TestCase| CellOp::Advance(draw::int(tc, 0_u64, 11))),
-            ),
-            (
-                self.inject,
-                Box::new(|tc: &TestCase| CellOp::Inject {
-                    id: draw::int(tc, 0, LAW_UNIVERSE),
-                    payload: draw::any(tc),
-                }),
-            ),
+            opt(self.commit, |tc| CellOp::Commit(model.generic_commit(tc))),
+            opt(self.admissible_commit, |tc| {
+                CellOp::Commit(model.admissible_commit(tc))
+            }),
+            opt(self.perform, |_| CellOp::Perform),
+            opt(self.observe, |_| CellOp::Observe),
+            opt(self.clock, |_| CellOp::Clock),
+            opt(self.advance, |tc| CellOp::Advance(draw::int(tc, 0_u64, 11))),
+            opt(self.inject, inject),
         ];
         for (weight, kind) in [
             (self.io_error, FaultKind::IoError),
             (self.crash, FaultKind::Crash),
             (self.commit_fails, FaultKind::CommitFails),
         ] {
-            options.push((
-                weight,
-                Box::new(move |tc: &TestCase| fault_op(model, kind, tc)),
-            ));
+            options.push(opt(weight, move |tc| fault_op(model, kind, tc)));
         }
         if let Some(mix) = &self.network {
             options.extend(model.network_options(mix));
@@ -3034,12 +2995,8 @@ fn fault_op(model: &CellModel, kind: FaultKind, tc: &TestCase) -> CellOp {
             } else {
                 model.generic_commit(tc)
             };
-            faulted(
-                transaction,
-                at_statement,
-                None,
-                FaultTarget::Commit(Box::new(commit)),
-            )
+            let target = FaultTarget::Commit(Box::new(commit));
+            faulted(transaction, at_statement, None, target)
         }
         1 => {
             let transaction = draw::int(tc, 0_u8, 1);
