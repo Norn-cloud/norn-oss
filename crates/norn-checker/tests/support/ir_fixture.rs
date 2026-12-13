@@ -136,27 +136,13 @@ fn fields<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
 }
-pub(crate) fn decision_table_graph(name: &str, facts: &Value) -> Value {
-    let outputs = ["facts", "commands", "timers"]
-        .map(|field| json!({"id": format!("out_{field}"), "name": field, "field": field}));
-    json!({
-        "contentType": "application/vnd.gorules.decision",
-        "nodes": [
-            {"id": "in", "type": "inputNode", "name": "input"},
-            {"id": "decision", "type": "decisionTableNode", "name": name, "content": {
-                "hitPolicy": "first",
-                "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                "outputs": outputs,
-                "rules": [{"_id": "row_0", "condition": "", "out_facts": facts,
-                    "out_commands": "[]", "out_timers": "[]"}]
-            }},
-            {"id": "out", "type": "outputNode", "name": "output"}
-        ],
-        "edges": [
-            {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-            {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-        ]
-    })
+const GOVERNED_SCENARIO: &str =
+    include_str!("../../../norn-cell/tests/fixtures/governed-create.json");
+pub(crate) fn compiled_governed_artifact(artifact_id: &str) -> Option<Value> {
+    serde_json::from_str::<Vec<Value>>(GOVERNED_SCENARIO)
+        .ok()?
+        .into_iter()
+        .find(|doc| doc.get("artifactId").and_then(Value::as_str) == Some(artifact_id))
 }
 #[track_caller]
 #[allow(clippy::expect_used, reason = "required fixture object")]
