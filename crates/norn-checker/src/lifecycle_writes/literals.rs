@@ -1,9 +1,8 @@
 //! Literal values of object literals in a decide graph's expression sites.
 //!
-//! `norn-expr` does not expose its ZEN Expression AST. This small scanner
-//! finds object literal boundaries; the expression compiler/evaluator parses
-//! scalar literal tokens so escapes and exact numbers follow the admitted
-//! language. A nested object literal is read as [`Value::Object`], and any
+//! Scan object boundaries and decode scalar tokens without evaluating the
+//! expression. Quoted text is raw and numbers must fit the exact decimal
+//! domain. A nested object literal is read as [`Value::Object`], and any
 //! other expression is [`Value::Computed`]. Object literals inside computed
 //! values (ternary branches, list items) are records too.
 //!
@@ -20,6 +19,9 @@ enum Token<'s> {
     Other,
 }
 
+/// One literal instruction and one unit per UTF-8 output byte fit in 64 units.
+const MAX_LITERAL_BYTES: usize = 63;
+
 fn tokens(source: &str) -> Vec<Token<'_>> {
     let mut out = Vec::new();
     let mut chars = source.char_indices().peekable();
@@ -27,24 +29,11 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
         match character {
             c if c.is_whitespace() => {}
             quote @ ('\'' | '"') => {
-                let mut token_end = start.saturating_add(quote.len_utf8());
-                let mut closed = false;
-                for (index, next) in chars.by_ref() {
-                    token_end = index.saturating_add(next.len_utf8());
-                    if next == quote {
-                        closed = true;
-                        break;
-                    }
-                }
-                out.push(if closed {
-                    let literal = source.get(start..token_end).unwrap_or_default();
-                    match evaluate_scalar_literal(literal) {
-                        Some(norn_ir::RuntimeValue::String(value)) => Token::Str(value),
-                        _ => Token::Other,
-                    }
-                } else {
-                    Token::Other
-                });
+                let value = chars
+                    .find(|&(_, next)| next == quote)
+                    .and_then(|(end, _)| source.get(start.saturating_add(1)..end))
+                    .filter(|text| text.len() <= MAX_LITERAL_BYTES);
+                out.push(value.map_or(Token::Other, |text| Token::Str(text.to_owned())));
             }
             '`' => {
                 while let Some((_, next)) = chars.next() {
@@ -69,13 +58,9 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                     }
                 }
                 let token = source.get(start..end).unwrap_or_default();
-                let scalar = matches!(token, "true" | "false" | "null")
-                    .then(|| evaluate_scalar_literal(token))
-                    .flatten();
-                out.push(match scalar {
-                    Some(
-                        value @ (norn_ir::RuntimeValue::Bool(_) | norn_ir::RuntimeValue::Null),
-                    ) => Token::Scalar(value),
+                out.push(match token {
+                    "true" | "false" => Token::Scalar(norn_ir::RuntimeValue::Bool(token == "true")),
+                    "null" => Token::Scalar(norn_ir::RuntimeValue::Null),
                     _ => Token::Ident(token),
                 });
             }
@@ -90,7 +75,9 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                     }
                 }
                 let token = source.get(start..end).unwrap_or_default();
-                out.push(evaluate_scalar_literal(token).map_or(Token::Other, Token::Scalar));
+                out.push(number_literal(token).map_or(Token::Other, |number| {
+                    Token::Scalar(norn_ir::RuntimeValue::Number(number))
+                }));
             }
             c => out.push(Token::Punct(c)),
         }
@@ -98,26 +85,40 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
     out
 }
 
-/// Evaluate one scalar token with the decision expression engine. The empty
-/// context is used only after tokenization has identified a literal; an
-/// unbound identifier may evaluate to null and must never enter this path.
-fn evaluate_scalar_literal(source: &str) -> Option<norn_ir::RuntimeValue> {
-    let expression = norn_expr::Expression::compile(source).ok()?;
-    let evaluation = expression
-        .evaluate(
-            &norn_expr::Value::object(std::iter::empty::<(&str, norn_expr::Value)>()),
-            norn_expr::EvaluationBudget::new(64),
-        )
-        .ok()?;
-    match evaluation.value() {
-        norn_expr::Value::Null => Some(norn_ir::RuntimeValue::Null),
-        norn_expr::Value::Bool(value) => Some(norn_ir::RuntimeValue::Bool(*value)),
-        norn_expr::Value::Number(value) => {
-            norn_ir::RuntimeValue::from_json_text(value.as_str()).ok()
-        }
-        norn_expr::Value::String(value) => Some(norn_ir::RuntimeValue::String(value.clone())),
-        norn_expr::Value::Array(_) | norn_expr::Value::Object(_) => None,
+fn within_source_limit(bytes: usize) -> bool {
+    u32::try_from(bytes)
+        .is_ok_and(|n| n <= norn_expr::StructuralLimits::NORN_EXPR_4.max_source_bytes)
+}
+
+/// The scanner starts at a digit. Strip source separators and redundant
+/// integer zeros, then require an exact mantissa before applying any exponent.
+/// A sign after the exponent marker is a separate token in this scanner.
+fn number_literal(token: &str) -> Option<norn_ir::Decimal> {
+    if !within_source_limit(token.len()) {
+        return None;
     }
+    let (base, exponent) = token.split_once('e').unwrap_or((token, "0"));
+    let exponent = exponent.parse::<u32>().ok()?;
+    if exponent > 28 {
+        return None;
+    }
+    let base = base.replace('_', "");
+    let (integer, fraction) = base.split_once('.').unwrap_or((&base, ""));
+    if fraction.len() > 28 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let integer = integer.trim_start_matches('0');
+    let integer = if integer.is_empty() { "0" } else { integer };
+    let decimal = if fraction.is_empty() {
+        integer.to_owned()
+    } else {
+        format!("{integer}.{fraction}")
+    };
+    let value = norn_ir::Decimal::parse_wire(&decimal).ok()?;
+    if exponent == 0 {
+        return Some(value);
+    }
+    norn_ir::Decimal::parse(&format!("{decimal}e{exponent}")).ok()
 }
 
 /// A member value of an object literal.
@@ -320,10 +321,11 @@ impl Parser<'_, '_> {
                 else {
                     return Value::Computed;
                 };
-                let value =
-                    norn_ir::RuntimeValue::from_json_text(format!("-{}", number.canonical()));
+                let value = norn_ir::Decimal::ZERO.checked_sub(*number);
                 self.advance();
-                value.map_or(Value::Computed, Value::Scalar)
+                value.map_or(Value::Computed, |n| {
+                    Value::Scalar(norn_ir::RuntimeValue::Number(n))
+                })
             }
             Some(Token::Punct('{')) if depth < MAX_DEPTH => {
                 let record = self.object(depth.saturating_add(1));
@@ -644,7 +646,18 @@ pub(super) fn whole_literal(source: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Record, Value, closed_fact_records, records, whole_literal};
+    use super::{Record, Value, closed_fact_records, records, whole_literal, whole_value};
+    use norn_ir::RuntimeValue;
+    #[derive(serde::Deserialize)]
+    struct Cases {
+        dynamic: Vec<String>,
+        keys: Vec<(String, bool)>,
+        values: Vec<(String, Option<String>)>,
+    }
+    fn cases() -> Cases {
+        let data = include_str!("../../tests/fixtures/lifecycle_literals.json");
+        serde_json::from_str(data).expect("lifecycle literal cases")
+    }
 
     #[test]
     fn closed_fact_records_accepts_arrays_and_ternaries_and_rejects_dynamic_items() {
@@ -656,41 +669,23 @@ mod tests {
         assert_eq!(valid[0].literal("transition"), Some("post"));
         assert_eq!(valid[1].literal("op"), Some("patch"));
 
-        assert_eq!(closed_fact_records("[]").expect("empty list").len(), 0);
+        assert!(closed_fact_records("[]").expect("empty list").is_empty());
 
-        for dynamic in [
-            "event.facts",
-            "[{op: 'transition', objectType: 'ledger.JournalEntry', key: 'k', lifecycle: 'status', transition: 'post'}, event.extra]",
-            "event.kind == 'a' ? [{op: 'transition', objectType: 'ledger.JournalEntry', key: 'k', lifecycle: 'status', transition: 'post'}] : event.extra",
-            "[{op: 'transition', objectType: 'ledger.JournalEntry', objectType: 'commerce.Invoice', key: 'k', lifecycle: 'status', transition: 'post'}]",
-            "[{op: 'transition', objectType: 'ledger.JournalEntry', ...event}]",
-        ] {
-            assert_eq!(
-                closed_fact_records(dynamic),
-                None,
-                "dynamic fact expression must fail closed: {dynamic}"
-            );
+        for source in cases().dynamic {
+            for input in [&source, &format!("x ? [] : {source}")] {
+                assert_eq!(closed_fact_records(input), None, "{input}");
+            }
         }
     }
 
     #[test]
     fn closed_key_evidence_requires_complete_unique_literal_members() {
-        for source in ["{mode: event.kind}", "{mode: 'open', count: 1}"] {
-            let found = records(source);
-            assert!(found.last().expect("record").has_closed_keys(), "{source}");
-        }
-        for source in [
-            "{mode: 'open', mode: event.kind}",
-            "{mode: 'open'",
-            "{[event.kind]: 'open'}",
-            "{...event}",
-            "{mode:}",
-            "{mode: 'open' other: 1}",
-            "{,mode: 'open'}",
-            "{mode: 'open',,other: 1}",
-        ] {
-            let found = records(source);
-            assert!(!found.last().expect("record").has_closed_keys(), "{source}");
+        for (source, expected) in cases().keys {
+            for input in [&source, &format!("  {source}  ")] {
+                let found = records(input);
+                let closed = found.last().expect("record").has_closed_keys();
+                assert_eq!(closed, expected, "{input}");
+            }
         }
     }
 
@@ -758,9 +753,12 @@ mod tests {
 
     #[test]
     fn whole_literal_is_one_string_token() {
-        assert_eq!(whole_literal(" 'approve' ").as_deref(), Some("approve"));
-        assert_eq!(whole_literal("'a' + 'b'"), None);
-        assert_eq!(whole_literal("next"), None);
-        assert_eq!(whole_literal(r"'a\b'").as_deref(), Some(r"a\b"));
+        assert_eq!(whole_literal("'e\u{301}'").as_deref(), Some("e\u{301}"));
+        for (source, json) in cases().values {
+            let expected = json.map(|s| RuntimeValue::from_json_text(s).expect("scalar"));
+            let text = expected.as_ref().and_then(RuntimeValue::as_str);
+            assert_eq!(whole_literal(&source).as_deref(), text, "{source}");
+            assert_eq!(whole_value(&source).runtime_value(), expected, "{source}");
+        }
     }
 }
