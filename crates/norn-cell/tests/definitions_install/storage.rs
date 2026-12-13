@@ -460,65 +460,68 @@ proptest::proptest! {
     }
 }
 
-#[test]
-fn check_is_read_only_even_at_engine_boundary() {
-    let original = model(false);
-    let counter = WriteCounter::default();
-    let engine = CountedEngine {
-        inner: NativeEngine::open_in_memory().expect("engine"),
-        counter: counter.clone(),
-    };
-    let mut store = HostStore::from_engine(engine, original.clone()).expect("store");
-    for (candidate, version, expected, at) in [
-        (original.clone(), 0, "accepted", 1),
-        (
-            total_invariant_model(true, Some(-1), true),
-            1,
-            "invariant",
-            3,
-        ),
-        (original, 0, "conflict", 3),
-        (total_invariant_model(true, Some(1), true), 1, "accepted", 4),
-    ] {
-        let input = install_input(expected, at, &candidate);
-        let before = store.ledger_ok();
-        let active = store.defs(None);
-        counter.attempts.set(0);
-        counter.forbid.set(true);
-        let preview = store.check_definitions_in_scope(&candidate, &input, Some(version), SCOPE);
-        assert_eq!(counter.attempts.get(), 0);
-        assert_eq!(store.ledger_ok(), before);
-        assert_eq!(store.defs(None), active);
-        counter.forbid.set(false);
-        let actual = store.install_definitions(candidate, input, Some(version), SCOPE);
-        match expected {
-            "accepted" => assert_eq!(preview.expect("preview"), actual.expect("install")),
-            "invariant" => {
-                for result in [preview, actual] {
-                    assert!(matches!(
-                        result,
-                        Err(CellError::DefinitionInvariantViolation { .. })
-                    ));
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(5))]
+    #[test]
+    fn check_is_read_only_even_at_engine_boundary(id in "live-[a-z]{1,14}") {
+        let original = model(false);
+        let counter = WriteCounter::default();
+        let engine = CountedEngine {
+            inner: NativeEngine::open_in_memory().expect("engine"),
+            counter: counter.clone(),
+        };
+        let mut store = HostStore::from_engine(engine, original.clone()).expect("store");
+        for (candidate, version, expected, at) in [
+            (original.clone(), 0, "accepted", 1),
+            (
+                total_invariant_model(true, Some(-1), true),
+                1,
+                "invariant",
+                3,
+            ),
+            (original, 0, "conflict", 3),
+            (total_invariant_model(true, Some(1), true), 1, "accepted", 4),
+        ] {
+            let input = install_input(expected, at, &candidate);
+            let before = store.ledger_ok();
+            let active = store.defs(None);
+            counter.attempts.set(0);
+            counter.forbid.set(true);
+            let preview = store.check_definitions_in_scope(&candidate, &input, Some(version), SCOPE);
+            assert_eq!(counter.attempts.get(), 0);
+            assert_eq!(store.ledger_ok(), before);
+            assert_eq!(store.defs(None), active);
+            counter.forbid.set(false);
+            let actual = store.install_definitions(candidate, input, Some(version), SCOPE);
+            match expected {
+                "accepted" => assert_eq!(preview.expect("preview"), actual.expect("install")),
+                "invariant" => {
+                    for result in [preview, actual] {
+                        assert!(matches!(
+                            result,
+                            Err(CellError::DefinitionInvariantViolation { .. })
+                        ));
+                    }
+                    assert_eq!(store.ledger_ok(), before);
                 }
-                assert_eq!(store.ledger_ok(), before);
-            }
-            "conflict" => {
-                for result in [preview, actual] {
-                    let err = result.expect_err("stale definition");
-                    assert!(matches!(
-                        err,
-                        CellError::DefinitionVersionConflict {
-                            expected: Some(0),
-                            actual: Some(1)
-                        }
-                    ));
-                    insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"definitions version conflict: expected Some(0), found Some(1)"); }
+                "conflict" => {
+                    for result in [preview, actual] {
+                        let err = result.expect_err("stale definition");
+                        assert!(matches!(
+                            err,
+                            CellError::DefinitionVersionConflict {
+                                expected: Some(0),
+                                actual: Some(1)
+                            }
+                        ));
+                        insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"definitions version conflict: expected Some(0), found Some(1)"); }
+                    }
                 }
+                other => panic!("unknown expectation {other}"),
             }
-            other => panic!("unknown expectation {other}"),
-        }
-        if at == 1 {
-            store.put_at(put("live", None), 2);
+            if at == 1 {
+                store.put_at(put(id.as_str(), None), 2);
+            }
         }
     }
 }
