@@ -14,6 +14,7 @@ import { TOOL_ROOT } from "../src/profile.ts"
 // pins computed at compile time, and a stale cached checker never trusted.
 
 const REPO = join(TOOL_ROOT, "../..")
+const imports = `import { Schema } from "effect"\nimport { Norn } from "@norn/authoring"`
 
 function withModules<T>(files: Record<string, string>, run: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "norn-shell-"))
@@ -24,6 +25,9 @@ function withModules<T>(files: Record<string, string>, run: (dir: string) => T):
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+const demo = { orgId: "org_demo", environmentId: "dev" }
+const compileIn = (file: string, text: string, scope: Record<string, string> = demo) => withModules({ [file]: text }, (dir) => compileDefinitions(join(dir, file), { scope, sourcePath: file }))
 
 function ok<T extends { readonly ok: boolean }>(result: T): Extract<T, { ok: true }> {
   if (!result.ok) throw new Error(JSON.stringify((result as { diagnostics?: unknown }).diagnostics))
@@ -78,19 +82,17 @@ export const Volume = Norn.question({
 `
 
 test("a registry quantity compares numerically, timestamps are wire text, update_only declares a modify", () => {
-  withModules({ "pack.ts": pack }, (dir) => {
-    const artifacts = ok(compileDefinitions(join(dir, "pack.ts"), { scope: {}, sourcePath: "pack.ts" })).artifacts as any[]
-    const byId = new Map(artifacts.map((a) => [a.artifactId, a]))
-    expect(byId.get("shell.Item.qty_non_negative.law")).toBeDefined()
-    const record = byId.get("shell.item.record.action").payload
-    expect(record.inputSchema.properties.qty).toEqual({ type: "number", nornType: { kind: "decimal", scale: 6 } })
-    expect(record.inputSchema.properties.seen_at).toEqual({ type: "string" })
-    const recount = byId.get("shell.item.recount.action").payload
-    expect(recount.effectProgram.writeMode).toEqual({ kind: "update_only" })
-    expect(recount.writes).toEqual([{ change: "modified", entityKind: "shell.Item" }])
-    // The module's question sits beside its definitions and is not an artifact.
-    expect(artifacts.some((a) => a.artifactId.includes("volume"))).toBe(false)
-  })
+  const artifacts = ok(compileIn("pack.ts", pack, {})).artifacts as any[]
+  const byId = new Map(artifacts.map((a) => [a.artifactId, a]))
+  expect(byId.get("shell.Item.qty_non_negative.law")).toBeDefined()
+  const record = byId.get("shell.item.record.action").payload
+  expect(record.inputSchema.properties.qty).toEqual({ type: "number", nornType: { kind: "decimal", scale: 6 } })
+  expect(record.inputSchema.properties.seen_at).toEqual({ type: "string" })
+  const recount = byId.get("shell.item.recount.action").payload
+  expect(recount.effectProgram.writeMode).toEqual({ kind: "update_only" })
+  expect(recount.writes).toEqual([{ change: "modified", entityKind: "shell.Item" }])
+  // The module's question sits beside its definitions and is not an artifact.
+  expect(artifacts.some((a) => a.artifactId.includes("volume"))).toBe(false)
 })
 
 test("questions take linked paths and derived metric ids named as the checker derives them", () => {
@@ -168,63 +170,65 @@ export const ParentSumWithinLimit = Norn.law("children_within_limit", {
   because: "Sum of linked children stays within the parent's limit.",
 })
 `
-  withModules({ "laws.ts": source }, (dir) => {
-    const { artifacts } = ok(compileDefinitions(join(dir, "laws.ts"), { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: "laws.ts" }))
-    const forward = (artifacts as any[]).find((a) => a.artifactId === "shell.Child.within_parent.law")
-    expect(forward.payload.condition).toBe("self.parent != null")
-    expect(forward.payload.response.expression).toBe("self.amount <= self.parent.limit")
+  const { artifacts } = ok(compileIn("laws.ts", source))
+  const dec2 = { kind: "decimal", scale: 2, lo: "-792281625142643375935439503.35", hi: "792281625142643375935439503.35" }
+  const forward = (artifacts as any[]).find((a) => a.artifactId === "shell.Child.within_parent.law")
+  expect(forward.payload.condition).toEqual({ params: [], body: { lets: [{ id: 0, ty: { kind: "bool" }, op: { kind: "exists", path: { alias: "self", property: "parent" } } }], result: 0 } })
+  expect(forward.payload.response.expression).toEqual({ params: [], body: { lets: [{ id: 0, ty: dec2, op: { kind: "read", path: { alias: "self", property: "amount" } } }, { id: 1, ty: dec2, op: { kind: "read", path: { alias: "self", hops: ["parent"], property: "limit" } } }, { id: 2, ty: { kind: "bool" }, op: { kind: "bin", fun: "le", lhs: 0, rhs: 1 } }], result: 2 } })
 
-    const inverse = (artifacts as any[]).find((a) => a.artifactId === "shell.Parent.children_within_limit.law")
-    expect(inverse.payload.condition).toBe("len(self.children) > 0")
-    expect(inverse.payload.response.expression).toBe("sum(map(self.children as b0, b0.amount)) <= self.limit")
-    expect(inverse.dependencies.map((d: any) => d.artifactId)).toEqual(["shell.Parent.entity", "shell.Child.entity"])
-  })
+  const inverse = (artifacts as any[]).find((a) => a.artifactId === "shell.Parent.children_within_limit.law")
+  expect(inverse.payload.condition).toEqual({ params: [], body: { lets: [{ id: 0, ty: { kind: "list", elem: { kind: "record", members: {} }, maxLen: 1000 }, op: { kind: "read", path: { alias: "self", property: "children" } } }, { id: 1, ty: { kind: "int", lo: 0, hi: 1000 }, op: { kind: "un", fun: "len", arg: 0 } }, { id: 2, ty: { kind: "int", lo: 0, hi: 0 }, op: { kind: "const", value: { kind: "int", value: 0 } } }, { id: 3, ty: { kind: "bool" }, op: { kind: "bin", fun: "gt", lhs: 1, rhs: 2 } }], result: 3 } })
+  expect(inverse.payload.response.expression).toEqual({ params: [], body: { lets: [{ id: 0, ty: { kind: "list", elem: { kind: "record", members: { amount: dec2 } }, maxLen: 1000 }, op: { kind: "read", path: { alias: "self", property: "children" } } }, { id: 1, ty: dec2, op: { kind: "read", path: { alias: "self", property: "limit" } } }, { id: 2, ty: { kind: "bool" }, op: { kind: "tally", list: 0, measure: { kind: "sum-compare", field: "amount", cmp: "less-or-equal", rhs: 1 } } }], result: 2 } })
+  expect(inverse.dependencies.map((d: any) => d.artifactId)).toEqual(["shell.Parent.entity", "shell.Child.entity"])
 
   // Intra-expression narrowing (`or` / `and`) is outside Rust norn-expr; keep TS in parity.
   const intraNarrow = `
-import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
+${imports}
 export const P = Norn.type({ name: "shell.P", title: "P", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, limit: Norn.decimal(2) }), identity: [{ name: "primary", properties: ["id"] }] })
 export const C = Norn.type({ name: "shell.C", title: "C", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, amount: Norn.decimal(2) }), identity: [{ name: "primary", properties: ["id"] }], links: [{ id: "p", target: P, cardinality: { to: "one", from: "many" } }] })
 export const Bad = Norn.law("bad", { on: C, must: (self) => self.p === null || self.amount <= self.p.limit, because: "bad" })
 `
-  withModules({ "intra.ts": intraNarrow }, (dir) => {
-    const result = compileDefinitions(join(dir, "intra.ts"), { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: "intra.ts" })
-    expect(result.ok).toBe(false)
-  })
 
   // Missing inverse, wrong-target inverse, and colliding inverse role all refuse.
   const badInverse = `
-import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
+${imports}
 export const A = Norn.type({ name: "shell.A", title: "A", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 export const B = Norn.type({ name: "shell.B", title: "B", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 export const Bad = Norn.law("bad", { on: A, inverses: { missing: B }, must: (self) => self.missing.length === 0, because: "bad" })
 `
   const wrongTargetInverse = `
-import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
+${imports}
 export const A = Norn.type({ name: "shell.A", title: "A", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 export const B = Norn.type({ name: "shell.B", title: "B", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 export const C = Norn.type({ name: "shell.C", title: "C", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }], links: [{ id: "a", target: A, cardinality: { to: "one", from: "many" }, inverse: "cs" }] })
 export const Bad = Norn.law("bad", { on: B, inverses: { cs: C }, must: (self) => self.cs.length === 0, because: "bad" })
 `
   const collidingInverse = `
-import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
+${imports}
 export const A = Norn.type({ name: "shell.A", title: "A", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, items: Schema.String }), identity: [{ name: "primary", properties: ["id"] }] })
 export const B = Norn.type({ name: "shell.B", title: "B", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: "primary", properties: ["id"] }], links: [{ id: "a", target: A, cardinality: { to: "one", from: "many" }, inverse: "items" }] })
 export const Bad = Norn.law("bad", { on: A, inverses: { items: B }, must: (self) => self.items.length === 0, because: "bad" })
 `
-  for (const [file, code] of [["bad.ts", badInverse], ["wrong-target.ts", wrongTargetInverse], ["colliding.ts", collidingInverse]] as const) {
-    withModules({ [file]: code }, (dir) => {
-      const result = compileDefinitions(join(dir, file), { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: file })
-      expect(result.ok).toBe(false)
-    })
-  }
+  for (const [file, code] of [["intra.ts", intraNarrow], ["bad.ts", badInverse], ["wrong-target.ts", wrongTargetInverse], ["colliding.ts", collidingInverse]] as const) expect(compileIn(file, code).ok).toBe(false)
 })
 
 test("Norn.action compiles quantityEffect reserve and post_reservation to ActionIR", () => {
+  const reserveEffect = {
+    ledgerId: "stock_main",
+    balanceVersionsField: "balance_versions",
+    operation: {
+      kind: "reserve",
+      reservationIdField: "reservation_id",
+      templateId: "transfer_out",
+      parameters: { qty: { field: "qty_units", scale: 6 } },
+      ttlMs: 60000,
+    },
+  }
+  const postEffect = {
+    ledgerId: "stock_main",
+    balanceVersionsField: "balance_versions",
+    operation: { kind: "post_reservation", reservationIdField: "reservation_id", postingIdField: "posting_id" },
+  }
   const source = `
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
@@ -260,17 +264,7 @@ export const ReserveStock = Norn.action({
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
   writes: [{ type: StockOrder, change: "modified" }],
   effect: { kind: "fire_transition", type: StockOrder, objectIdField: "id", lifecycle: "status", transition: "reserve" },
-  quantityEffect: {
-    ledgerId: "stock_main",
-    balanceVersionsField: "balance_versions",
-    operation: {
-      kind: "reserve",
-      reservationIdField: "reservation_id",
-      templateId: "transfer_out",
-      parameters: { qty: { field: "qty_units", scale: 6 } },
-      ttlMs: 60000,
-    },
-  },
+  quantityEffect: ${JSON.stringify(reserveEffect)},
 })
 
 const PostInput = Schema.Struct({
@@ -286,58 +280,25 @@ export const PostStock = Norn.action({
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
   writes: [{ type: StockOrder, change: "modified" }],
   effect: { kind: "fire_transition", type: StockOrder, objectIdField: "id", lifecycle: "status", transition: "post" },
-  quantityEffect: {
-    ledgerId: "stock_main",
-    balanceVersionsField: "balance_versions",
-    operation: {
-      kind: "post_reservation",
-      reservationIdField: "reservation_id",
-      postingIdField: "posting_id",
-    },
-  },
+  quantityEffect: ${JSON.stringify(postEffect)},
 })
 `
-  withModules({ "qty.ts": source }, (dir) => {
-    const { artifacts } = ok(compileDefinitions(join(dir, "qty.ts"), { scope: { orgId: "org_demo", environmentId: "dev" }, sourcePath: "qty.ts" }))
-    const reserve = (artifacts as any[]).find((a) => a.artifactId === "shell.stock.reserve.action")
-    expect(reserve.payload.quantityEffect).toEqual({
-      ledgerId: "stock_main",
-      balanceVersionsField: "balance_versions",
-      operation: {
-        kind: "reserve",
-        reservationIdField: "reservation_id",
-        templateId: "transfer_out",
-        parameters: { qty: { field: "qty_units", scale: 6 } },
-        ttlMs: 60000,
-      },
-    })
-    const post = (artifacts as any[]).find((a) => a.artifactId === "shell.stock.post.action")
-    expect(post.payload.quantityEffect).toEqual({
-      ledgerId: "stock_main",
-      balanceVersionsField: "balance_versions",
-      operation: {
-        kind: "post_reservation",
-        reservationIdField: "reservation_id",
-        postingIdField: "posting_id",
-      },
-    })
-  })
+  const { artifacts } = ok(compileIn("qty.ts", source))
+  const reserve = (artifacts as any[]).find((a) => a.artifactId === "shell.stock.reserve.action")
+  expect(reserve.payload.quantityEffect).toEqual(reserveEffect)
+  const post = (artifacts as any[]).find((a) => a.artifactId === "shell.stock.post.action")
+  expect(post.payload.quantityEffect).toEqual(postEffect)
 })
 
-test("a cached checker a source checkout did not build is reported, never silently trusted", () => {
-  const root = mkdtempSync(join(tmpdir(), "norn-stale-"))
-  try {
-    const cached = join(root, "cache", "runtime", "checker-wasm")
-    mkdirSync(cached, { recursive: true })
-    writeFileSync(join(cached, "norn_checker_wasm.js"), "")
-    writeFileSync(join(cached, "norn_checker_wasm_bg.wasm"), "")
-    const crate = join(root, "Cargo.toml")
-    writeFileSync(crate, "")
-    const env = { NORN_CACHE_DIR: join(root, "cache") }
-    expect(staleCheckerWarning(env, join(root, "no-bundled"), crate)).toContain("may predate it")
-    expect(staleCheckerWarning({ ...env, [CHECKER_PKG_ENV]: cached }, join(root, "no-bundled"), crate)).toBeUndefined()
-    expect(staleCheckerWarning(env, join(root, "no-bundled"), join(root, "not-a-checkout"))).toBeUndefined()
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+test("a cached checker a source checkout did not build is reported, never silently trusted", () => withModules({}, (root) => {
+  const cached = join(root, "cache", "runtime", "checker-wasm")
+  mkdirSync(cached, { recursive: true })
+  writeFileSync(join(cached, "norn_checker_wasm.js"), "")
+  writeFileSync(join(cached, "norn_checker_wasm_bg.wasm"), "")
+  const crate = join(root, "Cargo.toml")
+  writeFileSync(crate, "")
+  const env = { NORN_CACHE_DIR: join(root, "cache") }
+  expect(staleCheckerWarning(env, join(root, "no-bundled"), crate)).toContain("may predate it")
+  expect(staleCheckerWarning({ ...env, [CHECKER_PKG_ENV]: cached }, join(root, "no-bundled"), crate)).toBeUndefined()
+  expect(staleCheckerWarning(env, join(root, "no-bundled"), join(root, "not-a-checkout"))).toBeUndefined()
+}))

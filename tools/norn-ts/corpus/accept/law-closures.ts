@@ -57,10 +57,10 @@ export const balanced = Norn.law({
     response: {
       kind: "predicate",
       expression: Norn.expression(Entry, (self) =>
-        Norn.sum([{ amount: self.debit, sku: self.debit_sku }, { amount: self.credit, sku: self.credit_sku }].map((l) => l.amount)) === 0
-        && [{ amount: self.debit, sku: self.debit_sku }, { amount: self.credit, sku: self.credit_sku }].every((l) => l.amount !== 0)
-        && ![{ amount: self.debit, sku: self.debit_sku }, { amount: self.credit, sku: self.credit_sku }].some((l) => l.sku.startsWith("VOID-") && [1, 2].some((p) => l.amount === p))
-        && Norn.addDays(self.issue_date, 30) >= Norn.parseDate(self.due_date)),
+        Norn.sum([{ amount: self.debit }, { amount: self.credit }].map((l) => l.amount)) === 0
+        && [{ amount: self.debit }, { amount: self.credit }].every((l) => l.amount !== 0)
+        && ![{ amount: self.debit, voided: self.debit_sku.startsWith("VOID-") }, { amount: self.credit, voided: self.credit_sku.startsWith("VOID-") }].some((l) => l.voided && [1, 2].some((p) => l.amount === p))
+        && Norn.parseDate(self.issue_date) <= Norn.parseDate("9999-12-01") && Norn.addDays(self.issue_date, 30) >= Norn.parseDate(self.due_date)),
     },
   },
   dependencies: [{ artifactId: "books.JournalEntry.entity", kind: "entity", version: "0.1.0", required: true }],

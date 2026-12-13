@@ -2,12 +2,13 @@
  * No English interpretation, predicate normalization, evaluator, or proof claim.
  */
 import { canonicalJson, type Json, toJson } from "./canonical.ts"
-import type { LawIR, LawModality, LawResponse, LawScope, LawTiming } from "./builder/law.ts"
+import { assertLawCoreProgram, assertLawModality, type LawIR, type LawModality, type LawResponse, type LawScope, type LawTiming } from "./builder/law.ts"
+import type { CoreProgram } from "./v2/core-wire.ts"
 
 export type LawMetadata = Pick<LawIR, "lawVersion" | "id" | "owner" | "severity" | "rationale" | "provenance">
 export interface LawStatement {
   readonly scope: LawScope
-  readonly condition?: string
+  readonly condition?: CoreProgram
   readonly component: string
   readonly shall: "shall"
   readonly modality: LawModality
@@ -17,25 +18,43 @@ export interface LawStatement {
 }
 export class StatementError extends Error {}
 
+function asStatementError<T>(check: () => T): T {
+  try {
+    return check()
+  } catch (error) {
+    throw new StatementError(error instanceof Error ? error.message : String(error))
+  }
+}
+const coreProgramSlot = (value: unknown, slot: string): CoreProgram => asStatementError(() => assertLawCoreProgram(value, slot))
+const modalitySlot = (value: unknown): LawModality => asStatementError(() => assertLawModality(value, "modality"))
+
+function lawSlots(condition: CoreProgram | undefined, modality: LawModality, response: LawResponse): void {
+  if (condition !== undefined) coreProgramSlot(condition, "condition")
+  modalitySlot(modality)
+  if (response.kind === "predicate") coreProgramSlot(response.expression, "response.expression")
+}
+
 export function toStatement(law: LawIR): LawStatement {
   if (law.exceptions?.length) throw new StatementError("a law statement cannot carry exceptions; keep the LawIR form")
   const { lawVersion, id, owner, severity, rationale, provenance, scope, subject, condition, modality, timing, response } = law
+  lawSlots(condition, modality, response)
   return { scope, ...(condition === undefined ? {} : { condition }), component: subject, shall: "shall", modality, ...(timing === undefined ? {} : { timing }), response, metadata: { lawVersion, id, owner, severity, rationale, provenance } }
 }
 export function fromStatement(statement: LawStatement): LawIR {
   if (statement.shall !== "shall") throw new StatementError("the obligation word must be shall")
+  lawSlots(statement.condition, statement.modality, statement.response)
   return { ...statement.metadata, scope: statement.scope, subject: statement.component, ...(statement.condition === undefined ? {} : { condition: statement.condition }), modality: statement.modality, ...(statement.timing === undefined ? {} : { timing: statement.timing }), response: statement.response }
 }
 
-/** JSON-quoted atoms preserve ZEN source and ontology identities byte for byte.
- * Slots use JSON data only; predicates stay uninterpreted ZEN strings.
- */
+/** JSON-quoted atoms preserve typed CoreProgram payloads and ontology identities byte for byte. */
 export function renderSentence(statement: LawStatement): string {
   const quote = (value: unknown) => JSON.stringify(toJson(value))
+  if (statement.condition !== undefined) coreProgramSlot(statement.condition, "condition")
+  const validatedModality = modalitySlot(statement.modality)
   const prefix = `In ${quote(statement.scope)}, ${statement.condition === undefined ? "" : `When ${quote(statement.condition)}, `}${quote(statement.component)} shall `
-  const modality = statement.modality.kind === "until" ? `until ${quote(statement.modality.predicate)}` : statement.modality.kind
+  const modality = validatedModality.kind === "until" ? `until ${quote(validatedModality.predicate)}` : validatedModality.kind
   const response = statement.response
-  const behavior = response.kind === "predicate" ? `satisfy ${quote(response.expression)}`
+  const behavior = response.kind === "predicate" ? `satisfy ${quote(coreProgramSlot(response.expression, "response.expression"))}`
     : response.kind === "action" ? `invoke ${quote(response.artifactId)}`
     : response.kind === "invariant" ? `satisfy invariant ${quote({ objectType: response.objectType, invariantId: response.invariantId })}`
     : `take transition ${quote({ objectType: response.objectType, property: response.property, transitionId: response.transitionId })}`
@@ -92,7 +111,7 @@ function scopeSlot(value: unknown): LawScope {
   const scope = object(value)
   keys(scope, ["root", "objectTypes", "lifecycleStates", "commitments"], ["root", "objectTypes"])
   const root = object(scope.root); keys(root, ["kind", "id"], ["kind", "id"])
-  if (!["company", "app", "cell", "entity"].includes(stringField(root, "kind"))) throw new StatementError("unknown scope root")
+  if (!["company", "app", "cell", "entity", "pack"].includes(stringField(root, "kind"))) throw new StatementError("unknown scope root")
   stringField(root, "id")
   const strings = (value: unknown): void => { if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw new StatementError("slot must list strings") }
   strings(scope.objectTypes)
@@ -108,11 +127,11 @@ function scopeSlot(value: unknown): LawScope {
 export function parseSentence(sentence: string, metadata: LawMetadata): LawStatement {
   const reader = new Reader(sentence)
   reader.need("In "); const scope = scopeSlot(reader.atom()); reader.need(", ")
-  let condition: string | undefined
-  if (reader.take("When ")) { condition = reader.string(); reader.need(", ") }
+  let condition: CoreProgram | undefined
+  if (reader.take("When ")) { condition = coreProgramSlot(reader.atom(), "condition"); reader.need(", ") }
   const component = reader.string(); reader.need(" shall ")
   let modality: LawModality
-  if (reader.take("until ")) modality = { kind: "until", predicate: reader.string() }
+  if (reader.take("until ")) modality = { kind: "until", predicate: coreProgramSlot(reader.atom(), "modality.predicate") }
   else if (reader.take("always")) modality = { kind: "always" }
   else if (reader.take("never")) modality = { kind: "never" }
   else if (reader.take("eventually")) modality = { kind: "eventually" }
@@ -122,7 +141,7 @@ export function parseSentence(sentence: string, metadata: LawMetadata): LawState
   if (reader.take("satisfy invariant ")) {
     const slot = object(reader.atom()); keys(slot, ["objectType", "invariantId"], ["objectType", "invariantId"])
     response = { kind: "invariant", objectType: stringField(slot, "objectType"), invariantId: stringField(slot, "invariantId") }
-  } else if (reader.take("satisfy ")) response = { kind: "predicate", expression: reader.string() }
+  } else if (reader.take("satisfy ")) response = { kind: "predicate", expression: coreProgramSlot(reader.atom(), "response.expression") }
   else if (reader.take("invoke ")) response = { kind: "action", artifactId: reader.string() }
   else if (reader.take("take transition ")) {
     const slot = object(reader.atom()); keys(slot, ["objectType", "property", "transitionId"], ["objectType", "property", "transitionId"])
@@ -152,10 +171,12 @@ export function parseStatement(source: string): LawStatement {
   return parseSentence(stringField(wire, "sentence"), metadata as unknown as LawMetadata)
 }
 
-/** Counterexample narrative quotes exact ZEN/values, avoiding guessed English semantics. */
+/** Counterexample narrative quotes exact CoreProgram/values, avoiding guessed English semantics. */
 export function renderCounterexample(law: LawIR, witness: { readonly state: Json; readonly trace?: ReadonlyArray<string>; readonly reason: string }): string {
-  const behavior = law.response.kind === "predicate" ? `satisfy ${law.response.expression}` : law.response.kind === "action" ? `invoke ${law.response.artifactId}` : law.response.kind === "invariant" ? `satisfy invariant ${law.response.objectType}.${law.response.invariantId}` : `take ${law.response.objectType}.${law.response.property}.${law.response.transitionId}`
-  const modality = law.modality.kind === "until" ? `keep ${behavior} until ${law.modality.predicate}` : `${law.modality.kind} ${behavior}`
+  const quote = (value: unknown) => JSON.stringify(toJson(value))
+  const validatedModality = modalitySlot(law.modality)
+  const behavior = law.response.kind === "predicate" ? `satisfy ${quote(coreProgramSlot(law.response.expression, "response.expression"))}` : law.response.kind === "action" ? `invoke ${law.response.artifactId}` : law.response.kind === "invariant" ? `satisfy invariant ${law.response.objectType}.${law.response.invariantId}` : `take ${law.response.objectType}.${law.response.property}.${law.response.transitionId}`
+  const modality = validatedModality.kind === "until" ? `keep ${behavior} until ${quote(validatedModality.predicate)}` : `${validatedModality.kind} ${behavior}`
   const bound = law.timing?.kind === "within" ? ` within ${law.timing.millis} milliseconds` : law.timing?.kind === "before_deadline" ? ` before its ${law.timing.property} deadline` : ""
-  return `Law “${law.id}” requires ${law.subject} to ${modality}${bound}${law.condition === undefined ? "" : ` when ${law.condition}`}. ${witness.reason}. Observed state: ${JSON.stringify(toJson(witness.state))}.${witness.trace?.length ? ` Path: ${witness.trace.join(" → ")}.` : ""}`
+  return `Law “${law.id}” requires ${law.subject} to ${modality}${bound}${law.condition === undefined ? "" : ` when ${quote(coreProgramSlot(law.condition, "condition"))}`}. ${witness.reason}. Observed state: ${quote(witness.state)}.${witness.trace?.length ? ` Path: ${witness.trace.join(" → ")}.` : ""}`
 }

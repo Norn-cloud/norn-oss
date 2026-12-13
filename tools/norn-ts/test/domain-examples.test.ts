@@ -98,9 +98,7 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
   const artifacts = join(dir, "definitions.json")
   run("compile", source, ...scope, "--client-out", client, "--out", artifacts)
   const generated = readFileSync(client, "utf8")
-  expect(generated).toContain(`"${ns}.already_decided"`)
-  expect(generated).toContain(`"${ns}.by_status"`)
-  expect(generated).toContain(`ObjectId<"${ns}.${object}">`)
+  for (const name of [`"${ns}.already_decided"`, `"${ns}.by_status"`, `ObjectId<"${ns}.${object}">`]) expect(generated).toContain(name)
   const calls = inputs(generated)
   const common = { id: "string", code: "string", label: "string" }
   expect(calls).toEqual(ns === "review"
@@ -165,8 +163,6 @@ test.each(cases)("$ns enforces independent approval and preserves its typed clie
     const journey = [...steps, { op: "plan", ...upgrade }, { op: "apply", ...upgrade },
       read(ns === "review" ? "published" : outcome), action(decide, revoked, revision, "authz.denied")]
     writeFileSync(scenario, JSON.stringify({ name: ns, org: "org_demo", env: "dev", steps: journey }))
-    for (const [flag, file] of [["--source", "app.ts"], ["--artifacts", "app.json"]] as const) {
-      run("test", flag, join(boot, file), scenario)
-    }
+    for (const [flag, file] of [["--source", "app.ts"], ["--artifacts", "app.json"]] as const) run("test", flag, join(boot, file), scenario)
   }
 }), 60_000)
