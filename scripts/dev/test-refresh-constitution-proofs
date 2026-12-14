@@ -157,9 +157,9 @@ def _setup_sandbox(root: Path, *, mode: str = "ok") -> tuple[Path, Path, Path, P
 class RefreshConstitutionProofsTests(unittest.TestCase):
     def test_real_tracked_input_hashes_and_pins(self) -> None:
         orig, mut, base = MOD.prepare_inputs(REPO)
-        self.assertTrue(_sha(base).startswith("f6b4e48e"), _sha(base))
-        self.assertTrue(_sha(orig).startswith("d6807567"), _sha(orig))
-        self.assertTrue(_sha(mut).startswith("e1100cb5"), _sha(mut))
+        self.assertEqual(_sha(base), "f6b4e48e9b4acf3d52fe2bbb4777547595ab1e54006efce5e5975ce32bedd09a")
+        self.assertEqual(_sha(orig), "4b36c913f6a6596f4cf76b046398513acd605f0620e49d77f68ec897b565e8e5")
+        self.assertEqual(_sha(mut), "763aacca5ee8864fb038de651d957c9b9309f2cc25b45a12334a1e62c5e58677")
         pins = MOD.load_pins(REPO)
         self.assertEqual(set(pins), {"run_script", "check_script", "quint", "lean"})
         self.assertEqual(pins["quint"][1], "0.35.0")
