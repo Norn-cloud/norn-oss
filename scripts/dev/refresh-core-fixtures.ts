@@ -163,6 +163,8 @@ export function refreshBundles(): void {
     ...shared,
     "core.profile": "core",
     "core.TimeInterval.interface": "core",
+    "erpnext.three.mapping": "packs/erpnext",
+    "shopify.three.mapping": "packs/shopify",
     ...Object.fromEntries(REA_BUNDLE_INTERFACES.map(name => [`core.${name}.interface`, "packs/rea"])),
     ...Object.fromEntries(REA_BUNDLE_LAWS.map(id => [id, "packs/rea"])),
   })
