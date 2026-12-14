@@ -10,6 +10,8 @@
     "`@norn/authoring#Norn.sum`",
     "`@norn/authoring#Norn.round`",
     "`@norn/authoring#Norn.floor`",
+    "`@norn/authoring#Norn.tryMul`",
+    "`@norn/authoring#Norn.nearestQuotients`",
     "`@norn/authoring#Norn.daysBetween`",
     "`@norn/authoring#Norn.addDays`",
     "`@norn/authoring#Norn.secondsBetween`",
