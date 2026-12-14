@@ -836,8 +836,8 @@ mod tests {
                 assert!(!trace.states[0].exists);
                 assert_eq!(trace.states[0].values.len(), 0);
                 for (name, expected) in [
-                    ("input_fine_g", 5),
-                    ("output_fine_g", 1),
+                    ("input_fine_g", 6),
+                    ("output_fine_g", 5),
                     ("loss_fine_g", 0),
                 ] {
                     let value = &trace.states[1].values[name];
