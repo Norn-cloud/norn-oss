@@ -249,6 +249,19 @@ pub(crate) fn check_scaled_program(
     Ok(())
 }
 
+fn unprofiled_arithmetic(fun: BinOp, ty: &CoreType) -> Option<String> {
+    match fun {
+        BinOp::TryMul | BinOp::NearestQuotients => Some(
+            "checked decimal operations require a fold arithmetic profile".into(),
+        ),
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max =>
+            is_numeric_type(ty).then(|| format!(
+                "ordinary Op::Bin({fun:?}) arithmetic is forbidden inside an ordered fold; use Op::ScaledBinary"
+            )),
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or => None,
+    }
+}
+
 fn check_scaled_block(
     rule_id: &str,
     path: &str,
@@ -279,32 +292,11 @@ fn check_scaled_block(
                     ));
                 }
             }
-            Op::Bin { fun, .. } => match fun {
-                BinOp::TryMul | BinOp::NearestQuotients => {
-                    return Err(invalid(
-                        "decision.fold.unprofiled_arithmetic",
-                        "checked decimal operations require a fold arithmetic profile".into(),
-                    ));
+            Op::Bin { fun, .. } => {
+                if let Some(message) = unprofiled_arithmetic(*fun, &binding.ty) {
+                    return Err(invalid("decision.fold.unprofiled_arithmetic", message));
                 }
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => {
-                    if is_numeric_type(&binding.ty) {
-                        return Err(invalid(
-                            "decision.fold.unprofiled_arithmetic",
-                            format!(
-                                "ordinary Op::Bin({fun:?}) arithmetic is forbidden inside an ordered fold; use Op::ScaledBinary"
-                            ),
-                        ));
-                    }
-                }
-                BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-                | BinOp::And
-                | BinOp::Or => {}
-            },
+            }
             Op::Div { .. } => {
                 return Err(invalid(
                     "decision.fold.unprofiled_division",
