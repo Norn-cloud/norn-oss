@@ -94,9 +94,7 @@ impl Name {
                 normalized.push(' ');
             }
             normalized.push_str(word);
-            if !tokens.contains(word) {
-                tokens.insert(word.to_owned());
-            }
+            insert_token(&mut tokens, word);
         }
         let char_len = normalized.chars().count();
         Self {
@@ -147,4 +145,10 @@ fn ratio(value: usize, total: usize) -> usize {
         .saturating_mul(1000)
         .checked_div(total)
         .unwrap_or_default()
+}
+
+fn insert_token(tokens: &mut BTreeSet<String>, word: &str) {
+    if !tokens.contains(word) {
+        tokens.insert(word.to_owned());
+    }
 }

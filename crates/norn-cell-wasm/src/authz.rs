@@ -127,13 +127,17 @@ impl Authorize for TokenGate<'_> {
     }
 }
 
+fn is_claimed_role(claimed: &BTreeSet<String>, role: &str) -> bool {
+    claimed.contains(role)
+}
+
 fn roles_match(claimed: &BTreeSet<String>, principal_roles: &[String]) -> bool {
     if principal_roles.len() < claimed.len() {
         return false;
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for role in principal_roles {
-        if !claimed.contains(role.as_str()) {
+        if !is_claimed_role(claimed, role.as_str()) {
             return false;
         }
         seen.insert(role.as_str());

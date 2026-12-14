@@ -103,6 +103,12 @@ fn encode(tables: &[Table], format: TableFormat) -> Result<(Vec<u8>, Vec<Loss>)>
     Ok((output, losses))
 }
 
+fn insert_new_name(names: &mut BTreeSet<String>, key: &str) {
+    if !names.contains(key) {
+        names.insert(key.to_owned());
+    }
+}
+
 fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     let input = std::str::from_utf8(bytes).or_invalid("JSONL")?;
     let mut rows = Vec::new();
@@ -115,9 +121,7 @@ fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
             Value::Array(values) => values.len(),
             Value::Object(object) => {
                 for key in object.keys() {
-                    if !names.contains(key.as_str()) {
-                        names.insert(key.clone());
-                    }
+                    insert_new_name(&mut names, key.as_str());
                 }
                 object.len()
             }
@@ -181,10 +185,14 @@ fn parse_jsonl(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     ))
 }
 
+fn row_has_object(row: &[Value]) -> bool {
+    row.iter().any(has_object)
+}
+
 fn write_jsonl(table: &Table) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for row in &table.rows {
-        if row.iter().any(has_object) {
+        if row_has_object(row) {
             let mut value = Value::Array(row.clone());
             value.sort_all_objects();
             serde_json::to_writer(&mut bytes, &value).or_invalid("JSONL")?;
@@ -205,13 +213,7 @@ fn has_object(value: &Value) -> bool {
 }
 
 fn json_bytes(value: &Value) -> Result<Vec<u8>> {
-    if has_object(value) {
-        let mut owned = value.clone();
-        owned.sort_all_objects();
-        serde_json::to_vec(&owned).or_invalid("Parquet JSON value")
-    } else {
-        serde_json::to_vec(value).or_invalid("Parquet JSON value")
-    }
+    crate::canonical_json("Parquet JSON value", value)
 }
 
 fn write_csv(table: &Table, delimiter: Delimiter, losses: &mut Vec<Loss>) -> Result<Vec<u8>> {

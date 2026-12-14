@@ -20,9 +20,13 @@ pub struct BusinessCalendar {
 }
 
 impl BusinessCalendar {
+    fn is_holiday(&self, date: CivilDate) -> bool {
+        self.holidays.contains(&date)
+    }
+
     #[must_use]
     pub fn is_business_day(&self, date: CivilDate) -> bool {
-        !self.weekend.contains(&date.weekday()) && !self.holidays.contains(&date)
+        !self.weekend.contains(&date.weekday()) && !self.is_holiday(date)
     }
 
     /// Move by business days, excluding the starting date for either direction.
@@ -45,7 +49,7 @@ impl BusinessCalendar {
                 date.tomorrow()
             }
             .or_invalid("calendar")?;
-            if weekend_mask & weekday_bit(date.weekday()) == 0 && !self.holidays.contains(&date) {
+            if weekend_mask & weekday_bit(date.weekday()) == 0 && !self.is_holiday(date) {
                 remaining = remaining.saturating_sub(1);
             }
         }
