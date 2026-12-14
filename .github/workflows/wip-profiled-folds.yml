@@ -1,0 +1,52 @@
+name: profiled-folds
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-profiled-folds]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Regenerate bounded reads with the native compiler
+        run: |
+          set -euo pipefail
+          cargo build --locked -p norn-cli --bin norn
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts)
+          export NORN_BIN="$PWD/target/debug/norn"
+          bun -e 'import {refreshIdentityFixtures} from "./scripts/dev/refresh-core-fixtures.ts";refreshIdentityFixtures()'
+          git diff --binary HEAD -- crates/norn-expr/tests/fixtures/decision > "$RUNNER_TEMP/generated.patch"
+          git diff --stat
+          test -s "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: profiled-folds
+          path: ${{ runner.temp }}/generated.patch
+      - name: Replay decision fuel, order and allocations
+        run: |
+          set -o pipefail
+          cargo test --locked -p norn-expr --test suites -- fold_budget_exact_division_and_rate_fuel jewelry_folds_and_tzdb_bundles | tee "$RUNNER_TEMP/fold.log"
+          grep '2 passed' "$RUNNER_TEMP/fold.log"
