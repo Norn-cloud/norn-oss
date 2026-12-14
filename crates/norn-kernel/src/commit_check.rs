@@ -683,10 +683,6 @@ fn evaluate_invariants_for_class(
     evaluate_invariants_materialized(catalog, key, &values, remaining, class, selected)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one cumulative evaluator preserves the same fuel and failure ordering for both admission modes"
-)]
 fn evaluate_invariants_materialized(
     catalog: &TypeCatalog<'_>,
     key: &FactKey,

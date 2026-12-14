@@ -204,6 +204,19 @@ fn encode_row<'c>(
     Ok(())
 }
 
+/// Whether caller already materialized `batch.writes` via `effective_object_values`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteMaterialization {
+    Pending,
+    Materialized,
+}
+
+impl WriteMaterialization {
+    const fn is_materialized(self) -> bool {
+        matches!(self, Self::Materialized)
+    }
+}
+
 pub(crate) struct Writer<'a, E: SqlEngine> {
     pub(crate) conn: &'a E,
     pub(crate) model: &'a Model,
@@ -220,7 +233,7 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     /// Pre-v13 retained export replay flag for legacy dispute resolution.
     legacy_dispute_resolution: bool,
     /// Caller already materialized `batch.writes` via `effective_object_values`.
-    writes_materialized: bool,
+    writes_materialized: WriteMaterialization,
     pub(crate) mapping_plans:
         Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
@@ -244,7 +257,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             link_read_markings: BTreeSet::new(),
             link_context: crate::link_lineage::WriterLinkContext::default(),
             legacy_dispute_resolution: false,
-            writes_materialized: false,
+            writes_materialized: WriteMaterialization::Pending,
             mapping_plans: None,
         }
     }
@@ -255,7 +268,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     pub(crate) const fn with_writes_materialized(mut self, materialized: bool) -> Self {
-        self.writes_materialized = materialized;
+        self.writes_materialized = if materialized {
+            WriteMaterialization::Materialized
+        } else {
+            WriteMaterialization::Pending
+        };
         self
     }
 
@@ -1046,7 +1063,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         values: &BTreeMap<String, Value>,
     ) -> Result<(), CellError> {
         self.check_properties(object_type, values)?;
-        let values = self.effective_values(object_type, values, self.writes_materialized)?;
+        let values = self.effective_values(
+            object_type,
+            values,
+            self.writes_materialized.is_materialized(),
+        )?;
         let version = next(
             self.reader().high_water(self.world, object_type, key)?,
             "version",
@@ -1104,7 +1125,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         version: u64,
     ) -> Result<(), CellError> {
         self.check_properties(object_type, values)?;
-        let values = self.effective_values(object_type, values, self.writes_materialized)?;
+        let values = self.effective_values(
+            object_type,
+            values,
+            self.writes_materialized.is_materialized(),
+        )?;
         self.record_version(object_type, key, version)?;
         let tables = self.model.tables(object_type)?;
         for &table in &tables {
@@ -1965,7 +1990,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             return Ok(BTreeSet::new());
         };
         let incoming = self
-            .effective_values(object_type, values, self.writes_materialized)?
+            .effective_values(
+                object_type,
+                values,
+                self.writes_materialized.is_materialized(),
+            )?
             .iter()
             .map(|(property, value)| {
                 self.materialized_property_value(object_type, property, value)

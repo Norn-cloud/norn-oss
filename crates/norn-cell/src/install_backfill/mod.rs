@@ -465,37 +465,21 @@ fn check_fork_precondition<S: SqlEngine>(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "sequences install validation, quantity admission, ledger write, and journal commit atomically"
-)]
-fn write_definition_install_commit<S: SqlEngine>(
+fn prepare_install_batch<S: SqlEngine>(
     cell: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
     candidate_model: &Model,
     input: &InstalledDefinitionInput,
     actual_version: Option<u64>,
-    (mut installed, quantity): (
-        InstalledDefinitionSet,
-        Option<crate::store::QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+    version: u64,
+    quantity: Option<crate::store::QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+) -> Result<
+    (
+        CommitBatch,
+        Option<norn_ir::RuntimeValue>,
+        Option<crate::quantity::FormatBoundary>,
     ),
-    backfill_count: u64,
-) -> Result<(InstalledDefinitionSet, Receipt, Option<u64>), CellError> {
-    let reader = HostReader::new(&cell.store.conn, candidate_model);
-    if input.installed_at < reader.clock_floor()? {
-        return Err(CellError::Quantity(
-            norn_kernel::quantity::QuantityError::ClockRegression,
-        ));
-    }
-    let commit_seq = reader.next_commit_seq()?;
-    let atomic_through = (backfill_count > 0)
-        .then(|| {
-            commit_seq
-                .checked_add(backfill_count)
-                .ok_or(CellError::OutOfRange("commit sequence"))
-        })
-        .transpose()?;
-    installed.commit_seq = commit_seq;
-    let version = installed.version;
+    CellError,
+> {
     let def_event = definition_event(
         version,
         actual_version,
@@ -524,7 +508,44 @@ fn write_definition_install_commit<S: SqlEngine>(
         boundary,
         None,
     )?;
-    let batch = admitted.into_owned();
+    Ok((admitted.into_owned(), quantity_input, new_boundary))
+}
+
+fn write_definition_install_commit<S: SqlEngine>(
+    cell: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
+    candidate_model: &Model,
+    input: &InstalledDefinitionInput,
+    actual_version: Option<u64>,
+    (mut installed, quantity): (
+        InstalledDefinitionSet,
+        Option<crate::store::QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+    ),
+    backfill_count: u64,
+) -> Result<(InstalledDefinitionSet, Receipt, Option<u64>), CellError> {
+    let reader = HostReader::new(&cell.store.conn, candidate_model);
+    if input.installed_at < reader.clock_floor()? {
+        return Err(CellError::Quantity(
+            norn_kernel::quantity::QuantityError::ClockRegression,
+        ));
+    }
+    let commit_seq = reader.next_commit_seq()?;
+    let atomic_through = (backfill_count > 0)
+        .then(|| {
+            commit_seq
+                .checked_add(backfill_count)
+                .ok_or(CellError::OutOfRange("commit sequence"))
+        })
+        .transpose()?;
+    installed.commit_seq = commit_seq;
+    let version = installed.version;
+    let (batch, quantity_input, new_boundary) = prepare_install_batch(
+        cell,
+        candidate_model,
+        input,
+        actual_version,
+        version,
+        quantity,
+    )?;
     let request_hash = hash_json(&batch)?;
     persist_definition_rows(&cell.store.conn, candidate_model, &installed)?;
     let mut writer = Writer::new(&cell.store.conn, candidate_model, &batch, commit_seq);
