@@ -180,6 +180,7 @@
     "scripts/ci/clients.ts",
     "scripts/ci/duckdb.ts",
     "scripts/ci/features.ts",
+    "scripts/ci/fixture-patch.ts",
     "scripts/ci/fixtures.ts",
     "scripts/ci/guard-suite.ts",
     "scripts/ci/install-githooks.ts",
