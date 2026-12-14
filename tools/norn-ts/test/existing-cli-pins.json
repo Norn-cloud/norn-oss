@@ -15,7 +15,7 @@
     "command": "check",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 1,
-    "sha256": "613bb0783b197375035e451700cf25e83fc2e799f2314f88e74487776f418b5d"
+    "sha256": "f2d72cbd5da0f33619013aea3cbbf1f861025773e307e0011350cb9ca25f4a48"
   },
   {
     "command": "compile",
@@ -33,7 +33,7 @@
     "command": "compile",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 0,
-    "sha256": "097bf19c407c6847c9473a740e1a5e1f0a72c7a7628298f40f44db122d138b70"
+    "sha256": "034d462957220ee2f13c6a5617acd8e73bd2e5f0222b5adce578d56c1d9c6828"
   },
   {
     "command": "profile",
@@ -51,6 +51,6 @@
     "command": "profile",
     "input": "scripts/demo/jewelry.source.ts",
     "status": 0,
-    "sha256": "c036147ebdf29393f5b5cddf647f21e3f778f4d55c8633d3913611f29a6954c6"
+    "sha256": "ca409a74254c0cc1e12c658815a6beecd0e4e52a2808c7fa594f2e29fe5edbb0"
   }
 ]
