@@ -1,0 +1,126 @@
+name: presence-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-presence-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: Exercise the registry journeys on isolated local cells
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+
+      - name: Build the integration CLI
+        run: cargo build --locked -p norn-cli --bin norn
+      - name: Recompile the registry with the integration compiler
+        run: |
+          bun -e 'import {refreshBusinessPacks} from "./scripts/dev/refresh-core-fixtures.ts"; import {Effect} from "./tools/norn-ts/src/script-runtime.ts"; await Effect.runPromise(refreshBusinessPacks("target/debug/norn"))'
+          git diff --stat registry
+          git diff --binary registry > "$RUNNER_TEMP/compiled.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiled
+          path: ${{ runner.temp }}/compiled.patch
+      - name: Independent prepaid commerce assembly
+        run: NORN_BIN="$PWD/target/debug/norn" bun trial.ts
+      - name: Run registry journeys
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          bases=(--base registry/core/artifacts)
+          for base in rea org place time goals governance agreements data analytics sources canon; do
+            bases+=(--base "registry/packs/$base/artifacts")
+          done
+          bases+=(--base registry/packs/business-party-org/compiled/artifacts.json)
+          result=0
+          for pack in business-commerce business-treasury business-work-hr; do
+            path="registry/packs/$pack"
+            target/debug/norn test --artifacts "$path/compiled/artifacts.json" --org org_demo --env env_test "${bases[@]}" "$path/scenarios" || result=1
+          done
+          target/debug/norn check --format compact --artifacts registry/packs/business-commerce/compiled/artifacts.json --org org_demo --env env_test "${bases[@]}" | jq '{admitted, obligationsSummary,lawHonestySummary,gradesSummary,diagnostics:.diagnostics[:3]}' || result=1
+          exit "$result"
+      - name: Cloud lifecycle
+        if: success() || failure()
+        run: target/debug/norn test --source registry/packs/cloud --org norn_cloud --env prod registry/packs/cloud/scenarios/cloud.scenario.json
+      - name: Compare immediate and delayed receipts under combined packs
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          bases=(--base registry/core/artifacts)
+          for base in rea org place time goals governance agreements data analytics sources canon; do
+            bases+=(--base "registry/packs/$base/artifacts")
+          done
+          bases+=(--base registry/packs/business-party-org/compiled/artifacts.json)
+          bases+=(--base registry/packs/business-treasury/compiled/artifacts.json)
+          export WRITE_CASES=1
+          bun - <<'TS'
+          import assert from "node:assert/strict"
+          import {readFileSync, writeFileSync} from "node:fs"
+          const read = path => JSON.parse(readFileSync(path,"utf8"))
+          const packs = ["commerce","treasury"]
+          const root = pack => "registry/packs/business-"+pack
+          const ids = new Set(["commerce.asset.reserve","commerce.shipment.reverse","commerce.commitment_approval.approve","treasury.payout.dispatch","treasury.payout.settle","treasury.payout.cancel","treasury.statement.record"])
+          const hit=new Set()
+          for (const pack of packs) {
+            const name = root(pack)+"/scenarios/"+pack+".scenario.json"
+            const scenario = read(name)
+            const retry=[]
+            scenario.steps=scenario.steps.flatMap(step=>{
+              if(!step.expect.ok || !ids.has(step.actionId))return [step]
+              assert.equal(step.expect.assertReceipt,true)
+              hit.add(step.actionId)
+              const repeat={...step,expect:{...step.expect,replayed:true}}
+              retry.push(repeat)
+              return [{...step,expect:{...step.expect,replayed:false}},repeat]
+            })
+            scenario.steps.push(...retry.toReversed())
+            console.log(pack,scenario.steps.length,"steps,",2*retry.length,"immediate and delayed retries")
+            if (process.env.WRITE_CASES==="1")writeFileSync(root(pack)+"/scenarios/replay.scenario.json",JSON.stringify(scenario))
+          }
+          assert.deepEqual(hit,ids)
+          TS
+          result=0
+          for pack in commerce treasury; do
+            log="$RUNNER_TEMP/$pack"
+            target/debug/norn test --artifacts registry/packs/business-commerce/compiled/artifacts.json --org org_demo --env env_test "${bases[@]}" "registry/packs/business-$pack/scenarios/replay.scenario.json" 2>"$log" || { grep -v '^RECEIPT=' "$log" | head -c 2048; result=1; continue; }
+            PACK="$pack" LOG="$log" bun - <<'TS'
+          import assert from "node:assert/strict"
+          const rows=(await Bun.file(process.env.LOG).text()).split("\n").filter(l=>l.startsWith("RECEIPT=")).map(l=>JSON.parse(l.slice(8)))
+          const n=process.env.PACK==="commerce"?3:9
+          assert.equal(rows.length,3*n)
+          const ids=new Set()
+          for(let i=0;i<n;i++){
+            const [replay,...original]=rows[2*i]
+            assert.equal(replay,false)
+            ids.add(original[3].commitSeq)
+            for(const pos of [2*i+1,rows.length-1-i])assert.deepEqual(rows[pos],[true,...original])
+          }
+          assert.equal(ids.size,n)
+          console.log(process.env.PACK,"original commits",n,"identical replays",2*n)
+          TS
+          done
+          exit "$result"
