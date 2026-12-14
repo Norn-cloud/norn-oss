@@ -322,6 +322,7 @@ fn tenant_b() -> (Host, Ids) {
     let mut body = json!({"kind":"flow","id":definition,"payload":{
         "flow":{"id":definition,"version":"1.0.0","title":"Approve a refund"},"artifacts":artifacts}});
     let admitted = b.at("owner", "POST", "/v1/definitions:admit", &body, 200);
+    assert_eq!(admitted["admitted"], json!(true), "{admitted}");
     body["signoff"] = json!({"restatementSha256":admitted["restatementSha256"]});
     b.at("owner", "POST", "/v1/definitions:install", &body, 200);
     b.at(

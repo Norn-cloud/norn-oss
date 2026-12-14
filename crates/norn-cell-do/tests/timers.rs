@@ -127,7 +127,8 @@ const MEMBER: Option<&str> = Some("Bearer fixture:member@runs");
 const FIXTURES: &[(&str, &[&str])] = &[("admin@runs", &["admin"]), ("member@runs", &["member"])];
 const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
 const ASK: &str = include_str!("../../../tools/norn-ts/fixtures/flows/ask.ir.json");
-const RETRY_TIMER: &str = include_str!("../../../tools/norn-ts/fixtures/flows/retry-timer.ir.json");
+const PINNED_TIMER: &str =
+    include_str!("../../../tools/norn-ts/fixtures/flows/pinned-timer.ir.json");
 const TOOL: &str = "norn.classify.whatsapp-intent";
 const NOW_S: u64 = 1_800_000_000;
 
@@ -322,12 +323,6 @@ fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
     });
 }
 
-fn retry_timer() -> String {
-    RETRY_TIMER
-        .replace("billing.charge_card", TOOL)
-        .replace("functionVersion: '1.0.0'", "functionVersion: '1'")
-}
-
 #[test]
 fn a_flow_timer_runs_under_its_runs_pinned_rule() {
     crate::storage::assert_hegel(4, |case| {
@@ -339,7 +334,7 @@ fn a_flow_timer_runs_under_its_runs_pinned_rule() {
         let path = directory.path().join("cell.sqlite");
         let file = || NativeEngine::open(&path, StoreOptions::default()).unwrap();
         let cell = cell_on(file());
-        let v1 = retry_timer().replace("inv-1", invoice);
+        let v1 = PINNED_TIMER.replace("command-0000000000", invoice);
         started(&cell, &v1, "billing.retry_timer");
         assert_eq!(state(&cell), json!("sleeping_settle"));
         let v2 = v1.replace(invoice, "inv-2").replace("1.0.0", "1.1.0");

@@ -12,7 +12,7 @@ import terminalFact from "../fixtures/flows/terminal-fact.builder.ts"
 import routeMessage from "../fixtures/vertical/route-message.builder.ts"
 import { lowerFlow, type FlowDef } from "../src/builder/index.ts"
 import { createHash } from "node:crypto"
-import { canonicalJson, parseArtifactJson } from "../src/canonical.ts"
+import { canonicalJson } from "../src/canonical.ts"
 import { compileFile, compileFiles, compileModule, resolveNornBin } from "../src/native-compiler.ts"
 import { compilePack, admissionInput } from "../src/pack.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
@@ -62,7 +62,6 @@ test("builder twins, typed sources and committed IR agree and admit identically 
       const folder = name === "route-message" ? "vertical" : "flows"
       const base = join(TOOL_ROOT, "fixtures", folder, name)
       const golden = readFileSync(base + ".ir.sha256", "utf8")
-      if (name === "retry-timer") assert.equal(digest(parseArtifactJson(readFileSync(base + ".ir.json", "utf8"))), golden)
       return { source: golden, builder: golden, admitted: true }
     }),
     subject: name => Effect.sync(() => {

@@ -28,7 +28,7 @@
       "line": 9
     }
   },
-  "sourcePath": "tools/norn-ts/fixtures/flows/ask.flow.ts",
+  "sourcePath": "tools/norn-ts/fixtures/flows/ask.builder.ts",
   "states": {
     "awaiting_perform_ask_review": {
       "file": "fixtures/flows/ask.builder.ts",

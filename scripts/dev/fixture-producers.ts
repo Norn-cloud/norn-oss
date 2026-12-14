@@ -9,6 +9,8 @@ import { coreConstBool, coreConstText, type CoreWireProgram } from "../../tools/
 import { boolean, integer, text } from "../../tools/norn-ts/src/builder/schema.ts"
 import { lowerFlow, type FlowDef } from "../../tools/norn-ts/src/builder/index.ts"
 import { compileDefinitionFiles, compileDefinitions, compileFile } from "../../tools/norn-ts/src/native-compiler.ts"
+import ask from "../../tools/norn-ts/fixtures/flows/ask.builder.ts"
+import pinnedTimer from "../../tools/norn-ts/fixtures/flows/pinned-timer.builder.ts"
 import retryTimer from "../../tools/norn-ts/fixtures/flows/retry-timer.builder.ts"
 import route from "../../tools/norn-ts/fixtures/flows/route.builder.ts"
 import sequence from "../../tools/norn-ts/fixtures/flows/sequence.builder.ts"
@@ -179,7 +181,8 @@ export function refreshSalesOrderGuard(): void {
 
 export function refreshConstitution(): void {
   const sourcePath = "scripts/demo/constitution.source.ts"
-  const line = '    { field: "loss_fine_g", inputRequired: false, expression: Norn.expression(Measurements, x => x.input_fine_g - x.output_fine_g) },\n'
+  const line = readFileSync(join(root, sourcePath), "utf8").split(/\r?\n/).find(row => row.includes('field: "loss_fine_g"'))
+  assert(line, "missing loss derivation")
   const withLoss = definitions(join(root, sourcePath), sourcePath)
   const withoutLoss = withMutant("constitution", sourcePath, line, file => definitions(file, sourcePath))
   const contracts = (artifacts: typeof withLoss) => canonicalJson(artifacts.filter(a => artifactId(a) !== "constitution.melt.convert.action"))
@@ -229,7 +232,19 @@ const FLOW_TWINS: Readonly<Record<string, FlowDef>> = {
   "route-message": routeMessage,
 }
 
+export function refreshHostedFlows(): void {
+  for (const [name, flow] of Object.entries({ ask, "pinned-timer": pinnedTimer })) {
+    const sourcePath = `tools/norn-ts/fixtures/flows/${name}.builder.ts`
+    const built = lowerFlow(flow, { scope: demoScope, sourcePath, sourceRoot: root })
+    if (!built.ok) assert.fail(JSON.stringify(built.diagnostics))
+    const base = join(TOOL_ROOT, "fixtures", "flows", name)
+    writeFileSync(base + ".ir.json", compactCanonicalJson(built.artifacts))
+    if (name === "ask") writeFileSync(base + ".sourcemap.json", canonicalJson(built.sourceMap))
+  }
+}
+
 export function refreshFlowGoldens(): void {
+  refreshHostedFlows()
   for (const [name, twin] of Object.entries(FLOW_TWINS)) {
     const vertical = name === "route-message"
     const folder = vertical ? "vertical" : "flows"
@@ -247,6 +262,5 @@ export function refreshFlowGoldens(): void {
     assert.equal(canonical, canonicalJson(builtRepeat.artifacts), `${name}: builder lowering must be deterministic`)
     const base = join(TOOL_ROOT, "fixtures", folder, name)
     writeFileSync(base + ".ir.sha256", createHash("sha256").update(canonical).digest("hex") + "\n")
-    if (name === "retry-timer") writeFileSync(base + ".ir.json", compactCanonicalJson(compiled.artifacts))
   }
 }
