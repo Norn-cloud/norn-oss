@@ -434,8 +434,9 @@ function handoffObservations(events, keys) {
 
 function handoffPrefix(rows, bin, retain) {
   const keys = ["a", "b", "c", "d"];
-  const writes = rows.slice(0, keys.length);
-  assert.deepEqual(new Set(writes.map(({ key }) => key)), new Set(keys.map((_, i) => i + 2)));
+  // Mirror the recorder's fixed inputs independently. Corrupt output must
+  // never select the model's schedule or prevent first-difference replay.
+  const writes = [{ key: 4, amount: 2 }, { key: 2, amount: 1 }, { key: 5, amount: 1 }, { key: 3, amount: 2 }];
   const requests = [{}];
   const submit = (op, key = 2, amount = 1, generation = 1) =>
     requests.push({ action: "submit", args: [op, 0, generation, key - 2, amount] });
@@ -462,7 +463,7 @@ function handoffPrefix(rows, bin, retain) {
     const projected = prefix.map((request, j) => ({ ...request, state: states[j].state }));
     const replay = handoffObservations(projected, keys);
     assert.deepEqual(replay, expected.slice(0, count));
-    assert.equal(firstDifference(replay, rows.slice(0, i + 1)), i);
+    assert.equal(firstDifference(replay, Array.isArray(rows) ? rows.slice(0, i + 1) : []), i);
     const error = new Error("native handoff divergence at line " + (i + 1));
     throw Object.assign(error, { projection: { projected, expected: replay, line: i + 1 } });
   }
@@ -503,8 +504,8 @@ export function nativeTransfer(bin, file, retain, report) {
     return matchSpockTrace(bin, spec, "transfer", text);
   };
   const schedules = transferSchedules;
-  if (!eq(Object.keys(histories).sort(), [...schedules,"Handoff"].sort())) throw new Error("unexpected transfer schedules");
   const refusalEvidence = { Handoff: handoffPrefix(histories.Handoff, bin, retain) };
+  if (!eq(Object.keys(histories).sort(), [...schedules,"Handoff"].sort())) throw new Error("unexpected transfer schedules");
   for (const result of schedules) {
     const steps = histories[result];
     const behavior = responses(bin, spec, "transfer", steps, ["--require-all-actions"]);
