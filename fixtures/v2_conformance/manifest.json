@@ -2,7 +2,7 @@
  "oracle": "norn.v2-conformance/1",
  "targets": [
   {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "typed_programs_and_refused_text_table"},
-  {"id": "wasm32", "runner": "scripts/ci/wasm-parity.sh", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
+  {"id": "wasm32", "runner": "scripts/ci/wasm-parity.ts", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
  ],
  "suites": [
   {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "typed_programs_and_refused_text_table"},

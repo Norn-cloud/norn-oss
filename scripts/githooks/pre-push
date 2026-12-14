@@ -110,20 +110,20 @@ check_candidate() (
   "$bin" local --fast --root "$PWD" --base "$pin" || result=1
   # Use trusted hook code against the prospective merge, without a Rust build.
   if ! git diff --quiet --no-renames "$pin" HEAD -- Cargo.toml Cargo.lock '*/Cargo.toml' '*/Cargo.lock'; then
-    python3 -I "$root/scripts/ci/moon_crates.py" --root "$PWD" --check-locks || result=1
+    bun "$root/scripts/ci/moon-crates.ts" --root "$PWD" --check-locks || result=1
   fi
   affected=$(git diff --name-only "$pin" HEAD -- \
     fixtures/authoring_v2/domain_examples tools/norn-ts/test/domain-examples.test.ts \
-    scripts/ci/authoring-tests.sh registry/packs/canon/artifacts/canon.Catalog.interface.json)
+    scripts/ci/authoring-tests.ts registry/packs/canon/artifacts/canon.Catalog.interface.json)
   if [[ -n $affected ]]; then
     if [[ -n ${NORN_BIN:-} ]] || command -v norn >/dev/null; then
-      bash "$root/scripts/ci/authoring-tests.sh" --smoke || result=1
+      bun "$root/scripts/ci/authoring-tests.ts" --smoke || result=1
     else
       echo "pre-push: SKIP domain admission (install norn or set NORN_BIN)" >&2
     fi
   fi
   "$bin" report --tests --root "$PWD" --top 1 || result=1
-  python3 -I "$root/scripts/ci/name_gate.py" changed --base "$pin" || result=1
+  bun "$root/scripts/ci/name-gate.ts" changed --base "$pin" || result=1
   if [[ $(git rev-parse HEAD) != "$candidate" || -n $(git status --porcelain --untracked-files=normal) ]]; then
     echo 'pre-push: checkout changed during validation' >&2
     exit 1

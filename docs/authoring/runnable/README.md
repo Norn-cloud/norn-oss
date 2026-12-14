@@ -9,7 +9,7 @@ Install Rust 1.100.0, Bun 1.3.14, the `wasm32-unknown-unknown` Rust target, and
 with `cd tools/norn-ts && bun install --frozen-lockfile --backend copyfile`, then
 return to the repository root. Build the native binary with
 `cargo build --locked -p norn-cli` and the WASM package with
-`bash crates/norn-checker-wasm/scripts/build-pkg.sh`.
+`bun crates/norn-checker-wasm/scripts/build-pkg.ts`.
 
 Set `NORN_BIN` to the absolute path of `target/debug/norn`,
 `NORN_CHECKER_WASM_PKG` to the absolute path of `target/norn-checker-wasm/pkg`,

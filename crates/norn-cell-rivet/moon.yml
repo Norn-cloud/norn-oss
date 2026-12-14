@@ -1,6 +1,6 @@
 tasks:
   check:
-    command: "bash scripts/ci/rivet.sh"
+    command: "bun scripts/ci/rivet.ts"
     env:
       CARGO_TARGET_DIR: "target/ci-rivet"
       CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
@@ -8,7 +8,7 @@ tasks:
       - "group://wasm-shared"
       - "group://crates-rivet"
       - "/deny.toml"
-      - "/scripts/ci/rivet.sh"
+      - "/scripts/ci/rivet.ts"
       - "/crates/norn-skeleton-guard/src/ci/rivetkit_channel.rs"
       - "$NORN_CI_BASE"
     deps:

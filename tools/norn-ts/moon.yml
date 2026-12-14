@@ -10,12 +10,12 @@ tasks:
     options:
       cache: false
   fixtures:
-    command: "bash scripts/ci/authoring.sh"
+    command: "bun scripts/ci/authoring.ts"
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
       - "!/tools/norn-ts/test/**/*"
-      - "/scripts/ci/authoring.sh"
+      - "/scripts/ci/authoring.ts"
     deps:
       - "~:install"
       - "rust:native"
@@ -23,7 +23,7 @@ tasks:
       runFromWorkspaceRoot: true
   smoke:
     script: |
-      NORN_BIN="$PWD/target/moon/native/norn" bash scripts/ci/authoring-tests.sh --smoke
+      NORN_BIN="$PWD/target/moon/native/norn" bun scripts/ci/authoring-tests.ts --smoke
     deps:
       - "rust:native"
     inputs:
@@ -31,7 +31,7 @@ tasks:
       - "group://crates-native"
       - "!/tools/norn-ts/test/**/*"
       - "/fixtures/authoring_v2/domain_examples/**/*"
-      - "/scripts/ci/authoring-tests.sh"
+      - "/scripts/ci/authoring-tests.ts"
       - "/registry/packs/canon/artifacts/canon.Catalog.interface.json"
     options:
       runFromWorkspaceRoot: true
@@ -56,7 +56,7 @@ tasks:
       cache: false
       runDepsInParallel: true
   dev-host:
-    command: "bash scripts/ci/authoring-tests.sh --dev-host"
+    command: "bun scripts/ci/authoring-tests.ts --dev-host"
     inputs:
       - "group://rust-shared"
       - "group://crates-authoring"
@@ -66,23 +66,23 @@ tasks:
       - "!/tools/norn-ts/corpus/**/*"
       - "!/tools/norn-ts/fixtures/**/*"
       - "!/tools/norn-ts/test/**/*"
-      - "/scripts/ci/authoring-tests.sh"
-      - "/scripts/ci/wasm-build.sh"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/scripts/ci/authoring-tests.ts"
+      - "/scripts/ci/wasm-build.ts"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "/crates/norn-cell-do/tests/v2_dev_host.ts"
     deps: ["~:install", "rust:native", "wasm:cell"]
     options:
       runFromWorkspaceRoot: true
   suite:
-    command: "bash scripts/ci/authoring-tests.sh --suite"
+    command: "bun scripts/ci/authoring-tests.ts --suite"
     inputs:
       - "group://rust-shared"
       - "group://crates-authoring"
       - "group://wasm-package-options"
-      - "/scripts/ci/authoring.sh"
-      - "/scripts/ci/authoring-tests.sh"
-      - "/scripts/ci/wasm-build.sh"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/scripts/ci/authoring.ts"
+      - "/scripts/ci/authoring-tests.ts"
+      - "/scripts/ci/wasm-build.ts"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
       - "/docs/authoring/agent-handbook.md"
       - "/docs/authoring/runnable/README.md"

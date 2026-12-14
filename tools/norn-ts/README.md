@@ -8,7 +8,7 @@ Install the exact dependencies with `bun install --frozen-lockfile`.
 
 ## Fast local setup (no Rust build)
 
-Run `bun src/cli.ts setup` here or `scripts/dev/fetch-local-runtime.sh` from the repo root.
+Run `bun src/cli.ts setup` or `bun scripts/dev/fetch-local-runtime.ts` from repo root.
 Commands discover the runtime via `XDG_CACHE_HOME` or `NORN_CACHE_DIR`.
 For local builds set `NORN_CHECKER_WASM_PKG`, `NORN_DEV_HOST_BIN` or `NORN_BIN`.
 

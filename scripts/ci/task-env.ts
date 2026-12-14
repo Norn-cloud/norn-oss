@@ -1,0 +1,366 @@
+import { join, resolve } from "node:path"
+import {
+  type AppError,
+  Effect,
+  type EnvMap,
+  ScriptError,
+  cpuCount,
+  currentEnv,
+  currentProcess,
+  existsSync,
+  getEnv,
+  isExecutableFile,
+  mergeEnv,
+  runCapture,
+  runInherit,
+  runInheritChecked,
+  runMain,
+  which,
+  writeErrLine,
+} from "./lib/runtime.ts"
+
+let reportCounter = 0
+
+export function compilerReportEnv(lane: string, env: EnvMap = currentEnv()): EnvMap {
+  const dir = env.NORN_CI_MBX_REPORTS
+  if (dir && !env.MBX_STATS_REPORT) {
+    reportCounter += 1
+    const suffix = reportCounter === 1 ? `${currentProcess().pid}` : `${currentProcess().pid}${reportCounter}`
+    return { ...env, MBX_STATS_REPORT: join(dir, `${lane}.${suffix}.json`) }
+  }
+  return { ...env }
+}
+
+function gitGrepFixed(
+  base: string,
+  marker: string,
+  pathspec: string,
+  cwd: string,
+  env: EnvMap,
+): Effect.Effect<boolean, AppError> {
+  return Effect.map(
+    runCapture(["git", "grep", "-q", "-F", marker, base, "--", pathspec], { cwd, env }),
+    res => res.exitCode === 0,
+  )
+}
+
+export function checksCacheEnv(
+  lane: string,
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<EnvMap, AppError> {
+  return Effect.gen(function* () {
+    const cwd = opts?.cwd ?? currentProcess().cwd()
+    let env = compilerReportEnv(lane, opts?.env ?? currentEnv())
+    if (env.MBX_REMOTE_NAMESPACE !== "norn-oss-checks") {
+      return env
+    }
+    if (lane === "cell" || lane === "checker") {
+      const cpus = cpuCount(env)
+      if (cpus >= 8) {
+        const baseTarget = env.CARGO_TARGET_DIR || join(cwd, "target")
+        env = {
+          ...env,
+          CARGO_TARGET_DIR: join(baseTarget, "ci-oracles"),
+          CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS || env.NORN_CI_AUX_JOBS || "4",
+        }
+      }
+    }
+    const candidates: readonly (readonly [string, string])[] =
+      lane === "wasm-target"
+        ? [
+            ["crates/norn-checker-wasm/moon.yml", "with-checks-cache wasm-target"],
+            ["crates/norn-checker-wasm/moon.yml", "with_checks_cache wasm-target"],
+          ]
+        : lane === "wasm-release" || lane === "wasm-cell"
+          ? [
+              ["scripts/ci/wasm-build.ts", "withChecksCache("],
+              ["scripts/ci/wasm-build.sh", "with_checks_cache "],
+            ]
+          : [
+              ["scripts/ci/task-env.ts", "export function withChecksCache("],
+              ["scripts/ci/task-env.sh", "with_checks_cache() {"],
+            ]
+    if (env.NORN_CI_SCOPE !== "affected") {
+      return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-checks/${lane}` }
+    }
+    const base = env.NORN_CI_BASE
+    if (!base) {
+      return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must be set for affected checks cache", exitCode: 1 }))
+    }
+    for (const [writer, marker] of candidates) {
+      const matched = yield* gitGrepFixed(base, marker, writer, cwd, env)
+      if (matched) {
+        return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-checks/${lane}` }
+      }
+    }
+    return env
+  })
+}
+
+export function withChecksCache(
+  lane: string,
+  cmd: readonly [string, ...string[]],
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const env = yield* checksCacheEnv(lane, opts)
+    return yield* runInherit(cmd, { ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}), env })
+  })
+}
+
+export function nativeCacheEnv(
+  lane: string,
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<EnvMap, AppError> {
+  return Effect.gen(function* () {
+    const cwd = opts?.cwd ?? currentProcess().cwd()
+    const env = compilerReportEnv(lane, opts?.env ?? currentEnv())
+    const writer = lane.startsWith("rivet-") ? "rivet" : "features"
+    if (env.MBX_REMOTE_NAMESPACE !== "norn-oss-native-2" || lane === "rivet-test") {
+      return env
+    }
+    if (env.NORN_CI_SCOPE !== "affected") {
+      return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+    }
+    const base = env.NORN_CI_BASE
+    if (!base) {
+      return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must be set for affected native cache", exitCode: 1 }))
+    }
+    const candidates: readonly (readonly [string, string])[] = [
+      [`:(top)scripts/ci/${writer}.ts`, `withNativeCache("${lane}"`],
+      [`:(top)scripts/ci/${writer}.sh`, `with_native_cache ${lane} `],
+    ]
+    for (const [pathspec, marker] of candidates) {
+      const matched = yield* gitGrepFixed(base, marker, pathspec, cwd, env)
+      if (matched) {
+        return { ...env, MBX_REMOTE_NAMESPACE: `norn-oss-native-2/${lane}` }
+      }
+    }
+    return env
+  })
+}
+
+export function withNativeCache(
+  lane: string,
+  cmd: readonly [string, ...string[]],
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const env = yield* nativeCacheEnv(lane, opts)
+    return yield* runInherit(cmd, { ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}), env })
+  })
+}
+
+export function missingTool(crate: string, version: string, found?: string): Effect.Effect<never, ScriptError> {
+  const actual = found && found.trim().length > 0 ? found.trim() : "none"
+  return Effect.fail(
+    new ScriptError({
+      message: `::error::${crate} ${version} is required, found ${actual}. CI installs it prebuilt (.github/workflows/ci.yml); scripts/ci/bake-warm-image.ts bakes it into the runner image. Install that release binary; nothing here builds tools from source.`,
+      exitCode: 1,
+    }),
+  )
+}
+
+export function ensureTool(
+  crate: string,
+  version: string,
+  binary: string,
+  prefix: string = binary,
+  env: EnvMap = currentEnv(),
+): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const res = yield* Effect.catch(
+      runCapture([binary, "--version"], { env }),
+      () => Effect.succeed({ stdout: "", stderr: "", exitCode: 127 }),
+    )
+    const found = res.exitCode === 0 ? res.stdout.trim() : ""
+    if (found !== `${prefix} ${version}`) {
+      return yield* missingTool(crate, version, found)
+    }
+  })
+}
+
+export function ensureNextest(env: EnvMap = currentEnv()): Effect.Effect<void, AppError> {
+  return Effect.gen(function* () {
+    const res = yield* Effect.catch(
+      runCapture(["cargo", "nextest", "--version"], { env }),
+      () => Effect.succeed({ stdout: "", stderr: "", exitCode: 127 }),
+    )
+    const firstLine = res.exitCode === 0 ? (res.stdout.split("\n")[0] ?? "").trim() : ""
+    if (!firstLine.startsWith("cargo-nextest 0.9.152 ")) {
+      return yield* missingTool("cargo-nextest", "0.9.152", firstLine)
+    }
+  })
+}
+
+export function interopImporterCommand(root: string, outputDir: string): readonly [string, ...string[]] {
+  const tsImporter = join(root, "scripts/importers/erpnext-runtime.ts")
+  if (existsSync(tsImporter)) {
+    return ["bun", tsImporter, "--output", outputDir, "--interop-only"]
+  }
+  return ["python3", join(root, "scripts/importers/erpnext_runtime.py"), "--output", outputDir, "--interop-only"]
+}
+
+export function prepareInterop(
+  upstreamDir: string,
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const cwd = opts?.cwd ?? currentProcess().cwd()
+    const env = opts?.env ?? currentEnv()
+    const fixtureDir = env.NORN_UPSTREAM_FIXTURE_DIR || join(upstreamDir, "interop")
+    const acquire = interopImporterCommand(cwd, fixtureDir)
+    const runnerTemp = env.RUNNER_TEMP
+    if (runnerTemp && which("flock", env)) {
+      const cacheDir = env.NORN_INTEROP_CACHE || join(runnerTemp, "norn-interop-cache")
+      const lockFile = join(runnerTemp, "norn-interop.lock")
+      yield* runInheritChecked(["flock", lockFile, ...acquire], {
+        cwd,
+        env: { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir, NORN_INTEROP_CACHE: cacheDir },
+      })
+    } else {
+      yield* runInheritChecked(acquire, {
+        cwd,
+        env: { ...env, NORN_UPSTREAM_FIXTURE_DIR: fixtureDir },
+      })
+    }
+    return fixtureDir
+  })
+}
+
+export function useJsonschema(
+  upstreamDir: string,
+  env: EnvMap = currentEnv(),
+): Effect.Effect<EnvMap, AppError> {
+  return Effect.gen(function* () {
+    if (!which("uv", env)) {
+      return yield* missingTool("uv", "0.13.10")
+    }
+    const venvDir = join(upstreamDir, "venv")
+    const venvPython = join(venvDir, "bin/python3")
+    if (!isExecutableFile(venvPython)) {
+      yield* runInheritChecked(["uv", "venv", "--quiet", "--python", "python3", venvDir], { env })
+    }
+    yield* runInheritChecked(
+      ["uv", "pip", "install", "--quiet", "--python", venvPython, "jsonschema==4.25.1", "PyYAML==6.0.3"],
+      { env },
+    )
+    const venvBin = join(venvDir, "bin")
+    return { ...env, PATH: `${venvBin}:${env.PATH ?? ""}` }
+  })
+}
+
+export function runGate(
+  args: readonly string[],
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const cwd = opts?.cwd ?? currentProcess().cwd()
+    const env = opts?.env ?? currentEnv()
+    const dir = "crates/norn-skeleton-guard"
+    const binary = resolve(cwd, dir, "target/release/norn-gate")
+    if (env.NORN_NATIVE_GATE_HIT === "true" && isExecutableFile(binary)) {
+      const probe = yield* Effect.catch(
+        runCapture([binary, "--help"], { cwd, env }),
+        () => Effect.succeed({ stdout: "", stderr: "", exitCode: 1 }),
+      )
+      if (probe.exitCode === 0) {
+        return yield* runInherit([binary, ...args], { cwd, env })
+      }
+    }
+    return yield* runInherit(
+      ["cargo", "run", "--locked", "--release", "--manifest-path", `${dir}/Cargo.toml`, "--target-dir", `${dir}/target`, "--bin", "norn-gate", "--", ...args],
+      { cwd, env },
+    )
+  })
+}
+
+const EXTRA_CLIPPY_FLAGS = [
+  "--force-warn", "clippy::too_many_lines",
+  "--force-warn", "clippy::similar_names",
+  "--force-warn", "clippy::items_after_statements",
+  "--force-warn", "clippy::match_wildcard_for_single_variants",
+  "--force-warn", "clippy::wildcard_enum_match_arm",
+] as const
+
+export function runClippy(
+  profile: string,
+  cargoArgs: readonly string[],
+  opts?: { readonly cwd?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    let flags: string[]
+    switch (profile) {
+      case "checker-wasm":
+        flags = ["-D", "warnings"]
+        break
+      case "native":
+      case "cell-wasm":
+        flags = ["-D", "warnings", ...EXTRA_CLIPPY_FLAGS]
+        break
+      case "fix":
+        flags = [...EXTRA_CLIPPY_FLAGS]
+        break
+      default:
+        yield* writeErrLine(`unknown Clippy profile: ${profile}`)
+        return 2
+    }
+    const cmd: [string, ...string[]] = ["cargo", "clippy", ...cargoArgs, "--", ...flags]
+    if (profile === "native") {
+      return yield* withChecksCache("lint", cmd, opts)
+    }
+    return yield* runInherit(cmd, opts)
+  })
+}
+
+export function defaultCargoTargetDir(cwd: string = currentProcess().cwd(), env: EnvMap = currentEnv()): string {
+  return env.CARGO_TARGET_DIR || join(cwd, "target")
+}
+
+export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const [sub, ...rest] = argv
+    if (sub === "gate") {
+      return yield* runGate(rest)
+    }
+    if (sub === "clippy") {
+      const [profile, ...cargoArgs] = rest
+      if (!profile) {
+        return yield* Effect.fail(new ScriptError({ message: "expected native, cell-wasm, checker-wasm or fix", exitCode: 2 }))
+      }
+      return yield* runClippy(profile, cargoArgs)
+    }
+    if (sub === "with-checks-cache") {
+      const [lane, prog, ...cmdArgs] = rest
+      if (!lane || !prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts with-checks-cache <lane> <cmd...>", exitCode: 2 }))
+      }
+      return yield* withChecksCache(lane, [prog, ...cmdArgs])
+    }
+    if (sub === "with-native-cache") {
+      const [lane, prog, ...cmdArgs] = rest
+      if (!lane || !prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts with-native-cache <lane> <cmd...>", exitCode: 2 }))
+      }
+      return yield* withNativeCache(lane, [prog, ...cmdArgs])
+    }
+    if (sub === "set-compiler-report") {
+      const [lane, prog, ...cmdArgs] = rest
+      if (!lane || !prog) {
+        return yield* Effect.fail(new ScriptError({ message: "usage: task-env.ts set-compiler-report <lane> <cmd...>", exitCode: 2 }))
+      }
+      const env = compilerReportEnv(lane, mergeEnv())
+      return yield* runInherit([prog, ...cmdArgs], { env })
+    }
+    return yield* Effect.fail(
+      new ScriptError({
+        message: `usage: task-env.ts <gate|clippy|with-checks-cache|with-native-cache|set-compiler-report> ... (got ${sub ?? "none"}, CARGO_TARGET_DIR=${getEnv("CARGO_TARGET_DIR") ?? ""})`,
+        exitCode: 2,
+      }),
+    )
+  })
+}
+
+if (import.meta.main) {
+  await Effect.runPromise(runMain(main(currentProcess().argv.slice(2))))
+}

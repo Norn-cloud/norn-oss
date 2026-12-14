@@ -16,19 +16,16 @@ tasks:
     script: |
       set -euo pipefail
       base_target="${CARGO_TARGET_DIR:-$PWD/target}/wasm"
-      source scripts/ci/task-env.sh --cache-functions
       # Keep host build scripts out of the CLI prefetch history. Each
       # command gets its own process ID for the compiler session report.
-      wasm_target() (with_checks_cache wasm-target "$@")
+      wasm_target() { bun scripts/ci/task-env.ts with-checks-cache wasm-target "$@"; }
       run_checks() {
-        wasm_target bash -e <<'RING_ZERO'
-      cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
-      RING_ZERO
+        wasm_target cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
         wasm_target cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
       }
       run_clippy() {
-        wasm_target bash scripts/ci/task-env.sh clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown
-        wasm_target bash scripts/ci/task-env.sh clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown
+        wasm_target bun scripts/ci/task-env.ts clippy checker-wasm --locked -p norn-checker-wasm --target wasm32-unknown-unknown
+        wasm_target bun scripts/ci/task-env.ts clippy cell-wasm --locked -p norn-cell-wasm --target wasm32-unknown-unknown
       }
       cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
       # check (rustc) and clippy (clippy-driver) share no target artifacts; overlap
@@ -62,13 +59,13 @@ tasks:
       mutex: wasm-cargo
       runFromWorkspaceRoot: true
   checker:
-    command: "bash scripts/ci/wasm-build.sh checker"
+    command: "bun scripts/ci/wasm-build.ts checker"
     inputs:
       - "group://wasm-package-options"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "group://wasm-shared"
       - "group://crates-wasm-checker"
-      - "/scripts/ci/wasm-build.sh"
+      - "/scripts/ci/wasm-build.ts"
     deps:
       - "rust:refresh"
     outputs:
@@ -78,13 +75,13 @@ tasks:
       priority: high
       runFromWorkspaceRoot: true
   cell:
-    command: "bash scripts/ci/wasm-build.sh cell"
+    command: "bun scripts/ci/wasm-build.ts cell"
     inputs:
       - "group://wasm-package-options"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "group://wasm-shared"
       - "group://crates-wasm-cell"
-      - "/scripts/ci/wasm-build.sh"
+      - "/scripts/ci/wasm-build.ts"
     deps:
       - "rust:refresh"
     outputs:
@@ -94,13 +91,13 @@ tasks:
       priority: high
       runFromWorkspaceRoot: true
   cell-conformance:
-    command: "bash scripts/ci/wasm-build.sh cell-conformance"
+    command: "bun scripts/ci/wasm-build.ts cell-conformance"
     inputs:
       - "group://wasm-package-options"
-      - "/crates/norn-checker-wasm/scripts/build-pkg.sh"
+      - "/crates/norn-checker-wasm/scripts/build-pkg.ts"
       - "group://wasm-shared"
       - "group://crates-wasm-cell"
-      - "/scripts/ci/wasm-build.sh"
+      - "/scripts/ci/wasm-build.ts"
     deps:
       - "rust:refresh"
       - "~:cell"
@@ -110,11 +107,11 @@ tasks:
       mutex: wasm-cell-cargo
       runFromWorkspaceRoot: true
   checker-oracle:
-    command: "bash scripts/ci/wasm-parity.sh --checker"
+    command: "bun scripts/ci/wasm-parity.ts --checker"
     inputs:
       - "group://wasm-shared"
       - "group://crates-checker-oracle"
-      - "/scripts/ci/wasm-parity.sh"
+      - "/scripts/ci/wasm-parity.ts"
       - "$NORN_PARITY_PROFILE"
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-checker-wasm/tests/parity/**/*.mjs"
@@ -126,11 +123,11 @@ tasks:
       mutex: oracle-cargo
       runFromWorkspaceRoot: true
   cell-oracle:
-    command: "bash scripts/ci/wasm-parity.sh --cell"
+    command: "bun scripts/ci/wasm-parity.ts --cell"
     inputs:
       - "group://wasm-shared"
       - "group://crates-cell-oracle"
-      - "/scripts/ci/wasm-parity.sh"
+      - "/scripts/ci/wasm-parity.ts"
       - "$NORN_PARITY_PROFILE"
       # Only Rust tests generate the oracle files.
       - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
@@ -146,14 +143,14 @@ tasks:
   # Cache the test binary separately from the browser client and WASM
   # packages. Building it requires neither oracle output nor wasm-bindgen.
   demo-build:
-    command: "bash scripts/ci/wasm-parity.sh --build-demo"
+    command: "bun scripts/ci/wasm-parity.ts --build-demo"
     inputs:
       - "group://wasm-shared"
       - "group://crates-demo"
       - "/registry/**/*"
       - "/tools/norn-ts/fixtures/**/*"
       - "/tools/norn-ts/src/builder/fixtures/**/*"
-      - "/scripts/ci/wasm-parity.sh"
+      - "/scripts/ci/wasm-parity.ts"
       - "$NORN_PARITY_PROFILE"
       - "$CARGO_PROFILE_DEV_DEBUG"
       - "$CARGO_PROFILE_TEST_DEBUG"
@@ -166,7 +163,7 @@ tasks:
       mutex: native-cargo
       runFromWorkspaceRoot: true
   demo:
-    command: "bash scripts/ci/wasm-parity.sh --demo"
+    command: "bun scripts/ci/wasm-parity.ts --demo"
     inputs:
       - "group://wasm-shared"
       - "group://crates-demo"
@@ -200,7 +197,7 @@ tasks:
       cache: false
       runDepsInParallel: true
   compare-checker:
-    command: "bash scripts/ci/wasm-parity.sh --compare-checker"
+    command: "bun scripts/ci/wasm-parity.ts --compare-checker"
     inputs:
       - "group://wasm-shared"
       - "group://crates-checker-oracle"
@@ -218,7 +215,7 @@ tasks:
     options:
       runFromWorkspaceRoot: true
   compare-cell:
-    command: "bash scripts/ci/wasm-parity.sh --compare-cell"
+    command: "bun scripts/ci/wasm-parity.ts --compare-cell"
     inputs:
       - "group://wasm-shared"
       - "group://crates-cell-oracle"

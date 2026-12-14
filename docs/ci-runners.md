@@ -1,7 +1,7 @@
 # CI runners
 
 Unset pool labels route jobs to GitHub-hosted `ubuntu-24.04`.
-`scripts/ci/moon-group.sh` selects `hosted` for GitHub-hosted jobs, `warm`
+`scripts/ci/moon-group.ts` selects `hosted` for GitHub-hosted jobs, `warm`
 for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
 `NORN_CI_PROFILE`. Tests and cache permissions stay the same.
 
@@ -55,7 +55,7 @@ only after maintainer approval (`norn-gate registry repo-settings`).
 
 CI installs every tool from a release binary with a pinned version, and the
 scripts never build one from source. A missing or mismatched tool fails the
-task with the version it needs (`scripts/ci/task-env.sh`).
+task with the version it needs (`scripts/ci/task-env.ts`).
 
 | Tool | Version | Installed by |
 |---|---|---|
@@ -65,14 +65,14 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | wasm-bindgen | 0.2.129 | `taiki-e/install-action`, no fallback |
 | uv | 0.13.10 | `taiki-e/install-action`, no fallback |
 | mold | 3.0.0 | `taiki-e/install-action`, no fallback |
-| cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.sh`, sha256-pinned |
-| Moon | 2.6.8 | `scripts/ci/install-moon.sh`, sha256-pinned |
-| mbx | 2.0.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
-| ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.sh`, sha256-pinned |
-| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.sh`, sha256-pinned |
+| cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.ts`, sha256-pinned |
+| Moon | 2.6.8 | `scripts/ci/install-moon.ts`, sha256-pinned |
+| mbx | 2.0.0 | `scripts/ci/install-mbx.ts`, sha256-pinned |
+| ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.ts`, sha256-pinned |
+| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.ts`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
 | actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
-| gitleaks | 8.30.1 | `scripts/ci/secret-scan.sh`, sha256-pinned |
+| gitleaks | 8.30.1 | `scripts/ci/secret-scan.ts`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its
 `cargo-binstall` fallback may compile from source, so cargo-public-api comes
@@ -84,7 +84,7 @@ from its `cargo-quickinstall` release archive, checked against a pinned sha256.
 
 Heavy `test` jobs install checksum-pinned `mbx` 2.0.0 and fetch scoped S3/R2
 credentials from the configured external secret store (`NORN_OIDC_VAULT_API`)
-over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
+over GitHub OIDC (`scripts/ci/oidc-secrets.ts`):
 
 - **Writer (`main` and `staging` pushes):** enters `ci-cache-writer`
   (custom branch policy: `main`, `staging`), uses
@@ -107,7 +107,7 @@ Push runs never cancel, and each group's save is serialized.
 
 ## Warm image
 
-`scripts/ci/bake-warm-image.sh` builds `norn-ci-warm` with pinned tools,
+`scripts/ci/bake-warm-image.ts` builds `norn-ci-warm` with pinned tools,
 Rust targets and components, and Cargo registries for the root, guard and
 Rivet workspaces. `--verification-tools <dir>` runs that directory's
 `bootstrap-verification-tools.sh` and `check-verification-tools.sh` for
@@ -132,7 +132,7 @@ Type=oneshot
 WorkingDirectory=%h/norn-oss
 Environment=NORN_VM_CLI=<provider CLI>
 ExecStartPre=/usr/bin/git pull --ff-only origin main
-ExecStart=/usr/bin/bash scripts/ci/bake-warm-image.sh --from <base snapshot> --name norn-ci-warm --verification-tools %h/norn-verification-tools
+ExecStart=bun scripts/ci/bake-warm-image.ts --from <base snapshot> --name norn-ci-warm --verification-tools %h/norn-verification-tools
 TimeoutStartSec=2h
 
 [Timer]

@@ -61,7 +61,7 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
  */
 function unavailable(detail: string, build: BuildInfo | undefined): ProjectError {
   const command = "`cargo build --release -p norn-cell-do --bin norn-dev-host`"
-  const setup = "Run `norn setup` (or `scripts/dev/fetch-local-runtime.sh`) to install the prebuilt local runtime."
+  const setup = "Run `norn setup` (or `bun scripts/dev/fetch-local-runtime.ts`) to install the prebuilt local runtime."
   // A checkout knows where its own build lands; a release names the commit to build from.
   const how = build
     ? `${setup} Build it from a clone of the Norn repository at commit ${build.commit} (\`git checkout ${build.commit}\`; Rust ${build.toolchain}) with ${command}, then set NORN_DEV_HOST_BIN to the binary's absolute path, for example \`export NORN_DEV_HOST_BIN="$PWD/target/release/norn-dev-host"\` from the repository root.`

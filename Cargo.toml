@@ -244,7 +244,7 @@ strip = "symbols"
 lto = "thin"
 
 # The checker ABI WebAssembly package (crates/norn-checker-wasm,
-# scripts/build-pkg.sh): size-optimized, whole-program LTO. Overflow checks
+# scripts/build-pkg.ts): size-optimized, whole-program LTO. Overflow checks
 # stay on (inherited from release).
 [profile.wasm-release]
 inherits = "release"

@@ -37,9 +37,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - name: Install checksum-pinned Moon
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          bun scripts/ci/install-moon.ts "$RUNNER_TEMP/moon-bin"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Plan the task groups
         id: plan
@@ -51,7 +57,7 @@ jobs:
           NORN_PR_TESTS_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
           set -euo pipefail
-          python3 -I scripts/ci/moon_crates.py --check-locks
+          bun scripts/ci/moon-crates.ts --check-locks
           head_sha=$(git rev-parse --verify "HEAD^{commit}")
           base_sha=""
           if [[ $EVENT_NAME == push && $REF_NAME == refs/heads/staging ]]; then
@@ -109,8 +115,8 @@ jobs:
           fi
           echo "is_writer=$is_writer" >> "$GITHUB_OUTPUT"
 
-          groups=$(python3 -I scripts/ci/affected.py groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
-          docs_only=$(python3 -I scripts/ci/affected.py docs-only)
+          groups=$(bun scripts/ci/affected.ts groups --split-checks --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          docs_only=$(bun scripts/ci/affected.ts docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
@@ -190,9 +196,11 @@ jobs:
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         with:
           bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
         with:
@@ -201,12 +209,12 @@ jobs:
       - name: Install checksum-pinned Moon
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          bun scripts/ci/install-moon.ts "$RUNNER_TEMP/moon-bin"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: |
-          identity=$(bash scripts/ci/tool-identity.sh)
+          identity=$(bun scripts/ci/tool-identity.ts)
           echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
       - name: Restore Moon task cache
         if: ${{ needs.plan.outputs.docs_only != 'true' }}
@@ -226,7 +234,7 @@ jobs:
           path: |
             crates/norn-skeleton-guard/target
             ~/.cargo/registry/cache
-          key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.sh') }}
+          key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.ts') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
       - name: Use the prebuilt gate
         if: ${{ needs.plan.outputs.docs_only != 'true' && matrix.part != 'checks' }}
@@ -259,12 +267,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ $PART == all ]]; then
-            exec bash scripts/ci/moon-group.sh core --summary detailed
+            exec bun scripts/ci/moon-group.ts core --summary detailed
           fi
           # Validate the original plan against this checkout on both workers.
           # Scan each checkout before running any task that writes into it.
-          export PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
-          selection=$(python3 -I scripts/ci/affected.py selection core)
+          selection=$(bun scripts/ci/affected.ts selection core)
           mapfile -t planned <<< "$selection"
           if [[ ${#planned[@]} -le 3 || ${planned[1]} != scripts:secrets || ${planned[2]} != scripts:guards ]]; then
             echo "::error::unexpected core plan for split workers"
@@ -280,7 +287,7 @@ jobs:
           moon run scripts:secrets --summary detailed
           status=0
           moon run "${targets[@]}" --summary detailed || status=$?
-          python3 -I scripts/ci/affected.py task-times >> "$GITHUB_STEP_SUMMARY" ||
+          bun scripts/ci/affected.ts task-times >> "$GITHUB_STEP_SUMMARY" ||
             echo "::notice::Moon timing report unavailable"
           exit "$status"
       - name: Record the tested gate checksum
@@ -319,7 +326,7 @@ jobs:
         with:
           lookup-only: ${{ needs.plan.outputs.is_writer == 'true' }}
           path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
       - name: Cache the tested gate for docs-only checks
         if: needs.plan.outputs.is_writer == 'true' && steps.gate.outcome == 'success' && steps.docs-gate.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -332,7 +339,7 @@ jobs:
         if: ${{ needs.plan.outputs.docs_only == 'true' }}
         run: |
           set -euo pipefail
-          bash scripts/ci/secret-scan.sh
+          bun scripts/ci/secret-scan.ts
           base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}")"
           head_sha="$(git rev-parse --verify "HEAD^{commit}")"
           if [[ $base_sha == "$head_sha" ]]; then
@@ -444,20 +451,23 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest@0.9.152,cargo-deny@0.22.2,wasm-bindgen@0.2.129,uv@0.13.10,mold@3.0.0
           fallback: none
       - name: Install checksum-pinned Moon and mbx
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin" &
+          bun scripts/ci/install-moon.ts "$RUNNER_TEMP/moon-bin" &
           moon_pid=$!
-          bash scripts/ci/install-mbx.sh "$RUNNER_TEMP/moon-bin"
+          bun scripts/ci/install-mbx.ts "$RUNNER_TEMP/moon-bin"
           wait "$moon_pid"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         run: |
-          identity=$(bash scripts/ci/tool-identity.sh)
+          identity=$(bun scripts/ci/tool-identity.ts)
           echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
       - name: Read shared compiler cache credentials over OIDC
         id: cache-creds
@@ -466,7 +476,7 @@ jobs:
           OIDC_VAULT_API: ${{ vars.NORN_OIDC_VAULT_API }}
           OIDC_IDENTITY_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_IDENTITY_ID || vars.NORN_CACHE_READER_IDENTITY_ID }}
           OIDC_PROJECT_ID: ${{ needs.plan.outputs.is_writer == 'true' && vars.NORN_CACHE_WRITER_PROJECT_ID || vars.NORN_CACHE_READER_PROJECT_ID }}
-        run: bash scripts/ci/oidc-secrets.sh --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
+        run: bun scripts/ci/oidc-secrets.ts --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
       - name: Restore Moon task cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -486,7 +496,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/norn-skeleton-guard/target/release/norn-gate
-          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.sh') }}
+          key: docs-gate-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', 'crates/norn-canonical/**', '.cargo/**', 'scripts/ci/guard-suite.ts') }}
       - name: Run the task group
         id: tasks
         env:
@@ -503,7 +513,7 @@ jobs:
           # keys, including for dependencies. Match the base writer until
           # main seeds the incremental profile. Never run code from the base.
           if [[ $NORN_CI_TASK == native-* && $NORN_CI_SCOPE == affected && -z ${CARGO_PROFILE_TEST_LTO:-} ]] &&
-            ! git grep -q -F 'export CARGO_PROFILE_TEST_LTO=' "$NORN_CI_BASE" -- scripts/ci/moon-group.sh; then
+            ! git grep -q -F 'CARGO_PROFILE_TEST_LTO' "$NORN_CI_BASE" -- scripts/ci/moon-group.ts scripts/ci/moon-group.sh 2>/dev/null; then
             export CARGO_PROFILE_TEST_LTO=false
             echo 'Using the base native cache profile (test LTO=false)'
           fi
@@ -522,7 +532,7 @@ jobs:
             export NORN_CLI_CONTRACT_CANDIDATE="$dir/cli.contract.json"
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
           fi
-          bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
+          bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
       - name: Check for a CLI contract mismatch
         id: contract
         if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'
@@ -695,12 +705,12 @@ jobs:
           printf '%s\n' "$NORN_CI_TOOLCHAIN" > "$RUNNER_TEMP/moon-cache/toolchain"
           outputs=(.moon/cache/outputs)
           if [[ $NORN_CI_TASK == checks ]]; then
-            python3 -I scripts/ci/affected.py task-archives --subset lint > "$RUNNER_TEMP/moon-cache/lint-archives"
+            bun scripts/ci/affected.ts task-archives --subset lint > "$RUNNER_TEMP/moon-cache/lint-archives"
             # A failed run can lack states for tasks that never started.
             # Keep the previous cache in that case, or if no states were found.
             if [[ $TASK_RESULT == success ]]; then
-              python3 -I scripts/ci/affected.py task-archives --subset cell > "$RUNNER_TEMP/moon-cache/cell-archives"
-              python3 -I scripts/ci/affected.py task-archives > "$RUNNER_TEMP/current-archives"
+              bun scripts/ci/affected.ts task-archives --subset cell > "$RUNNER_TEMP/moon-cache/cell-archives"
+              bun scripts/ci/affected.ts task-archives > "$RUNNER_TEMP/current-archives"
               if [[ -s $RUNNER_TEMP/current-archives ]]; then
                 mapfile -t outputs < "$RUNNER_TEMP/current-archives"
               fi

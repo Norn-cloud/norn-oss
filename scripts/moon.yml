@@ -1,18 +1,18 @@
 tasks:
   secrets:
-    command: "bash scripts/ci/secret-scan.sh"
+    command: "bun scripts/ci/secret-scan.ts"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   python:
-    command: "bash scripts/ci/python-checks.sh"
+    command: "bun scripts/ci/python-checks.ts"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   guard-suite:
-    command: "bash scripts/ci/guard-suite.sh"
+    command: "bun scripts/ci/guard-suite.ts"
     inputs: []
     deps:
       - "rust:refresh"
@@ -22,13 +22,13 @@ tasks:
       runFromWorkspaceRoot: true
       outputStyle: stream
   interop-fixtures:
-    command: "bash scripts/ci/fixtures.sh --interop-only"
+    command: "bun scripts/ci/fixtures.ts --interop-only"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   fixtures:
-    command: "bash scripts/ci/fixtures.sh --core-only"
+    command: "bun scripts/ci/fixtures.ts --core-only"
     inputs: []
     deps:
       - "~:interop-fixtures"
@@ -38,7 +38,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   clients:
-    command: "bash scripts/ci/clients.sh"
+    command: "bun scripts/ci/clients.ts"
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/**/*"
@@ -48,7 +48,7 @@ tasks:
       - "/sdks/openapi/norn-ir.schemas.json"
       - "/crates/norn-ir/schema/artifact_envelope.schema.json"
       - "/packages/norn-sdk/src/generated/**/*"
-      - "/scripts/ci/clients.sh"
+      - "/scripts/ci/clients.ts"
     deps:
       - "rust:native"
       - "sdk:install"
@@ -91,7 +91,7 @@ tasks:
       cache: false
   prepare-gate:
     # Only the compiler runs early. The gate consumes the finished JUnit report.
-    command: "bash scripts/ci/task-env.sh gate --help"
+    command: "bun scripts/ci/task-env.ts gate --help"
     env:
       CARGO_BUILD_JOBS: "2"
     deps: ["rust:refresh"]
@@ -99,7 +99,7 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   runnable-status:
-    command: "bash scripts/ci/task-env.sh gate runnable-status --junit target/nextest/ci-rest-1/junit.xml"
+    command: "bun scripts/ci/task-env.ts gate runnable-status --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
       - "group://rust-shared"
       - "!/tools/norn-ts/test/**/*"

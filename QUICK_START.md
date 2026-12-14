@@ -28,7 +28,7 @@ git clone https://github.com/Norn-cloud/norn-oss && cd norn
 (cd tools/norn-ts && bun install --frozen-lockfile && bun src/cli.ts setup)
 ```
 
-You can also run `scripts/dev/fetch-local-runtime.sh` from the repository root.
+Or run `bun scripts/dev/fetch-local-runtime.ts` from the repo root.
 When `NORN_CHECKER_WASM_PKG` and `NORN_DEV_HOST_BIN` are unset, the TypeScript
 CLI uses that cache automatically.
 
@@ -47,7 +47,7 @@ rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli --version 0.2.129
 
 # the checker as WASM, which the TypeScript tools load
-crates/norn-checker-wasm/scripts/build-pkg.sh
+bun crates/norn-checker-wasm/scripts/build-pkg.ts
 # an absolute path, even when CARGO_TARGET_DIR is relative
 TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 export NORN_CHECKER_WASM_PKG="$TARGET/norn-checker-wasm/pkg"
@@ -115,7 +115,7 @@ template gives it the product packs (canon, ERPNext, Shopify, Odoo, sources,
 Arabic locale) exactly as a hosted tenant provisions them, plus their synthetic
 exports. Prerequisites, from this checkout: Rust 1.100.0, Bun 1.4.5 and
 `bun install --frozen-lockfile` in `tools/norn-ts`; Studio also needs the
-checker WASM (`wasm-bindgen-cli` 0.2.129, as above; `build-pkg.sh` runs
+checker WASM (`wasm-bindgen-cli` 0.2.129, as above; `build-pkg.ts` runs
 binaryen 132.0.0's `wasm-opt` through `npx`, so it needs the network once, or
 `NORN_WASM_OPT=0` to skip it).
 

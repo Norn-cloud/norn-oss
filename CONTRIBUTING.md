@@ -2,7 +2,7 @@
 
 Discuss substantial changes in an issue. Include tests and run `moon run scripts:core`.
 Install merge checks with `cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate`
-and `bash scripts/ci/install-githooks.sh`. Preview with `norn-gate local --merge --base origin/main`.
+and `bun scripts/ci/install-githooks.ts`. Preview with `norn-gate local --merge --base origin/main`.
 
 Contributions must be your original work or carry documented compatible rights.
 Do not submit customer data, credentials, vendor schemas, or extracted vendor code.

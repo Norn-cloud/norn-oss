@@ -37,7 +37,7 @@ before=$(snapshot)
 cargo fmt --all
 if [[ -n $scope_text ]]; then
   mapfile -t scope <<< "$scope_text"
-  bash scripts/ci/task-env.sh clippy fix --fix --allow-dirty --allow-staged --locked "${scope[@]}" --all-targets
+  bun scripts/ci/task-env.ts clippy fix --fix --allow-dirty --allow-staged --locked "${scope[@]}" --all-targets
 fi
 if [[ $(snapshot) != "$before" ]]; then
   echo "pre-push: cargo fmt or cargo clippy --fix changed the tree; review and commit the changes, then push again" >&2

@@ -7,7 +7,7 @@ import { runtimeEnvironment } from "./environment.ts"
  * The authoring toolchain never re-implements a check: it hands canonical
  * JSON to the same checker `cargo test` runs and reports its findings
  * verbatim. The npm package is built by
- * `crates/norn-checker-wasm/scripts/build-pkg.sh` (CI job
+ * `crates/norn-checker-wasm/scripts/build-pkg.ts` (CI job
  * `norn-ts-authoring`) and located through `NORN_CHECKER_WASM_PKG`; it is not
  * a dependency in `package.json`.
  */

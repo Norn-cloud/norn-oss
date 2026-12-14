@@ -52,21 +52,24 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+      - name: Install Effect runtime dependencies for CI scripts
+        working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest@0.9.152,cargo-deny@0.22.2,wasm-bindgen@0.2.129,uv@0.13.10,mold@3.0.0
           fallback: none
       - name: Install checksum-pinned Moon, mbx, and cargo-public-api
         run: |
-          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/tools-bin" &
+          bun scripts/ci/install-moon.ts "$RUNNER_TEMP/tools-bin" &
           moon_pid=$!
-          bash scripts/ci/install-mbx.sh "$RUNNER_TEMP/tools-bin"
+          bun scripts/ci/install-mbx.ts "$RUNNER_TEMP/tools-bin"
           wait "$moon_pid"
-          bash scripts/ci/install-public-api.sh "$RUNNER_TEMP/tools-bin"
+          bun scripts/ci/install-public-api.ts "$RUNNER_TEMP/tools-bin"
           echo "$RUNNER_TEMP/tools-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         run: |
-          identity=$(bash scripts/ci/tool-identity.sh)
+          identity=$(bun scripts/ci/tool-identity.ts)
           echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
       - name: Read shared compiler cache credentials over OIDC
         id: cache-creds
@@ -75,7 +78,7 @@ jobs:
           OIDC_VAULT_API: ${{ vars.NORN_OIDC_VAULT_API }}
           OIDC_IDENTITY_ID: ${{ vars.NORN_CACHE_READER_IDENTITY_ID }}
           OIDC_PROJECT_ID: ${{ vars.NORN_CACHE_READER_PROJECT_ID }}
-        run: bash scripts/ci/oidc-secrets.sh --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
+        run: bun scripts/ci/oidc-secrets.ts --optional prod /sccache NORN_SCCACHE_BUCKET NORN_SCCACHE_ENDPOINT NORN_SCCACHE_KEY_ID NORN_SCCACHE_SECRET
       - name: Run the whole task group without the task cache
         env:
           NORN_MBX_BUCKET: ${{ steps.cache-creds.outputs.norn_sccache_bucket }}
@@ -83,7 +86,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ steps.cache-creds.outputs.norn_sccache_key_id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.cache-creds.outputs.norn_sccache_secret }}
           NORN_MBX_MODE: read-only
-        run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
+        run: bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
 
   deep-property-dst:
     name: nightly (${{ matrix.suite }})
