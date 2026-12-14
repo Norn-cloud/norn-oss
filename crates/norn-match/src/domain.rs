@@ -111,24 +111,17 @@ impl AtomSet {
     }
 }
 
-/// How a numeric column's units read back as values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NumKind {
-    Int,
-    /// Units of `10^-scale`.
-    Dec(u8),
-}
-
 /// One column's atoms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dom {
     /// `false` then `true`.
     Bool,
-    /// Elementary unit intervals in ascending order.
-    Num {
-        kind: NumKind,
-        atoms: Vec<(i128, i128)>,
-    },
+    /// Elementary `i64` intervals covering `lo..=hi`, stored as strictly
+    /// increasing inclusive upper bounds `ends` (`ends[0]` starts at `lo`,
+    /// `ends[i]` starts at `ends[i - 1] + 1`).
+    Int { lo: i64, hi: i64, ends: Vec<i64> },
+    /// Elementary decimal/quantity unit intervals in ascending order.
+    Num { scale: u8, atoms: Vec<(i128, i128)> },
     /// Declared variants in ascending order.
     Enum(Vec<String>),
     /// Pattern literals that fit in ascending order, then `fresh`, a string
@@ -155,6 +148,7 @@ impl Dom {
     pub(crate) fn len(&self) -> u32 {
         match self {
             Self::Bool => 2,
+            Self::Int { ends, .. } => count(ends.len()),
             Self::Num { atoms, .. } => count(atoms.len()),
             Self::Enum(values) => count(values.len()),
             Self::Text { lits, fresh, .. } => {
@@ -170,8 +164,29 @@ impl Dom {
         match (self, pat) {
             (_, Pat::Wild) => AtomSet::full(self.len()),
             (Self::Bool, Pat::Bool { value }) => AtomSet::from_atoms([u32::from(*value)]),
-            (Self::Num { kind, atoms }, Pat::IntRange(_) | Pat::DecInterval { .. }) => {
-                let Some((lo, hi)) = bounds(*kind, pat) else {
+            (Self::Int { lo, hi, ends }, Pat::IntRange(range)) => {
+                if ends.is_empty() || range.lo > range.hi || range.hi < *lo || range.lo > *hi {
+                    return AtomSet::default();
+                }
+                let mut first = ends.partition_point(|end| *end < range.lo);
+                if first < ends.len() {
+                    let start = first
+                        .checked_sub(1)
+                        .and_then(|prev| ends.get(prev))
+                        .and_then(|prev_end| prev_end.checked_add(1))
+                        .unwrap_or(*lo);
+                    if start < range.lo {
+                        first = first.saturating_add(1);
+                    }
+                }
+                let end = ends.partition_point(|end| *end <= range.hi);
+                match end.checked_sub(1) {
+                    Some(last) if first <= last => AtomSet::range(count(first), count(last)),
+                    Some(_) | None => AtomSet::default(),
+                }
+            }
+            (Self::Num { scale, atoms }, Pat::DecInterval { .. }) => {
+                let Some((lo, hi)) = dec_pat_bounds(*scale, pat) else {
                     return AtomSet::default();
                 };
                 let first = atoms.partition_point(|atom| atom.0 < lo);
@@ -193,7 +208,12 @@ impl Dom {
             (Self::Opt(_), Pat::None) => AtomSet::from_atoms([0]),
             (Self::Opt(inner), Pat::Some { inner: pat }) => inner.set(pat).shifted(),
             (
-                Self::Bool | Self::Num { .. } | Self::Enum(_) | Self::Text { .. } | Self::Opt(_),
+                Self::Bool
+                | Self::Int { .. }
+                | Self::Num { .. }
+                | Self::Enum(_)
+                | Self::Text { .. }
+                | Self::Opt(_),
                 Pat::Bool { .. }
                 | Pat::IntRange(_)
                 | Pat::DecInterval { .. }
@@ -210,23 +230,15 @@ impl Dom {
     pub(crate) fn atom_of(&self, value: &Value) -> Option<u32> {
         match (self, value) {
             (Self::Bool, Value::Bool(flag)) => Some(u32::from(*flag)),
-            (Self::Num { kind, atoms }, Value::Int(_) | Value::Decimal(_)) => {
-                let units = match (kind, value) {
-                    (NumKind::Int, Value::Int(int)) => i128::from(*int),
-                    (NumKind::Dec(scale), Value::Decimal(literal)) => {
-                        to_units_exact(literal.as_str(), *scale)?
-                    }
-                    (
-                        NumKind::Int | NumKind::Dec(_),
-                        Value::Bool(_)
-                        | Value::Int(_)
-                        | Value::Decimal(_)
-                        | Value::Enum(_)
-                        | Value::Text(_)
-                        | Value::Absent
-                        | Value::Present(_),
-                    ) => return None,
-                };
+            (Self::Int { lo, hi, ends }, Value::Int(int)) => {
+                if *int < *lo || *int > *hi || ends.is_empty() {
+                    return None;
+                }
+                let at = ends.partition_point(|end| *end < *int);
+                (at < ends.len()).then(|| count(at))
+            }
+            (Self::Num { scale, atoms }, Value::Decimal(literal)) => {
+                let units = to_units_exact(literal.as_str(), *scale)?;
                 let at = atoms.partition_point(|atom| atom.1 < units);
                 let atom = atoms.get(at)?;
                 (atom.0 <= units).then(|| count(at))
@@ -249,7 +261,12 @@ impl Dom {
             (Self::Opt(_), Value::Absent) => Some(0),
             (Self::Opt(inner), Value::Present(value)) => inner.atom_of(value)?.checked_add(1),
             (
-                Self::Bool | Self::Num { .. } | Self::Enum(_) | Self::Text { .. } | Self::Opt(_),
+                Self::Bool
+                | Self::Int { .. }
+                | Self::Num { .. }
+                | Self::Enum(_)
+                | Self::Text { .. }
+                | Self::Opt(_),
                 Value::Bool(_)
                 | Value::Int(_)
                 | Value::Decimal(_)
@@ -266,20 +283,25 @@ impl Dom {
         let at = usize::try_from(atom).unwrap_or(usize::MAX);
         match self {
             Self::Bool => Pat::Bool { value: atom == 1 },
-            Self::Num { kind, atoms } => atoms.get(at).map_or(Pat::Wild, |range| {
+            Self::Int { lo, ends, .. } => ends.get(at).map_or(Pat::Wild, |end| {
+                let start = at
+                    .checked_sub(1)
+                    .and_then(|prev| ends.get(prev))
+                    .and_then(|prev_end| prev_end.checked_add(1))
+                    .unwrap_or(*lo);
+                let point =
+                    i64::try_from(midpoint(i128::from(start), i128::from(*end))).unwrap_or(start);
+                Pat::IntRange(IntRange {
+                    lo: point,
+                    hi: point,
+                })
+            }),
+            Self::Num { scale, atoms } => atoms.get(at).map_or(Pat::Wild, |range| {
                 let point = midpoint(range.0, range.1);
-                match kind {
-                    NumKind::Int => i64::try_from(point).map_or(Pat::Wild, |point| {
-                        Pat::IntRange(IntRange {
-                            lo: point,
-                            hi: point,
-                        })
-                    }),
-                    NumKind::Dec(scale) => Pat::DecInterval {
-                        scale: *scale,
-                        lo: format_units(point, *scale),
-                        hi: format_units(point, *scale),
-                    },
+                Pat::DecInterval {
+                    scale: *scale,
+                    lo: format_units(point, *scale),
+                    hi: format_units(point, *scale),
                 }
             }),
             Self::Enum(values) => values.get(at).map_or(Pat::Wild, |value| Pat::EnumIn {
@@ -301,33 +323,60 @@ impl Dom {
     }
 }
 
-/// A numeric pattern's inclusive bounds in column units.
-fn bounds(kind: NumKind, pat: &Pat) -> Option<(i128, i128)> {
-    match (kind, pat) {
-        (NumKind::Int, Pat::IntRange(range)) => Some((i128::from(range.lo), i128::from(range.hi))),
-        (NumKind::Dec(scale), Pat::DecInterval { lo, hi, .. }) => Some((
+/// A decimal pattern's inclusive bounds in column units.
+fn dec_pat_bounds(scale: u8, pat: &Pat) -> Option<(i128, i128)> {
+    match pat {
+        Pat::DecInterval { lo, hi, .. } => Some((
             to_units(lo.as_str(), scale, Round::Ceil)?,
             to_units(hi.as_str(), scale, Round::Floor)?,
         )),
-        (
-            NumKind::Int | NumKind::Dec(_),
-            Pat::Bool { .. }
-            | Pat::IntRange(_)
-            | Pat::DecInterval { .. }
-            | Pat::EnumIn { .. }
-            | Pat::TextIn { .. }
-            | Pat::None
-            | Pat::Some { .. }
-            | Pat::Wild,
-        ) => None,
+        Pat::Bool { .. }
+        | Pat::IntRange(_)
+        | Pat::EnumIn { .. }
+        | Pat::TextIn { .. }
+        | Pat::None
+        | Pat::Some { .. }
+        | Pat::Wild => None,
     }
 }
 
-/// Elementary intervals of `[lo, hi]` split at every bound of `patterns`.
-fn split(kind: NumKind, (lo, hi): (i128, i128), patterns: &[(ArmId, &Pat)]) -> Dom {
+/// Elementary `i64` intervals of `[lo, hi]` split at every bound of `patterns`.
+fn split_int(lo: i64, hi: i64, patterns: &[(ArmId, &Pat)]) -> Dom {
+    if lo > hi {
+        return Dom::Int {
+            lo,
+            hi,
+            ends: Vec::new(),
+        };
+    }
     let mut starts = BTreeSet::from([lo]);
     for (_, pat) in patterns {
-        let Some((from, to)) = bounds(kind, pat) else {
+        let Pat::IntRange(range) = pat else {
+            continue;
+        };
+        let (from, to) = (range.lo.max(lo), range.hi.min(hi));
+        if from <= to {
+            starts.insert(from);
+            if let Some(next) = to.checked_add(1).filter(|_| to < hi) {
+                starts.insert(next);
+            }
+        }
+    }
+    let mut ends = Vec::with_capacity(starts.len());
+    for next_start in starts.iter().skip(1) {
+        if let Some(end) = next_start.checked_sub(1) {
+            ends.push(end);
+        }
+    }
+    ends.push(hi);
+    Dom::Int { lo, hi, ends }
+}
+
+/// Elementary decimal intervals of `[lo, hi]` split at every bound of `patterns`.
+fn split_dec(scale: u8, (lo, hi): (i128, i128), patterns: &[(ArmId, &Pat)]) -> Dom {
+    let mut starts = BTreeSet::from([lo]);
+    for (_, pat) in patterns {
+        let Some((from, to)) = dec_pat_bounds(scale, pat) else {
             continue;
         };
         let (from, to) = (from.max(lo), to.min(hi));
@@ -347,7 +396,7 @@ fn split(kind: NumKind, (lo, hi): (i128, i128), patterns: &[(ArmId, &Pat)]) -> D
             .map(|start| (*start, ends.next().flatten().unwrap_or(hi)))
             .collect()
     };
-    Dom::Num { kind, atoms }
+    Dom::Num { scale, atoms }
 }
 
 /// The `index`-th string in shortlex order over the 128 ASCII bytes, rotated
@@ -404,27 +453,30 @@ fn decimal_bounds(ty: &DecimalTy, column: usize) -> Result<(u8, (i128, i128)), M
 /// The atoms of `column` of type `ty` under `patterns`, after checking that
 /// the type admits every pattern.
 fn build(ty: &CoreType, patterns: &[(ArmId, &Pat)], column: usize) -> Result<Dom, MatchError> {
-    let numeric = |kind: NumKind, range| {
+    let decimal = |scale: u8, range| {
         for (arm, pat) in patterns {
-            if !matches!(pat, Pat::Wild) && bounds(kind, pat).is_none() {
-                return Err(mismatch_or_decimal(*arm, column, pat, kind));
+            if !matches!(pat, Pat::Wild) && dec_pat_bounds(scale, pat).is_none() {
+                return Err(mismatch_or_decimal(*arm, column, pat));
             }
         }
-        Ok(split(kind, range, patterns))
+        Ok(split_dec(scale, range, patterns))
     };
     match ty {
         CoreType::Bool => {
             admit(patterns, column, |pat| matches!(pat, Pat::Bool { .. }))?;
             Ok(Dom::Bool)
         }
-        CoreType::Int(range) => numeric(NumKind::Int, (i128::from(range.lo), i128::from(range.hi))),
-        CoreType::Decimal(decimal) => {
-            let (scale, range) = decimal_bounds(decimal, column)?;
-            numeric(NumKind::Dec(scale), range)
+        CoreType::Int(range) => {
+            admit(patterns, column, |pat| matches!(pat, Pat::IntRange(_)))?;
+            Ok(split_int(range.lo, range.hi, patterns))
+        }
+        CoreType::Decimal(dec) => {
+            let (scale, range) = decimal_bounds(dec, column)?;
+            decimal(scale, range)
         }
         CoreType::Quantity(quantity) => {
             let (scale, range) = decimal_bounds(&quantity.amount, column)?;
-            numeric(NumKind::Dec(scale), range)
+            decimal(scale, range)
         }
         CoreType::Enum { values } => {
             admit(patterns, column, |pat| matches!(pat, Pat::EnumIn { .. }))?;
@@ -508,20 +560,16 @@ fn text(max_bytes: u32, patterns: &[(ArmId, &Pat)], column: usize) -> Result<Dom
     })
 }
 
-fn mismatch_or_decimal(arm: ArmId, column: usize, pat: &Pat, kind: NumKind) -> MatchError {
-    match (kind, pat) {
-        (NumKind::Dec(_), Pat::DecInterval { .. }) => MatchError::BadDecimal { column },
-        (
-            NumKind::Int | NumKind::Dec(_),
-            Pat::Bool { .. }
-            | Pat::IntRange(_)
-            | Pat::DecInterval { .. }
-            | Pat::EnumIn { .. }
-            | Pat::TextIn { .. }
-            | Pat::None
-            | Pat::Some { .. }
-            | Pat::Wild,
-        ) => MatchError::PatternType { arm, column },
+fn mismatch_or_decimal(arm: ArmId, column: usize, pat: &Pat) -> MatchError {
+    match pat {
+        Pat::DecInterval { .. } => MatchError::BadDecimal { column },
+        Pat::Bool { .. }
+        | Pat::IntRange(_)
+        | Pat::EnumIn { .. }
+        | Pat::TextIn { .. }
+        | Pat::None
+        | Pat::Some { .. }
+        | Pat::Wild => MatchError::PatternType { arm, column },
     }
 }
 

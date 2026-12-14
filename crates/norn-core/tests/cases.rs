@@ -212,29 +212,13 @@ fn intervals_overlap_matches_1296_point_oracle_and_is_conservatively_fallible() 
     assert_eq!(counts, [1071, 155, 70]);
 }
 #[test]
-fn checked_arithmetic_traps_where_the_analysis_says() {
-    let n = crate::check_property(["checkedArith", "tryMul"], assert_conformance);
-    assert_eq!(n, 2);
-}
-#[test]
-fn division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero() {
-    let n = crate::check_property(["division", "nearestQuotients"], assert_conformance);
-    assert_eq!(n, 2);
-}
-#[test]
-fn branch_conditions_narrow_divisors() {
-    let n = crate::check_property(["branchNarrowing"], assert_conformance);
-    assert_eq!(n, 1);
-}
-#[test]
-fn is_some_guards_narrow_options() {
-    let n = crate::check_property(["optionNarrowing"], assert_conformance);
-    assert_eq!(n, 1);
-}
-#[test]
-fn fold_fuel_is_bounded_by_list_length_and_budget() {
-    let n = crate::check_property(["foldFuel"], assert_conformance);
-    assert_eq!(n, 1);
+fn conformance_vectors_match_analysis_and_fuel() {
+    let suites =
+        "checkedArith tryMul division nearestQuotients branchNarrowing optionNarrowing foldFuel";
+    assert_eq!(
+        crate::check_property(suites.split_whitespace(), assert_conformance),
+        7
+    );
 }
 #[test]
 fn snapshot_list_bytes_are_checked_before_evaluation() {

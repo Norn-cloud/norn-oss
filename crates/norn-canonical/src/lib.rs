@@ -21,12 +21,14 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 mod byte_len;
+mod direct;
 pub mod hex;
 pub mod number;
 mod pretty;
 
 use byte_len::CanonicalSink;
 pub use byte_len::canonical_json_byte_len;
+use direct::Sha256Sink;
 pub use pretty::{canonical_json_pretty, canonical_json_pretty_of};
 
 /// Deterministic per-thread work counters for the commit path.
@@ -265,8 +267,8 @@ impl HashProfile {
     ///
     /// Returns [`CanonicalJsonError`] when the input cannot be canonicalized.
     pub fn hash_json(self, input: impl AsRef<[u8]>) -> Result<String, CanonicalJsonError> {
-        let bytes = self.canonicalize_json(input)?;
-        Ok(self.hash_canonical_bytes(bytes.as_slice()))
+        let digest = self.digest_json(input)?;
+        Ok(hex::encode(&digest))
     }
 
     /// Return the raw SHA-256 digest of one JSON document according to this
@@ -276,8 +278,20 @@ impl HashProfile {
     ///
     /// Returns [`CanonicalJsonError`] when the input cannot be canonicalized.
     pub fn digest_json(self, input: impl AsRef<[u8]>) -> Result<[u8; 32], CanonicalJsonError> {
-        let bytes = self.canonicalize_json(input)?;
-        Ok(self.digest_canonical_bytes(bytes.as_slice()))
+        match self {
+            Self::Legacy0 => {
+                let bytes = legacy_canonicalize_json(input.as_ref())?;
+                Ok(self.digest_canonical_bytes(bytes.as_slice()))
+            }
+            Self::Norn1 => {
+                let value = parse(input.as_ref())?;
+                let mut sink = Sha256Sink::new(self.domain_tag());
+                let mut number_bytes = 0;
+                write_value(&value, &mut sink, 0, false, &mut number_bytes)?;
+                counters::bump(counters::Counter::Hashes);
+                Ok(sink.finish())
+            }
+        }
     }
 
     /// Hash bytes that have already been canonicalized for this profile.
@@ -706,7 +720,7 @@ pub fn canonicalize_json(input: impl AsRef<[u8]>) -> Result<Vec<u8>, CanonicalJs
 /// different bytes (INGEST-CANONICAL-ONCE-1), which is a bug in this crate.
 pub fn canonical_json_of<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, CanonicalJsonError> {
     if let Some(direct) = direct::to_value(value)
-        && let Ok(bytes) = serialize(&direct)
+        && let Ok(bytes) = direct::serialize(&direct)
     {
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -740,7 +754,31 @@ pub fn domain_hash_hex<T: Serialize + ?Sized>(
     domain: &[u8],
     value: &T,
 ) -> Result<String, CanonicalJsonError> {
-    let bytes = canonical_json_of(value)?;
+    if let Some(direct) = direct::to_value(value) {
+        let mut sink = Sha256Sink::new(Some(domain));
+        let mut number_bytes = 0;
+        if direct::write_direct_value(&direct, &mut sink, 0, &mut number_bytes).is_ok() {
+            let digest = sink.finish();
+            #[cfg(debug_assertions)]
+            {
+                let expected = canonical_json_of_text(value).map(|bytes| {
+                    let mut check = Sha256::new();
+                    check.update(domain);
+                    check.update(bytes.as_slice());
+                    let out: [u8; 32] = check.finalize().into();
+                    out
+                });
+                assert_eq!(
+                    expected,
+                    Ok(digest),
+                    "the streaming Norn1 domain hash differs from the text path"
+                );
+            }
+            counters::bump(counters::Counter::Hashes);
+            return Ok(hex::encode(&digest));
+        }
+    }
+    let bytes = canonical_json_of_text(value)?;
     counters::bump(counters::Counter::Hashes);
     let mut hasher = Sha256::new();
     hasher.update(domain);
@@ -964,16 +1002,11 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some(b'"') => {
                     self.expect_byte(b'"')?;
-                    return Ok(
-                        if self.mode == ParseMode::Canonical
-                            && unicode_normalization::is_nfc_quick(value.chars())
-                                != unicode_normalization::IsNormalized::Yes
-                        {
-                            value.nfc().collect()
-                        } else {
-                            value
-                        },
-                    );
+                    return Ok(if self.mode == ParseMode::Canonical && !is_nfc(&value) {
+                        value.nfc().collect()
+                    } else {
+                        value
+                    });
                 }
                 Some(b'\\') => {
                     self.expect_byte(b'\\')?;
@@ -1227,11 +1260,18 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Fast NFC check with an `is_ascii` short-circuit (every ASCII string is
+/// already in Unicode NFC).
+#[inline]
+pub(crate) fn is_nfc(value: &str) -> bool {
+    value.is_ascii()
+        || unicode_normalization::is_nfc_quick(value.chars())
+            == unicode_normalization::IsNormalized::Yes
+}
+
 /// [`nfc`] without copying text that is already in NFC (nearly all of it).
-fn nfc_borrowed(value: &str) -> std::borrow::Cow<'_, str> {
-    if unicode_normalization::is_nfc_quick(value.chars())
-        == unicode_normalization::IsNormalized::Yes
-    {
+pub(crate) fn nfc_borrowed(value: &str) -> std::borrow::Cow<'_, str> {
+    if is_nfc(value) {
         return std::borrow::Cow::Borrowed(value);
     }
     std::borrow::Cow::Owned(value.nfc().collect())
@@ -1248,9 +1288,7 @@ pub fn write_canonical_string(value: &str, output: &mut String) {
 /// strings to, also an `EntityIR` v2 identity-key normalization step.
 #[must_use]
 pub fn nfc(value: &str) -> String {
-    if unicode_normalization::is_nfc_quick(value.chars())
-        == unicode_normalization::IsNormalized::Yes
-    {
+    if is_nfc(value) {
         return value.to_owned();
     }
     value.nfc().collect()
@@ -1360,7 +1398,42 @@ fn decimal_parts(raw: &str, offset: usize) -> Result<DecimalParts<'_>, Canonical
     })
 }
 
+/// Whether `raw` is already a Norn1-canonical integer string (`"0"` or
+/// optional `'-'` followed by `[1-9][0-9]*`).
+fn is_canonical_integer(raw: &str) -> bool {
+    if raw == "0" {
+        return true;
+    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let mut bytes = digits.bytes();
+    matches!(bytes.next(), Some(b'1'..=b'9')) && bytes.all(|byte| byte.is_ascii_digit())
+}
+
+pub(crate) fn normalize_number_cow<'a>(
+    raw: &'a str,
+    offset: usize,
+    budget: &mut usize,
+) -> Result<std::borrow::Cow<'a, str>, CanonicalJsonError> {
+    if is_canonical_integer(raw) {
+        charge_number_bytes(raw, offset, raw.len(), budget)?;
+        return Ok(std::borrow::Cow::Borrowed(raw));
+    }
+    normalize_number_slow(raw, offset, budget).map(std::borrow::Cow::Owned)
+}
+
 fn normalize_number(
+    raw: &str,
+    offset: usize,
+    budget: &mut usize,
+) -> Result<String, CanonicalJsonError> {
+    if is_canonical_integer(raw) {
+        charge_number_bytes(raw, offset, raw.len(), budget)?;
+        return Ok(raw.to_owned());
+    }
+    normalize_number_slow(raw, offset, budget)
+}
+
+fn normalize_number_slow(
     raw: &str,
     offset: usize,
     budget: &mut usize,
@@ -1506,7 +1579,7 @@ fn number_too_large(value: &str, offset: usize) -> CanonicalJsonError {
     }
 }
 
-fn next_depth(depth: usize, offset: usize) -> Result<usize, CanonicalJsonError> {
+pub(crate) fn next_depth(depth: usize, offset: usize) -> Result<usize, CanonicalJsonError> {
     let child_depth = depth
         .checked_add(1)
         .ok_or(CanonicalJsonError::NestingTooDeep {
@@ -1549,7 +1622,8 @@ fn write_value<S: CanonicalSink>(
         JsonValue::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
         JsonValue::Number(value) => {
             if normalize {
-                output.push_str(normalize_number(value, 0, number_bytes)?.as_str());
+                let normalized = normalize_number_cow(value, 0, number_bytes)?;
+                output.push_str(&normalized);
             } else {
                 output.push_str(value);
             }
@@ -1586,11 +1660,7 @@ fn write_object<S: CanonicalSink>(
     normalize: bool,
     number_bytes: &mut usize,
 ) -> Result<(), CanonicalJsonError> {
-    let already_sorted = !normalize
-        || values.keys().all(|key| {
-            unicode_normalization::is_nfc_quick(key.chars())
-                == unicode_normalization::IsNormalized::Yes
-        });
+    let already_sorted = !normalize || values.keys().all(|key| is_nfc(key));
     output.push_char('{');
     if already_sorted {
         let mut first = true;
@@ -1639,12 +1709,12 @@ fn write_object<S: CanonicalSink>(
     Ok(())
 }
 
-fn write_string<S: CanonicalSink>(value: &str, output: &mut S) {
+pub(crate) fn write_string<S: CanonicalSink>(value: &str, output: &mut S) {
     let normalized = nfc_borrowed(value);
     write_string_raw(&normalized, output);
 }
 
-fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
+pub(crate) fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
     output.push_char('"');
     let mut rest = value;
     while let Some(at) =
@@ -1673,559 +1743,6 @@ fn write_escaped<S: CanonicalSink>(character: char, output: &mut S) {
         '\r' => output.push_str("\\r"),
         '\t' => output.push_str("\\t"),
         character => output.push_unicode_escape(character),
-    }
-}
-
-/// INGEST-CANONICAL-ONCE-1: a typed value straight to the Norn1 value
-/// [`canonical_json_of`] would parse back from its Serde JSON text, without
-/// writing or parsing that text. It covers the shapes Serde JSON writes
-/// plainly (scalars, strings, sequences, maps with string keys, structs, enum
-/// variants, and `serde_json` raw values, parsed as the text path parses
-/// them); anything else (non-string map keys, bytes, a repeated map key,
-/// other `serde_json` private tokens, deep nesting, any error) declines, and
-/// the caller takes the text path, so every result and every refusal is the
-/// text path's own.
-mod direct {
-    use std::collections::BTreeMap;
-    use std::fmt::{Display, Formatter};
-
-    use serde::Serialize;
-    use serde::ser::{self, Impossible};
-
-    use super::JsonValue;
-
-    /// `serde_json`'s raw-value token (`serde_json::raw::TOKEN`).
-    pub(super) const RAW_VALUE: &str = "$serde_json::private::RawValue";
-    /// Nesting this deep declines, far inside the parser's own limit, so a
-    /// depth refusal is always the text path's.
-    const MAX_DEPTH: usize = 64;
-
-    /// The text path must decide.
-    #[derive(Debug)]
-    pub(super) struct Declined;
-
-    impl Display for Declined {
-        fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("declined")
-        }
-    }
-
-    impl std::error::Error for Declined {}
-
-    impl ser::Error for Declined {
-        fn custom<T: Display>(_message: T) -> Self {
-            Self
-        }
-    }
-
-    type Result<T> = std::result::Result<T, Declined>;
-
-    /// `value` as a Norn1 value, or `None` when the text path must decide.
-    pub(super) fn to_value<T: Serialize + ?Sized>(value: &T) -> Option<JsonValue> {
-        value.serialize(Direct { depth: 0 }).ok()
-    }
-
-    #[derive(Clone, Copy)]
-    struct Direct {
-        depth: usize,
-    }
-
-    impl Direct {
-        fn child(self) -> Result<Self> {
-            let depth = self.depth.checked_add(1).ok_or(Declined)?;
-            if depth > MAX_DEPTH {
-                return Err(Declined);
-            }
-            Ok(Self { depth })
-        }
-
-        fn number(text: String) -> JsonValue {
-            JsonValue::Number(text)
-        }
-
-        /// A float exactly as Serde JSON writes it (non-finite is `null`).
-        fn float<F: Serialize>(value: &F) -> Result<JsonValue> {
-            let text = serde_json::to_string(value).map_err(|_error| Declined)?;
-            Ok(if text == "null" {
-                JsonValue::Null
-            } else {
-                JsonValue::Number(text)
-            })
-        }
-    }
-
-    fn single(key: &str, value: JsonValue) -> JsonValue {
-        let mut object = BTreeMap::new();
-        object.insert(key.to_owned(), value);
-        JsonValue::Object(object)
-    }
-
-    impl ser::Serializer for Direct {
-        type Ok = JsonValue;
-        type Error = Declined;
-        type SerializeSeq = Seq;
-        type SerializeTuple = Seq;
-        type SerializeTupleStruct = Seq;
-        type SerializeTupleVariant = Seq;
-        type SerializeMap = Map;
-        type SerializeStruct = Map;
-        type SerializeStructVariant = Map;
-
-        fn serialize_bool(self, value: bool) -> Result<JsonValue> {
-            Ok(JsonValue::Bool(value))
-        }
-        fn serialize_i8(self, value: i8) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_i16(self, value: i16) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_i32(self, value: i32) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_i64(self, value: i64) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_i128(self, value: i128) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_u8(self, value: u8) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_u16(self, value: u16) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_u32(self, value: u32) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_u64(self, value: u64) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_u128(self, value: u128) -> Result<JsonValue> {
-            Ok(Self::number(value.to_string()))
-        }
-        fn serialize_f32(self, value: f32) -> Result<JsonValue> {
-            Self::float(&value)
-        }
-        fn serialize_f64(self, value: f64) -> Result<JsonValue> {
-            Self::float(&value)
-        }
-        fn serialize_char(self, value: char) -> Result<JsonValue> {
-            Ok(JsonValue::String(value.to_string()))
-        }
-        fn serialize_str(self, value: &str) -> Result<JsonValue> {
-            Ok(JsonValue::String(value.to_owned()))
-        }
-        fn serialize_bytes(self, _value: &[u8]) -> Result<JsonValue> {
-            Err(Declined)
-        }
-        fn serialize_none(self) -> Result<JsonValue> {
-            Ok(JsonValue::Null)
-        }
-        fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<JsonValue> {
-            value.serialize(self)
-        }
-        fn serialize_unit(self) -> Result<JsonValue> {
-            Ok(JsonValue::Null)
-        }
-        fn serialize_unit_struct(self, _name: &'static str) -> Result<JsonValue> {
-            Ok(JsonValue::Null)
-        }
-        fn serialize_unit_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-        ) -> Result<JsonValue> {
-            Ok(JsonValue::String(variant.to_owned()))
-        }
-        fn serialize_newtype_struct<T: Serialize + ?Sized>(
-            self,
-            name: &'static str,
-            value: &T,
-        ) -> Result<JsonValue> {
-            if name.starts_with("$serde_json::") {
-                return Err(Declined);
-            }
-            value.serialize(self)
-        }
-        fn serialize_newtype_variant<T: Serialize + ?Sized>(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-            value: &T,
-        ) -> Result<JsonValue> {
-            Ok(single(variant, value.serialize(self.child()?)?))
-        }
-        fn serialize_seq(self, len: Option<usize>) -> Result<Seq> {
-            Ok(Seq {
-                at: self.child()?,
-                items: Vec::with_capacity(len.unwrap_or(0)),
-                variant: None,
-            })
-        }
-        fn serialize_tuple(self, len: usize) -> Result<Seq> {
-            self.serialize_seq(Some(len))
-        }
-        fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<Seq> {
-            self.serialize_seq(Some(len))
-        }
-        fn serialize_tuple_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-            len: usize,
-        ) -> Result<Seq> {
-            let mut seq = self.child()?.serialize_seq(Some(len))?;
-            seq.variant = Some(variant);
-            Ok(seq)
-        }
-        fn serialize_map(self, _len: Option<usize>) -> Result<Map> {
-            Ok(Map {
-                at: self.child()?,
-                entries: BTreeMap::new(),
-                key: None,
-                variant: None,
-                raw: Raw::No,
-            })
-        }
-        fn serialize_struct(self, name: &'static str, len: usize) -> Result<Map> {
-            if name.starts_with("$serde_json::") && name != RAW_VALUE {
-                return Err(Declined);
-            }
-            let mut map = self.serialize_map(Some(len))?;
-            if name == RAW_VALUE {
-                map.raw = Raw::Pending;
-            }
-            Ok(map)
-        }
-        fn serialize_struct_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-            len: usize,
-        ) -> Result<Map> {
-            let mut map = self.child()?.serialize_map(Some(len))?;
-            map.variant = Some(variant);
-            Ok(map)
-        }
-    }
-
-    struct Seq {
-        at: Direct,
-        items: Vec<JsonValue>,
-        variant: Option<&'static str>,
-    }
-
-    impl Seq {
-        fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            self.items.push(value.serialize(self.at)?);
-            Ok(())
-        }
-        fn finish(self) -> JsonValue {
-            let array = JsonValue::Array(self.items);
-            match self.variant {
-                Some(variant) => single(variant, array),
-                None => array,
-            }
-        }
-    }
-
-    impl ser::SerializeSeq for Seq {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            self.push(value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            Ok(self.finish())
-        }
-    }
-
-    impl ser::SerializeTuple for Seq {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            self.push(value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            Ok(self.finish())
-        }
-    }
-
-    impl ser::SerializeTupleStruct for Seq {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            self.push(value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            Ok(self.finish())
-        }
-    }
-
-    impl ser::SerializeTupleVariant for Seq {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            self.push(value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            Ok(self.finish())
-        }
-    }
-
-    struct Map {
-        at: Direct,
-        entries: BTreeMap<String, JsonValue>,
-        key: Option<String>,
-        variant: Option<&'static str>,
-        raw: Raw,
-    }
-
-    /// Whether a [`Map`] is a `serde_json` raw value (one field, its JSON
-    /// text), and that value once read.
-    enum Raw {
-        No,
-        Pending,
-        Read(JsonValue),
-    }
-
-    impl Map {
-        fn insert(&mut self, key: String, value: JsonValue) -> Result<()> {
-            if self.entries.insert(key, value).is_some() {
-                return Err(Declined);
-            }
-            Ok(())
-        }
-        fn finish(self) -> Result<JsonValue> {
-            if !matches!(self.raw, Raw::No) {
-                return Err(Declined);
-            }
-            let object = JsonValue::Object(self.entries);
-            Ok(match self.variant {
-                Some(variant) => single(variant, object),
-                None => object,
-            })
-        }
-    }
-
-    impl ser::SerializeMap for Map {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<()> {
-            self.key = Some(key.serialize(KeySerializer { raw: false })?);
-            Ok(())
-        }
-        fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-            let key = self.key.take().ok_or(Declined)?;
-            let value = value.serialize(self.at)?;
-            self.insert(key, value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            self.finish()
-        }
-    }
-
-    impl ser::SerializeStruct for Map {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_field<T: Serialize + ?Sized>(
-            &mut self,
-            key: &'static str,
-            value: &T,
-        ) -> Result<()> {
-            if !matches!(self.raw, Raw::No) {
-                if key != RAW_VALUE || !matches!(self.raw, Raw::Pending) {
-                    return Err(Declined);
-                }
-                let text = value.serialize(KeySerializer { raw: true })?;
-                let parsed =
-                    super::parse_json_tokens(text.as_bytes()).map_err(|_error| Declined)?;
-                if matches!(parsed, JsonValue::Array(_) | JsonValue::Object(_)) {
-                    return Err(Declined);
-                }
-                self.raw = Raw::Read(parsed);
-                return Ok(());
-            }
-            let value = value.serialize(self.at)?;
-            self.insert(key.to_owned(), value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            match self.raw {
-                Raw::Read(value) => Ok(value),
-                Raw::Pending => Err(Declined),
-                Raw::No => self.finish(),
-            }
-        }
-    }
-
-    impl ser::SerializeStructVariant for Map {
-        type Ok = JsonValue;
-        type Error = Declined;
-        fn serialize_field<T: Serialize + ?Sized>(
-            &mut self,
-            key: &'static str,
-            value: &T,
-        ) -> Result<()> {
-            let value = value.serialize(self.at)?;
-            self.insert(key.to_owned(), value)
-        }
-        fn end(self) -> Result<JsonValue> {
-            self.finish()
-        }
-    }
-
-    /// Map keys: strings only (and what Serde JSON writes as one plainly).
-    /// A raw value's text (`raw`) is a string only: Serde JSON's raw emitter
-    /// refuses a `char`, a unit variant or a newtype, where a map key takes
-    /// them.
-    struct KeySerializer {
-        raw: bool,
-    }
-
-    impl ser::Serializer for KeySerializer {
-        type Ok = String;
-        type Error = Declined;
-        type SerializeSeq = Impossible<String, Declined>;
-        type SerializeTuple = Impossible<String, Declined>;
-        type SerializeTupleStruct = Impossible<String, Declined>;
-        type SerializeTupleVariant = Impossible<String, Declined>;
-        type SerializeMap = Impossible<String, Declined>;
-        type SerializeStruct = Impossible<String, Declined>;
-        type SerializeStructVariant = Impossible<String, Declined>;
-
-        fn serialize_str(self, value: &str) -> Result<String> {
-            Ok(value.to_owned())
-        }
-        fn serialize_char(self, value: char) -> Result<String> {
-            if self.raw {
-                return Err(Declined);
-            }
-            Ok(value.to_string())
-        }
-        fn serialize_unit_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            variant: &'static str,
-        ) -> Result<String> {
-            if self.raw {
-                return Err(Declined);
-            }
-            Ok(variant.to_owned())
-        }
-        fn serialize_newtype_struct<T: Serialize + ?Sized>(
-            self,
-            name: &'static str,
-            value: &T,
-        ) -> Result<String> {
-            if self.raw || name.starts_with("$serde_json::") {
-                return Err(Declined);
-            }
-            value.serialize(self)
-        }
-        fn serialize_bool(self, _value: bool) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_i8(self, _value: i8) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_i16(self, _value: i16) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_i32(self, _value: i32) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_i64(self, _value: i64) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_u8(self, _value: u8) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_u16(self, _value: u16) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_u32(self, _value: u32) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_u64(self, _value: u64) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_f32(self, _value: f32) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_f64(self, _value: f64) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_bytes(self, _value: &[u8]) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_none(self) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_unit(self) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_unit_struct(self, _name: &'static str) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_newtype_variant<T: Serialize + ?Sized>(
-            self,
-            _name: &'static str,
-            _index: u32,
-            _variant: &'static str,
-            _value: &T,
-        ) -> Result<String> {
-            Err(Declined)
-        }
-        fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq> {
-            Err(Declined)
-        }
-        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple> {
-            Err(Declined)
-        }
-        fn serialize_tuple_struct(
-            self,
-            _name: &'static str,
-            _len: usize,
-        ) -> Result<Self::SerializeTupleStruct> {
-            Err(Declined)
-        }
-        fn serialize_tuple_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            _variant: &'static str,
-            _len: usize,
-        ) -> Result<Self::SerializeTupleVariant> {
-            Err(Declined)
-        }
-        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap> {
-            Err(Declined)
-        }
-        fn serialize_struct(
-            self,
-            _name: &'static str,
-            _len: usize,
-        ) -> Result<Self::SerializeStruct> {
-            Err(Declined)
-        }
-        fn serialize_struct_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            _variant: &'static str,
-            _len: usize,
-        ) -> Result<Self::SerializeStructVariant> {
-            Err(Declined)
-        }
     }
 }
 
@@ -2383,7 +1900,7 @@ mod direct_equivalence {
     use serde::ser::SerializeMap as _;
     use serde_json::Value;
 
-    use super::{canonical_json_of, canonical_json_of_text, direct, serialize};
+    use super::{canonical_json_of, canonical_json_of_text, direct, domain_hash_hex};
 
     /// Where the direct path answers, the text path answers the same bytes;
     /// where the direct encoding refuses, so does the text path.
@@ -2392,14 +1909,16 @@ mod direct_equivalence {
         let Some(direct) = direct::to_value(value) else {
             return true;
         };
-        match serialize(&direct) {
-            Ok(bytes) => text.as_deref() == Ok(bytes.as_slice()),
+        match direct::serialize(&direct) {
+            Ok(bytes) => {
+                text.as_deref() == Ok(bytes.as_slice()) && domain_hash_hex(b"", value).is_ok()
+            }
             Err(_refused) => text.is_err(),
         }
     }
 
     fn accepted<T: Serialize + ?Sized>(value: &T) -> bool {
-        direct::to_value(value).is_some_and(|direct| serialize(&direct).is_ok())
+        direct::to_value(value).is_some_and(|direct| direct::serialize(&direct).is_ok())
     }
 
     #[derive(Serialize)]

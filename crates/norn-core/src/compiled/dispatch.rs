@@ -1,0 +1,341 @@
+//! Scalar match-table dispatch construction for unguarded `First`/`Unique`
+//! single-column tables.
+
+use std::collections::BTreeSet;
+
+use norn_ir::Rounding;
+use norn_ir::v2::matching::{MatchTable, Pat};
+
+use crate::compiled::{CompiledBlock, CompiledOp, CompiledTallyMeasure, CompiledType};
+use crate::pat::CompiledPat;
+use crate::value::{Dec, Value};
+
+/// One compiled match arm with pre-parsed patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompiledArm {
+    pub(crate) pats: Vec<CompiledPat>,
+    pub(crate) guard: Option<CompiledBlock>,
+    pub(crate) body: CompiledBlock,
+}
+
+/// Fast O(1) / O(log A) dispatch for unguarded `First`/`Unique` match tables
+/// over a single scalar scrutinee column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScalarDispatch {
+    Bool([Option<usize>; 2]),
+    Int {
+        lo: i64,
+        hi: i64,
+        ends: Vec<i64>,
+        arms: Vec<Option<usize>>,
+    },
+    Dec {
+        scale: u8,
+        lo: i128,
+        hi: i128,
+        rounding: Rounding,
+        ends: Vec<i128>,
+        arms: Vec<Option<usize>>,
+    },
+    Text {
+        lits: Vec<(String, Option<usize>)>,
+        wild: Option<usize>,
+    },
+}
+
+/// One compiled match table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompiledTable {
+    pub(crate) collect: bool,
+    pub(crate) width: u64,
+    pub(crate) columns: Vec<CompiledType>,
+    pub(crate) arms: Vec<CompiledArm>,
+    pub(crate) fast_dispatch: Option<ScalarDispatch>,
+}
+
+pub(super) fn build_scalar_dispatch(
+    col: &CompiledType,
+    raw_table: &MatchTable,
+    arms: &[CompiledArm],
+) -> Option<ScalarDispatch> {
+    match col {
+        CompiledType::Bool => {
+            let false_arm = arms.iter().position(|arm| {
+                arm.pats
+                    .first()
+                    .is_some_and(|p| p.matches(&Value::Bool(false)))
+            });
+            let true_arm = arms.iter().position(|arm| {
+                arm.pats
+                    .first()
+                    .is_some_and(|p| p.matches(&Value::Bool(true)))
+            });
+            Some(ScalarDispatch::Bool([false_arm, true_arm]))
+        }
+        CompiledType::Int { lo, hi } => Some(build_int_dispatch(*lo, *hi, arms)),
+        CompiledType::Dec {
+            scale,
+            lo,
+            hi,
+            rounding,
+        } => build_dec_dispatch((*scale, *lo, *hi, *rounding), raw_table, arms),
+        CompiledType::Enum(_) | CompiledType::Text { .. } => Some(build_text_dispatch(arms)),
+        CompiledType::Currency
+        | CompiledType::Instant
+        | CompiledType::Date
+        | CompiledType::Duration
+        | CompiledType::Option(_)
+        | CompiledType::List { .. }
+        | CompiledType::Record(_)
+        | CompiledType::JsonExt => None,
+    }
+}
+
+fn build_int_dispatch(lo: i64, hi: i64, arms: &[CompiledArm]) -> ScalarDispatch {
+    if lo > hi {
+        return ScalarDispatch::Int {
+            lo,
+            hi,
+            ends: Vec::new(),
+            arms: Vec::new(),
+        };
+    }
+    let mut starts = BTreeSet::from([lo]);
+    for arm in arms {
+        if let Some(CompiledPat::IntRange { lo: plo, hi: phi }) = arm.pats.first() {
+            let from = (*plo).max(lo);
+            let to = (*phi).min(hi);
+            if from <= to {
+                starts.insert(from);
+                if let Some(next) = to.checked_add(1).filter(|_| to < hi) {
+                    starts.insert(next);
+                }
+            }
+        }
+    }
+    let mut ends: Vec<i64> = Vec::with_capacity(starts.len());
+    let mut dispatch_arms: Vec<Option<usize>> = Vec::with_capacity(starts.len());
+    let mut next_starts = starts.iter().skip(1);
+    for &start in &starts {
+        let end = next_starts
+            .next()
+            .and_then(|s| s.checked_sub(1))
+            .unwrap_or(hi);
+        let matched = arms.iter().position(|arm| {
+            arm.pats
+                .first()
+                .is_some_and(|p| p.matches(&Value::Int(start)))
+        });
+        if dispatch_arms.last() == Some(&matched) {
+            if let Some(last_end) = ends.last_mut() {
+                *last_end = end;
+            }
+        } else {
+            ends.push(end);
+            dispatch_arms.push(matched);
+        }
+    }
+    ScalarDispatch::Int {
+        lo,
+        hi,
+        ends,
+        arms: dispatch_arms,
+    }
+}
+
+fn build_dec_dispatch(
+    (scale, lo, hi, rounding): (u8, i128, i128, Rounding),
+    raw_table: &MatchTable,
+    arms: &[CompiledArm],
+) -> Option<ScalarDispatch> {
+    if lo > hi {
+        return Some(ScalarDispatch::Dec {
+            scale,
+            lo,
+            hi,
+            rounding,
+            ends: Vec::new(),
+            arms: Vec::new(),
+        });
+    }
+    let mut starts = BTreeSet::from([lo]);
+    for arm in raw_table.arms.iter() {
+        match arm.pats.first()? {
+            Pat::Wild => {}
+            Pat::DecInterval {
+                lo: plo, hi: phi, ..
+            } => {
+                let from = norn_match::decimal::to_units(
+                    plo.as_str(),
+                    scale,
+                    norn_match::decimal::Round::Ceil,
+                )?
+                .max(lo);
+                let to = norn_match::decimal::to_units(
+                    phi.as_str(),
+                    scale,
+                    norn_match::decimal::Round::Floor,
+                )?
+                .min(hi);
+                if from <= to {
+                    starts.insert(from);
+                    if let Some(next) = to.checked_add(1).filter(|_| to < hi) {
+                        starts.insert(next);
+                    }
+                }
+            }
+            Pat::Bool { .. }
+            | Pat::IntRange(_)
+            | Pat::EnumIn { .. }
+            | Pat::TextIn { .. }
+            | Pat::None
+            | Pat::Some { .. } => return None,
+        }
+    }
+    let mut ends: Vec<i128> = Vec::with_capacity(starts.len());
+    let mut dispatch_arms: Vec<Option<usize>> = Vec::with_capacity(starts.len());
+    let mut next_starts = starts.iter().skip(1);
+    for &start in &starts {
+        let end = next_starts
+            .next()
+            .and_then(|s| s.checked_sub(1))
+            .unwrap_or(hi);
+        let sample = Value::Dec(Dec::new(start, scale)?);
+        let matched = arms
+            .iter()
+            .position(|arm| arm.pats.first().is_some_and(|p| p.matches(&sample)));
+        if dispatch_arms.last() == Some(&matched) {
+            if let Some(last_end) = ends.last_mut() {
+                *last_end = end;
+            }
+        } else {
+            ends.push(end);
+            dispatch_arms.push(matched);
+        }
+    }
+    Some(ScalarDispatch::Dec {
+        scale,
+        lo,
+        hi,
+        rounding,
+        ends,
+        arms: dispatch_arms,
+    })
+}
+
+fn build_text_dispatch(arms: &[CompiledArm]) -> ScalarDispatch {
+    let mut all_lits = BTreeSet::new();
+    for arm in arms {
+        if let Some(CompiledPat::TextIn(values)) = arm.pats.first() {
+            all_lits.extend(values.iter().cloned());
+        }
+    }
+    let wild = arms
+        .iter()
+        .position(|arm| matches!(arm.pats.first(), Some(CompiledPat::Wild)));
+    let mut lits = Vec::new();
+    for lit in all_lits {
+        let probe = Value::Text(lit.clone());
+        let matched = arms
+            .iter()
+            .position(|arm| arm.pats.first().is_some_and(|p| p.matches(&probe)));
+        if matched != wild {
+            lits.push((lit, matched));
+        }
+    }
+    ScalarDispatch::Text { lits, wild }
+}
+
+pub(super) fn block_uses_slot(
+    block: &CompiledBlock,
+    target: usize,
+    tables: &[Option<CompiledTable>],
+) -> bool {
+    block.result == target
+        || block
+            .lets
+            .iter()
+            .any(|binding| op_uses_slot(&binding.op, target, tables))
+}
+
+fn op_uses_slot(op: &CompiledOp, target: usize, tables: &[Option<CompiledTable>]) -> bool {
+    match op {
+        CompiledOp::Const(_)
+        | CompiledOp::Param(_)
+        | CompiledOp::Read { .. }
+        | CompiledOp::Exists { .. } => false,
+        CompiledOp::Un { arg: slot, .. }
+        | CompiledOp::Take { text: slot, .. }
+        | CompiledOp::Tokens { text: slot, .. }
+        | CompiledOp::Field { record: slot, .. }
+        | CompiledOp::Unwrap { value: slot }
+        | CompiledOp::CopySlot { value: slot } => *slot == target,
+        CompiledOp::ReadSetting { as_of, .. } => *as_of == Some(target),
+        CompiledOp::Bin { lhs: a, rhs: b, .. }
+        | CompiledOp::Div { num: a, den: b, .. }
+        | CompiledOp::ScaledBinary { lhs: a, rhs: b, .. }
+        | CompiledOp::StartsWith { text: a, prefix: b }
+        | CompiledOp::DateAddMonths {
+            date: a, months: b, ..
+        }
+        | CompiledOp::DaysBetween { from: a, to: b }
+        | CompiledOp::SecondsBetween { from: a, to: b }
+        | CompiledOp::AddDays { date: a, days: b }
+        | CompiledOp::AddSeconds {
+            instant: a,
+            seconds: b,
+        }
+        | CompiledOp::ListConcat { lhs: a, rhs: b } => *a == target || *b == target,
+        CompiledOp::IntervalsOverlap {
+            a_start,
+            a_end,
+            b_start,
+            b_end,
+        } => [*a_start, *a_end, *b_start, *b_end].contains(&target),
+        CompiledOp::ResolveLocalTimestamp {
+            local,
+            zone,
+            policy,
+        } => [*local, *zone, *policy].contains(&target),
+        CompiledOp::Record { fields } => fields.iter().any(|(_, slot)| *slot == target),
+        CompiledOp::List { items } => items.contains(&target),
+        CompiledOp::Tally {
+            list,
+            filter,
+            measure,
+        } => {
+            *list == target
+                || filter.as_ref().is_some_and(|f| f.rhs == target)
+                || matches!(
+                    measure,
+                    CompiledTallyMeasure::SumCompare { rhs, .. } if *rhs == target
+                )
+        }
+        CompiledOp::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            *cond == target
+                || block_uses_slot(then, target, tables)
+                || block_uses_slot(otherwise, target, tables)
+        }
+        CompiledOp::Match { table, scrutinees } => {
+            scrutinees.contains(&target)
+                || tables
+                    .get(*table)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|t| {
+                        t.arms.iter().any(|arm| {
+                            arm.guard
+                                .as_ref()
+                                .is_some_and(|g| block_uses_slot(g, target, tables))
+                                || block_uses_slot(&arm.body, target, tables)
+                        })
+                    })
+        }
+        CompiledOp::Fold {
+            list, init, step, ..
+        } => *list == target || *init == target || block_uses_slot(step, target, tables),
+    }
+}
