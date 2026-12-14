@@ -167,10 +167,10 @@ impl<'a> CreatorAccumulator<'a> {
         }
     }
 
-    fn inspect_v2_action(&mut self, action: &ActionRoot, v2_action: &JsonValue) {
+    fn inspect_v2_action(&mut self, action: &ActionRoot, v2_action: &JsonValue, ambiguous: bool) {
         let parsed = parse_v2_bindings(v2_action);
         collect_guard_tracked_types(v2_action, &parsed, &mut self.actor_tracked_types);
-        if parsed.malformed {
+        if parsed.malformed || ambiguous {
             self.poison_malformed_v2_action(action, v2_action, &parsed);
             return;
         }
@@ -429,7 +429,10 @@ impl<'a> CreatorAccumulator<'a> {
 }
 
 /// Computes immutable trustworthy v2 creator stamps and actor-tracked types.
-pub(super) fn analyze_v2_creators(set: &ExtractedSet) -> V2CreatorAnalysis {
+pub(super) fn analyze_v2_creators(
+    set: &ExtractedSet,
+    ambiguous: &BTreeSet<&str>,
+) -> V2CreatorAnalysis {
     let mut acc = CreatorAccumulator::new(set);
     if let Some(targets) = &set.observed_types {
         for target in targets {
@@ -440,7 +443,11 @@ pub(super) fn analyze_v2_creators(set: &ExtractedSet) -> V2CreatorAnalysis {
     }
     for action in &set.actions {
         if let Some(v2_action) = is_pure_v2_action(action) {
-            acc.inspect_v2_action(action, v2_action);
+            acc.inspect_v2_action(
+                action,
+                v2_action,
+                BTreeSet::contains(ambiguous, action.action_id.as_str()),
+            );
         } else {
             acc.inspect_non_v2_action(action);
         }

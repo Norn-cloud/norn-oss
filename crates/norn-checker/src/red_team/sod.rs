@@ -209,7 +209,8 @@ fn collect_policy_grant_summary<'a>(
 
 fn collect_sod_facts(set: &ExtractedSet) -> Facts {
     let v2_actor_props = v2_host_actor_props(set);
-    let v2_creators = v2_creators::analyze_v2_creators(set);
+    let ambiguous = ambiguous_actions(set);
+    let v2_creators = v2_creators::analyze_v2_creators(set, &ambiguous);
     let mut facts = Facts::new();
     collect_sod_entity_facts(
         set,
@@ -222,13 +223,14 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
     let mut create_actions = BTreeMap::<String, Vec<String>>::new();
     let mut transition_actions = BTreeMap::<String, Vec<(String, String, String)>>::new();
     for action in &set.actions {
+        let unique = !BTreeSet::contains(&ambiguous, action.action_id.as_str());
         let universal_policy_sod = action_policy_grants
             .get(action.action_id.as_str())
             .is_some_and(|&(total, with_sod)| total > 0 && total == with_sod);
-        if !action.independent_of.is_empty() {
+        if unique && !action.independent_of.is_empty() {
             push_fact(&mut facts, "action_independent", vec![s(&action.action_id)]);
         }
-        if !action.independent_of.is_empty() || universal_policy_sod {
+        if unique && (!action.independent_of.is_empty() || universal_policy_sod) {
             push_fact(&mut facts, "action_has_sod", vec![s(&action.action_id)]);
         }
         match &action.effect_program {
@@ -249,7 +251,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
                 accept_receipt,
                 ..
             }) => {
-                if accept_receipt.is_some() {
+                if unique && accept_receipt.is_some() {
                     push_fact(&mut facts, "uses_receipt", vec![s(&action.action_id)]);
                 }
                 push_fact(
@@ -281,7 +283,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
             None => collect_v2_sod_action_facts(
                 set,
                 action,
-                &v2_creators.immutable_creator_props,
+                unique.then_some(&v2_creators.immutable_creator_props),
                 &mut create_actions,
                 &mut transition_actions,
                 &mut facts,
@@ -302,7 +304,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
 fn collect_v2_sod_action_facts(
     set: &ExtractedSet,
     action: &norn_ir::ActionRoot,
-    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
+    immutable_creator_props: Option<&BTreeMap<String, BTreeSet<String>>>,
     create_actions: &mut BTreeMap<String, Vec<String>>,
     transition_actions: &mut BTreeMap<String, Vec<(String, String, String)>>,
     facts: &mut Facts,
@@ -312,9 +314,9 @@ fn collect_v2_sod_action_facts(
     if v2_action.is_none() && transitions.is_empty() {
         return;
     }
-    let guarded_transitions =
-        v2_guard::v2_guarded_sod_transitions(set, action, immutable_creator_props);
-    if action_v2_accepts_receipt(action) {
+    let guarded_transitions = immutable_creator_props
+        .map_or_default(|props| v2_guard::v2_guarded_sod_transitions(set, action, props));
+    if immutable_creator_props.is_some() && action_v2_accepts_receipt(action) {
         push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
     }
     let mut created = BTreeSet::new();
@@ -512,12 +514,9 @@ fn sod_reachability_program() -> Program {
     }
 }
 
-/// The Datalog facts and producer stamps are keyed by action ID. Reject
-/// ambiguous IDs before either can grant credit to a different declaration.
-pub(super) fn run_sod_reachability(
-    set: &ExtractedSet,
-    eval_errors: &mut Vec<String>,
-) -> Vec<SelfRatifiableFinding> {
+/// Admission rejects duplicate IDs separately. Standalone analysis still
+/// reports possible paths but cannot share an action's protections by ID.
+fn ambiguous_actions(set: &ExtractedSet) -> BTreeSet<&str> {
     let mut ids = BTreeSet::new();
     let mut duplicates = BTreeSet::new();
     for action in &set.actions {
@@ -525,14 +524,13 @@ pub(super) fn run_sod_reachability(
             duplicates.insert(action.action_id.as_str());
         }
     }
-    if !duplicates.is_empty() {
-        eval_errors.extend(
-            duplicates
-                .into_iter()
-                .map(|id| format!("sod_reachability: ambiguous action ID `{id}`")),
-        );
-        return Vec::new();
-    }
+    duplicates
+}
+
+pub(super) fn run_sod_reachability(
+    set: &ExtractedSet,
+    eval_errors: &mut Vec<String>,
+) -> Vec<SelfRatifiableFinding> {
     let program = sod_reachability_program();
     let facts = collect_sod_facts(set);
     let eval = match evaluate(&program, &facts, Budget::default(), ExecBudget::default()) {
