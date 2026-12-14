@@ -13,7 +13,6 @@ use norn_ir::{UnitRef, UnitSystem};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::authz::read_denied;
 use crate::host::DevHost;
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
@@ -176,13 +175,7 @@ pub fn authorize_mining<'h, E: SqlEngine>(
     scope: &ScopeQuery,
     actor: Option<&str>,
 ) -> Result<std::sync::RwLockReadGuard<'h, ()>, Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    crate::routes::admit_definition_read(
-        host,
-        scope.org_id.as_deref(),
-        scope.environment_id.as_deref(),
-        Some(actor),
-    )
+    crate::routes::authorize_scoped_read(host, scope, actor)
 }
 
 /// Execute bounded exact conservation discovery (`MINE-CONS-1`) under caller scope and read authority.

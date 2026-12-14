@@ -9,9 +9,8 @@ use super::{CallerSlot, GrantTable};
 /// provisioner role.
 pub(super) fn provisioner(table: &GrantTable, caller: &CallerSlot, actor: &str) -> bool {
     caller
-        .current()
-        .filter(|caller| caller.subject_id == actor)
-        .is_some_and(|caller| table.provisions(&caller.roles))
+        .with_matching(actor, |caller| table.provisions(&caller.roles))
+        .unwrap_or(false)
 }
 
 /// The server policy of a scope with no cell: the declared provisioners may

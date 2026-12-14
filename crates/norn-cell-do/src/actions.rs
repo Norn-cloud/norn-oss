@@ -110,13 +110,6 @@ impl std::fmt::Debug for ActionPolicy {
     }
 }
 
-/// The payload of `artifact`, decoded as `T`.
-fn payload<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> Result<T, SeedError> {
-    serde_json::to_value(artifact.payload.to_json_value())
-        .and_then(serde_json::from_value)
-        .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))
-}
-
 /// The object type an action targets: v1 effect target, primary v2 binding, or first write.
 fn target_kind(action: &ActionRoot) -> Option<&str> {
     if let Some(program) = &action.effect_program {
@@ -269,6 +262,45 @@ fn rules_reference_host_schema(rules: &[AccessRule]) -> bool {
     })
 }
 
+fn build_action_schema(
+    types: &[norn_ir::ObjectTypeDef],
+    rules: &[AccessRule],
+    schema_text: &str,
+    label: &str,
+) -> Result<AuthzSchema, SeedError> {
+    if rules_reference_host_schema(rules) {
+        let host = norn_projections::project_host_access_schema(types);
+        AuthzSchema::from_projected_cedarschema_fragments(&[schema_text, &host])
+    } else {
+        AuthzSchema::from_projected_cedarschema(schema_text)
+    }
+    .map_err(|error| SeedError(format!("{label}: {error}")))
+}
+
+fn validate_principal_attributes(
+    principal: &BTreeMap<String, CedarPrincipalAttribute>,
+) -> Result<(), SeedError> {
+    if let Some((name, _)) = principal.iter().find(|(name, kind)| {
+        let supported_custom = norn_api::principal::is_valid_principal_attribute_name(name)
+            && matches!(
+                kind,
+                CedarPrincipalAttribute::Bool
+                    | CedarPrincipalAttribute::Long
+                    | CedarPrincipalAttribute::String
+                    | CedarPrincipalAttribute::StringSet
+            );
+        !(matches!(
+            (name.as_str(), kind),
+            (PRINCIPAL_ID_ATTRIBUTE, CedarPrincipalAttribute::String)
+        ) || supported_custom)
+    }) {
+        return Err(SeedError(format!(
+            "action policy: principal attribute {name:?} is reserved or has an unsupported type"
+        )));
+    }
+    Ok(())
+}
+
 fn compiled(
     types: &[norn_ir::ObjectTypeDef],
     interfaces: &[norn_ir::InterfaceDef],
@@ -292,24 +324,7 @@ fn compiled(
     );
     let principal = authz::infer_principal_attributes(std::slice::from_ref(&policy), &plain)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
-    if let Some((name, _)) = principal.iter().find(|(name, kind)| {
-        let supported_custom = norn_api::principal::is_valid_principal_attribute_name(name)
-            && matches!(
-                kind,
-                CedarPrincipalAttribute::Bool
-                    | CedarPrincipalAttribute::Long
-                    | CedarPrincipalAttribute::String
-                    | CedarPrincipalAttribute::StringSet
-            );
-        !(matches!(
-            (name.as_str(), kind),
-            (PRINCIPAL_ID_ATTRIBUTE, CedarPrincipalAttribute::String)
-        ) || supported_custom)
-    }) {
-        return Err(SeedError(format!(
-            "action policy: principal attribute {name:?} is reserved or has an unsupported type"
-        )));
-    }
+    validate_principal_attributes(&principal)?;
     let projection = if principal.is_empty() {
         plain
     } else {
@@ -321,13 +336,7 @@ fn compiled(
             &policy.rules,
         )
     };
-    let schema = if rules_reference_host_schema(&policy.rules) {
-        let host = norn_projections::project_host_access_schema(types);
-        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-    } else {
-        AuthzSchema::from_projected_cedarschema(&projection.schema)
-    }
-    .map_err(|error| SeedError(format!("action schema: {error}")))?;
+    let schema = build_action_schema(types, &policy.rules, &projection.schema, "action schema")?;
     let (pre_storage_rules, pre_storage_principal_attrs) =
         crate::action_lineage::strip_pre_storage_rules(&policy.rules);
     let pre_storage_policy = AccessIr {
@@ -345,13 +354,12 @@ fn compiled(
         &BTreeMap::new(),
         &pre_storage_policy.rules,
     );
-    let pre_schema = if rules_reference_host_schema(&pre_storage_policy.rules) {
-        let host = norn_projections::project_host_access_schema(types);
-        AuthzSchema::from_projected_cedarschema_fragments(&[&pre_projection.schema, &host])
-    } else {
-        AuthzSchema::from_projected_cedarschema(&pre_projection.schema)
-    }
-    .map_err(|error| SeedError(format!("action pre-storage schema: {error}")))?;
+    let pre_schema = build_action_schema(
+        types,
+        &pre_storage_policy.rules,
+        &pre_projection.schema,
+        "action pre-storage schema",
+    )?;
     let compiled_pre =
         authz::compile_all_projected(&pre_schema, &[pre_storage_policy], &pre_projection)
             .map_err(|error| SeedError(format!("action pre-storage policy: {error}")))?;
@@ -394,7 +402,7 @@ fn cache_digest(
         .iter()
         .filter_map(|artifact| {
             if artifact.kind() == ArtifactKind::Policy {
-                match payload::<PolicyRoot>(artifact).ok()? {
+                match artifact.payload.to_json_value().decode::<PolicyRoot>().ok()? {
                     PolicyRoot::Access(access) if !access.principal_catalog.is_empty() => Some((
                         artifact.artifact_id.as_str(),
                         serde_json::to_value(&access.principal_catalog).ok()?,
@@ -404,7 +412,7 @@ fn cache_digest(
                     | PolicyRoot::Approval(_) => None,
                 }
             } else if artifact.kind() == ArtifactKind::Rule {
-                let rule = payload::<RuleRoot>(artifact).ok()?;
+                let rule = artifact.payload.to_json_value().decode::<RuleRoot>().ok()?;
                 (!rule.principal_inputs.is_empty()).then(|| {
                     serde_json::to_value(&rule.principal_inputs)
                         .ok()
@@ -467,61 +475,8 @@ impl ActionPolicy {
         artifacts: &[ArtifactEnvelope],
         scope: &CellScope,
     ) -> Result<Option<Self>, SeedError> {
-        let mut actions: Vec<(&ArtifactEnvelope, ActionRoot)> = Vec::new();
-        let mut policies: BTreeMap<&str, (&str, AccessIr)> = BTreeMap::new();
-        for artifact in artifacts {
-            match artifact.kind() {
-                ArtifactKind::Action => actions.push((artifact, payload(artifact)?)),
-                ArtifactKind::Policy => {
-                    if let PolicyRoot::Access(access) = payload(artifact)? {
-                        policies.insert(
-                            artifact.artifact_id.as_str(),
-                            (artifact.version.as_str(), access),
-                        );
-                    }
-                }
-                ArtifactKind::Entity
-                | ArtifactKind::Relation
-                | ArtifactKind::Rule
-                | ArtifactKind::Connector
-                | ArtifactKind::Widget
-                | ArtifactKind::Customization
-                | ArtifactKind::Setting
-                | ArtifactKind::BusinessPack
-                | ArtifactKind::Derived
-                | ArtifactKind::SourceSchema
-                | ArtifactKind::Mapping
-                | ArtifactKind::Law
-                | ArtifactKind::DefinedConcept
-                | ArtifactKind::Labels
-                | ArtifactKind::Model => {}
-            }
-        }
-        let mut governs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for (envelope, action) in &actions {
-            let Some(reference) = &action.access else {
-                continue;
-            };
-            let Some((version, _)) = policies.get(reference.artifact_id.as_str()) else {
-                continue;
-            };
-            let pinned = reference.version.as_deref().or_else(|| {
-                envelope
-                    .dependencies
-                    .iter()
-                    .find(|dependency| {
-                        dependency.artifact_id == reference.artifact_id && dependency.required
-                    })
-                    .and_then(|dependency| dependency.version.as_deref())
-            });
-            if pinned.is_some_and(|pinned| pinned != *version) {
-                continue;
-            }
-            governs
-                .entry(reference.artifact_id.as_str())
-                .or_default()
-                .insert(action.action_id.as_str());
-        }
+        let (actions, policies) = crate::action_lineage::collect_action_policies(artifacts)?;
+        let governs = crate::action_lineage::index_governed_actions(&actions, &policies);
         let rules = narrowed(&governs, &policies)?;
         let callable: BTreeSet<String> = rules
             .iter()

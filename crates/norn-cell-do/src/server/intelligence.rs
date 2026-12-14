@@ -271,106 +271,82 @@ struct VarianceInput {
     slices: Vec<variance::Slice>,
 }
 
+fn exec_compiler<T: for<'de> Deserialize<'de>, R: Serialize>(
+    compiler: IntelligenceCompiler,
+    input: Value,
+    run: impl FnOnce(T) -> Result<Receipt<R>, IntelligenceError>,
+) -> Result<NornIntelligenceResponse, Refusal> {
+    let parsed: T = parse_input(input, compiler.as_str())?;
+    let receipt = run(parsed).map_err(map_intelligence_error)?;
+    wrap_receipt(compiler, receipt)
+}
+
+fn parse_body<T: for<'de> Deserialize<'de>>(
+    body: &str,
+    max_bytes: usize,
+    label: &str,
+) -> Result<T, Refusal> {
+    check_body_size(body, max_bytes)?;
+    serde_json::from_str(body)
+        .map_err(|error| Refusal::invalid(format!("the body is not a valid {label} request: {error}")))
+}
+
 fn run_compiler(
     compiler: IntelligenceCompiler,
     snapshot: &Snapshot,
     input: Value,
 ) -> Result<NornIntelligenceResponse, Refusal> {
-    let label = compiler.as_str();
     match compiler {
         IntelligenceCompiler::Optimize => {
-            let parsed: optimize_compiler::Allocation = parse_input(input, label)?;
-            let receipt =
-                optimize_compiler::project(snapshot, &parsed).map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<optimize_compiler::Allocation, _>(compiler, input, |p| {
+                optimize_compiler::project(snapshot, &p)
+            })
         }
         IntelligenceCompiler::Hierarchical => {
-            let parsed: hierarchical::Plan = parse_input(input, label)?;
-            let receipt =
-                hierarchical::project(snapshot, &parsed).map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<hierarchical::Plan, _>(compiler, input, |p| {
+                hierarchical::project(snapshot, &p)
+            })
         }
-        IntelligenceCompiler::Survival => {
-            let parsed: SurvivalInput = parse_input(input, label)?;
-            let receipt = survival::project(snapshot, parsed.window, &parsed.runs)
-                .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
-        }
+        IntelligenceCompiler::Survival => exec_compiler::<SurvivalInput, _>(compiler, input, |p| {
+            survival::project(snapshot, p.window, &p.runs)
+        }),
         IntelligenceCompiler::Reconcile => {
-            let parsed: ReconcileInput = parse_input(input, label)?;
-            let receipt = reconcile::project(
-                snapshot,
-                &parsed.expected,
-                &parsed.actual,
-                parsed.timing_tolerance_ms,
-            )
-            .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<ReconcileInput, _>(compiler, input, |p| {
+                reconcile::project(snapshot, &p.expected, &p.actual, p.timing_tolerance_ms)
+            })
         }
         IntelligenceCompiler::Stochastic => {
-            let parsed: stochastic::Plan = parse_input(input, label)?;
-            let receipt = stochastic::project(snapshot, &parsed).map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<stochastic::Plan, _>(compiler, input, |p| {
+                stochastic::project(snapshot, &p)
+            })
         }
         IntelligenceCompiler::DigitalTwin => {
-            let parsed: digital_twin::Workload = parse_input(input, label)?;
-            let receipt =
-                digital_twin::project(snapshot, &parsed).map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<digital_twin::Workload, _>(compiler, input, |p| {
+                digital_twin::project(snapshot, &p)
+            })
         }
-        IntelligenceCompiler::Ocel => {
-            let parsed: OcelInput = parse_input(input, label)?;
-            let receipt = ocel::project(
-                snapshot,
-                &parsed.transitions,
-                parsed.start_ms,
-                parsed.end_ms,
-            )
-            .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
-        }
-        IntelligenceCompiler::Anomaly => {
-            let parsed: AnomalyInput = parse_input(input, label)?;
-            let receipt = anomaly::project(snapshot, &parsed.policy, &parsed.events)
-                .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
-        }
+        IntelligenceCompiler::Ocel => exec_compiler::<OcelInput, _>(compiler, input, |p| {
+            ocel::project(snapshot, &p.transitions, p.start_ms, p.end_ms)
+        }),
+        IntelligenceCompiler::Anomaly => exec_compiler::<AnomalyInput, _>(compiler, input, |p| {
+            anomaly::project(snapshot, &p.policy, &p.events)
+        }),
         IntelligenceCompiler::BlastRadius => {
-            let parsed: BlastRadiusInput = parse_input(input, label)?;
-            let receipt = blast_radius::project(
-                snapshot,
-                &parsed.nodes,
-                &parsed.links,
-                &parsed.origin,
-                parsed.max_hops,
-            )
-            .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<BlastRadiusInput, _>(compiler, input, |p| {
+                blast_radius::project(snapshot, &p.nodes, &p.links, &p.origin, p.max_hops)
+            })
         }
-        IntelligenceCompiler::Causal => {
-            let parsed: CausalInput = parse_input(input, label)?;
-            let receipt = causal::project(snapshot, &parsed.experiment, &parsed.observations)
-                .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
-        }
+        IntelligenceCompiler::Causal => exec_compiler::<CausalInput, _>(compiler, input, |p| {
+            causal::project(snapshot, &p.experiment, &p.observations)
+        }),
         IntelligenceCompiler::Compliance => {
-            let parsed: ComplianceInput = parse_input(input, label)?;
-            let receipt = compliance::project(
-                snapshot,
-                &parsed.policy,
-                &parsed.events,
-                &parsed.deadlines,
-                parsed.cutoff_ms,
-            )
-            .map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
+            exec_compiler::<ComplianceInput, _>(compiler, input, |p| {
+                compliance::project(snapshot, &p.policy, &p.events, &p.deadlines, p.cutoff_ms)
+            })
         }
-        IntelligenceCompiler::Variance => {
-            let parsed: VarianceInput = parse_input(input, label)?;
-            let receipt =
-                variance::project(snapshot, &parsed.slices).map_err(map_intelligence_error)?;
-            wrap_receipt(compiler, receipt)
-        }
+        IntelligenceCompiler::Variance => exec_compiler::<VarianceInput, _>(compiler, input, |p| {
+            variance::project(snapshot, &p.slices)
+        }),
     }
 }
 
@@ -408,12 +384,7 @@ pub(super) fn dispatch<E: SqlEngine>(
             let compiler = IntelligenceCompiler::parse(segment).ok_or_else(|| {
                 Refusal::invalid(format!("unknown intelligence compiler `{segment}`"))
             })?;
-            let parsed: IntelligenceRequest =
-                serde_json::from_str(request.body).map_err(|error| {
-                    Refusal::invalid(format!(
-                        "the body is not a valid intelligence request: {error}"
-                    ))
-                })?;
+            let parsed: IntelligenceRequest = parse_body(request.body, max_bytes, "intelligence")?;
             let snapshot = match parsed.snapshot {
                 Some(override_snap) => Snapshot {
                     sequence: override_snap.sequence,
@@ -421,46 +392,29 @@ pub(super) fn dispatch<E: SqlEngine>(
                 },
                 None => default_snapshot(host)?,
             };
-            let response = run_compiler(compiler, &snapshot, parsed.input)?;
-            document_json(&response)
+            document_json(&run_compiler(compiler, &snapshot, parsed.input)?)
         }
         ComputeTarget::Science => {
             drop(authorize_science(host, &scope, actor)?);
             check_body_size(request.body, max_bytes)?;
             let segment = science_op(request.path)
                 .ok_or_else(|| Refusal::invalid("missing science operation in path"))?;
-            let op = ScienceOp::parse(segment).ok_or_else(|| {
-                Refusal::invalid(format!("unknown science operation `{segment}`"))
-            })?;
-            let parsed: ScienceRequest = serde_json::from_str(request.body).map_err(|error| {
-                Refusal::invalid(format!("the body is not a valid science request: {error}"))
-            })?;
-            let response = science::run_op(host, op, parsed.input)?;
-            document_json(&response)
+            let op = ScienceOp::parse(segment)
+                .ok_or_else(|| Refusal::invalid(format!("unknown science operation `{segment}`")))?;
+            let parsed: ScienceRequest = parse_body(request.body, max_bytes, "science")?;
+            document_json(&science::run_op(host, op, parsed.input)?)
         }
         ComputeTarget::EntitiesResolve => {
             drop(authorize_resolve(host, &scope, actor)?);
-            check_body_size(request.body, max_bytes)?;
             let parsed: EntityResolveRequest =
-                serde_json::from_str(request.body).map_err(|error| {
-                    Refusal::invalid(format!(
-                        "the body is not a valid entity resolution request: {error}"
-                    ))
-                })?;
-            let response = entities::run_resolve(&parsed)?;
-            document_json(&response)
+                parse_body(request.body, max_bytes, "entity resolution")?;
+            document_json(&entities::run_resolve(&parsed)?)
         }
         ComputeTarget::MiningDiscover => {
             drop(authorize_mining(host, &scope, actor)?);
-            check_body_size(request.body, max_bytes)?;
             let parsed: MiningDiscoverRequest =
-                serde_json::from_str(request.body).map_err(|error| {
-                    Refusal::invalid(format!(
-                        "the body is not a valid conservation discovery request: {error}"
-                    ))
-                })?;
-            let response = discover_conservation(host, &scope, actor, &parsed)?;
-            document_json(&response)
+                parse_body(request.body, max_bytes, "conservation discovery")?;
+            document_json(&discover_conservation(host, &scope, actor, &parsed)?)
         }
     }
 }

@@ -1,6 +1,5 @@
 //! Shared upload identity and completion for hosted and scenario storage.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 
@@ -79,7 +78,7 @@ pub fn upload_metadata(id: &str, s3: &S3Config) -> Option<(String, String)> {
     if !legacy.contains('.') || !same(expected.as_bytes(), seal.as_bytes()) {
         return None;
     }
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()
+    crate::routes::b64url::decode_json(encoded)
 }
 
 /// Whether `a` equals `b`, in time that depends only on their lengths.
@@ -188,7 +187,7 @@ pub fn begin_upload<'a>(
     let id = upload_id(store, &key, s3);
     let metadata = norn_ir::canonical::canonical_json_of(&(&begin.file_name, &begin.content_type))
         .map_err(Refusal::host)?;
-    let encoded = URL_SAFE_NO_PAD.encode(metadata);
+    let encoded = crate::routes::b64url::encode(metadata);
     let id = format!("{id}.{encoded}");
     let seal = s3.seal(&format!("upload-metadata/{id}"));
     let id = format!("{id}.{seal}");

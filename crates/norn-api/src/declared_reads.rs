@@ -25,7 +25,8 @@ use crate::authz::ReadCapability;
 #[path = "declared_reads_query.rs"]
 mod query;
 pub use query::{
-    ConcreteReadDecision, ConcreteReadQuery, PolicyGovernance, ReadVerdict, compile_and_lineage,
+    ConcreteReadDecision, ConcreteReadQuery, PolicyGovernance, ReadVerdict,
+    action_declares_slice_type, compile_and_lineage, type_ancestry,
 };
 
 /// The `AccessIR` action id for direct object/collection reads.
@@ -47,8 +48,15 @@ const PRINCIPAL_ID: &str = "id";
 /// The principal attribute the PDP fills from its entitlement snapshot.
 const ENTITLEMENT_KINDS: &str = "entitlement_kinds";
 
+/// Shared empty attribute map for row-independent read checks.
+pub(crate) static EMPTY_ATTRS: std::sync::LazyLock<BTreeMap<String, AttrValue>> =
+    std::sync::LazyLock::new(BTreeMap::new);
+
 /// The PDPs kept per compiled policy; past this many they are rebuilt.
 const KEPT_PDPS: usize = 256;
+
+/// Row-independent read decisions kept per compiled policy before reset.
+const KEPT_DECISIONS: usize = 1024;
 
 /// Capability name of a [`ReadCapability`].
 #[must_use]
@@ -272,6 +280,9 @@ impl Stage {
         object_type: &str,
         values: &BTreeMap<String, AttrValue>,
     ) -> BTreeMap<String, AttrValue> {
+        if values.is_empty() {
+            return BTreeMap::new();
+        }
         let Some(projected) = self.attributes.get(object_type) else {
             return BTreeMap::new();
         };
@@ -310,6 +321,17 @@ struct TypeGovernance {
 
 type CallerKey = (String, &'static str, ScopeKey);
 type StageKey = (bool, bool, LayerId);
+type RowIndependentKey = (
+    bool,
+    bool,
+    String,
+    &'static str,
+    Vec<String>,
+    ScopeKey,
+    String,
+    ScopeKey,
+    String,
+);
 
 struct ExtractedRules {
     by_governor: BTreeMap<String, Vec<AccessIr>>,
@@ -541,6 +563,7 @@ pub struct DeclaredReads {
     generic_compiled: Option<Compiled>,
     generic_slice_compiled: Option<Compiled>,
     pdps: Mutex<BTreeMap<CallerKey, BTreeMap<StageKey, Arc<Pdp>>>>,
+    row_independent_decisions: Mutex<BTreeMap<RowIndependentKey, bool>>,
 }
 
 impl std::fmt::Debug for DeclaredReads {
@@ -564,6 +587,7 @@ impl DeclaredReads {
             generic_compiled: None,
             generic_slice_compiled: None,
             pdps: Mutex::default(),
+            row_independent_decisions: Mutex::default(),
         }
     }
 
@@ -793,10 +817,37 @@ impl DeclaredReads {
         let Some(scope) = scope else {
             return false;
         };
+        let cache_key = self.is_row_independent(object_type).then(|| {
+            (
+                allow_slice,
+                matches!(stage, ReadStage::Row(_)),
+                caller.subject_id.to_owned(),
+                caller.actor_kind,
+                caller.roles.to_vec(),
+                scope.clone(),
+                object_type.to_owned(),
+                resource_scope.clone(),
+                capability.to_owned(),
+            )
+        });
+        if let Some(key) = &cache_key
+            && let Some(&cached) = self
+                .row_independent_decisions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(key)
+        {
+            return cached;
+        }
         let (layers, generic_compiled) = if allow_slice {
             (&self.slice_compiled, self.generic_slice_compiled.as_ref())
         } else {
             (&self.compiled, self.generic_compiled.as_ref())
+        };
+        let eval_stage = if cache_key.is_some() && matches!(stage, ReadStage::Row(_)) {
+            ReadStage::Row(&EMPTY_ATTRS)
+        } else {
+            stage
         };
         let generic_allows = || {
             gov.generic
@@ -807,7 +858,7 @@ impl DeclaredReads {
                         scope,
                         (object_type, id, resource_scope),
                         capability,
-                        stage,
+                        eval_stage,
                     )
                 })
         };
@@ -823,12 +874,23 @@ impl DeclaredReads {
                         scope,
                         (object_type, id, resource_scope),
                         capability,
-                        stage,
+                        eval_stage,
                     )
                 });
                 allowed || (gov.own_layer == Some(layer) && generic_allows())
             });
-        explicit_ok && (gov.own_layer.is_some() || !gov.generic || generic_allows())
+        let allowed = explicit_ok && (gov.own_layer.is_some() || !gov.generic || generic_allows());
+        if let Some(key) = cache_key {
+            let mut kept = self
+                .row_independent_decisions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if kept.len() >= KEPT_DECISIONS {
+                kept.clear();
+            }
+            kept.insert(key, allowed);
+        }
+        allowed
     }
 
     fn permits_layer(

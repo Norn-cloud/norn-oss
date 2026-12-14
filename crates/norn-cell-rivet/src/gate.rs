@@ -21,11 +21,16 @@
 //! mutex: only one runs the fetch; a successful fetch clears the backoff
 //! for everyone.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant as StdInstant};
 
 use anyhow::{Context as _, Result};
+use norn_api::principal::Principal;
 use norn_api::scope::CellScope;
+use norn_cell_do::policy::Caller;
 use norn_cell_do::principal::IssuerKeys;
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
@@ -33,6 +38,116 @@ use crate::actor::now_ms;
 use crate::config::{HostConfig, HostProfile};
 use crate::egress::outbound_client;
 use crate::jwks::fetch_jwks;
+
+/// Internal one-time ticket header linking a router-verified principal to the
+/// in-process cell actor without re-verifying the same `EdDSA` JWT.
+pub(crate) const GATE_TICKET_HEADER: &str = "x-norn-gate-ticket";
+
+/// Maximum age of a router-to-cell verified principal ticket.
+const TICKET_TTL: Duration = Duration::from_secs(5);
+/// Maximum in-flight tickets retained in the process-local ticket table.
+const MAX_TICKETS: usize = 4096;
+
+struct VerifiedTicket {
+    caller: Caller,
+    scope: CellScope,
+    auth_sha256: [u8; 32],
+    issuer: String,
+    profile: HostProfile,
+    expires_at: StdInstant,
+}
+
+fn ticket_store() -> &'static StdMutex<HashMap<String, VerifiedTicket>> {
+    static STORE: OnceLock<StdMutex<HashMap<String, VerifiedTicket>>> = OnceLock::new();
+    STORE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn auth_digest(authorization: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(authorization.as_bytes());
+    hasher.finalize().into()
+}
+
+fn caller_from_principal(principal: Principal) -> Caller {
+    Caller {
+        subject_id: principal.subject_id,
+        roles: principal.roles,
+        actor_kind: principal.actor_kind.as_str(),
+        role_table: principal.role_table,
+        accountable_person: principal.accountable_person,
+        attributes: principal.attributes,
+    }
+}
+
+fn issue_ticket(
+    principal: Principal,
+    scope: &CellScope,
+    authorization: &str,
+    issuer: &str,
+    profile: HostProfile,
+) -> String {
+    let now = StdInstant::now();
+    let id = uuid::Uuid::new_v4().to_string();
+    let entry = VerifiedTicket {
+        caller: caller_from_principal(principal),
+        scope: scope.clone(),
+        auth_sha256: auth_digest(authorization),
+        issuer: issuer.to_owned(),
+        profile,
+        expires_at: now.checked_add(TICKET_TTL).unwrap_or(now),
+    };
+    let mut store = ticket_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if store.len() >= MAX_TICKETS {
+        store.retain(|_, ticket| ticket.expires_at > now);
+        if store.len() >= MAX_TICKETS {
+            store.clear();
+        }
+    }
+    store.insert(id.clone(), entry);
+    id
+}
+
+/// Consume a one-time router-issued verification ticket if and only if its
+/// scope, authorization header digest, issuer, profile, and TTL all match.
+pub(crate) fn take_verified_caller(
+    ticket: &str,
+    scope: &CellScope,
+    authorization: Option<&str>,
+    config: &HostConfig,
+) -> Option<Caller> {
+    let authorization = authorization?;
+    let issuer = config.authentication.issuer.as_deref()?;
+    let entry = ticket_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(ticket)?;
+    if StdInstant::now() >= entry.expires_at
+        || entry.scope != *scope
+        || entry.profile != config.profile
+        || entry.issuer != issuer
+        || entry.auth_sha256 != auth_digest(authorization)
+    {
+        return None;
+    }
+    Some(entry.caller)
+}
+
+/// Extract and consume a verified caller from request headers when outside
+/// conformance mode.
+pub(crate) fn take_verified_from_headers(
+    headers: &http::HeaderMap,
+    scope: &CellScope,
+    authorization: Option<&str>,
+    config: &HostConfig,
+) -> Option<Caller> {
+    if config.conformance {
+        return None;
+    }
+    let ticket = headers.get(GATE_TICKET_HEADER)?.to_str().ok()?;
+    take_verified_caller(ticket, scope, authorization, config)
+}
 
 /// Cold-start JWKS failure backoff: an issuer outage is retried at most
 /// this often per runner, however many requests arrive. The monotonic
@@ -128,17 +243,38 @@ impl Gate {
     /// `scope`. `None` is a request that names no cell scope (conformance
     /// probes, served only by fixtures builds).
     pub async fn admit(&self, authorization: Option<&str>, scope: Option<&CellScope>) -> Admission {
+        self.admit_with_ticket(authorization, scope, false).await.0
+    }
+
+    /// Admit the request and, when a host token verified, mint a one-time
+    /// in-process ticket bound to `(scope, authorization, issuer, profile)` so
+    /// the local cell actor can skip redundant `EdDSA` signature verification.
+    pub(crate) async fn admit_verified(
+        &self,
+        authorization: Option<&str>,
+        scope: Option<&CellScope>,
+    ) -> (Admission, Option<String>) {
+        self.admit_with_ticket(authorization, scope, true).await
+    }
+
+    async fn admit_with_ticket(
+        &self,
+        authorization: Option<&str>,
+        scope: Option<&CellScope>,
+        mint_ticket: bool,
+    ) -> (Admission, Option<String>) {
         let tokens = match &self.mode {
-            Mode::Fixtures => return Admission::Admit,
+            Mode::Fixtures => return (Admission::Admit, None),
             Mode::Closed => {
                 tracing::debug!(
                     "the gate denied a request (no issuer configured or invalid host profile)"
                 );
-                return Admission::Unavailable;
+                return (Admission::Unavailable, None);
             }
             Mode::Tokens(tokens) => &**tokens,
         };
-        let (Some(token), Some(scope)) = (
+        let (Some(raw_auth), Some(token), Some(scope)) = (
+            authorization,
             authorization.and_then(|value| value.strip_prefix("Bearer ")),
             scope,
         ) else {
@@ -147,7 +283,7 @@ impl Gate {
                 scope_named = scope.is_some(),
                 "the gate denied a request (no bearer token or no scope)"
             );
-            return Admission::Deny;
+            return (Admission::Deny, None);
         };
         if !tokens.profile.admits_scope(scope) {
             tracing::debug!(
@@ -156,29 +292,35 @@ impl Gate {
                 profile = ?tokens.profile,
                 "the gate denied a request (scope not admitted by host profile)"
             );
-            return Admission::Deny;
+            return (Admission::Deny, None);
         }
         let Some(keys) = cold_keys(tokens).await else {
-            return Admission::Unavailable;
+            return (Admission::Unavailable, None);
         };
         if keys.refresh_due_with(now_secs) {
             refresh(keys, &tokens.http, &tokens.jwks_url).await;
         }
-        if keys.principal_with(token, scope, now_secs).is_some() {
-            return Admission::Admit;
+        if let Some(principal) = keys.principal_with(token, scope, now_secs) {
+            let ticket = mint_ticket.then(|| {
+                issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile)
+            });
+            return (Admission::Admit, ticket);
         }
         if keys.take_unknown_kid_with(now_secs)
             && refresh(keys, &tokens.http, &tokens.jwks_url).await
-            && keys.principal_with(token, scope, now_secs).is_some()
+            && let Some(principal) = keys.principal_with(token, scope, now_secs)
         {
-            return Admission::Admit;
+            let ticket = mint_ticket.then(|| {
+                issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile)
+            });
+            return (Admission::Admit, ticket);
         }
         tracing::debug!(
             org_id = %scope.org_id,
             environment_id = %scope.environment_id,
             "the gate denied a request (token did not verify for the scope)"
         );
-        Admission::Deny
+        (Admission::Deny, None)
     }
 }
 

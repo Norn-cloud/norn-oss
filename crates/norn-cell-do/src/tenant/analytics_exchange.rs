@@ -23,6 +23,20 @@ impl<E: SqlEngine> Tenant<E> {
             .get_or_insert_with(|| crate::olap::Exchange::new(issuer.into(), tenant, capabilities));
     }
 
+    /// Answer analytical reads directly on an in-process embedded engine while
+    /// preserving the exchange path for streaming exports and presigned loads.
+    pub fn enable_direct_analytics(
+        &mut self,
+        direct: std::sync::Arc<dyn crate::olap::DirectEngine>,
+        engine: AnalyticalEngineId,
+    ) {
+        let tenant = TenantId::of_scope(&self.scope.key());
+        let capabilities = EngineCapabilities::of(engine);
+        self.engine = Some(
+            crate::olap::Exchange::new(None, tenant, capabilities).with_direct(direct),
+        );
+    }
+
     /// Re-enter with the engine's answer to the call the last request ended with.
     pub fn resume_engine(&self, answer: EngineAnswer) {
         if let Some(engine) = &self.engine {

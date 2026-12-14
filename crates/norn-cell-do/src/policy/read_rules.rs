@@ -1,13 +1,19 @@
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
 use norn_api::authz::ReadCapability;
 use norn_ir::{
-    IrVersion01, ObjectTypeDef,
-    access::{AccessIr, AccessRule, AccessScope, ScopeDimension},
+    ActionRoot, IrVersion01, ObjectTypeDef, ObjectTypeName,
+    access::{AccessIr, AccessRule, AccessScope, DISCLOSE_REFUSAL_DETAIL_ACTION, ScopeDimension},
 };
-use norn_kernel::authz::{self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, ScopeKey};
+use norn_kernel::ActionDenial;
+use norn_kernel::authz::{
+    self, AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput,
+    ScopeKey, UnboundProfile, VerifiedPrincipal,
+};
 
-use super::{READ_ACTION, READ_POLICY_ID, capability_name};
+use super::{Caller, READ_ACTION, READ_POLICY_ID, capability_name};
+use crate::actions::ActionPolicy;
 use crate::seed::SeedError;
 
 /// The compiled read rules with no grant, one per object type of the cell's
@@ -18,6 +24,7 @@ use crate::seed::SeedError;
 pub(crate) struct ReadRules {
     rules: RwLock<Pdp>,
     granted: Mutex<GrantedPdps>,
+    decisions: Mutex<BaseDecisions>,
 }
 
 /// One grant: its subject, actor kind, and capability names.
@@ -26,7 +33,14 @@ type GrantKey = (String, &'static str, Vec<&'static str>);
 /// The kept PDPs by grant; at most [`GRANTED_PDPS`] are kept at once.
 type GrantedPdps = std::collections::HashMap<GrantKey, Arc<Pdp>>;
 
+/// One canonical base read decision key: grant + asked capability + object type.
+type DecisionKey = (GrantKey, &'static str, String);
+
+/// Kept base read decisions; cleared whenever rules recompile.
+type BaseDecisions = std::collections::HashMap<DecisionKey, bool>;
+
 const GRANTED_PDPS: usize = 256;
+const GRANTED_DECISIONS: usize = 1024;
 
 impl ReadRules {
     pub(super) fn compile<'a>(
@@ -76,6 +90,10 @@ impl ReadRules {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        self.decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         Ok(())
     }
 
@@ -83,7 +101,55 @@ impl ReadRules {
         Self {
             rules: RwLock::new(rules),
             granted: Mutex::default(),
+            decisions: Mutex::default(),
         }
+    }
+
+    pub(crate) fn decide_canonical(
+        &self,
+        key: &ScopeKey,
+        subject: &str,
+        actor_kind: (&'static str, ActorKind),
+        capabilities: &[ReadCapability],
+        asked: ReadCapability,
+        object_type: &str,
+    ) -> bool {
+        let cap_names: Vec<&'static str> = capabilities.iter().copied().map(capability_name).collect();
+        let asked_name = capability_name(asked);
+        let decision_key: DecisionKey = (
+            (subject.to_owned(), actor_kind.0, cap_names),
+            asked_name,
+            object_type.to_owned(),
+        );
+        if let Some(&allowed) = self
+            .decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&decision_key)
+        {
+            return allowed;
+        }
+        let allowed = self
+            .granted(key, subject, actor_kind, capabilities)
+            .is_some_and(|pdp| {
+                let req = crate::actions::collection_access_key_for(
+                    key,
+                    subject,
+                    actor_kind.1,
+                    asked,
+                    object_type,
+                );
+                authz::authorize(&pdp, &req).is_ok()
+            });
+        let mut decisions = self
+            .decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if decisions.len() >= GRANTED_DECISIONS {
+            decisions.clear();
+        }
+        decisions.insert(decision_key, allowed);
+        allowed
     }
 
     pub(crate) fn granted(
@@ -125,5 +191,134 @@ impl ReadRules {
         }
         granted.insert(grant, Arc::clone(&pdp));
         Some(pdp)
+    }
+
+    pub(crate) fn authorize_non_canonical(
+        &self,
+        key: &ScopeKey,
+        caller: &Caller,
+        actor_kind: ActorKind,
+        capabilities: &[ReadCapability],
+        access: &AccessRequest,
+    ) -> bool {
+        let Some(pdp) = self.granted(
+            key,
+            &caller.subject_id,
+            (caller.actor_kind, actor_kind),
+            capabilities,
+        ) else {
+            return false;
+        };
+        let resource = access.resource();
+        let stripped = ResourceInput {
+            object_type: resource.object_type.clone(),
+            id: resource.id.clone(),
+            scope: resource.scope.clone(),
+            attributes: BTreeMap::new(),
+        };
+        let p = access.principal();
+        let who = VerifiedPrincipal::new(
+            p.subject_id.clone(),
+            actor_kind,
+            p.agent_session_id.clone(),
+            p.roles.clone(),
+            p.attributes.clone(),
+        );
+        let profile = access
+            .unbound_profile()
+            .unwrap_or(UnboundProfile::HostedRead);
+        let binding = access.binding().map_or(Binding::Unbound(profile), |b| {
+            Binding::Bound(Box::new(b.clone()))
+        });
+        let req = AccessRequest::new(
+            &who,
+            access.scope().cloned(),
+            access.capability(),
+            access.action_id(),
+            stripped,
+            access.context().clone(),
+            binding,
+        )
+        .with_delegation(access.delegation().clone());
+        authz::authorize(&pdp, &req).is_ok()
+    }
+}
+
+const DISCLOSURE_PDPS: usize = 256;
+
+/// Bounded per-caller refusal disclosure PDP cache.
+pub(crate) struct DisclosurePdps {
+    base: Pdp,
+    cached: Mutex<HashMap<(String, &'static str), Arc<Pdp>>>,
+}
+
+impl DisclosurePdps {
+    pub(crate) fn new(base: Pdp) -> Self {
+        Self {
+            base,
+            cached: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn for_caller(
+        &self,
+        scope: &ScopeKey,
+        subject: &str,
+        actor_kind_tag: &'static str,
+        actor_kind: ActorKind,
+    ) -> Option<Arc<Pdp>> {
+        let key = (subject.to_owned(), actor_kind_tag);
+        let mut cache = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pdp) = cache.get(&key) {
+            return Some(Arc::clone(pdp));
+        }
+        let pdp = Arc::new(
+            Pdp::new(
+                self.base.policy_set().clone(),
+                &[CapabilityGrant {
+                    subject_id: key.0.clone(),
+                    actor_kind,
+                    agent_session_id: None,
+                    scope: Some(scope.clone()),
+                    capabilities: vec![DISCLOSE_REFUSAL_DETAIL_ACTION.to_owned()],
+                    binding: None,
+                }],
+            )
+            .ok()?,
+        );
+        if cache.len() >= DISCLOSURE_PDPS {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&pdp));
+        Some(pdp)
+    }
+}
+
+pub(crate) fn permits_action_governed_slice(
+    policy: &ActionPolicy,
+    caller: &Caller,
+    action: &ActionRoot,
+    declared_type: &ObjectTypeName,
+    concrete_type: Option<&ObjectTypeName>,
+) -> bool {
+    let Some(object_kind) = action
+        .effect_program
+        .as_ref()
+        .map(|effect| effect.target().object_kind)
+    else {
+        return false;
+    };
+    policy.action_declares_slice_type(action, declared_type, concrete_type)
+        && policy.permits_pre_storage(caller, &action.action_id, object_kind)
+}
+
+pub(crate) fn invisible_if(allowed: bool) -> Result<(), ActionDenial> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(ActionDenial::Invisible)
     }
 }

@@ -31,8 +31,8 @@ use norn_ir::v2::view::{ViewIrV2, ViewValue};
 
 use crate::host::DevHost;
 use crate::object_routes::{
-    MAX_QUERY_SCAN, ObjectAccess, SCAN_BATCH, grid_visibility, held_marked_disclosed, locked,
-    not_found as object_not_found, rows_with_sources,
+    MAX_QUERY_SCAN, ObjectAccess, RowGateCache, SCAN_BATCH, grid_visibility, held_marked_disclosed,
+    locked, not_found as object_not_found, rows_with_sources,
 };
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
@@ -342,6 +342,7 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut gates = RowGateCache::default();
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
@@ -365,7 +366,7 @@ fn scan_view_rows<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility(host, access, actor, batch);
+        let seen = grid_visibility(host, access, actor, batch, &mut gates);
         let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
         for ((((readable, row), quarantined), markings), disclosed) in seen
             .into_iter()

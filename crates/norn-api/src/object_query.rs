@@ -20,7 +20,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use norn_ir::{Decimal, PropertyType, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -966,18 +965,17 @@ impl Cursor {
     pub(crate) fn encode(&self) -> String {
         format!(
             "{}.{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_string(self).unwrap_or_default()),
-            URL_SAFE_NO_PAD.encode(self.p.as_bytes()),
+            crate::routes::b64url::encode_json(self),
+            crate::routes::b64url::encode(self.p.as_bytes()),
         )
     }
 
     /// The cursor `text` encodes, if it is a version-2 cursor.
     pub(crate) fn decode(text: &str) -> Option<Self> {
         let (header, position) = text.split_once('.')?;
-        let mut cursor = serde_json::from_slice::<Self>(&URL_SAFE_NO_PAD.decode(header).ok()?)
-            .ok()
-            .filter(|cursor| cursor.v == 2)?;
-        cursor.p = String::from_utf8(URL_SAFE_NO_PAD.decode(position).ok()?).ok()?;
+        let mut cursor =
+            crate::routes::b64url::decode_json::<Self>(header).filter(|cursor| cursor.v == 2)?;
+        cursor.p = String::from_utf8(crate::routes::b64url::decode(position)?).ok()?;
         Some(cursor)
     }
 

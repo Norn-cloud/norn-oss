@@ -167,6 +167,45 @@ pub(crate) fn admit_definition_read<'h, E: SqlEngine>(
     epoch
 }
 
+/// Shared scoped-read authorization helper requiring a verified actor before
+/// inspecting or executing read-only compute routes.
+pub(crate) fn authorize_scoped_read<'h, E: SqlEngine>(
+    host: &'h DevHost<E>,
+    scope: &crate::scope::ScopeQuery,
+    actor: Option<&str>,
+) -> Result<std::sync::RwLockReadGuard<'h, ()>, Refusal> {
+    let actor = actor.ok_or_else(crate::authz::read_denied)?;
+    admit_definition_read(
+        host,
+        scope.org_id.as_deref(),
+        scope.environment_id.as_deref(),
+        Some(actor),
+    )
+}
+
+/// Shared URL-safe unpadded base64 and JSON cursor helpers across `norn-api`.
+pub(crate) mod b64url {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    pub(crate) fn encode(bytes: impl AsRef<[u8]>) -> String {
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+        URL_SAFE_NO_PAD.decode(text).ok()
+    }
+
+    pub(crate) fn encode_json<T: Serialize>(value: &T) -> String {
+        encode(serde_json::to_string(value).unwrap_or_default())
+    }
+
+    pub(crate) fn decode_json<T: DeserializeOwned>(text: &str) -> Option<T> {
+        serde_json::from_slice(&decode(text)?).ok()
+    }
+}
+
 /// Read under one definition epoch; scope and authorization precede store access.
 ///
 /// # Errors

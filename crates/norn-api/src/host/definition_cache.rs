@@ -662,25 +662,33 @@ mod tests {
         };
         let deviations = ref_err(host.pack_seal_deviations())?.ok_or("missing deviations")?;
         assert_eq!(deviations, ["cache.Item.entity", "cache.Unit.entity"]);
-        assert!(sealed(&install(&host, &original, "v3", 3, 2)?));
-        let rollback = ref_err(host.pack_seal_review_bytes(2, &original, "restore"))?;
-        let stale = host.pack_seal_review_bytes(1, &original, "restore");
+        verify_rollback_and_audit(host, &db, [&original, &changed], (&active, &cell_id, v2))
+    }
+
+    fn verify_rollback_and_audit(
+        mut host: Host,
+        db: &Path,
+        [original, changed]: [&str; 2],
+        pinned: (&InstalledDefinitionSet, &CellId, u64),
+    ) -> Check {
+        assert!(sealed(&install(&host, original, "v3", 3, 2)?));
+        let rollback = ref_err(host.pack_seal_review_bytes(2, original, "restore"))?;
+        let stale = host.pack_seal_review_bytes(1, original, "restore");
         assert_eq!(code(&stale), "defs.stale");
         let prior = host.pack_seal.take().ok_or("missing pack seal")?;
-        host = approve(host, &original, 7, "restore", &rollback)?;
-        ref_err(backfill(&host, &original, "v3", 3, 2)?)?;
+        host = approve(host, original, 7, "restore", &rollback)?;
+        ref_err(backfill(&host, original, "v3", 3, 2)?)?;
         host = host.with_pack_seal(prior);
-        assert!(sealed(&install(&host, &changed, "v4", 4, 3)?));
+        assert!(sealed(&install(&host, changed, "v4", 4, 3)?));
         let signed = host
             .pack_seal
-            .replace(seal(7, &original)?)
+            .replace(seal(7, original)?)
             .ok_or("missing pack seal")?;
         assert_eq!(ref_err(host.pack_seal_deviations())?, Some(vec![]));
         let audits = [1, 2, 3, 4].map(|v| host.audit_pack_seal(v).ok());
         let (restore, signed_off) = (Some("restore".to_owned()), Some(REASON.to_owned()));
         assert_eq!(audits, [Some(None), Some(signed_off), Some(restore), None]);
-        let pinned = (&active, &cell_id, v2);
-        tampering_fails_closed(host, signed, &db, [&original, &changed], pinned)
+        tampering_fails_closed(host, signed, db, [original, changed], pinned)
     }
 
     #[hegel::test(crate::hegel_cases(8))]

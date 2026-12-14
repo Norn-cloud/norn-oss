@@ -49,7 +49,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::actions::ActionPolicy;
-use crate::policy::{Caller, CallerSlot, DEMO_GRANTS, RUN_STARTERS};
+use crate::policy::{
+    Caller, CallerSlot, DEMO_GRANTS, RUN_STARTERS, invisible_if, permits_action_governed_slice,
+};
 use crate::principal::PrincipalResolver;
 use crate::reads::{DeclaredReads, ReadStage};
 use norn_api::authz::{
@@ -167,10 +169,7 @@ fn compile_governed(
         .iter()
         .filter(|artifact| artifact.kind() == norn_ir::ArtifactKind::Action)
         .filter_map(|artifact| {
-            let action: norn_ir::ActionRoot =
-                serde_json::to_value(artifact.payload.to_json_value())
-                    .and_then(serde_json::from_value)
-                    .ok()?;
+            let action: norn_ir::ActionRoot = artifact.payload.to_json_value().decode().ok()?;
             action.access.is_none().then_some(action.action_id)
         })
         .collect();
@@ -239,14 +238,7 @@ fn active_dev_timer(actor: &str) -> bool {
 }
 
 fn dev_timer_caller() -> Caller {
-    Caller {
-        subject_id: norn_api::timers::TIMER_PRINCIPAL.into(),
-        roles: vec![norn_api::timers::TIMER_ROLE.into()],
-        actor_kind: "service",
-        role_table: DEMO_GRANTS.version,
-        accountable_person: None,
-        attributes: BTreeMap::new(),
-    }
+    Caller::timer(DEMO_GRANTS.version)
 }
 
 /// Every grant to exactly the local actors; default deny for everyone else.
@@ -342,20 +334,12 @@ impl LocalDeveloper {
         let Some(policy) = self.policy() else {
             return false;
         };
-        let Some(object_kind) = action
-            .effect_program
-            .as_ref()
-            .map(|effect| effect.target().object_kind)
-        else {
-            return false;
-        };
         let caller = if timer {
             dev_timer_caller()
         } else {
             self.caller(actor)
         };
-        policy.action_declares_slice_type(action, declared_type, concrete_type)
-            && policy.permits_pre_storage(&caller, &action.action_id, object_kind)
+        permits_action_governed_slice(&policy, &caller, action, declared_type, concrete_type)
     }
 
     /// whether local `actor` may read what `access` asks under the
@@ -488,6 +472,23 @@ impl Authorizer for LocalDeveloper {
                 .reads()
                 .is_some_and(|reads| reads.unconditional(&self.caller(actor), access))
     }
+    fn uniform_row_read(&self, request: &ReadRequest<'_>) -> Option<bool> {
+        let access = request.access;
+        let actor = &access.principal().subject_id;
+        if !self.holds(actor, request.capability)
+            || access.capability() != crate::policy::capability_name(request.capability)
+            || access.action_id() != crate::policy::READ_ACTION
+        {
+            return Some(false);
+        }
+        let Some(reads) = self.reads() else {
+            return Some(false);
+        };
+        if !reads.governs_range(&access.resource().object_type) {
+            return Some(true);
+        }
+        reads.uniform_decision(&self.caller(actor), access)
+    }
     fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
         let policy = self.policy();
         let reads = self.reads();
@@ -539,28 +540,20 @@ impl Authorizer for LocalDeveloper {
                     request.target_values,
                 )
             };
-        if allowed {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
-        }
+        invisible_if(allowed)
     }
     fn action_read_type(
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
         if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
-            return if self.action_governed_slice_permits(
+            return invisible_if(self.action_governed_slice_permits(
                 request.actor,
                 request.scope,
                 request.action,
                 request.object_type,
                 None,
-            ) {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            };
+            ));
         }
         let timer = active_dev_timer(request.actor);
         if !timer && !self.holds(request.actor, ReadCapability::Values) {
@@ -596,11 +589,7 @@ impl Authorizer for LocalDeveloper {
         } else {
             reads.permits_slice_request(&caller, &access)
         };
-        if permitted {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
-        }
+        invisible_if(permitted)
     }
     fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
         self.is(actor).then(|| RunStarter {
@@ -694,10 +683,7 @@ impl LocalDeveloper {
             Operation::CallAction(action_id) => self.callable(action_id),
             Operation::Decide {
                 roles: deciders, ..
-            } => {
-                !DEMO_GRANTS.capabilities(roles).is_empty()
-                    && roles.iter().any(|held| deciders.contains(held))
-            }
+            } => DEMO_GRANTS.decides(roles, deciders),
             Operation::WriteDefinitions
             | Operation::SyncSource(_)
             | Operation::ManageConnection(_)

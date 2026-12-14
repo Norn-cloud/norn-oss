@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use norn_api::declared_reads::{self, ReadCaller};
+use norn_api::declared_reads;
 use norn_api::host::DevHost;
 use norn_cell::engine::SqlEngine;
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
@@ -16,15 +16,6 @@ use crate::seed::SeedError;
 pub use norn_api::declared_reads::{
     COLLECTION_MARKER, ROW_MARKER, ReadStage, collection_attributes, row_attributes,
 };
-
-fn as_read_caller(caller: &Caller) -> ReadCaller<'_> {
-    ReadCaller {
-        subject_id: &caller.subject_id,
-        roles: &caller.roles,
-        actor_kind: caller.actor_kind,
-        attributes: &caller.attributes,
-    }
-}
 
 /// The declared read rules of one definitions revision.
 #[derive(Debug)]
@@ -75,7 +66,7 @@ impl DeclaredReads {
     /// for a type no declared rule governs.
     #[must_use]
     pub fn permits_request(&self, caller: &Caller, access: &AccessRequest) -> bool {
-        self.0.permits_request(&as_read_caller(caller), access)
+        self.0.permits_request(&caller.as_read_caller(), access)
     }
 
     /// Whether the declared read or purpose-scoped slice-read rules let `caller`
@@ -83,7 +74,7 @@ impl DeclaredReads {
     #[must_use]
     pub fn permits_slice_request(&self, caller: &Caller, access: &AccessRequest) -> bool {
         self.0
-            .permits_slice_request(&as_read_caller(caller), access)
+            .permits_slice_request(&caller.as_read_caller(), access)
     }
 
     /// Whether the declared rules let `caller` read every row of the type
@@ -91,14 +82,21 @@ impl DeclaredReads {
     /// declared rule governs.
     #[must_use]
     pub fn unconditional(&self, caller: &Caller, access: &AccessRequest) -> bool {
-        self.0.unconditional(&as_read_caller(caller), access)
+        self.0.unconditional(&caller.as_read_caller(), access)
+    }
+
+    /// Uniform row-level read decision across every concrete row of the type
+    /// `access` names.
+    #[must_use]
+    pub fn uniform_decision(&self, caller: &Caller, access: &AccessRequest) -> Option<bool> {
+        self.0.uniform_decision(&caller.as_read_caller(), access)
     }
 
     /// Whether the declared read or slice-read rules let `caller` read every
     /// row of the type `access` names at once inside an action slice/aggregate.
     #[must_use]
     pub fn unconditional_slice(&self, caller: &Caller, access: &AccessRequest) -> bool {
-        self.0.unconditional_slice(&as_read_caller(caller), access)
+        self.0.unconditional_slice(&caller.as_read_caller(), access)
     }
 
     /// Whether the declared rules let `caller` read `(object_type, id)` in
@@ -114,7 +112,7 @@ impl DeclaredReads {
         stage: ReadStage<'_>,
     ) -> bool {
         self.0
-            .permits(&as_read_caller(caller), scope, target, capability, stage)
+            .permits(&caller.as_read_caller(), scope, target, capability, stage)
     }
 
     /// Like [`Self::permits`], also honoring explicit `norn.read.slice` rules
@@ -129,7 +127,7 @@ impl DeclaredReads {
         stage: ReadStage<'_>,
     ) -> bool {
         self.0
-            .permits_slice(&as_read_caller(caller), scope, target, capability, stage)
+            .permits_slice(&caller.as_read_caller(), scope, target, capability, stage)
     }
 }
 

@@ -11,9 +11,11 @@
 //! remaining channel. An absent, an invisible and a quarantined object refuse
 //! the same way. No table, column, row locator or SQL crosses this boundary
 
+mod gate_cache;
 mod indexed_grid;
 mod snapshot;
 
+pub(crate) use gate_cache::RowGateCache;
 pub(crate) use snapshot::{locked, locked_store, version_of};
 
 use crate::{
@@ -145,35 +147,10 @@ pub(crate) fn question_sources_permitted<E: SqlEngine>(
     sources: &[norn_cell::flow_run::RunQuestionSource],
     capability: ReadCapability,
 ) -> bool {
-    let check_cap = |source_type: &str, cap: ReadCapability| -> bool {
-        let collection_ok =
-            mapped(host.scope(), access, actor, cap, source_type, None).is_ok_and(|request| {
-                host.read_unconditional(&ReadRequest {
-                    capability: cap,
-                    access: &request,
-                })
-            });
-        if !collection_ok {
-            return false;
-        }
-        let every = ObjectRecord {
-            object_type: source_type.to_owned(),
-            id: norn_cell::compute::ALL_MEMBERS.to_owned(),
-            scope: host.scope().key(),
-            version: 0,
-            values: std::collections::BTreeMap::new(),
-        };
-        mapped(host.scope(), access, actor, cap, source_type, Some(&every)).is_ok_and(|request| {
-            host.read_unconditional(&ReadRequest {
-                capability: cap,
-                access: &request,
-            })
-        })
-    };
-    sources.iter().all(|req| {
-        check_cap(&req.source_type, capability)
-            && (!req.requires_sources || check_cap(&req.source_type, ReadCapability::Sources))
-    })
+    if sources.is_empty() {
+        return true;
+    }
+    RowGateCache::default().question_sources_permitted(host, access, actor, sources, capability)
 }
 
 /// QUESTION-STEP-1 / PRIVACY-3: check inherited `RunQuestionRead` grants for
@@ -404,6 +381,7 @@ pub fn get_object_page<E: SqlEngine>(
     let mut quarantine_count: u64 = 0;
     let mut snapshot = None;
     let mut cursor = after.map(str::to_owned);
+    let mut gates = RowGateCache::default();
     loop {
         let batch = locked(host, access, &mut snapshot, |reader| {
             if !reader.model().has_type(object_type) {
@@ -423,9 +401,7 @@ pub fn get_object_page<E: SqlEngine>(
         let visible: Vec<_> = batch
             .into_iter()
             .map(|(row, sources)| {
-                let allowed = row_readable(host, access, &actor, &row)
-                    && question_sources_permitted(host, access, &actor, &sources, Population)
-                    && question_sources_permitted(host, access, &actor, &sources, Values);
+                let allowed = gates.row_and_sources_readable(host, access, &actor, &row, &sources);
                 (allowed, row)
             })
             .collect();
@@ -638,16 +614,18 @@ pub(crate) fn grid_visibility<E: SqlEngine>(
     access: &dyn ObjectAccess,
     actor: &str,
     rows: Vec<RowWithSources>,
+    gates: &mut RowGateCache,
 ) -> Vec<(bool, ObjectRecord)> {
     rows.into_iter()
-        .filter(|(row, sources)| {
-            permitted(host, access, actor, row, Population)
-                && question_sources_permitted(host, access, actor, sources, Population)
-        })
-        .map(|(row, sources)| {
-            let readable = permitted(host, access, actor, &row, Values)
-                && question_sources_permitted(host, access, actor, &sources, Values);
-            (readable, row)
+        .filter_map(|(row, sources)| {
+            let pop = gates.row_permitted(host, access, actor, &row, Population)
+                && gates.question_sources_permitted(host, access, actor, &sources, Population);
+            if !pop {
+                return None;
+            }
+            let readable = gates.row_permitted(host, access, actor, &row, Values)
+                && gates.question_sources_permitted(host, access, actor, &sources, Values);
+            Some((readable, row))
         })
         .collect()
 }
@@ -683,8 +661,9 @@ fn scan_listed_where<E: SqlEngine>(
             indexed_grid::residual_filter_index(host, reader, object_type, filter)
         })?
     };
+    let mut gates = RowGateCache::default();
     let quarantined = if index.is_some() {
-        indexed_grid::quarantine_count(host, access, (actor, object_type), &mut start)?
+        indexed_grid::quarantine_count(host, access, (actor, object_type), &mut start, &mut gates)?
     } else {
         0
     };
@@ -721,7 +700,7 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility(host, access, actor, batch);
+        let seen = grid_visibility(host, access, actor, batch, &mut gates);
         let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
         scan.version = start.unwrap_or_default();
         for ((((readable, row), quarantined), markings), disclosed) in seen

@@ -227,10 +227,7 @@ impl PolicySnapshot {
         let actions = artifacts
             .iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Action)
-            .map(|artifact| {
-                serde_json::to_value(artifact.payload.to_json_value())
-                    .and_then(serde_json::from_value::<ActionRoot>)
-            })
+            .map(|artifact| artifact.payload.to_json_value().decode::<ActionRoot>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(Refusal::host)?;
         let projection = norn_kernel::authz::cedar_projection::project_cedar_schema_with_catalog(
@@ -277,42 +274,8 @@ impl PolicySnapshot {
             })
             .collect();
         let (reads, slice_reads) = super::policy_index::index_reads(&policies);
-        let mut governed = BTreeMap::new();
-        for action in &actions {
-            let Some(access_ref) = &action.access else {
-                continue;
-            };
-            let rules = policies.get(access_ref.artifact_id.as_str()).map_or_else(
-                Vec::new,
-                |policy_rules| {
-                    policy_rules
-                        .iter()
-                        .filter(|rule| rule.actions.iter().any(|id| id == &action.action_id))
-                        .cloned()
-                        .collect()
-                },
-            );
-            governed.insert(action.action_id.clone(), rules);
-        }
-        let relation_roles = reads
-            .iter()
-            .map(|(kind, rules)| {
-                let roles = rules
-                    .iter()
-                    .flat_map(|rule| &rule.all_of)
-                    .filter_map(|condition| {
-                        if let AccessCondition::Rel(rel) = condition
-                            && rel.from == norn_ir::access::RelEndpoint::Resource
-                        {
-                            Some(rel.role.as_str().to_owned())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                (kind.clone(), roles)
-            })
-            .collect();
+        let governed = super::policy_index::index_governed(&actions, &policies);
+        let relation_roles = super::policy_index::index_relation_roles(&reads);
         let reveal_rules = artifacts
             .iter()
             .filter_map(|artifact| norn_ir::access::decode_policy_reveal_rules(artifact).ok())

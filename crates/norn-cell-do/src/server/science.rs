@@ -10,16 +10,17 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, FactRef, LineageInput, ObjectTypeDef, ObjectTypeName,
 };
 use norn_projections::data_science::{
-    AdaptiveConformalState, BitemporalSeriesPoint, CensoredObservation, DriftDirection,
-    ExperimentAuditSpec, HierarchySpec, LifecycleDurationRecord, ObservationBoundsSpec,
-    PageHinkleyConfig, ReconciliationMethod, SplitConformalCalibrator, StatisticalAuditInput,
-    TournamentConfig, check_statistical_study, derive_lifecycle_observations, detect_changepoints,
-    detect_residual_anomalies, fit_weibull_survival, kaplan_meier_with_confidence,
-    reconcile_hierarchy, run_bitemporal_tournament,
+    AdaptiveConformalState, BitemporalSeriesPoint, CensoredObservation, ConformalInterval,
+    DriftDirection, ExperimentAuditSpec, HierarchySpec, LifecycleDurationRecord,
+    ObservationBoundsSpec, PageHinkleyConfig, ReconciliationMethod, SplitConformalCalibrator,
+    StatisticalAuditInput, TournamentConfig, check_statistical_study,
+    derive_lifecycle_observations, detect_changepoints, detect_residual_anomalies,
+    fit_weibull_survival, kaplan_meier_with_confidence, reconcile_hierarchy,
+    run_bitemporal_tournament,
 };
 use norn_projections::lifecycle::declared_lifecycle_diagrams;
 use norn_projections::lineage::{
-    LineageEdgeKind, LineageNodeKind, explain, explain_latest, project_views,
+    LineageNodeKind, explain, explain_latest, project_views,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,8 +41,8 @@ fn science_refusal(code: &'static str, detail: impl std::fmt::Display) -> Refusa
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireSeriesPoint {
+#[serde(remote = "BitemporalSeriesPoint", rename_all = "camelCase", deny_unknown_fields)]
+struct SeriesPointDef {
     #[serde(alias = "effective_time")]
     effective_time: i64,
     #[serde(alias = "knowledge_time")]
@@ -52,8 +53,8 @@ struct WireSeriesPoint {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireTournamentConfig {
+#[serde(remote = "TournamentConfig", rename_all = "camelCase", deny_unknown_fields)]
+struct TournamentConfigDef {
     #[serde(default = "default_one")]
     horizon: usize,
     #[serde(default = "default_one", alias = "season_length")]
@@ -68,6 +69,97 @@ struct WireTournamentConfig {
     knowledge_cutoff: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(remote = "CensoredObservation", rename_all = "camelCase", deny_unknown_fields)]
+struct CensoredObsDef {
+    id: String,
+    duration: f64,
+    #[serde(alias = "event_observed")]
+    event_observed: bool,
+    #[serde(default, alias = "left_bound")]
+    left_bound: Option<f64>,
+    #[serde(default, alias = "right_bound")]
+    right_bound: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "LifecycleDurationRecord", rename_all = "camelCase", deny_unknown_fields)]
+struct LifecycleDurationDef {
+    #[serde(alias = "entity_id")]
+    entity_id: String,
+    #[serde(alias = "started_at")]
+    started_at: f64,
+    #[serde(default, alias = "ended_at")]
+    ended_at: Option<f64>,
+    #[serde(alias = "observation_cutoff")]
+    observation_cutoff: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "ObservationBoundsSpec", rename_all = "camelCase", deny_unknown_fields)]
+struct BoundsSpecDef {
+    #[serde(alias = "entity_type")]
+    entity_type: String,
+    #[serde(alias = "metric_field")]
+    metric_field: String,
+    #[serde(default, alias = "right_censored_when")]
+    right_censored_when: Option<String>,
+    #[serde(default, alias = "left_censored_when")]
+    left_censored_when: Option<String>,
+    #[serde(skip)]
+    interval_from: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "ExperimentAuditSpec", rename_all = "camelCase", deny_unknown_fields)]
+struct ExperimentAuditDef {
+    #[serde(alias = "experiment_id")]
+    experiment_id: String,
+    #[serde(default, alias = "preregistration_sha256")]
+    preregistration_sha256: Option<String>,
+    #[serde(default, alias = "observed_arm_counts")]
+    observed_arm_counts: Vec<usize>,
+    #[serde(default, alias = "expected_arm_shares")]
+    expected_arm_shares: Vec<f64>,
+}
+
+macro_rules! remote_helpers {
+    ($mod_name:ident, $target:ident, $def:ident) => {
+        mod $mod_name {
+            use serde::{Deserialize, Deserializer};
+
+            use super::{$def, $target};
+
+            struct Wrap($target);
+
+            impl<'de> Deserialize<'de> for Wrap {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    $def::deserialize(d).map(Self)
+                }
+            }
+
+            #[allow(dead_code, reason = "macro generates both vec and opt helpers")]
+            pub(super) fn vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<$target>, D::Error> {
+                Vec::<Wrap>::deserialize(d).map(|v| v.into_iter().map(|w| w.0).collect())
+            }
+
+            #[allow(dead_code, reason = "macro generates both vec and opt helpers")]
+            pub(super) fn opt<'de, D: Deserializer<'de>>(
+                d: D,
+            ) -> Result<Option<$target>, D::Error> {
+                Option::<Wrap>::deserialize(d).map(|o| o.map(|w| w.0))
+            }
+        }
+    };
+}
+
+remote_helpers!(series_point, BitemporalSeriesPoint, SeriesPointDef);
+remote_helpers!(tournament_cfg, TournamentConfig, TournamentConfigDef);
+remote_helpers!(censored_obs, CensoredObservation, CensoredObsDef);
+remote_helpers!(lifecycle_dur, LifecycleDurationRecord, LifecycleDurationDef);
+remote_helpers!(bounds_spec, ObservationBoundsSpec, BoundsSpecDef);
+remote_helpers!(experiment_audit, ExperimentAuditSpec, ExperimentAuditDef);
+
 const fn default_one() -> usize {
     1
 }
@@ -80,10 +172,31 @@ const fn default_max_origins() -> usize {
 const fn default_quantile() -> f64 {
     0.5
 }
+const fn default_confidence() -> f64 {
+    0.95
+}
+const fn default_alpha() -> f64 {
+    0.1
+}
+const fn default_delta() -> f64 {
+    0.005
+}
+const fn default_lambda() -> f64 {
+    5.0
+}
+const fn default_min_obs() -> usize {
+    10
+}
+const fn default_z_threshold() -> f64 {
+    3.5
+}
+fn default_reconcile_method() -> String {
+    "mint_shrinkage".to_owned()
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireHierarchyReconcile {
+struct ReconcileInput {
     #[serde(alias = "node_names")]
     node_names: Vec<String>,
     #[serde(alias = "bottom_names")]
@@ -98,46 +211,23 @@ struct WireHierarchyReconcile {
     method: String,
 }
 
-fn default_reconcile_method() -> String {
-    "mint_shrinkage".to_owned()
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ForecastInput {
+    #[serde(default, deserialize_with = "series_point::vec")]
+    series: Vec<BitemporalSeriesPoint>,
+    #[serde(default, deserialize_with = "tournament_cfg::opt")]
+    config: Option<TournamentConfig>,
     #[serde(default)]
-    series: Vec<WireSeriesPoint>,
-    #[serde(default)]
-    config: Option<WireTournamentConfig>,
-    #[serde(default)]
-    reconcile: Option<WireHierarchyReconcile>,
+    reconcile: Option<ReconcileInput>,
 }
 
 fn run_forecast(input: Value) -> Result<Value, Refusal> {
     let parsed: ForecastInput = parse_input(input, "forecast")?;
     let mut out = serde_json::Map::new();
     if !parsed.series.is_empty() {
-        let series: Vec<BitemporalSeriesPoint> = parsed
-            .series
-            .into_iter()
-            .map(|p| BitemporalSeriesPoint {
-                effective_time: p.effective_time,
-                knowledge_time: p.knowledge_time,
-                value: p.value,
-                censored: p.censored,
-            })
-            .collect();
-        let config = parsed
-            .config
-            .map_or_else(TournamentConfig::default, |c| TournamentConfig {
-                horizon: c.horizon,
-                season_length: c.season_length,
-                min_train_len: c.min_train_len,
-                max_origins: c.max_origins,
-                target_quantile: c.target_quantile,
-                knowledge_cutoff: c.knowledge_cutoff,
-            });
-        let result = run_bitemporal_tournament(&series, &config)
+        let config = parsed.config.unwrap_or_default();
+        let result = run_bitemporal_tournament(&parsed.series, &config)
             .map_err(|error| science_refusal("science.forecast.failed", error))?;
         let scores: Vec<Value> = result
             .scores
@@ -205,73 +295,23 @@ fn run_forecast(input: Value) -> Result<Value, Refusal> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireCensoredObservation {
-    id: String,
-    duration: f64,
-    #[serde(alias = "event_observed")]
-    event_observed: bool,
-    #[serde(default, alias = "left_bound")]
-    left_bound: Option<f64>,
-    #[serde(default, alias = "right_bound")]
-    right_bound: Option<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireLifecycleDuration {
-    #[serde(alias = "entity_id")]
-    entity_id: String,
-    #[serde(alias = "started_at")]
-    started_at: f64,
-    #[serde(default, alias = "ended_at")]
-    ended_at: Option<f64>,
-    #[serde(alias = "observation_cutoff")]
-    observation_cutoff: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SurvivalOpInput {
-    #[serde(default)]
-    observations: Vec<WireCensoredObservation>,
-    #[serde(default, alias = "lifecycle_records")]
-    lifecycle_records: Vec<WireLifecycleDuration>,
+    #[serde(default, deserialize_with = "censored_obs::vec")]
+    observations: Vec<CensoredObservation>,
+    #[serde(default, alias = "lifecycle_records", deserialize_with = "lifecycle_dur::vec")]
+    lifecycle_records: Vec<LifecycleDurationRecord>,
     #[serde(default = "default_confidence", alias = "confidence_level")]
     confidence_level: f64,
     #[serde(default, alias = "fit_weibull")]
     fit_weibull: bool,
 }
 
-const fn default_confidence() -> f64 {
-    0.95
-}
-
 fn run_survival(input: Value) -> Result<Value, Refusal> {
     let parsed: SurvivalOpInput = parse_input(input, "survival")?;
-    let observations: Vec<CensoredObservation> = if !parsed.observations.is_empty() {
-        parsed
-            .observations
-            .into_iter()
-            .map(|o| CensoredObservation {
-                id: o.id,
-                duration: o.duration,
-                event_observed: o.event_observed,
-                left_bound: o.left_bound,
-                right_bound: o.right_bound,
-            })
-            .collect()
+    let observations = if !parsed.observations.is_empty() {
+        parsed.observations
     } else if !parsed.lifecycle_records.is_empty() {
-        let records: Vec<LifecycleDurationRecord> = parsed
-            .lifecycle_records
-            .into_iter()
-            .map(|r| LifecycleDurationRecord {
-                entity_id: r.entity_id,
-                started_at: r.started_at,
-                ended_at: r.ended_at,
-                observation_cutoff: r.observation_cutoff,
-            })
-            .collect();
-        derive_lifecycle_observations(&records)
+        derive_lifecycle_observations(&parsed.lifecycle_records)
             .map_err(|error| science_refusal("science.survival.failed", error))?
     } else {
         return Err(Refusal::invalid(
@@ -280,11 +320,10 @@ fn run_survival(input: Value) -> Result<Value, Refusal> {
     };
     let curve = kaplan_meier_with_confidence(&observations, parsed.confidence_level)
         .map_err(|error| science_refusal("science.survival.failed", error))?;
-    let mut out = serde_json::Map::new();
-    out.insert(
+    let mut out = serde_json::Map::from_iter([(
         "kaplanMeier".to_owned(),
         serde_json::to_value(&curve).map_err(Refusal::host)?,
-    );
+    )]);
     if parsed.fit_weibull {
         let fit = fit_weibull_survival(&observations)
             .map_err(|error| science_refusal("science.survival.weibull_failed", error))?;
@@ -318,41 +357,39 @@ struct ConformalInput {
     window_size: Option<usize>,
 }
 
-const fn default_alpha() -> f64 {
-    0.1
+fn interval_json(i: &ConformalInterval) -> Value {
+    json!({
+        "pointForecast": i.point_forecast,
+        "lower": i.lower,
+        "upper": i.upper,
+        "alpha": i.alpha,
+        "radius": i.radius,
+    })
 }
 
 fn run_conformal(input: Value) -> Result<Value, Refusal> {
     let parsed: ConformalInput = parse_input(input, "conformal")?;
     let calibrator = SplitConformalCalibrator::from_residuals(&parsed.residuals, parsed.alpha)
         .map_err(|error| science_refusal("science.conformal.failed", error))?;
-    let mut intervals = Vec::with_capacity(parsed.point_forecasts.len());
-    for &forecast in &parsed.point_forecasts {
-        let interval = calibrator
-            .predict_interval(forecast)
-            .map_err(|error| science_refusal("science.conformal.failed", error))?;
-        intervals.push(json!({
-            "pointForecast": interval.point_forecast,
-            "lower": interval.lower,
-            "upper": interval.upper,
-            "alpha": interval.alpha,
-            "radius": interval.radius,
-        }));
-    }
-    let mut out = serde_json::Map::new();
-    out.insert("alpha".to_owned(), json!(calibrator.alpha));
-    out.insert("quantileLevel".to_owned(), json!(calibrator.quantile_level));
-    out.insert("quantileRank".to_owned(), json!(calibrator.quantile_rank));
-    out.insert(
-        "finiteSampleGuaranteed".to_owned(),
-        json!(calibrator.finite_sample_guaranteed),
-    );
-    out.insert("radius".to_owned(), json!(calibrator.radius));
-    out.insert(
-        "calibrationSize".to_owned(),
-        json!(calibrator.calibration_size),
-    );
-    out.insert("intervals".to_owned(), Value::Array(intervals));
+    let intervals: Vec<Value> = parsed
+        .point_forecasts
+        .iter()
+        .map(|&forecast| {
+            calibrator
+                .predict_interval(forecast)
+                .map(|i| interval_json(&i))
+                .map_err(|error| science_refusal("science.conformal.failed", error))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut out = json!({
+        "alpha": calibrator.alpha,
+        "quantileLevel": calibrator.quantile_level,
+        "quantileRank": calibrator.quantile_rank,
+        "finiteSampleGuaranteed": calibrator.finite_sample_guaranteed,
+        "radius": calibrator.radius,
+        "calibrationSize": calibrator.calibration_size,
+        "intervals": intervals,
+    });
     if let Some(gamma) = parsed.gamma {
         let state =
             AdaptiveConformalState::new(&parsed.residuals, parsed.alpha, gamma, parsed.window_size)
@@ -367,22 +404,18 @@ fn run_conformal(input: Value) -> Result<Value, Refusal> {
             .map(|point| state.predict(point))
             .transpose()
             .map_err(|error| science_refusal("science.conformal.aci_failed", error))?;
-        out.insert(
-            "adaptive".to_owned(),
-            json!({
-                "currentAlpha": state.current_alpha,
-                "currentRadius": base_interval.radius,
-                "preview": preview.map(|i| json!({
-                    "pointForecast": i.point_forecast,
-                    "lower": i.lower,
-                    "upper": i.upper,
-                    "alpha": i.alpha,
-                    "radius": i.radius,
-                })),
-            }),
-        );
+        if let Some(map) = out.as_object_mut() {
+            map.insert(
+                "adaptive".to_owned(),
+                json!({
+                    "currentAlpha": state.current_alpha,
+                    "currentRadius": base_interval.radius,
+                    "preview": preview.as_ref().map(interval_json),
+                }),
+            );
+        }
     }
-    Ok(Value::Object(out))
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -400,19 +433,6 @@ struct DriftInput {
     min_observations: usize,
     #[serde(default = "default_z_threshold", alias = "z_threshold")]
     z_threshold: f64,
-}
-
-const fn default_delta() -> f64 {
-    0.005
-}
-const fn default_lambda() -> f64 {
-    5.0
-}
-const fn default_min_obs() -> usize {
-    10
-}
-const fn default_z_threshold() -> f64 {
-    3.5
 }
 
 const fn direction_str(direction: DriftDirection) -> &'static str {
@@ -471,43 +491,8 @@ fn run_drift(input: Value) -> Result<Value, Refusal> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireBoundsSpec {
-    #[serde(alias = "entity_type")]
-    entity_type: String,
-    #[serde(alias = "metric_field")]
-    metric_field: String,
-    #[serde(default, alias = "right_censored_when")]
-    right_censored_when: Option<String>,
-    #[serde(default, alias = "left_censored_when")]
-    left_censored_when: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireExperimentAudit {
-    #[serde(alias = "experiment_id")]
-    experiment_id: String,
-    #[serde(default, alias = "preregistration_sha256")]
-    preregistration_sha256: Option<String>,
-    #[serde(default, alias = "observed_arm_counts")]
-    observed_arm_counts: Vec<usize>,
-    #[serde(default, alias = "expected_arm_shares")]
-    expected_arm_shares: Vec<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct AuditExtras {
-    #[serde(default, alias = "observation_bounds")]
-    observation_bounds: Option<WireBoundsSpec>,
-    #[serde(default)]
-    experiment: Option<WireExperimentAudit>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AuditInput {
+#[serde(remote = "StatisticalAuditInput", rename_all = "camelCase")]
+struct AuditInputDef {
     #[serde(alias = "study_id")]
     study_id: String,
     #[serde(default, alias = "split_cutoff")]
@@ -516,6 +501,8 @@ struct AuditInput {
     training_knowledge_times: Vec<i64>,
     #[serde(default, alias = "right_censored_count")]
     right_censored_count: usize,
+    #[serde(default, alias = "observation_bounds", deserialize_with = "bounds_spec::opt")]
+    observation_bounds: Option<ObservationBoundsSpec>,
     #[serde(default, alias = "uses_survival_model")]
     uses_survival_model: bool,
     #[serde(alias = "sample_size")]
@@ -530,41 +517,15 @@ struct AuditInput {
     control_variables: Vec<String>,
     #[serde(default, alias = "post_treatment_variables")]
     post_treatment_variables: Vec<String>,
-    #[serde(flatten)]
-    extras: AuditExtras,
+    #[serde(default, deserialize_with = "experiment_audit::opt")]
+    experiment: Option<ExperimentAuditSpec>,
 }
 
+#[derive(Deserialize)]
+struct AuditInputWrap(#[serde(with = "AuditInputDef")] StatisticalAuditInput);
+
 fn run_audit(input: Value) -> Result<Value, Refusal> {
-    let parsed: AuditInput = parse_input(input, "audit")?;
-    let audit_input = StatisticalAuditInput {
-        study_id: parsed.study_id,
-        split_cutoff: parsed.split_cutoff,
-        training_knowledge_times: parsed.training_knowledge_times,
-        right_censored_count: parsed.right_censored_count,
-        observation_bounds: parsed
-            .extras
-            .observation_bounds
-            .map(|b| ObservationBoundsSpec {
-                entity_type: b.entity_type,
-                metric_field: b.metric_field,
-                right_censored_when: b.right_censored_when,
-                left_censored_when: b.left_censored_when,
-                interval_from: None,
-            }),
-        uses_survival_model: parsed.uses_survival_model,
-        sample_size: parsed.sample_size,
-        predictor_count: parsed.predictor_count,
-        predictor_names: parsed.predictor_names,
-        design_matrix: parsed.design_matrix,
-        control_variables: parsed.control_variables,
-        post_treatment_variables: parsed.post_treatment_variables,
-        experiment: parsed.extras.experiment.map(|e| ExperimentAuditSpec {
-            experiment_id: e.experiment_id,
-            preregistration_sha256: e.preregistration_sha256,
-            observed_arm_counts: e.observed_arm_counts,
-            expected_arm_shares: e.expected_arm_shares,
-        }),
-    };
+    let AuditInputWrap(audit_input) = parse_input(input, "audit")?;
     let receipt = check_statistical_study(&audit_input)
         .map_err(|error| science_refusal("science.audit.failed", error))?;
     serde_json::to_value(receipt.to_json()).map_err(Refusal::host)
@@ -576,31 +537,18 @@ fn active_object_types<E: SqlEngine>(host: &DevHost<E>) -> Result<Vec<ObjectType
     };
     let envelopes: Vec<ArtifactEnvelope> =
         serde_json::from_str(&active.canonical_set).map_err(Refusal::host)?;
-    let raw_defs: Vec<&norn_ir::JsonValue> = envelopes
-        .iter()
-        .filter_map(|envelope| match &envelope.payload {
-            ArtifactPayload::Entity(entity) => entity.object_type.as_value(),
-            ArtifactPayload::Relation(_)
-            | ArtifactPayload::Action(_)
-            | ArtifactPayload::Rule(_)
-            | ArtifactPayload::Connector(_)
-            | ArtifactPayload::Widget(_)
-            | ArtifactPayload::Customization(_)
-            | ArtifactPayload::Setting(_)
-            | ArtifactPayload::BusinessPack(_)
-            | ArtifactPayload::Policy(_)
-            | ArtifactPayload::Derived(_)
-            | ArtifactPayload::SourceSchema(_)
-            | ArtifactPayload::Mapping(_)
-            | ArtifactPayload::Law(_)
-            | ArtifactPayload::DefinedConcept(_)
-            | ArtifactPayload::Labels(_)
-            | ArtifactPayload::Model(_) => None,
+    Ok(envelopes
+        .into_iter()
+        .filter_map(|envelope| {
+            let ArtifactPayload::Entity(entity) = envelope.payload else {
+                return None;
+            };
+            entity
+                .object_type
+                .as_value()
+                .and_then(|value| value.decode::<ObjectTypeDef>().ok())
         })
-        .collect();
-    let raw_value = serde_json::to_value(&raw_defs).map_err(Refusal::host)?;
-    let defs: Vec<ObjectTypeDef> = serde_json::from_value(raw_value).unwrap_or_default();
-    Ok(defs)
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -641,27 +589,20 @@ struct LineageLatestTarget {
     key: String,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct LineageQueryTarget {
-    #[serde(default)]
-    fact: Option<FactRef>,
-    #[serde(default)]
-    latest: Option<LineageLatestTarget>,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LineageOpInput {
     #[serde(default)]
     lineage: Option<LineageInput>,
-    #[serde(flatten)]
-    target: LineageQueryTarget,
+    #[serde(default)]
+    fact: Option<FactRef>,
+    #[serde(default)]
+    latest: Option<LineageLatestTarget>,
     #[serde(default, alias = "object_types")]
     object_types: Vec<ObjectTypeDef>,
 }
 
-fn node_kind_label(kind: LineageNodeKind) -> &'static str {
+const fn node_kind_label(kind: LineageNodeKind) -> &'static str {
     match kind {
         LineageNodeKind::Fact => "fact",
         LineageNodeKind::Commit => "commit",
@@ -692,23 +633,10 @@ fn serialize_chain(chain: &norn_projections::lineage::CausalChain) -> Value {
         .edges
         .iter()
         .map(|e| {
-            let kind = match &e.kind {
-                LineageEdgeKind::WrittenBy
-                | LineageEdgeKind::Read
-                | LineageEdgeKind::DecidedBy
-                | LineageEdgeKind::Consumed
-                | LineageEdgeKind::ScheduledBy
-                | LineageEdgeKind::ObservedFrom
-                | LineageEdgeKind::MappedBy
-                | LineageEdgeKind::DerivedFrom
-                | LineageEdgeKind::BackedBy
-                | LineageEdgeKind::RecordOf
-                | LineageEdgeKind::Link(_) => e.kind.name(),
-            };
             json!({
                 "from": e.from,
                 "to": e.to,
-                "kind": kind,
+                "kind": e.kind.name(),
                 "detail": e.detail,
             })
         })
@@ -720,15 +648,25 @@ fn serialize_chain(chain: &norn_projections::lineage::CausalChain) -> Value {
     })
 }
 
+fn view_node_json(name: &ObjectTypeName, links: &[norn_projections::lineage::ViewLink]) -> Value {
+    json!({
+        "objectType": name.as_str(),
+        "links": links
+            .iter()
+            .map(|l| json!({"id": l.id.as_str(), "target": l.target.as_str()}))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn run_lineage<E: SqlEngine>(host: &DevHost<E>, input: Value) -> Result<Value, Refusal> {
     let parsed: LineageOpInput = parse_input(input, "lineage")?;
     let mut out = serde_json::Map::new();
     if let Some(lineage) = &parsed.lineage {
-        if let Some(fact) = &parsed.target.fact {
+        if let Some(fact) = &parsed.fact {
             let chain = explain(lineage, fact)
                 .map_err(|error| science_refusal("science.lineage.failed", error))?;
             out.insert("causalChain".to_owned(), serialize_chain(&chain));
-        } else if let Some(latest) = &parsed.target.latest {
+        } else if let Some(latest) = &parsed.latest {
             let chain = explain_latest(
                 lineage,
                 &ObjectTypeName(latest.object_type.clone()),
@@ -748,23 +686,13 @@ fn run_lineage<E: SqlEngine>(host: &DevHost<E>, input: Value) -> Result<Value, R
         .business
         .types
         .iter()
-        .map(|t| {
-            json!({
-                "objectType": t.name.as_str(),
-                "links": t.links.iter().map(|l| json!({"id": l.id.as_str(), "target": l.target.as_str()})).collect::<Vec<_>>(),
-            })
-        })
+        .map(|t| view_node_json(&t.name, &t.links))
         .collect();
     let technical_assets: Vec<Value> = views
         .technical
         .assets
         .iter()
-        .map(|a| {
-            json!({
-                "objectType": a.name.as_str(),
-                "links": a.links.iter().map(|l| json!({"id": l.id.as_str(), "target": l.target.as_str()})).collect::<Vec<_>>(),
-            })
-        })
+        .map(|a| view_node_json(&a.name, &a.links))
         .collect();
     out.insert(
         "views".to_owned(),

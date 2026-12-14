@@ -14,8 +14,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 use norn_cell::retained::{
@@ -1931,11 +1929,8 @@ pub fn list_definitions<E: SqlEngine>(
         .cursor
         .as_deref()
         .map(|cursor| {
-            let bytes = URL_SAFE_NO_PAD
-                .decode(cursor)
-                .map_err(|_malformed| cursor_invalid())?;
             let cursor: Cursor =
-                serde_json::from_slice(&bytes).map_err(|_malformed| cursor_invalid())?;
+                crate::routes::b64url::decode_json(cursor).ok_or_else(cursor_invalid)?;
             if cursor.k != kind || cursor.r != include_retired || cursor.u != query.uses {
                 return Err(cursor_invalid());
             }
@@ -1989,7 +1984,7 @@ pub fn list_definitions<E: SqlEngine>(
                     a: last.definition.id.clone(),
                     u: query.uses.clone(),
                 })
-                .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+                .map(crate::routes::b64url::encode)
                 .map_err(Refusal::host)
             })
             .transpose()?

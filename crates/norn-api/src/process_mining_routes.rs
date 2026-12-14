@@ -196,16 +196,10 @@ pub fn authorize_process_mining<'h, E: SqlEngine>(
     scope: &ScopeQuery,
     actor: Option<&str>,
 ) -> Result<ProcessMiningReader<'h>, Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    let guard = crate::routes::admit_definition_read(
-        host,
-        scope.org_id.as_deref(),
-        scope.environment_id.as_deref(),
-        Some(actor),
-    )?;
+    let guard = crate::routes::authorize_scoped_read(host, scope, actor)?;
     Ok(ProcessMiningReader {
         guard,
-        actor: actor.to_owned(),
+        actor: actor.ok_or_else(read_denied)?.to_owned(),
     })
 }
 

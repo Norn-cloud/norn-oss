@@ -343,6 +343,7 @@ pub trait GatewayTransport: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct HttpGatewayTransport {
     timeout: Duration,
+    agent: ureq::Agent,
 }
 
 impl HttpGatewayTransport {
@@ -353,23 +354,25 @@ impl HttpGatewayTransport {
                 "timeout_ms must be between 1 and {MAX_TIMEOUT_MS}"
             )));
         }
-        Ok(Self {
-            timeout: Duration::from_millis(timeout_ms),
-        })
+        let timeout = Duration::from_millis(timeout_ms);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        Ok(Self { timeout, agent })
     }
 }
 
 impl GatewayTransport for HttpGatewayTransport {
     fn post_json(&self, request: &GatewayHttpRequest) -> Result<GatewayHttpResponse, GatewayError> {
         let bounded_timeout = Duration::from_millis(request.timeout_ms).min(self.timeout);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(bounded_timeout))
-            .build()
-            .into();
-        let mut call = agent.post(&request.url);
+        let mut call = self.agent.post(&request.url);
+        if bounded_timeout < self.timeout {
+            call = call.config().timeout_global(Some(bounded_timeout)).build();
+        }
         for (key, value) in &request.headers {
             call = call.header(key, value);
         }

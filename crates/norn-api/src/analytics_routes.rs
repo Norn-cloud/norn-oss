@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
 use norn_cell::analytics::{
-    EngineRefusal, EvaluateRequest, EvaluateResponse, ExportFormat, ExportRequest, FileFormat,
-    FileSource, FrontierResponse, LandRequest, LandResponse, LoadRequest, RuleCheck, SettleRequest,
-    Source, StoreRequest, StoredObject, TableSchema, TenantId, dataset_cache_id, hex_digest,
+    EngineOutcome, EngineRefusal, EvaluateRequest, EvaluateResponse, ExportFormat, ExportRequest,
+    FileFormat, FileSource, FrontierRequest, FrontierResponse, LandRequest, LandResponse,
+    LineageRequest, LineageResponse, LoadRequest, PageRequest, PageResponse, ProfileRequest,
+    ProfileResponse, RuleCheck, SettleRequest, Source, StoreRequest, StoredObject, SyncRequest,
+    TableSchema, TenantId, dataset_cache_id, hex_digest,
 };
 use norn_cell::compute::{QueryContext, QueryResult, RowVisibilityRole};
 use norn_cell::dataset_manifest::{
@@ -89,10 +91,39 @@ pub trait Transport: Send + Sync {
     fn resumed(&self) -> Option<EngineAnswer>;
     /// Perform `call` now, or `None` when the host must perform it and re-enter.
     fn call(&self, call: &EngineCall) -> Option<EngineAnswer>;
+    /// Direct in-process mirror frontier read avoiding JSON encode/decode.
+    fn frontier_direct(&self, _request: &FrontierRequest) -> Option<EngineOutcome<FrontierResponse>> {
+        None
+    }
+    /// Direct in-process mirror sync batch avoiding JSON encode/decode.
+    fn sync_direct(&self, _request: &SyncRequest) -> Option<EngineOutcome<FrontierResponse>> {
+        None
+    }
+    /// Direct in-process question evaluation avoiding JSON encode/decode and re-entry.
+    fn evaluate_direct(
+        &self,
+        _request: &EvaluateRequest,
+    ) -> Option<EngineOutcome<EvaluateResponse>> {
+        None
+    }
+    /// Direct in-process object page query avoiding JSON encode/decode and re-entry.
+    fn page_direct(&self, _request: &PageRequest) -> Option<EngineOutcome<PageResponse>> {
+        None
+    }
+    /// Direct in-process column profile avoiding JSON encode/decode and re-entry.
+    fn profile_direct(&self, _request: &ProfileRequest) -> Option<EngineOutcome<ProfileResponse>> {
+        None
+    }
+    /// Direct in-process dataset lineage avoiding JSON encode/decode and re-entry.
+    fn lineage_direct(&self, _request: &LineageRequest) -> Option<EngineOutcome<LineageResponse>> {
+        None
+    }
 }
 
 mod mirror_consumer;
-use mirror_consumer::engine_failure;
+use mirror_consumer::{
+    engine_failure, engine_page, engine_profile, refused_code, try_direct,
+};
 pub use mirror_consumer::{mirror_batch, mirror_head};
 
 mod answer_gate;
@@ -112,16 +143,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, CellError> {
 /// A Core 03 refusal the engine reported, as the cell's own.
 fn refused(body: &str) -> CellError {
     let code = decode::<EngineRefusal>(body).map_or_default(|r| r.code);
-    for known in [
-        UNSUPPORTED_ENGINE,
-        "core.compute.bound_exceeded",
-        "core.compute.stale_input",
-    ] {
-        if code == known {
-            return CellError::ComputeRefused(known);
-        }
-    }
-    CellError::Engine(format!("the analytics engine refused: {code}"))
+    refused_code(&code)
 }
 
 /// ANALYTICS-FRONTIER-1: catch up the mirror before issuing the read.
@@ -197,6 +219,15 @@ fn evaluate_on<E: SqlEngine>(
         .answers(&request.query, &request.source)
     {
         return Err(CellError::ComputeRefused(UNSUPPORTED_ENGINE));
+    }
+    if let Some(direct) = try_direct(
+        store,
+        transport,
+        tenant,
+        mirror_world(&request.source),
+        || transport.evaluate_direct(request),
+    ) {
+        return direct;
     }
     let call = EngineCall::new("evaluate", request)?;
     let answer = exchange(
@@ -1594,21 +1625,25 @@ pub fn dataset_lineage<E: SqlEngine>(
         return Err(crate::object_routes::not_found());
     }
     let tenant = TenantId::of_scope(&host.scope().key());
-    let call = EngineCall::new(
-        "lineage",
-        &LineageRequest {
-            tenant: tenant.clone(),
-            table: object_type.to_owned(),
-            load: manifest.load.clone(),
-            row,
-        },
-    )
-    .map_err(engine_failure)?;
-    let answer = exchange(store, transport, &tenant, None, &call).map_err(engine_failure)?;
-    if answer.status != 200 {
-        return Err(engine_failure(refused(&answer.body)));
-    }
-    let found: LineageResponse = decode(&answer.body).map_err(engine_failure)?;
+    let request = LineageRequest {
+        tenant: tenant.clone(),
+        table: object_type.to_owned(),
+        load: manifest.load.clone(),
+        row,
+    };
+    let found: LineageResponse = if let Some(direct) =
+        try_direct(store, transport, &tenant, None, || {
+            transport.lineage_direct(&request)
+        }) {
+        direct.map_err(engine_failure)?
+    } else {
+        let call = EngineCall::new("lineage", &request).map_err(engine_failure)?;
+        let answer = exchange(store, transport, &tenant, None, &call).map_err(engine_failure)?;
+        if answer.status != 200 {
+            return Err(engine_failure(refused(&answer.body)));
+        }
+        decode(&answer.body).map_err(engine_failure)?
+    };
     let file = |file: &ManifestFile| NornLineageFile {
         uri: file.uri.clone(),
         sha256: file.sha256.clone(),
@@ -1840,35 +1875,6 @@ fn page_order(
     ))
 }
 
-/// One records page from the engine. A cursor whose dataset was loaded
-/// again since reads as `object.snapshot_moved`.
-fn engine_page<E: SqlEngine>(
-    store: &HostStore<E>,
-    transport: &dyn Transport,
-    request: &norn_cell::analytics::PageRequest,
-    continued: bool,
-) -> Result<norn_cell::analytics::PageResponse, Refusal> {
-    let call = EngineCall::new("page", request).map_err(engine_failure)?;
-    let answer = exchange(
-        store,
-        transport,
-        &request.tenant,
-        mirror_world(&request.source),
-        &call,
-    )
-    .map_err(engine_failure)?;
-    if answer.status != 200 {
-        let error = refused(&answer.body);
-        if continued
-            && matches!(error, CellError::ComputeRefused(code) if code == "core.compute.stale_input")
-        {
-            return Err(crate::object_routes::snapshot_moved());
-        }
-        return Err(engine_failure(error));
-    }
-    decode(&answer.body).map_err(engine_failure)
-}
-
 /// One dataset row as the grid shows it: withheld (no values, no version)
 /// for a caller without Values.
 /// MANIFEST-MARK-1: how a dataset's marked columns are projected for a reader.
@@ -1982,26 +1988,17 @@ pub fn record_object<E: SqlEngine>(
         Ok(())
     })?;
     let tenant = TenantId::of_scope(&host.scope().key());
-    let call = EngineCall::new(
-        "page",
-        &PageRequest {
-            tenant: tenant.clone(),
-            source: source.clone(),
-            filters: Vec::new(),
-            sort: Vec::new(),
-            ids: vec![id.to_owned()],
-            offset: 0,
-            limit: 1,
-            model_pin: Some(store.model().model_hash().to_owned()),
-        },
-    )
-    .map_err(engine_failure)?;
-    let answer = exchange(store, transport, &tenant, mirror_world(&source), &call)
-        .map_err(engine_failure)?;
-    if answer.status != 200 {
-        return Err(engine_failure(refused(&answer.body)));
-    }
-    let page: PageResponse = decode(&answer.body).map_err(engine_failure)?;
+    let request = PageRequest {
+        tenant,
+        source,
+        filters: Vec::new(),
+        sort: Vec::new(),
+        ids: vec![id.to_owned()],
+        offset: 0,
+        limit: 1,
+        model_pin: Some(store.model().model_hash().to_owned()),
+    };
+    let page: PageResponse = engine_page(store, transport, &request, false)?;
     let row = page
         .rows
         .into_iter()
@@ -2154,31 +2151,6 @@ fn decide_profile<E: SqlEngine>(
     }
 }
 
-fn profile_exchange<E: SqlEngine>(
-    store: &HostStore<E>,
-    transport: &dyn Transport,
-    tenant: &TenantId,
-    source: &Source,
-    call: &EngineCall,
-    resumed: Option<EngineAnswer>,
-) -> Result<norn_cell::analytics::ProfileResponse, Refusal> {
-    use crate::object_routes::snapshot_moved;
-    if matches!(&resumed, Some(a) if a.op == call.op && a.digest != call.digest) {
-        return Err(snapshot_moved());
-    }
-    let world = mirror_world(source);
-    let answer =
-        exchange_from(store, transport, tenant, world, call, resumed).map_err(engine_failure)?;
-    if answer.status != 200 {
-        let err = refused(&answer.body);
-        if matches!(err, CellError::ComputeRefused("core.compute.stale_input")) {
-            return Err(snapshot_moved());
-        }
-        return Err(engine_failure(err));
-    }
-    decode(&answer.body).map_err(engine_failure)
-}
-
 /// HOST-READ-5 on the engine: authorized column profile.
 ///
 /// # Errors
@@ -2234,18 +2206,14 @@ pub fn profile_objects<E: SqlEngine>(
     let model_pin = store.model().model_hash().to_owned();
     let table = store.analytics_table(object_type).map_err(engine_failure)?;
     let tenant = TenantId::of_scope(&host.scope().key());
-    let call = EngineCall::new(
-        "profile",
-        &ProfileRequest {
-            tenant: tenant.clone(),
-            source: source.clone(),
-            columns: table.columns.iter().map(|c| c.id.clone()).collect(),
-            model_pin: model_pin.clone(),
-            cell_revision: format!("{start_version:?}"),
-        },
-    )
-    .map_err(engine_failure)?;
-    let profile = profile_exchange(store, transport, &tenant, &source, &call, resumed)?;
+    let request = ProfileRequest {
+        tenant: tenant.clone(),
+        source: source.clone(),
+        columns: table.columns.iter().map(|c| c.id.clone()).collect(),
+        model_pin: model_pin.clone(),
+        cell_revision: format!("{start_version:?}"),
+    };
+    let profile = engine_profile(store, transport, &request, resumed)?;
     let schema_pin = matches!(source, Source::Mirror { .. }).then_some(table.pin.as_str());
     if store.model().model_hash() != model_pin
         || version_of(&store.read())? != start_version

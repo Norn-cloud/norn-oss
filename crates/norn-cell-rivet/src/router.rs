@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key, now_ms};
 use crate::config::{HostConfig, HostProfile};
-use crate::gate::{Admission, Gate};
+use crate::gate::{Admission, GATE_TICKET_HEADER, Gate};
 use crate::session::SESSION_ACTOR;
 use crate::session::capability::SessionSigner;
 use crate::session::frame::{
@@ -155,12 +155,27 @@ impl Router {
 
     /// The gate's answer for a request carrying `headers` to `target`, as a
     /// refusal when it is not admitted.
-    async fn admitted(&self, headers: &HeaderMap, target: &Target) -> Result<(), Box<Response>> {
+    async fn admitted(
+        &self,
+        headers: &HeaderMap,
+        target: &Target,
+        mint_ticket: bool,
+    ) -> Result<Option<String>, Box<Response>> {
         let authorization = headers
             .get("authorization")
             .and_then(|value| value.to_str().ok());
-        match self.gate.admit(authorization, target.scope.as_ref()).await {
-            Admission::Admit => Ok(()),
+        let (decision, ticket) = if mint_ticket {
+            self.gate
+                .admit_verified(authorization, target.scope.as_ref())
+                .await
+        } else {
+            (
+                self.gate.admit(authorization, target.scope.as_ref()).await,
+                None,
+            )
+        };
+        match decision {
+            Admission::Admit => Ok(ticket),
             Admission::Deny => Err(Box::new(denied())),
             Admission::Unavailable => Err(Box::new(unavailable_now())),
         }
@@ -295,6 +310,38 @@ impl Router {
         response
     }
 
+    fn forward_headers(
+        &self,
+        incoming: &HeaderMap,
+        scope: Option<&CellScope>,
+        ticket: Option<&str>,
+    ) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in incoming {
+            let name_text = name.as_str();
+            if name_text == "if-none-match" {
+                headers.append(name.clone(), value.clone());
+            } else if name_text == "authorization"
+                || name_text == "content-type"
+                || (self.config.conformance && name_text.starts_with("x-norn-conformance-"))
+            {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
+        if let Some(scope) = scope
+            && let Ok(value) =
+                HeaderValue::from_str(&json!([scope.org_id, scope.environment_id]).to_string())
+        {
+            headers.insert(CELL_HEADER, value);
+        }
+        if let Some(ticket) = ticket
+            && let Ok(value) = HeaderValue::from_str(ticket)
+        {
+            headers.insert(GATE_TICKET_HEADER, value);
+        }
+        headers
+    }
+
     async fn dispatch(self: &Arc<Self>, request: Request) -> Response {
         if request.method() == Method::OPTIONS {
             return StatusCode::NO_CONTENT.into_response();
@@ -314,9 +361,13 @@ impl Router {
         if let Some((kind, resource_key)) = parse_session_ws_path(&path) {
             return self.session_ws(request, target, kind, resource_key).await;
         }
-        if let Err(refused) = self.admitted(request.headers(), &target).await {
-            return *refused;
-        }
+        let ticket = match self
+            .admitted(request.headers(), &target, !self.config.conformance)
+            .await
+        {
+            Ok(ticket) => ticket,
+            Err(refused) => return *refused,
+        };
         let limit = crate::actor::request_body_limit(&path, request.method());
         let (parts, body) = request.into_parts();
         let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
@@ -336,24 +387,7 @@ impl Router {
         } else {
             None
         };
-        let mut headers = HeaderMap::new();
-        for (name, value) in &parts.headers {
-            let name_text = name.as_str();
-            if name_text == "if-none-match" {
-                headers.append(name.clone(), value.clone());
-            } else if name_text == "authorization"
-                || name_text == "content-type"
-                || (self.config.conformance && name_text.starts_with("x-norn-conformance-"))
-            {
-                headers.insert(name.clone(), value.clone());
-            }
-        }
-        if let Some(scope) = &target.scope
-            && let Ok(value) =
-                HeaderValue::from_str(&json!([scope.org_id, scope.environment_id]).to_string())
-        {
-            headers.insert(CELL_HEADER, value);
-        }
+        let headers = self.forward_headers(&parts.headers, target.scope.as_ref(), ticket.as_deref());
         let forwarded = if target.query.is_empty() {
             path.clone()
         } else {
@@ -435,7 +469,7 @@ impl Router {
                 false,
             );
         };
-        if let Err(refused) = self.admitted(&parts.headers, &target).await {
+        if let Err(refused) = self.admitted(&parts.headers, &target, false).await {
             return *refused;
         }
         let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
@@ -482,48 +516,7 @@ impl Router {
         upstream
             .send(UpstreamMessage::text(hello.to_string()))
             .await?;
-        let (mut to_cell, mut from_cell) = upstream.split();
-        let (mut to_client, mut from_client) = client.split();
-        let inbound = async {
-            while let Some(Ok(message)) = from_client.next().await {
-                let forwarded = match message {
-                    Message::Text(text) => UpstreamMessage::text(text.as_str()),
-                    Message::Binary(bytes) => UpstreamMessage::binary(bytes),
-                    Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => continue,
-                };
-                if to_cell.send(forwarded).await.is_err() {
-                    break;
-                }
-            }
-            let _closed = to_cell.close().await;
-        };
-        let outbound = async {
-            while let Some(Ok(message)) = from_cell.next().await {
-                let forwarded = match message {
-                    UpstreamMessage::Text(text) => Message::text(text.as_str()),
-                    UpstreamMessage::Binary(bytes) => Message::binary(bytes),
-                    UpstreamMessage::Close(frame) => {
-                        let frame = frame.map(|frame| axum::extract::ws::CloseFrame {
-                            code: frame.code.into(),
-                            reason: frame.reason.as_str().into(),
-                        });
-                        let _closed = to_client.send(Message::Close(frame)).await;
-                        break;
-                    }
-                    UpstreamMessage::Ping(_)
-                    | UpstreamMessage::Pong(_)
-                    | UpstreamMessage::Frame(_) => continue,
-                };
-                if to_client.send(forwarded).await.is_err() {
-                    break;
-                }
-            }
-        };
-        tokio::select! {
-            () = inbound => {}
-            () = outbound => {}
-        }
+        bridge_ws(client, upstream).await;
         Ok(())
     }
 
@@ -605,7 +598,7 @@ impl Router {
                     false,
                 );
             }
-            if let Err(refused) = self.admitted(&parts.headers, &target).await {
+            if let Err(refused) = self.admitted(&parts.headers, &target, false).await {
                 return *refused;
             }
         }
@@ -643,49 +636,58 @@ impl Router {
         upstream
             .send(UpstreamMessage::text(hello.to_string()))
             .await?;
-        let (mut to_session, mut from_session) = upstream.split();
-        let (mut to_client, mut from_client) = client.split();
-        let inbound = async {
-            while let Some(Ok(message)) = from_client.next().await {
-                let forwarded = match message {
-                    Message::Text(text) => UpstreamMessage::text(text.as_str()),
-                    Message::Binary(bytes) => UpstreamMessage::binary(bytes),
-                    Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => continue,
-                };
-                if to_session.send(forwarded).await.is_err() {
-                    break;
-                }
-            }
-            let _closed = to_session.close().await;
-        };
-        let outbound = async {
-            while let Some(Ok(message)) = from_session.next().await {
-                let forwarded = match message {
-                    UpstreamMessage::Text(text) => Message::text(text.as_str()),
-                    UpstreamMessage::Binary(bytes) => Message::binary(bytes),
-                    UpstreamMessage::Close(frame) => {
-                        let frame = frame.map(|frame| axum::extract::ws::CloseFrame {
-                            code: frame.code.into(),
-                            reason: frame.reason.as_str().into(),
-                        });
-                        let _closed = to_client.send(Message::Close(frame)).await;
-                        break;
-                    }
-                    UpstreamMessage::Ping(_)
-                    | UpstreamMessage::Pong(_)
-                    | UpstreamMessage::Frame(_) => continue,
-                };
-                if to_client.send(forwarded).await.is_err() {
-                    break;
-                }
-            }
-        };
-        tokio::select! {
-            () = inbound => {}
-            () = outbound => {}
-        }
+        bridge_ws(client, upstream).await;
         Ok(())
+    }
+}
+
+async fn bridge_ws<S, E>(client: ClientSocket, upstream: S)
+where
+    S: futures::Stream<Item = Result<UpstreamMessage, E>>
+        + futures::Sink<UpstreamMessage>
+        + Unpin,
+{
+    let (mut to_upstream, mut from_upstream) = upstream.split();
+    let (mut to_client, mut from_client) = client.split();
+    let inbound = async {
+        while let Some(Ok(message)) = from_client.next().await {
+            let forwarded = match message {
+                Message::Text(text) => UpstreamMessage::text(text.as_str()),
+                Message::Binary(bytes) => UpstreamMessage::binary(bytes),
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) => continue,
+            };
+            if to_upstream.send(forwarded).await.is_err() {
+                break;
+            }
+        }
+        let _closed = to_upstream.close().await;
+    };
+    let outbound = async {
+        while let Some(Ok(message)) = from_upstream.next().await {
+            let forwarded = match message {
+                UpstreamMessage::Text(text) => Message::text(text.as_str()),
+                UpstreamMessage::Binary(bytes) => Message::binary(bytes),
+                UpstreamMessage::Close(frame) => {
+                    let frame = frame.map(|frame| axum::extract::ws::CloseFrame {
+                        code: frame.code.into(),
+                        reason: frame.reason.as_str().into(),
+                    });
+                    let _closed = to_client.send(Message::Close(frame)).await;
+                    break;
+                }
+                UpstreamMessage::Ping(_)
+                | UpstreamMessage::Pong(_)
+                | UpstreamMessage::Frame(_) => continue,
+            };
+            if to_client.send(forwarded).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = inbound => {}
+        () = outbound => {}
     }
 }
 

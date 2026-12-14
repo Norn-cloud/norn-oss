@@ -1,6 +1,6 @@
 pub mod dispatch;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
 use norn_api::olap_credential::Issuer;
@@ -8,15 +8,30 @@ use norn_api::olap_credential::Issuer;
     any(feature = "datafusion", feature = "duckdb"),
     not(target_arch = "wasm32")
 ))]
+use norn_cell::analytics::{AnalyticalEngine, dispatch_evaluate, dispatch_members};
 use norn_cell::analytics::{
-    AnalyticalEngine, EngineOutcome, EngineRefusal, dispatch_evaluate, dispatch_members,
+    EngineCapabilities, EngineOutcome, EngineRefusal, EvaluateRequest, EvaluateResponse,
+    LineageRequest, LineageResponse, PageRequest, PageResponse, ProfileRequest, ProfileResponse,
+    TenantId,
 };
-use norn_cell::analytics::{EngineCapabilities, TenantId};
 #[cfg(all(
     any(feature = "datafusion", feature = "duckdb"),
     not(target_arch = "wasm32")
 ))]
 use serde::Serialize;
+
+/// Direct in-process analytics execution seam avoiding JSON encode/decode and
+/// full request re-entry on embedded engines.
+pub trait DirectEngine: Send + Sync {
+    /// Execute a lowered question directly.
+    fn evaluate(&self, request: &EvaluateRequest) -> EngineOutcome<EvaluateResponse>;
+    /// Execute a records page query directly.
+    fn page(&self, request: &PageRequest) -> EngineOutcome<PageResponse>;
+    /// Execute a column profile directly.
+    fn profile(&self, request: &ProfileRequest) -> EngineOutcome<ProfileResponse>;
+    /// Execute a dataset row lineage query directly.
+    fn lineage(&self, request: &LineageRequest) -> EngineOutcome<LineageResponse>;
+}
 
 /// The Durable Object transport: a call ends the request; the Worker performs
 /// it and re-enters with the answer. OLAP-CRED-1: each call it hands the
@@ -26,6 +41,7 @@ pub struct Exchange {
     authority: Authority,
     tenant: TenantId,
     capabilities: EngineCapabilities,
+    direct: Option<Arc<dyn DirectEngine>>,
     answer: Mutex<Option<EngineAnswer>>,
     pending: Mutex<Option<EngineCall>>,
 }
@@ -46,9 +62,17 @@ impl Exchange {
             }),
             tenant,
             capabilities,
+            direct: None,
             answer: Mutex::new(None),
             pending: Mutex::new(None),
         }
+    }
+
+    /// Attach a direct in-process analytics engine for typed read operations.
+    #[must_use]
+    pub fn with_direct(mut self, direct: Arc<dyn DirectEngine>) -> Self {
+        self.direct = Some(direct);
+        self
     }
 
     /// Re-enter with the answer to the previous call.
@@ -95,6 +119,40 @@ impl Transport for Exchange {
     fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(call.clone());
         None
+    }
+    fn evaluate_direct(&self, request: &EvaluateRequest) -> Option<EngineOutcome<EvaluateResponse>> {
+        self.run_direct(&request.tenant, |direct| direct.evaluate(request))
+    }
+    fn page_direct(&self, request: &PageRequest) -> Option<EngineOutcome<PageResponse>> {
+        self.run_direct(&request.tenant, |direct| direct.page(request))
+    }
+    fn profile_direct(&self, request: &ProfileRequest) -> Option<EngineOutcome<ProfileResponse>> {
+        self.run_direct(&request.tenant, |direct| direct.profile(request))
+    }
+    fn lineage_direct(&self, request: &LineageRequest) -> Option<EngineOutcome<LineageResponse>> {
+        self.run_direct(&request.tenant, |direct| direct.lineage(request))
+    }
+}
+
+impl Exchange {
+    fn run_direct<T>(
+        &self,
+        tenant: &TenantId,
+        run: impl FnOnce(&dyn DirectEngine) -> EngineOutcome<T>,
+    ) -> Option<EngineOutcome<T>> {
+        let direct = self.direct.as_ref()?;
+        Some(if *tenant == self.tenant {
+            run(direct.as_ref())
+        } else {
+            Err(unauthorized_tenant())
+        })
+    }
+}
+
+fn unauthorized_tenant() -> EngineRefusal {
+    EngineRefusal {
+        code: "analytics.unauthorized".to_owned(),
+        detail: "the caller is not the cell".to_owned(),
     }
 }
 
@@ -173,6 +231,24 @@ impl<A: AnalyticalEngine> Transport for InProcess<A> {
             status,
             body,
         })
+    }
+    fn frontier_direct(&self, request: &FrontierRequest) -> Option<EngineOutcome<FrontierResponse>> {
+        Some(self.0.mirror_frontier(request))
+    }
+    fn sync_direct(&self, request: &SyncRequest) -> Option<EngineOutcome<FrontierResponse>> {
+        Some(self.0.mirror_sync(request))
+    }
+    fn evaluate_direct(&self, request: &EvaluateRequest) -> Option<EngineOutcome<EvaluateResponse>> {
+        Some(dispatch_evaluate(&self.0, request))
+    }
+    fn page_direct(&self, request: &PageRequest) -> Option<EngineOutcome<PageResponse>> {
+        Some(self.0.query_page(request))
+    }
+    fn profile_direct(&self, request: &ProfileRequest) -> Option<EngineOutcome<ProfileResponse>> {
+        Some(self.0.profile_objects(request))
+    }
+    fn lineage_direct(&self, request: &LineageRequest) -> Option<EngineOutcome<LineageResponse>> {
+        Some(self.0.query_lineage(request))
     }
 }
 

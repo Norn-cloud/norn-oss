@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use crate::{host::DevHost, refusal::Refusal};
 use norn_cell::engine::SqlEngine;
@@ -451,8 +450,7 @@ pub fn expires_at(authorization: &str) -> Option<u64> {
     }
 
     let payload = authorization.strip_prefix("Bearer ")?.split('.').nth(1)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let claims: Claims = serde_json::from_slice(&bytes).ok()?;
+    let claims: Claims = crate::routes::b64url::decode_json(payload)?;
     Some(claims.exp.saturating_mul(1000))
 }
 
@@ -487,7 +485,7 @@ fn a_batch_reuses_a_reply_only_for_the_same_authority_epoch_and_cacheable_path(
     let mut model: BTreeMap<(u8, bool), String> = BTreeMap::new();
     let mut evaluations = 0_u32;
     for (bits, page, cursor, exp) in reads {
-        let token = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
+        let token = crate::routes::b64url::encode(format!(r#"{{"exp":{exp}}}"#));
         let authorization = format!("Bearer e30.{token}.sig");
         let authority = LiveAuthority {
             scope: if bits & 1 == 0 {

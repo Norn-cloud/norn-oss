@@ -6,7 +6,6 @@
 
 use super::DevHost;
 use crate::{refusal::Refusal, scope::CellScope, uploads::sha256_hex};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use norn_cell::{HostStore, InstalledDefinitionInput, InstalledDefinitionSet, engine::SqlEngine};
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,9 +179,9 @@ impl PackSeal {
         Ok(Some(serde_json::json!({
             "reviewSha256": sha256_hex(&bytes),
             "rootSha256": sha256_hex(self.root.as_bytes()),
-            "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+            "signature": crate::routes::b64url::encode(signature.to_bytes()),
             "reason": norn_ir::canonical::nfc(reason),
-            "reasonUtf8": URL_SAFE_NO_PAD.encode(reason.as_bytes()),
+            "reasonUtf8": crate::routes::b64url::encode(reason.as_bytes()),
             "inheritedGuarantees": false,
             "baseVersion": active.version,
         })))
@@ -196,7 +195,7 @@ fn stored_approval(receipt: &serde_json::Value) -> Result<(String, Signature), R
             .get(key)
             .and_then(serde_json::Value::as_str)
             .ok_or_else(denied)?;
-        URL_SAFE_NO_PAD.decode(encoded).map_err(|_error| denied())
+        crate::routes::b64url::decode(encoded).ok_or_else(denied)
     };
     let reason = String::from_utf8(decode("reasonUtf8")?).map_err(|_error| denied())?;
     let signature = Signature::from_slice(&decode("signature")?).map_err(|_error| denied())?;

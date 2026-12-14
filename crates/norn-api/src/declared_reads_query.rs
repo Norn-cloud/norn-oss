@@ -188,6 +188,95 @@ impl DeclaredReads {
             stage,
         }
     }
+
+    /// Uniform row-level read decision across every concrete row of the type
+    /// `access` names: `Some(true)` if unconditionally permitted, `Some(false)`
+    /// if row-independent and denied for every concrete subtype, else `None`.
+    #[must_use]
+    pub fn uniform_decision(
+        &self,
+        caller: &ReadCaller<'_>,
+        access: &AccessRequest,
+    ) -> Option<bool> {
+        let resource = access.resource();
+        let Some(types) = self.descendants.get(&resource.object_type) else {
+            return Some(true);
+        };
+        let mut all_true = true;
+        let mut all_false = true;
+        for concrete in types {
+            let ok = self.permits_inner(
+                false,
+                caller,
+                access.scope(),
+                (concrete, &resource.id, &resource.scope),
+                access.capability(),
+                super::ReadStage::Row(&super::EMPTY_ATTRS),
+            );
+            all_true &= ok;
+            all_false &= !ok;
+        }
+        if all_true {
+            Some(true)
+        } else if all_false && self.is_row_independent(&resource.object_type) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
+/// Every admitted object type and the names it is: itself, its transitive
+/// supertypes, and its implemented interfaces.
+#[must_use]
+pub fn type_ancestry(model: &norn_cell::Model) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let names: Vec<&str> = model
+        .object_types()
+        .map(|def| def.name.as_str())
+        .chain(model.interfaces().map(|def| def.name.as_str()))
+        .collect();
+    model
+        .object_types()
+        .map(|def| {
+            let concrete = def.name.as_str();
+            let lineage = names
+                .iter()
+                .filter(|name| **name == concrete || model.is_a(concrete, name))
+                .map(|name| (*name).to_owned())
+                .collect();
+            (concrete.to_owned(), lineage)
+        })
+        .collect()
+}
+
+/// Whether `action` declares `declared_type` (or an ancestor/lineage type)
+/// in its slice, aggregates, effect target, or `createLinks`, and any
+/// concrete subtype `concrete_type` belongs to that lineage.
+#[must_use]
+pub fn action_declares_slice_type(
+    ancestry: &BTreeMap<String, std::collections::BTreeSet<String>>,
+    action: &norn_ir::ActionRoot,
+    declared_type: &norn_ir::ObjectTypeName,
+    concrete_type: Option<&norn_ir::ObjectTypeName>,
+) -> bool {
+    let declared_matches = action.declares_slice_type(declared_type)
+        || ancestry.get(declared_type.as_str()).is_some_and(|lineage| {
+            lineage
+                .iter()
+                .any(|ty| action.declares_slice_type(&norn_ir::ObjectTypeName(ty.clone())))
+        })
+        || action.effect_program.as_ref().is_some_and(|effect| {
+            ancestry
+                .get(effect.target().object_kind)
+                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
+        });
+    let concrete_matches = concrete_type.is_none_or(|concrete| {
+        concrete == declared_type
+            || ancestry
+                .get(concrete.as_str())
+                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
+    });
+    declared_matches && concrete_matches
 }
 
 /// Compile [`DeclaredReads`] and extract each object type's resolved lineage

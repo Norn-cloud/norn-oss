@@ -38,8 +38,8 @@ use norn_ir::access::{
 };
 use norn_ir::{IrVersion01, ObjectTypeDef, ObjectTypeName};
 use norn_kernel::authz::{
-    self, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp, ResourceInput,
-    ScopeKey, UnboundProfile, VerifiedPrincipal,
+    self, ActorKind, AttrValue, AuthzSchema, Binding, Delegation, Pdp, ResourceInput, ScopeKey,
+    UnboundProfile, VerifiedPrincipal,
 };
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
@@ -121,6 +121,12 @@ impl GrantTable {
                 .definition_writers
                 .iter()
                 .any(|writer| roles.iter().any(|held| held == writer))
+    }
+
+    /// Whether `roles` hold a read grant and at least one declared decider role.
+    #[must_use]
+    pub(crate) fn decides(&self, roles: &[String], deciders: &[String]) -> bool {
+        !self.capabilities(roles).is_empty() && roles.iter().any(|held| deciders.contains(held))
     }
 }
 
@@ -253,7 +259,9 @@ pub use crate::connector_policy::{
 };
 
 mod read_rules;
-pub(crate) use read_rules::ReadRules;
+pub(crate) use read_rules::{
+    DisclosurePdps, ReadRules, invisible_if, permits_action_governed_slice,
+};
 
 /// The cell's action policy for its active definitions, replaced when they
 /// change; `None` serves no action.
@@ -281,8 +289,8 @@ pub struct ReadPolicy {
     actions: ActionSlot,
     reveal: RevealSlot,
     authority: AuthoritySlot,
-    /// [`REFUSAL_DISCLOSERS`] compiled, with no grant.
-    disclosure: Pdp,
+    /// [`REFUSAL_DISCLOSERS`] compiled and cached per caller.
+    disclosure: DisclosurePdps,
 }
 
 /// The physical scope as the PDP's scope key.
@@ -316,7 +324,7 @@ impl ReadPolicy {
             actions: Arc::default(),
             reveal: Arc::default(),
             authority: Arc::default(),
-            disclosure: REFUSAL_DISCLOSERS.compile()?,
+            disclosure: DisclosurePdps::new(REFUSAL_DISCLOSERS.compile()?),
         })
     }
 
@@ -365,8 +373,11 @@ impl ReadPolicy {
         if !reads.governs(&access.resource().object_type) {
             return true;
         }
-        self.verified(&access.principal().subject_id)
-            .is_some_and(|caller| reads.permits_request(&caller, access))
+        self.caller
+            .with_matching(&access.principal().subject_id, |caller| {
+                reads.permits_request(caller, access)
+            })
+            .unwrap_or(false)
     }
 
     /// whether the declared read or slice-read rules let the request's verified
@@ -378,8 +389,11 @@ impl ReadPolicy {
         if !reads.governs(&access.resource().object_type) {
             return true;
         }
-        self.verified(&access.principal().subject_id)
-            .is_some_and(|caller| reads.permits_slice_request(&caller, access))
+        self.caller
+            .with_matching(&access.principal().subject_id, |caller| {
+                reads.permits_slice_request(caller, access)
+            })
+            .unwrap_or(false)
     }
 
     /// whether the declared read rules let the request's verified
@@ -391,8 +405,11 @@ impl ReadPolicy {
         if !reads.governs_range(&access.resource().object_type) {
             return true;
         }
-        self.verified(&access.principal().subject_id)
-            .is_some_and(|caller| reads.unconditional(&caller, access))
+        self.caller
+            .with_matching(&access.principal().subject_id, |caller| {
+                reads.unconditional(caller, access)
+            })
+            .unwrap_or(false)
     }
 
     /// whether the declared read or slice-read rules let the request's verified
@@ -404,8 +421,11 @@ impl ReadPolicy {
         if !reads.governs_range(&access.resource().object_type) {
             return true;
         }
-        self.verified(&access.principal().subject_id)
-            .is_some_and(|caller| reads.unconditional_slice(&caller, access))
+        self.caller
+            .with_matching(&access.principal().subject_id, |caller| {
+                reads.unconditional_slice(caller, access)
+            })
+            .unwrap_or(false)
     }
 
     /// The read PDP as `GET /v1/access?objectType=` asks it about one
@@ -450,6 +470,12 @@ impl ReadPolicy {
         self.member(actor).or_else(|| self.timer_caller(actor))
     }
 
+    fn reads_type_for(&self, caller: &Caller, object_type: &str) -> bool {
+        let kernel_record = object_type == norn_kernel::ACTION_CALL_TYPE
+            || object_type == norn_kernel::OWNED_ROWS_TYPE;
+        !kernel_record || self.table.writes_definitions(&caller.roles)
+    }
+
     /// Whether the request's verified principal may read objects of
     /// `object_type` at all. The kernel's own call records (who called which
     /// action, with which input and idempotency key) are read by the table's
@@ -461,9 +487,10 @@ impl ReadPolicy {
         !kernel_record
             || self
                 .caller
-                .current()
-                .filter(|caller| caller.subject_id == subject)
-                .is_some_and(|caller| self.table.writes_definitions(&caller.roles))
+                .with_matching(subject, |caller| {
+                    self.table.writes_definitions(&caller.roles)
+                })
+                .unwrap_or(false)
     }
 
     /// An object read inside an action: the caller's Values grant on the
@@ -536,15 +563,7 @@ impl ReadPolicy {
         let (Some(caller), Some(policy)) = (self.action_caller(actor), self.action_policy()) else {
             return false;
         };
-        let Some(object_kind) = action
-            .effect_program
-            .as_ref()
-            .map(|effect| effect.target().object_kind)
-        else {
-            return false;
-        };
-        policy.action_declares_slice_type(action, declared_type, concrete_type)
-            && policy.permits_pre_storage(&caller, &action.action_id, object_kind)
+        permits_action_governed_slice(&policy, &caller, action, declared_type, concrete_type)
     }
 
     /// An object read inside an action: its grant, and the declared read
@@ -575,7 +594,7 @@ impl ReadPolicy {
     fn disclosure_request(
         &self,
         request: &RefusalDetailRequest<'_>,
-    ) -> Option<(Pdp, authz::AccessRequest)> {
+    ) -> Option<(Arc<Pdp>, authz::AccessRequest)> {
         let caller = self.member(request.actor)?;
         (request.action_id == norn_api::decisions::DECISION_REFUSAL_ACTION
             || self
@@ -587,18 +606,9 @@ impl ReadPolicy {
             "service" => ActorKind::Service,
             _ => return None,
         };
-        let pdp = Pdp::new(
-            self.disclosure.policy_set().clone(),
-            &[CapabilityGrant {
-                subject_id: caller.subject_id.clone(),
-                actor_kind,
-                agent_session_id: None,
-                scope: Some(self.key.clone()),
-                capabilities: vec![DISCLOSE_REFUSAL_DETAIL_ACTION.to_owned()],
-                binding: None,
-            }],
-        )
-        .ok()?;
+        let pdp =
+            self.disclosure
+                .for_caller(&self.key, &caller.subject_id, caller.actor_kind, actor_kind)?;
         let principal = VerifiedPrincipal::new(
             caller.subject_id,
             actor_kind,
@@ -644,25 +654,83 @@ impl ReadPolicy {
     /// The PDP for this request's verified caller, holding exactly the grant
     /// the table gives its roles.
     fn pdp_for(&self, subject: &str) -> Option<Arc<Pdp>> {
-        let caller = self
-            .caller
-            .current()
-            .filter(|caller| caller.subject_id == subject)?;
-        let capabilities = self.table.capabilities(&caller.roles);
-        if capabilities.is_empty() {
-            return None;
+        self.caller
+            .with_matching(subject, |caller| {
+                let capabilities = self.table.capabilities(&caller.roles);
+                if capabilities.is_empty() {
+                    return None;
+                }
+                let actor_kind = match caller.actor_kind {
+                    "user" => ActorKind::User,
+                    "service" => ActorKind::Service,
+                    _ => return None,
+                };
+                self.base.granted(
+                    &self.key,
+                    &caller.subject_id,
+                    (caller.actor_kind, actor_kind),
+                    &capabilities,
+                )
+            })
+            .flatten()
+    }
+
+    fn base_read_permitted(&self, request: &ReadRequest<'_>) -> bool {
+        let access = request.access;
+        if access.capability() != capability_name(request.capability)
+            || access.action_id() != READ_ACTION
+        {
+            return false;
         }
-        let actor_kind = match caller.actor_kind {
-            "user" => ActorKind::User,
-            "service" => ActorKind::Service,
-            _ => return None,
-        };
-        self.base.granted(
-            &self.key,
-            &caller.subject_id,
-            (caller.actor_kind, actor_kind),
-            &capabilities,
-        )
+        let subject = &access.principal().subject_id;
+        let resource = access.resource();
+        self.caller
+            .with_matching(subject, |caller| {
+                if !self.reads_type_for(caller, &resource.object_type) {
+                    return false;
+                }
+                let actor_kind = match caller.actor_kind {
+                    "user" => ActorKind::User,
+                    "service" => ActorKind::Service,
+                    _ => return false,
+                };
+                if actor_kind != ActorKind::Service
+                    && access.principal().actor_kind != ActorKind::User
+                {
+                    return false;
+                }
+                let capabilities = self.table.capabilities(&caller.roles);
+                if capabilities.is_empty() {
+                    return false;
+                }
+                let p = access.principal();
+                let canonical = access.scope() == Some(&self.key)
+                    && resource.scope == self.key
+                    && access.binding().is_none()
+                    && *access.delegation() == Delegation::Direct
+                    && p.agent_session_id.is_none()
+                    && p.roles.is_empty()
+                    && p.attributes.is_empty()
+                    && access.context().is_empty();
+                if canonical {
+                    return self.base.decide_canonical(
+                        &self.key,
+                        subject,
+                        (caller.actor_kind, actor_kind),
+                        &capabilities,
+                        request.capability,
+                        &resource.object_type,
+                    );
+                }
+                self.base.authorize_non_canonical(
+                    &self.key,
+                    caller,
+                    actor_kind,
+                    &capabilities,
+                    access,
+                )
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -677,15 +745,8 @@ impl Authorizer for ReadPolicy {
         &self,
         deliver: &mut dyn FnMut() -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let caller = Caller {
-            subject_id: norn_api::timers::TIMER_PRINCIPAL.into(),
-            actor_kind: "service",
-            roles: vec![norn_api::timers::TIMER_ROLE.into()],
-            role_table: self.table.version,
-            accountable_person: None,
-            attributes: std::collections::BTreeMap::new(),
-        };
-        self.caller.with_acting(caller, deliver)
+        self.caller
+            .with_acting(Caller::timer(self.table.version), deliver)
     }
 
     fn authority_version(&self) -> Option<u64> {
@@ -709,9 +770,10 @@ impl Authorizer for ReadPolicy {
             | Operation::ManageConnection(_)
             | Operation::RevokeConnectionGrant(_) => request.actor.is_some_and(|actor| {
                 self.caller
-                    .current()
-                    .filter(|caller| caller.subject_id == actor)
-                    .is_some_and(|caller| self.table.writes_definitions(&caller.roles))
+                    .with_matching(actor, |caller| {
+                        self.table.writes_definitions(&caller.roles)
+                    })
+                    .unwrap_or(false)
             }),
             Operation::ProvisionCell => request
                 .actor
@@ -724,18 +786,13 @@ impl Authorizer for ReadPolicy {
             }),
             Operation::StartRun(_) => request.actor.is_some_and(|actor| {
                 self.caller
-                    .current()
-                    .filter(|caller| caller.subject_id == actor)
-                    .is_some_and(|caller| RUN_STARTERS.starts(self.table, &caller.roles))
+                    .with_matching(actor, |caller| RUN_STARTERS.starts(self.table, &caller.roles))
+                    .unwrap_or(false)
             }),
             Operation::Decide { ref roles, .. } => request.actor.is_some_and(|actor| {
                 self.caller
-                    .current()
-                    .filter(|caller| caller.subject_id == actor)
-                    .is_some_and(|caller| {
-                        !self.table.capabilities(&caller.roles).is_empty()
-                            && caller.roles.iter().any(|held| roles.contains(held))
-                    })
+                    .with_matching(actor, |caller| self.table.decides(&caller.roles, roles))
+                    .unwrap_or(false)
             }),
         };
         if granted {
@@ -785,11 +842,7 @@ impl Authorizer for ReadPolicy {
             } else {
                 self.action_reads_row(request)
             };
-        if allowed {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
-        }
+        invisible_if(allowed)
     }
 
     fn action_read_type(
@@ -797,33 +850,25 @@ impl Authorizer for ReadPolicy {
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
         if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
-            return if self.action_governed_slice_permits(
+            return invisible_if(self.action_governed_slice_permits(
                 request.actor,
                 request.scope,
                 request.action,
                 request.object_type,
                 None,
-            ) {
-                Ok(())
-            } else {
-                Err(ActionDenial::Invisible)
-            };
+            ));
         }
         let object_type = request.object_type.as_str();
-        if self
-            .action_grant(request.actor, request.scope, object_type, object_type)
-            .is_some_and(|granted| {
-                if request.is_multi_row() {
-                    self.declared_unconditional_slice(&granted)
-                } else {
-                    self.declared_permits_slice(&granted)
-                }
-            })
-        {
-            Ok(())
-        } else {
-            Err(ActionDenial::Invisible)
-        }
+        invisible_if(
+            self.action_grant(request.actor, request.scope, object_type, object_type)
+                .is_some_and(|granted| {
+                    if request.is_multi_row() {
+                        self.declared_unconditional_slice(&granted)
+                    } else {
+                        self.declared_permits_slice(&granted)
+                    }
+                }),
+        )
     }
 
     fn principal_inputs(
@@ -861,25 +906,33 @@ impl Authorizer for ReadPolicy {
     }
 
     fn reveal(&self, actor: &str, marking_id: &str) -> bool {
-        let Some(caller) = self.member(actor) else {
-            return false;
-        };
         self.reveal
             .read()
             .ok()
             .and_then(|slot| slot.clone())
-            .is_some_and(|policy| self.caller.reveals(policy, &caller, marking_id))
+            .is_some_and(|policy| {
+                self.caller.reveals_for(
+                    policy,
+                    actor,
+                    |caller| !self.table.capabilities(&caller.roles).is_empty(),
+                    marking_id,
+                )
+            })
     }
 
     fn declassify(&self, actor: &str, marking_id: &str) -> bool {
-        let Some(caller) = self.member(actor) else {
-            return false;
-        };
         self.reveal
             .read()
             .ok()
             .and_then(|slot| slot.clone())
-            .is_some_and(|policy| self.caller.declassifies(policy, &caller, marking_id))
+            .is_some_and(|policy| {
+                self.caller.declassifies_for(
+                    policy,
+                    actor,
+                    |caller| !self.table.capabilities(&caller.roles).is_empty(),
+                    marking_id,
+                )
+            })
     }
 
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
@@ -913,55 +966,7 @@ impl Authorizer for ReadPolicy {
     }
 
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let access = request.access;
-        let subject = &access.principal().subject_id;
-        let asked = access.capability() == capability_name(request.capability)
-            && access.action_id() == READ_ACTION
-            && self.reads_type(subject, &access.resource().object_type);
-        let caller_kind = self.verified(subject).and_then(|c| match c.actor_kind {
-            "user" => Some(ActorKind::User),
-            "service" => Some(ActorKind::Service),
-            _ => None,
-        });
-        let kind_ok = caller_kind.is_some_and(|kind| {
-            kind == ActorKind::Service || access.principal().actor_kind == ActorKind::User
-        });
-        let granted = caller_kind.map(|kind| {
-            let mut resource = access.resource().clone();
-            resource.attributes.clear();
-            let p = access.principal();
-            let who = VerifiedPrincipal::new(
-                p.subject_id.clone(),
-                kind,
-                p.agent_session_id.clone(),
-                p.roles.clone(),
-                p.attributes.clone(),
-            );
-            let profile = access
-                .unbound_profile()
-                .unwrap_or(UnboundProfile::HostedRead);
-            let binding = access.binding().map_or(Binding::Unbound(profile), |b| {
-                Binding::Bound(Box::new(b.clone()))
-            });
-            authz::AccessRequest::new(
-                &who,
-                access.scope().cloned(),
-                access.capability(),
-                access.action_id(),
-                resource,
-                access.context().clone(),
-                binding,
-            )
-            .with_delegation(access.delegation().clone())
-        });
-        let allowed = asked
-            && kind_ok
-            && granted.is_some_and(|req| {
-                self.pdp_for(subject)
-                    .is_some_and(|pdp| authz::authorize(&pdp, &req).is_ok())
-            })
-            && self.declared_permits(access);
-        if allowed {
+        if self.base_read_permitted(request) && self.declared_permits(request.access) {
             Ok(())
         } else {
             DenyAll.read(request)
@@ -969,7 +974,24 @@ impl Authorizer for ReadPolicy {
     }
 
     fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
-        self.read(request).is_ok() && self.declared_unconditional(request.access)
+        self.base_read_permitted(request) && self.declared_unconditional(request.access)
+    }
+
+    fn uniform_row_read(&self, request: &ReadRequest<'_>) -> Option<bool> {
+        if !self.base_read_permitted(request) {
+            return Some(false);
+        }
+        let Some(reads) = crate::reads::current(&self.reads) else {
+            return Some(false);
+        };
+        if !reads.governs_range(&request.access.resource().object_type) {
+            return Some(true);
+        }
+        self.caller
+            .with_matching(&request.access.principal().subject_id, |caller| {
+                reads.uniform_decision(caller, request.access)
+            })
+            .unwrap_or(Some(false))
     }
 }
 

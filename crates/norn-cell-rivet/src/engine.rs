@@ -106,10 +106,10 @@ impl RivetEngine {
             return;
         };
         if self.active.borrow().is_some() {
-            self.pending.borrow_mut().note(&verb, table, params);
+            self.pending.borrow_mut().note(verb, table, params);
         } else {
             let mut changes = Changes::default();
-            changes.note(&verb, table, params);
+            changes.note(verb, table, params);
             committed.borrow_mut().push(changes);
         }
     }
@@ -130,11 +130,11 @@ impl RivetEngine {
         validate_bindings(sql, params)?;
         refuse_transaction_control(sql)?;
         self.revision.note(sql);
-        let bindings = params.iter().map(encode).collect::<Vec<_>>();
+        let bindings = (!params.is_empty()).then(|| params.iter().map(encode).collect::<Vec<_>>());
         let active = self.active.borrow().clone();
         let result = match active {
-            Some(tx) => self.block(tx.execute(sql, Some(bindings))),
-            None => self.block(self.db.execute(sql, Some(bindings))),
+            Some(tx) => self.block(tx.execute(sql, bindings)),
+            None => self.block(self.db.execute(sql, bindings)),
         };
         self.note();
         let result = result?;
@@ -181,8 +181,11 @@ fn decode(value: ColumnValue) -> Result<SqlValue, CellError> {
 fn refuse_transaction_control(sql: &str) -> Result<(), CellError> {
     const CONTROL: &[&str] = &["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"];
     for statement in statements(sql) {
-        let word = first_keyword(statement).to_ascii_uppercase();
-        if CONTROL.contains(&word.as_str()) {
+        let word = first_keyword(statement);
+        if CONTROL
+            .iter()
+            .any(|keyword| word.eq_ignore_ascii_case(keyword))
+        {
             return Err(CellError::Engine(
                 "transaction control is the adapter's".to_owned(),
             ));
@@ -191,39 +194,58 @@ fn refuse_transaction_control(sql: &str) -> Result<(), CellError> {
     Ok(())
 }
 
-/// `sql` split at each `;` outside quotes and comments.
-fn statements(sql: &str) -> Vec<&str> {
-    let bytes = sql.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        let next = bytes.get(index.saturating_add(1)).copied();
-        match byte {
-            b'\'' | b'"' | b'`' => {
-                index = skip_until(bytes, index.saturating_add(1), byte);
-            }
-            b'[' => {
-                index = skip_until(bytes, index.saturating_add(1), b']');
-            }
-            b'-' if next == Some(b'-') => {
-                index = skip_until(bytes, index, b'\n');
-            }
-            b'/' if next == Some(b'*') => {
-                index = skip_block_comment(bytes, index.saturating_add(2));
-            }
-            b';' => {
-                out.push(sql.get(start..index).unwrap_or_default());
-                start = index.saturating_add(1);
-                index = start;
-            }
-            _ => {
-                index = index.saturating_add(1);
+/// Zero-allocation iterator over `sql` split at each `;` outside quotes and comments.
+struct Statements<'a> {
+    sql: &'a str,
+    start: usize,
+    done: bool,
+}
+
+fn statements(sql: &str) -> Statements<'_> {
+    Statements {
+        sql,
+        start: 0,
+        done: false,
+    }
+}
+
+impl<'a> Iterator for Statements<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let bytes = self.sql.as_bytes();
+        let start = self.start;
+        let mut index = start;
+        while let Some(&byte) = bytes.get(index) {
+            let next = bytes.get(index.saturating_add(1)).copied();
+            match byte {
+                b'\'' | b'"' | b'`' => {
+                    index = skip_until(bytes, index.saturating_add(1), byte);
+                }
+                b'[' => {
+                    index = skip_until(bytes, index.saturating_add(1), b']');
+                }
+                b'-' if next == Some(b'-') => {
+                    index = skip_until(bytes, index, b'\n');
+                }
+                b'/' if next == Some(b'*') => {
+                    index = skip_block_comment(bytes, index.saturating_add(2));
+                }
+                b';' => {
+                    self.start = index.saturating_add(1);
+                    return Some(self.sql.get(start..index).unwrap_or_default());
+                }
+                _ => {
+                    index = index.saturating_add(1);
+                }
             }
         }
+        self.done = true;
+        Some(self.sql.get(start..).unwrap_or_default())
     }
-    out.push(sql.get(start..).unwrap_or_default());
-    out
 }
 
 /// The index just past the next `end` at or after `from` (or the end).
@@ -274,12 +296,22 @@ fn first_keyword(statement: &str) -> &str {
 
 /// Table targeted by a mutation emitted by `SqlEngine` callers. Identifiers
 /// and grammar keywords are parsed separately from literals and bindings.
-fn mutated_table(sql: &str) -> Option<(String, &str)> {
+fn mutated_table(sql: &str) -> Option<(&'static str, &str)> {
     let sql = skip_comments(sql);
     let verb = first_keyword(sql);
-    let normalized = verb.to_ascii_uppercase();
+    let normalized = if verb.eq_ignore_ascii_case("INSERT") {
+        "INSERT"
+    } else if verb.eq_ignore_ascii_case("REPLACE") {
+        "REPLACE"
+    } else if verb.eq_ignore_ascii_case("UPDATE") {
+        "UPDATE"
+    } else if verb.eq_ignore_ascii_case("DELETE") {
+        "DELETE"
+    } else {
+        return None;
+    };
     let mut words = sql.get(verb.len()..)?.split_whitespace();
-    let table = match normalized.as_str() {
+    let table = match normalized {
         "INSERT" | "REPLACE" => {
             words.find(|word| word.eq_ignore_ascii_case("INTO"))?;
             words.next()?

@@ -63,8 +63,7 @@ use crate::host::DevHost;
 use crate::object_links::{GatedFinding, gate_findings};
 use crate::object_query::ObjectQueryParams;
 use crate::object_routes::{
-    ObjectAccess, SCAN_BATCH, collection, get_object_query_within, locked, permitted,
-    row_and_sources_readable,
+    ObjectAccess, RowGateCache, SCAN_BATCH, collection, get_object_query_within, locked, permitted,
 };
 use crate::privacy::{NornMaskedProperty, disclosure::project_object};
 use crate::refusal::Refusal;
@@ -453,8 +452,8 @@ struct Held {
 /// One quarantined row, its persisted question sources, and its open findings.
 type Scanned = (ObjectRecord, Vec<RunQuestionSource>, Vec<GatedFinding>);
 
-/// Scan `object_type` from its first row, at most `budget` rows; the held
-/// rows and whether the type was read to its end.
+/// Query candidate quality/dispute keys for `object_type` from the finding and
+/// source-dispute indexes, point-fetching only those rows (at most `budget`).
 fn scan_type<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -464,38 +463,34 @@ fn scan_type<E: SqlEngine>(
 ) -> Result<(Vec<Scanned>, bool), Refusal> {
     let mut after: Option<String> = None;
     let mut held = Vec::new();
-    loop {
-        if *budget == 0 {
-            return Ok((held, false));
-        }
+    while *budget > 0 {
         let want = SCAN_BATCH.min(*budget);
         let ((batch, scanned), last, done) = locked(host, access, start, |reader| {
-            let mut rows = reader
-                .governed_objects_after(MAIN_WORLD, object_type, after.as_deref(), want)
+            let keys = reader
+                .grid_quality_keys_after(MAIN_WORLD, object_type, after.as_deref(), want)
                 .map_err(Refusal::host)?;
-            let (done, scanned) = (rows.len() < want, rows.len());
-            let last = rows.last().map(|row| row.id.clone());
+            let (scanned, done) = (keys.len(), keys.len() < want);
+            if keys.is_empty() {
+                return Ok(((Vec::new(), 0), None, true));
+            }
+            let last = keys.iter().next_back().cloned();
+            let ids: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let mut rows = reader
+                .governed_objects(MAIN_WORLD, object_type, &ids)
+                .map_err(Refusal::host)?;
             rows.retain(|row| row.object_type == object_type);
             let open = reader
                 .inbox_findings_batch(&rows.iter().collect::<Vec<_>>())
                 .map_err(Refusal::host)?;
-            let held: Vec<_> = rows
-                .into_iter()
-                .zip(open)
-                .filter(|(_, open)| !open.is_empty())
-                .collect();
+            let held: Vec<_> = rows.into_iter().zip(open).filter(|(_, o)| !o.is_empty()).collect();
             let sources = reader
-                .run_question_sources_batch(
-                    MAIN_WORLD,
-                    &held.iter().map(|(row, _)| row).collect::<Vec<_>>(),
-                )
+                .run_question_sources_batch(MAIN_WORLD, &held.iter().map(|(r, _)| r).collect::<Vec<_>>())
                 .map_err(Refusal::host)?;
             let batch = held
                 .into_iter()
                 .zip(sources)
                 .map(|((row, open), sources)| {
-                    let open = gate_findings(reader, open).map_err(Refusal::host)?;
-                    Ok((row, sources, open))
+                    Ok((row, sources, gate_findings(reader, open).map_err(Refusal::host)?))
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?;
             Ok(((batch, scanned), last, done))
@@ -507,6 +502,7 @@ fn scan_type<E: SqlEngine>(
         }
         after = last;
     }
+    Ok((held, false))
 }
 
 /// The held-back groups the caller may review, largest first.
@@ -530,6 +526,7 @@ fn held_back<E: SqlEngine>(
     let mut approximate = false;
     let mut groups: Vec<NornHeldBackGroup> = Vec::new();
     let mut records = 0_u64;
+    let mut gates = RowGateCache::default();
     for object_type in types {
         let Ok((_epoch, _actor)) = collection(host, scope, Some(actor), &object_type, access)
         else {
@@ -545,7 +542,9 @@ fn held_back<E: SqlEngine>(
         let readable: Vec<_> = held
             .into_iter()
             .filter_map(|(r, s, o)| {
-                row_and_sources_readable(host, access, actor, &r, &s).then_some((r, o))
+                gates
+                    .row_and_sources_readable(host, access, actor, &r, &s)
+                    .then_some((r, o))
             })
             .collect();
         let visible: Vec<Held> =

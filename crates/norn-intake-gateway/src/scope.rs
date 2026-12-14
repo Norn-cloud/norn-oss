@@ -542,27 +542,63 @@ impl MembershipBoundedIndex {
         if top_k == 0 || query.validate().is_err() {
             return Vec::new();
         }
-        let mut hits: Vec<BoundedSearchHit> = self
+        let mut heap: std::collections::BinaryHeap<RankedEntry<'_>> =
+            std::collections::BinaryHeap::with_capacity(top_k.min(self.entries.len()));
+        for entry in self
             .entries
             .iter()
             .filter(|entry| entry.is_visible_to(caller))
-            .map(|entry| BoundedSearchHit {
-                entry_id: entry.entry_id.clone(),
-                message_id: entry.message_id.clone(),
-                group_scope_urn: entry.group_scope_urn.clone(),
-                kind: entry.kind,
-                evidence_sha256: entry.evidence_sha256.clone(),
-                cosine_similarity: entry.embedding.cosine_similarity(query),
+        {
+            let candidate = RankedEntry {
+                score: entry.embedding.cosine_similarity(query),
+                entry,
+            };
+            if heap.len() < top_k {
+                heap.push(candidate);
+            } else if heap.peek().is_some_and(|worst| candidate < *worst) {
+                let _evicted = heap.pop();
+                heap.push(candidate);
+            }
+        }
+        heap.into_sorted_vec()
+            .into_iter()
+            .map(|ranked| BoundedSearchHit {
+                entry_id: ranked.entry.entry_id.clone(),
+                message_id: ranked.entry.message_id.clone(),
+                group_scope_urn: ranked.entry.group_scope_urn.clone(),
+                kind: ranked.entry.kind,
+                evidence_sha256: ranked.entry.evidence_sha256.clone(),
+                cosine_similarity: ranked.score,
             })
-            .collect();
-        hits.sort_by(|left, right| {
-            right
-                .cosine_similarity
-                .total_cmp(&left.cosine_similarity)
-                .then_with(|| left.message_id.cmp(&right.message_id))
-        });
-        hits.truncate(top_k);
-        hits
+            .collect()
+    }
+}
+
+struct RankedEntry<'a> {
+    score: f64,
+    entry: &'a BoundedEmbeddingEntry,
+}
+
+impl PartialEq for RankedEntry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for RankedEntry<'_> {}
+
+impl PartialOrd for RankedEntry<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedEntry<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.entry.message_id.cmp(&other.entry.message_id))
     }
 }
 

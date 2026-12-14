@@ -17,7 +17,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use utoipa::IntoParams;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::{LinkDirection, LinkEdgeRecord, LinkPagePosition, LinkRef};
 use norn_cell::{MAIN_WORLD, ObjectRecord, engine::SqlEngine};
@@ -157,15 +156,12 @@ struct LinkCursor {
 impl LinkCursor {
     /// The opaque wire form: base64url of the cursor's JSON.
     fn encode(&self) -> String {
-        URL_SAFE_NO_PAD.encode(serde_json::to_string(self).unwrap_or_default())
+        crate::routes::b64url::encode_json(self)
     }
 
     /// The cursor `text` encodes, if it is a version-1 links cursor.
     fn decode(text: &str) -> Option<Self> {
-        let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
-        serde_json::from_slice::<Self>(&bytes)
-            .ok()
-            .filter(|cursor| cursor.v == 1)
+        crate::routes::b64url::decode_json::<Self>(text).filter(|cursor| cursor.v == 1)
     }
 }
 

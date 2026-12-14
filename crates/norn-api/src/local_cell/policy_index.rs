@@ -3,39 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::ActionRoot;
 use norn_ir::access::{AccessCondition, AccessRule, READ_ACTION, SLICE_READ_ACTION};
-use norn_ir::{ActionRoot, ObjectTypeName};
 
 use crate::scope::CellScope;
 
 use super::access_eval::{EvalStage, PolicyRule, RulesByType, scope_satisfies};
 use super::policy::LocalActor;
 
-pub(super) fn action_declares_slice_type(
-    ancestry: &BTreeMap<String, BTreeSet<String>>,
-    action: &ActionRoot,
-    declared_type: &ObjectTypeName,
-    concrete_type: Option<&ObjectTypeName>,
-) -> bool {
-    let declared_matches = action.declares_slice_type(declared_type)
-        || ancestry.get(declared_type.as_str()).is_some_and(|lineage| {
-            lineage
-                .iter()
-                .any(|ty| action.declares_slice_type(&ObjectTypeName(ty.clone())))
-        })
-        || action.effect_program.as_ref().is_some_and(|effect| {
-            ancestry
-                .get(effect.target().object_kind)
-                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
-        });
-    let concrete_matches = concrete_type.is_none_or(|concrete| {
-        concrete == declared_type
-            || ancestry
-                .get(concrete.as_str())
-                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
-    });
-    declared_matches && concrete_matches
-}
+pub(super) use crate::declared_reads::{action_declares_slice_type, type_ancestry};
 
 pub(super) fn authorize_reveal(
     reveal_rules: &[AccessRule],
@@ -181,24 +157,48 @@ pub(super) fn index_reads(
     (reads, slice_reads)
 }
 
-/// Every admitted object type and the names it is: itself, its transitive
-/// supertypes and its interfaces.
-pub(super) fn type_ancestry(model: &norn_cell::Model) -> BTreeMap<String, BTreeSet<String>> {
-    let names: Vec<&str> = model
-        .object_types()
-        .map(|def| def.name.as_str())
-        .chain(model.interfaces().map(|def| def.name.as_str()))
-        .collect();
-    model
-        .object_types()
-        .map(|def| {
-            let concrete = def.name.as_str();
-            let lineage = names
+pub(super) fn index_governed(
+    actions: &[ActionRoot],
+    policies: &BTreeMap<&str, Vec<PolicyRule>>,
+) -> RulesByType {
+    let mut governed = BTreeMap::new();
+    for action in actions {
+        let Some(access_ref) = &action.access else {
+            continue;
+        };
+        let rules = policies.get(access_ref.artifact_id.as_str()).map_or_else(
+            Vec::new,
+            |policy_rules| {
+                policy_rules
+                    .iter()
+                    .filter(|rule| rule.actions.iter().any(|id| id == &action.action_id))
+                    .cloned()
+                    .collect()
+            },
+        );
+        governed.insert(action.action_id.clone(), rules);
+    }
+    governed
+}
+
+pub(super) fn index_relation_roles(reads: &RulesByType) -> BTreeMap<String, BTreeSet<String>> {
+    reads
+        .iter()
+        .map(|(kind, rules)| {
+            let roles = rules
                 .iter()
-                .filter(|name| **name == concrete || model.is_a(concrete, name))
-                .map(|name| (*name).to_owned())
+                .flat_map(|rule| &rule.all_of)
+                .filter_map(|condition| {
+                    if let AccessCondition::Rel(rel) = condition
+                        && rel.from == norn_ir::access::RelEndpoint::Resource
+                    {
+                        Some(rel.role.as_str().to_owned())
+                    } else {
+                        None
+                    }
+                })
                 .collect();
-            (concrete.to_owned(), lineage)
+            (kind.clone(), roles)
         })
         .collect()
 }

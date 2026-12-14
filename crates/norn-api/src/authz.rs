@@ -56,7 +56,7 @@ pub struct AccessRequest<'a> {
 }
 
 /// Independent disclosure decisions; none implies either other capability.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReadCapability {
     /// Membership in an authorized numeric or object population.
     Population,
@@ -141,6 +141,14 @@ pub trait Authorizer: Send + Sync {
     /// without concrete per-row verification.
     fn read_unconditional(&self, _request: &ReadRequest<'_>) -> bool {
         false
+    }
+    /// Whether row-level read decisions for `request`'s object type and
+    /// capability are uniform across every concrete row (`Some(true)` for
+    /// unconditionally permitted, `Some(false)` for unconditionally denied).
+    /// Defaults to `Some(true)` when [`Self::read_unconditional`] holds, else
+    /// `None` (decide each row individually).
+    fn uniform_row_read(&self, request: &ReadRequest<'_>) -> Option<bool> {
+        self.read_unconditional(request).then_some(true)
     }
     /// Whether this action’s authorization checks are independent of stored row values.
     fn supports_action_reference_lineage(&self, _action: &norn_ir::ActionRoot) -> bool {
@@ -492,6 +500,32 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
             && !governed
             && self.authorizer.read(&bound_request).is_ok()
             && self.authorizer.read_unconditional(&bound_request)
+    }
+
+    pub(crate) fn uniform_row_read(&self, request: &ReadRequest<'_>) -> Option<bool> {
+        let physical = self.scope.authz_key();
+        let access = request.access;
+        let matches = access.scope() == Some(&physical)
+            && access.resource().scope == physical
+            && (request.capability != ReadCapability::Population
+                || access.action_id() == "norn.read");
+        if !matches {
+            return Some(false);
+        }
+        let governed = self
+            .source_acl
+            .as_ref()
+            .is_some_and(|mirror| mirror.governs(&access.resource().object_type));
+        let bound = access.clone().with_physical_scope(physical);
+        let bound_request = ReadRequest {
+            capability: request.capability,
+            access: &bound,
+        };
+        match self.authorizer.uniform_row_read(&bound_request) {
+            Some(true) if !governed => Some(true),
+            Some(false) => Some(false),
+            Some(true) | None => None,
+        }
     }
 
     pub(crate) fn rebind_authorizer(&mut self, authorizer: std::sync::Arc<dyn Authorizer>) {

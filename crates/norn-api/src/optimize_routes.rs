@@ -11,7 +11,6 @@ use norn_cell::engine::SqlEngine;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::authz::read_denied;
 use crate::host::DevHost;
 use crate::refusal::Refusal;
 use crate::scope::ScopeQuery;
@@ -576,13 +575,7 @@ pub fn authorize_optimize<'h, E: SqlEngine>(
     scope: &ScopeQuery,
     actor: Option<&str>,
 ) -> Result<std::sync::RwLockReadGuard<'h, ()>, Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    crate::routes::admit_definition_read(
-        host,
-        scope.org_id.as_deref(),
-        scope.environment_id.as_deref(),
-        Some(actor),
-    )
+    crate::routes::authorize_scoped_read(host, scope, actor)
 }
 
 /// Execute a governed Ring-0 LP, MILP, lexicographic, `CVaR`, or asymmetric

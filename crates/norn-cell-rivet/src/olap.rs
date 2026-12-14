@@ -162,8 +162,11 @@ mod embedded {
     use anyhow::{Context as _, Result, anyhow};
     use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::{
-        EngineOutcome, EngineRefusal, FrontierRequest, SyncRequest, TenantId,
+        AnalyticalEngine as _, EngineOutcome, EngineRefusal, EvaluateRequest, EvaluateResponse,
+        FrontierRequest, LineageRequest, LineageResponse, PageRequest, PageResponse,
+        ProfileRequest, ProfileResponse, SyncRequest, TenantId, dispatch_evaluate,
     };
+    use norn_cell_do::olap::DirectEngine;
     use norn_cell_do::olap::dispatch::{Reply, Transfers, dispatch};
     use norn_olap_datafusion::datafusion::{Cancellation, Engine, Settings};
     use sha2::{Digest as _, Sha256};
@@ -381,6 +384,79 @@ mod embedded {
             });
             let _cancel_on_drop = CancelOnDrop(cancellation, worker.abort_handle());
             Ok(tokio::time::timeout_at(deadline, worker).await??)
+        }
+
+        fn run_blocking<T: Send + 'static>(
+            &self,
+            tenant: TenantId,
+            timeout: Duration,
+            work: impl FnOnce(&Engine, &Cancellation) -> T + Send + 'static,
+        ) -> Result<T> {
+            let runtime = self
+                .runtime
+                .as_ref()
+                .context("analytics runtime is closed")?;
+            runtime.block_on(self.run(tenant, timeout, work))
+        }
+
+        /// Direct typed in-process engine adapter bound to `tenant`, bypassing
+        /// JSON encode/decode and full HTTP/authz re-entry for analytical reads.
+        #[must_use]
+        pub(crate) fn direct_for(self: &Arc<Self>, tenant: TenantId) -> Arc<dyn DirectEngine> {
+            Arc::new(DirectEmbedded {
+                olap: Arc::clone(self),
+                tenant,
+            })
+        }
+    }
+
+    struct DirectEmbedded {
+        olap: Arc<EmbeddedOlap>,
+        tenant: TenantId,
+    }
+
+    impl DirectEmbedded {
+        fn call<R: Send + 'static>(
+            &self,
+            op: &str,
+            work: impl FnOnce(&Engine) -> EngineOutcome<R> + Send + 'static,
+        ) -> EngineOutcome<R> {
+            match self
+                .olap
+                .run_blocking(self.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| {
+                    work(engine)
+                }) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    tracing::warn!(op, %error, "direct embedded analytics call failed");
+                    Err(refusal(
+                        "analytics.busy",
+                        "the analytics engine did not finish in time",
+                    ))
+                }
+            }
+        }
+    }
+
+    impl DirectEngine for DirectEmbedded {
+        fn evaluate(&self, request: &EvaluateRequest) -> EngineOutcome<EvaluateResponse> {
+            let request = request.clone();
+            self.call("evaluate", move |engine| dispatch_evaluate(engine, &request))
+        }
+
+        fn page(&self, request: &PageRequest) -> EngineOutcome<PageResponse> {
+            let request = request.clone();
+            self.call("page", move |engine| engine.query_page(&request))
+        }
+
+        fn profile(&self, request: &ProfileRequest) -> EngineOutcome<ProfileResponse> {
+            let request = request.clone();
+            self.call("profile", move |engine| engine.profile_objects(&request))
+        }
+
+        fn lineage(&self, request: &LineageRequest) -> EngineOutcome<LineageResponse> {
+            let request = request.clone();
+            self.call("lineage", move |engine| engine.query_lineage(&request))
         }
     }
 

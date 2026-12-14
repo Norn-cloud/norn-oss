@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_cell::Model;
-use norn_ir::access::{AccessCondition, AccessRule, ResourceOperand};
-use norn_ir::{ActionEffectProgram, ActionRoot, ObjectTypeName, SliceReadPolicy};
+use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot, ResourceOperand};
+use norn_ir::{ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, SliceReadPolicy};
 
 use crate::actions::ActionPolicy;
 use crate::reads::DeclaredReads;
+use crate::seed::SeedError;
+
+pub(crate) use norn_api::declared_reads::{action_declares_slice_type, type_ancestry};
 
 /// Strip row-dependent `Resource(_)` predicates from each rule for pre-storage
 /// action authorization, returning the stripped rules and a map from each
@@ -47,56 +49,6 @@ pub(crate) fn strip_pre_storage_rules(
         })
         .collect();
     (stripped, principal_attrs)
-}
-
-/// Concrete type -> itself, transitive supertypes, and implemented interfaces.
-pub(crate) fn type_ancestry(model: &Model) -> BTreeMap<String, BTreeSet<String>> {
-    let names: Vec<&str> = model
-        .object_types()
-        .map(|def| def.name.as_str())
-        .chain(model.interfaces().map(|def| def.name.as_str()))
-        .collect();
-    model
-        .object_types()
-        .map(|def| {
-            let concrete = def.name.as_str();
-            let lineage = names
-                .iter()
-                .filter(|name| **name == concrete || model.is_a(concrete, name))
-                .map(|name| (*name).to_owned())
-                .collect();
-            (concrete.to_owned(), lineage)
-        })
-        .collect()
-}
-
-/// Whether `action` declares `declared_type` (or an ancestor/lineage type)
-/// in its slice, aggregates, effect target, or `createLinks`, and any
-/// concrete subtype `concrete_type` belongs to that lineage.
-pub(crate) fn action_declares_slice_type(
-    ancestry: &BTreeMap<String, BTreeSet<String>>,
-    action: &ActionRoot,
-    declared_type: &ObjectTypeName,
-    concrete_type: Option<&ObjectTypeName>,
-) -> bool {
-    let declared_matches = action.declares_slice_type(declared_type)
-        || ancestry.get(declared_type.as_str()).is_some_and(|lineage| {
-            lineage
-                .iter()
-                .any(|ty| action.declares_slice_type(&ObjectTypeName(ty.clone())))
-        })
-        || action.effect_program.as_ref().is_some_and(|effect| {
-            ancestry
-                .get(effect.target().object_kind)
-                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
-        });
-    let concrete_matches = concrete_type.is_none_or(|concrete| {
-        concrete == declared_type
-            || ancestry
-                .get(concrete.as_str())
-                .is_some_and(|lineage| lineage.contains(declared_type.as_str()))
-    });
-    declared_matches && concrete_matches
 }
 
 /// Whether `action` qualifies for reference-lineage precision under `policy`
@@ -149,4 +101,91 @@ pub(crate) fn supports_action_reference_lineage(
             .create_links
             .iter()
             .all(|entry| reads.is_row_independent(entry.target_type.as_str()))
+}
+
+pub(crate) type CollectedActionPolicies<'a> = (
+    Vec<(&'a ArtifactEnvelope, ActionRoot)>,
+    BTreeMap<&'a str, (&'a str, AccessIr)>,
+);
+
+/// Decode action and access-policy artifacts for [`ActionPolicy::compile`].
+pub(crate) fn collect_action_policies(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<CollectedActionPolicies<'_>, SeedError> {
+    let mut actions = Vec::new();
+    let mut policies = BTreeMap::new();
+    for artifact in artifacts {
+        match artifact.kind() {
+            ArtifactKind::Action => {
+                let decoded = artifact
+                    .payload
+                    .to_json_value()
+                    .decode::<ActionRoot>()
+                    .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))?;
+                actions.push((artifact, decoded));
+            }
+            ArtifactKind::Policy => {
+                let decoded = artifact
+                    .payload
+                    .to_json_value()
+                    .decode::<PolicyRoot>()
+                    .map_err(|error| SeedError(format!("{}: {error}", artifact.artifact_id)))?;
+                if let PolicyRoot::Access(access) = decoded {
+                    policies.insert(
+                        artifact.artifact_id.as_str(),
+                        (artifact.version.as_str(), access),
+                    );
+                }
+            }
+            ArtifactKind::Entity
+            | ArtifactKind::Relation
+            | ArtifactKind::Rule
+            | ArtifactKind::Connector
+            | ArtifactKind::Widget
+            | ArtifactKind::Customization
+            | ArtifactKind::Setting
+            | ArtifactKind::BusinessPack
+            | ArtifactKind::Derived
+            | ArtifactKind::SourceSchema
+            | ArtifactKind::Mapping
+            | ArtifactKind::Law
+            | ArtifactKind::DefinedConcept
+            | ArtifactKind::Labels
+            | ArtifactKind::Model => {}
+        }
+    }
+    Ok((actions, policies))
+}
+
+/// Map each policy artifact id to the set of action ids that reference it at a matching version.
+pub(crate) fn index_governed_actions<'a>(
+    actions: &'a [(&'a ArtifactEnvelope, ActionRoot)],
+    policies: &BTreeMap<&'a str, (&'a str, AccessIr)>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let mut governs: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
+    for (envelope, action) in actions {
+        let Some(reference) = &action.access else {
+            continue;
+        };
+        let Some((version, _)) = policies.get(reference.artifact_id.as_str()) else {
+            continue;
+        };
+        let pinned = reference.version.as_deref().or_else(|| {
+            envelope
+                .dependencies
+                .iter()
+                .find(|dependency| {
+                    dependency.artifact_id == reference.artifact_id && dependency.required
+                })
+                .and_then(|dependency| dependency.version.as_deref())
+        });
+        if pinned.is_some_and(|pinned| pinned != *version) {
+            continue;
+        }
+        governs
+            .entry(reference.artifact_id.as_str())
+            .or_default()
+            .insert(action.action_id.as_str());
+    }
+    governs
 }

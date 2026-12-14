@@ -9,8 +9,8 @@ use norn_ir::RuntimeValue;
 
 use super::{
     Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery, NornQueryTotal,
-    ObjectAccess, Refusal, grid_visibility, held_marked_disclosed, locked, object_query,
-    project_listed_row, project_object_query_page, rows_with_sources, snapshot_moved,
+    ObjectAccess, Refusal, RowGateCache, grid_visibility, held_marked_disclosed, locked,
+    object_query, project_listed_row, project_object_query_page, rows_with_sources, snapshot_moved,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
 
@@ -66,6 +66,7 @@ pub(super) fn quarantine_count<E: SqlEngine>(
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
+    gates: &mut RowGateCache,
 ) -> Result<u64, Refusal> {
     let mut after = None;
     let mut count = 0_u64;
@@ -89,7 +90,7 @@ pub(super) fn quarantine_count<E: SqlEngine>(
         let readable = rows
             .into_iter()
             .filter(|(row, sources)| {
-                super::row_and_sources_readable(host, access, actor, row, sources)
+                gates.row_and_sources_readable(host, access, actor, row, sources)
             })
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
@@ -240,8 +241,9 @@ fn disclose<E: SqlEngine>(
     actor: &str,
     candidates: Vec<super::RowWithSources>,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
+    gates: &mut RowGateCache,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
-    let visible = grid_visibility(host, access, actor, candidates);
+    let visible = grid_visibility(host, access, actor, candidates, gates);
     let checked = held_marked_disclosed(host, access, actor, &visible, start)?;
     let mut out = Vec::new();
     for ((((readable, row), held), marks), disclosed) in visible
@@ -271,6 +273,7 @@ fn resume<E: SqlEngine>(
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
+    gates: &mut RowGateCache,
 ) -> Result<Position, Refusal> {
     let Some(id) = id else {
         return Ok(match plan {
@@ -285,7 +288,7 @@ fn resume<E: SqlEngine>(
             reader.governed_objects(MAIN_WORLD, object_type, &[id]),
         )
     })?;
-    let row = disclose(host, access, actor, candidates, start)?
+    let row = disclose(host, access, actor, candidates, start, gates)?
         .into_iter()
         .next()
         .filter(|row| object_query::matches(&query.filter, row.comparable_values()))
@@ -328,10 +331,11 @@ pub(super) fn page<E: SqlEngine>(
                 .ok_or_else(object_query::cursor_invalid)
         })
         .transpose()?;
-    let mut position = resume(host, access, context, (query, &plan, id), &mut start)?;
+    let mut gates = RowGateCache::default();
+    let mut position = resume(host, access, context, (query, &plan, id), &mut start, &mut gates)?;
     let want = query.limit.saturating_add(1);
     let mut page = Vec::with_capacity(want);
-    let quarantine = quarantine_count(host, access, context, &mut start)?;
+    let quarantine = quarantine_count(host, access, context, &mut start, &mut gates)?;
     let mut take = want;
     while page.len() < want {
         let candidates = locked(host, access, &mut start, |reader| {
@@ -341,7 +345,7 @@ pub(super) fn page<E: SqlEngine>(
         if let Some((last, _)) = candidates.last() {
             position.advance(&plan, last).map_err(Refusal::host)?;
         }
-        let disclosed = disclose(host, access, actor, candidates, &mut start)?;
+        let disclosed = disclose(host, access, actor, candidates, &mut start, &mut gates)?;
         let before = page.len();
         page.extend(
             disclosed
