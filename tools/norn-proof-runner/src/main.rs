@@ -118,6 +118,24 @@ fn pins(tools: &Path, trusted: &str) -> Result<Value> {
     Ok(pins)
 }
 
+enum Process<'a> {
+    Driver(&'a Path),
+    SolverTimeout(&'a Path),
+}
+
+impl Process<'_> {
+    fn command(self) -> Command {
+        let path = match self {
+            Self::Driver(path) | Self::SolverTimeout(path) => path,
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "CLI process boundary for the pinned proof driver and supervised solver"
+        )]
+        Command::new(path)
+    }
+}
+
 struct Run<'a> {
     driver: &'a Path,
     tools: &'a Path,
@@ -131,7 +149,8 @@ impl Run<'_> {
             digest(self.driver)? == self.implementation["driver"],
             "driver changed",
         )?;
-        let mut child = Command::new(self.driver)
+        let mut child = Process::Driver(self.driver)
+            .command()
             .arg(mode)
             .args(
                 ["original", "mutant", "base"]

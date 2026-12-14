@@ -15,9 +15,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 type SolverResult<T> = std::result::Result<T, Box<dyn Error>>;
@@ -220,7 +219,8 @@ fn run_quint_under_timeout(
     let stdout_file = File::create(run_dir.join(STDOUT_LOG_FILE))?;
     let stderr_file = File::create(run_dir.join(STDERR_LOG_FILE))?;
 
-    let exit_status = Command::new(&tool_env.timeout_bin)
+    let exit_status = super::Process::SolverTimeout(&tool_env.timeout_bin)
+        .command()
         .arg("--signal=TERM")
         .arg(format!("--kill-after={SOLVER_KILL_AFTER_SECS}s"))
         .arg("--")
@@ -275,10 +275,7 @@ fn read_optional_regular_json(path: &Path) -> SolverResult<Option<Value>> {
 fn unique_suffix() -> String {
     let pid = std::process::id();
     let seq = NEXT_UNIQUE_ID.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    format!("{pid}-{nanos}-{seq}")
+    format!("{pid}-{seq}")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -877,15 +874,12 @@ fn parse_quint_rec_trace(raw_trace: &Value) -> SolverResult<Vec<BTreeMap<String,
             .get("args")
             .and_then(Value::as_array)
             .ok_or("solver report trace Rec missing args")?;
-        let chunks = args.chunks_exact(2);
-        if !chunks.remainder().is_empty() {
+        let (chunks, rest) = args.as_chunks::<2>();
+        if !rest.is_empty() {
             return Err("solver report trace Rec args must have even length".into());
         }
         let mut state = BTreeMap::new();
-        for pair in chunks {
-            let [key_node, val_node] = pair else {
-                return Err("solver report trace Rec pair malformed".into());
-            };
+        for [key_node, val_node] in chunks {
             let key_obj = key_node
                 .as_object()
                 .ok_or("solver report trace key must be an object")?;
