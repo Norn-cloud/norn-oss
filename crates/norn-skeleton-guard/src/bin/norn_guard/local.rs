@@ -396,6 +396,11 @@ pub(super) fn run(
     if !args.partners.is_empty() && args.mode != LocalMode::Merge {
         return Err("--with requires local --merge".into());
     }
+    if args.mode == LocalMode::Fast && !args.cargo.is_empty() {
+        return Err(
+            "--fast/--no-cargo cannot be combined with --check, --clippy, or --test".into(),
+        );
+    }
     if matches!(args.mode, LocalMode::Ci | LocalMode::Merge) {
         return affected_ci(root, args, base);
     }

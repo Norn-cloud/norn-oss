@@ -29,8 +29,10 @@ import {
   Z3_PIP_VERSION,
   Z3_WHEEL_SHA256,
   buildCargoCommand,
+  decodeGateProofReport,
   downloadVerified,
   parseCliArgs,
+  resolveGateBinary,
   runFastLoop,
   sha256Bytes,
   validateCargoCommand,
@@ -233,6 +235,23 @@ describe("local-fast-loop", () => {
                 writeFileSync(bin, "#!/bin/sh\nexit 0\n")
                 chmodSync(bin, 0o755)
               }
+              const stubHash = sha256Bytes(new TextEncoder().encode("#!/bin/sh\nexit 0\n"))
+              writeFileSync(
+                join(dir, "tools", "verus", VERUS_VERSION, ".verified.json"),
+                JSON.stringify({ archiveSha256: VERUS_SHA256, binaries: { verus: stubHash, z3: stubHash } }),
+              )
+              writeFileSync(
+                join(dir, "tools", "spock", SPOCK_VERSION, ".verified.json"),
+                JSON.stringify({ archiveSha256: SPOCK_SHA256, binaries: { spock: stubHash } }),
+              )
+              writeFileSync(
+                join(dir, "tools", "z3", Z3_PIP_VERSION, ".verified.json"),
+                JSON.stringify({ archiveSha256: Z3_WHEEL_SHA256, binaries: { z3: stubHash } }),
+              )
+
+              // Explicit invalid --norn-gate path must fail closed rather than falling back
+              const missingExplicit = yield* Effect.result(resolveGateBinary(dir, join(dir, "missing-gate")))
+              assert.equal(missingExplicit._tag, "Failure")
 
               const seen: CommandSpec[] = []
               const runner: CommandRunnerService = {
@@ -248,9 +267,12 @@ describe("local-fast-loop", () => {
                         { id: isVerus ? "verus:mod" : "spock:prove:commitment", key: "k1", outcome: "cached", elapsed_ms: 10, failure: null },
                       ],
                     }
+                    // Include the real `verus-manifest` guard prefix emitted before the JSON report
+                    const prefixedStdout = `OK 1/1 guards (12ms, files=1 hits=1)\n${JSON.stringify(report, null, 2)}\n`
+                    assert.equal(decodeGateProofReport(prefixedStdout)._tag, "Some")
                     return Effect.succeed<CommandResult>({
                       exitCode: 0,
-                      stdout: JSON.stringify(report),
+                      stdout: prefixedStdout,
                       stderr: "",
                       wallSeconds: 0.05,
                       peakRssKib: 8192,
@@ -286,6 +308,13 @@ describe("local-fast-loop", () => {
               const outcome = yield* runFastLoop(opts).pipe(Effect.provide(Layer.succeed(CommandRunner, runner)))
               assert.equal(outcome.ok, true)
               assert.equal(seen.length, 4)
+
+              // Tampering with a cached executable must fail closed under --no-download
+              writeFileSync(join(spockDir, "spock"), "#!/bin/sh\necho tampered\n")
+              const tampered = yield* Effect.result(
+                runFastLoop(opts).pipe(Effect.provide(Layer.succeed(CommandRunner, runner))),
+              )
+              assert.equal(tampered._tag, "Failure")
 
               assert.deepEqual(seen[0]?.cmd, [fakeGate, "local", "--fast", "--root", dir, "--base", "oss/main"])
               assert.equal(seen[0]?.envOverrides?.RUSTUP_TOOLCHAIN, RUST_TOOLCHAIN)

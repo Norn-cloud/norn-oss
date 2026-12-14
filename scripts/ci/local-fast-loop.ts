@@ -524,6 +524,57 @@ export function downloadVerified(
   })
 }
 
+const VerifiedInstallMarker = Schema.Struct({
+  archiveSha256: Schema.String,
+  binaries: Schema.Record(Schema.String, Schema.String),
+})
+
+function verifyCachedInstall(
+  markerPath: string,
+  expectedArchiveSha256: string,
+  binaries: Readonly<Record<string, string>>,
+): Effect.Effect<boolean, ToolVerificationError> {
+  return Effect.gen(function* () {
+    for (const binPath of Object.values(binaries)) {
+      if (!isExecutable(binPath)) return false
+    }
+    if (!existsSync(markerPath)) return false
+    const raw = yield* Effect.try({
+      try: () => readFileSync(markerPath, "utf8"),
+      catch: cause => new ToolVerificationError({ message: `failed reading ${markerPath}: ${String(cause)}` }),
+    })
+    const decoded = Schema.decodeOption(Schema.fromJsonString(VerifiedInstallMarker))(raw)
+    if (Option.isNone(decoded) || decoded.value.archiveSha256 !== expectedArchiveSha256) {
+      return false
+    }
+    for (const [name, binPath] of Object.entries(binaries)) {
+      const expectedBinSha = decoded.value.binaries[name]
+      if (!expectedBinSha) return false
+      const actualBinSha = yield* sha256File(binPath)
+      if (actualBinSha !== expectedBinSha) return false
+    }
+    return true
+  })
+}
+
+function writeVerifiedInstall(
+  markerPath: string,
+  archiveSha256: string,
+  binaries: Readonly<Record<string, string>>,
+): Effect.Effect<void, ToolVerificationError> {
+  return Effect.gen(function* () {
+    const hashes: Record<string, string> = {}
+    for (const [name, binPath] of Object.entries(binaries)) {
+      hashes[name] = yield* sha256File(binPath)
+    }
+    yield* Effect.try({
+      try: () =>
+        writeFileSync(markerPath, `${JSON.stringify({ archiveSha256, binaries: hashes }, null, 2)}\n`),
+      catch: cause => new ToolVerificationError({ message: `failed writing ${markerPath}: ${String(cause)}` }),
+    })
+  })
+}
+
 export function ensureVerus(
   toolsDir: string,
   allowDownload: boolean,
@@ -534,7 +585,8 @@ export function ensureVerus(
     const verusRoot = join(verusDir, "verus-x86-linux")
     const verusBin = join(verusRoot, "verus")
     const verusZ3 = join(verusRoot, "z3")
-    if (isExecutable(verusBin) && isExecutable(verusZ3)) {
+    const markerPath = join(verusDir, ".verified.json")
+    if (yield* verifyCachedInstall(markerPath, VERUS_SHA256, { verus: verusBin, z3: verusZ3 })) {
       return { verusRoot, verusBin, verusZ3 }
     }
     const archive = yield* downloadVerified(
@@ -557,6 +609,7 @@ export function ensureVerus(
         message: `extracted Verus missing expected executables under ${verusRoot}`,
       })
     }
+    yield* writeVerifiedInstall(markerPath, VERUS_SHA256, { verus: verusBin, z3: verusZ3 })
     return { verusRoot, verusBin, verusZ3 }
   })
 }
@@ -569,7 +622,10 @@ export function ensureSpock(
   return Effect.gen(function* () {
     const spockDir = join(toolsDir, "spock", SPOCK_VERSION)
     const spockBin = join(spockDir, "spock")
-    if (isExecutable(spockBin)) return spockBin
+    const markerPath = join(spockDir, ".verified.json")
+    if (yield* verifyCachedInstall(markerPath, SPOCK_SHA256, { spock: spockBin })) {
+      return spockBin
+    }
     const archive = yield* downloadVerified(
       SPOCK_URL,
       join(toolsDir, "archives", SPOCK_ASSET),
@@ -588,6 +644,7 @@ export function ensureSpock(
     if (!isExecutable(spockBin)) {
       return yield* new ToolVerificationError({ message: `extracted Spock missing executable ${spockBin}` })
     }
+    yield* writeVerifiedInstall(markerPath, SPOCK_SHA256, { spock: spockBin })
     return spockBin
   })
 }
@@ -600,7 +657,10 @@ export function ensureSpockZ3(
   return Effect.gen(function* () {
     const z3Dir = join(toolsDir, "z3", Z3_PIP_VERSION, "bin")
     const z3Bin = join(z3Dir, "z3")
-    if (isExecutable(z3Bin)) return z3Bin
+    const markerPath = join(toolsDir, "z3", Z3_PIP_VERSION, ".verified.json")
+    if (yield* verifyCachedInstall(markerPath, Z3_WHEEL_SHA256, { z3: z3Bin })) {
+      return z3Bin
+    }
     const archive = yield* downloadVerified(
       Z3_WHEEL_URL,
       join(toolsDir, "archives", `z3_solver-${Z3_PIP_VERSION}.whl`),
@@ -619,6 +679,7 @@ export function ensureSpockZ3(
     if (!isExecutable(z3Bin)) {
       return yield* new ToolVerificationError({ message: `extracted Z3 missing executable ${z3Bin}` })
     }
+    yield* writeVerifiedInstall(markerPath, Z3_WHEEL_SHA256, { z3: z3Bin })
     return z3Bin
   })
 }
@@ -626,11 +687,19 @@ export function ensureSpockZ3(
 export function resolveGateBinary(
   root: string,
   explicit: string | undefined,
-): Effect.Effect<string | undefined, never> {
+): Effect.Effect<string | undefined, ToolVerificationError> {
   return Effect.gen(function* () {
+    if (explicit !== undefined) {
+      const resolved = isAbsolute(explicit) ? explicit : resolve(root, explicit)
+      if (!isExecutable(resolved)) {
+        return yield* new ToolVerificationError({
+          message: `explicit --norn-gate binary is missing or not executable: ${resolved}`,
+        })
+      }
+      return resolved
+    }
     const env = environment("NORN_GATE_BIN")
     const candidates = [
-      explicit,
       env.NORN_GATE_BIN,
       join(root, "crates/norn-skeleton-guard/target/release/norn-gate"),
       join(root, "target/release/norn-gate"),
@@ -645,11 +714,33 @@ export function resolveGateBinary(
   })
 }
 
+export function decodeGateProofReport(rawStdout: string) {
+  const trimmed = rawStdout.trim()
+  const direct = Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed)
+  if (Option.isSome(direct)) return direct
+  // `norn-gate prove` runs the `verus-manifest` check first, which prints a human
+  // summary line (`OK ...`) to stdout before appending the pretty-printed JSON report.
+  const jsonStart = trimmed.indexOf("\n{")
+  if (jsonStart >= 0) {
+    return Schema.decodeOption(Schema.fromJsonString(GateProofReport))(trimmed.slice(jsonStart + 1))
+  }
+  return Option.none()
+}
+
+function logVerboseStage(stage: string, res: CommandResult, verbose: boolean): Effect.Effect<void> {
+  if (!verbose) return Effect.void
+  const parts: string[] = []
+  if (res.stdout.trim().length > 0) parts.push(res.stdout.trimEnd())
+  if (res.stderr.trim().length > 0) parts.push(res.stderr.trimEnd())
+  if (parts.length === 0) return Effect.void
+  return Console.error(`[${stage}]\n${parts.join("\n")}`)
+}
+
 function summarizeProofStage(
   stage: "spock" | "verus",
   res: CommandResult,
 ): StageResult {
-  const decoded = Schema.decodeOption(Schema.fromJsonString(GateProofReport))(res.stdout.trim())
+  const decoded = decodeGateProofReport(res.stdout)
   if (Option.isSome(decoded)) {
     const report = decoded.value
     const cached = report.units.filter(u => u.outcome === "cached").length
@@ -707,6 +798,7 @@ function runGateStage(root: string, gateBin: string | undefined, options: CliOpt
       cwd: root,
       envOverrides: { RUSTUP_TOOLCHAIN: RUST_TOOLCHAIN },
     })
+    yield* logVerboseStage("gate", res, options.verbose)
     const tail = (res.stdout.trim() || res.stderr.trim()).split("\n").slice(-2).join(" | ")
     return {
       name: "gate",
@@ -743,6 +835,7 @@ function runProveStage(
     if (options.cachedOnlyProofs) cmd.push("--cached-only")
     const runner = yield* CommandRunner
     const res = yield* runner.run({ cmd, cwd: root, envOverrides })
+    yield* logVerboseStage(stage, res, options.verbose)
     return summarizeProofStage(stage, res)
   })
 }
@@ -752,6 +845,7 @@ function runCargoStage(
   crates: readonly string[],
   clippy: boolean,
   allTargets: boolean,
+  verbose: boolean,
 ): Effect.Effect<StageResult, CargoPolicyError | ProcessError> {
   return Effect.gen(function* () {
     const cmd = yield* buildCargoCommand(crates, clippy, allTargets)
@@ -761,6 +855,7 @@ function runCargoStage(
       cwd: root,
       envOverrides: { RUSTUP_TOOLCHAIN: RUST_TOOLCHAIN },
     })
+    yield* logVerboseStage("cargo", res, verbose)
     const label = cmd.join(" ")
     if (res.exitCode === 0) {
       return {
@@ -886,7 +981,9 @@ export function runFastLoop(
     }
 
     if (runCargo) {
-      results.push(yield* runCargoStage(options.root, options.crates, options.clippy, options.allTargets))
+      results.push(
+        yield* runCargoStage(options.root, options.crates, options.clippy, options.allTargets, options.verbose),
+      )
     }
 
     const endNs = yield* Clock.currentTimeNanos
