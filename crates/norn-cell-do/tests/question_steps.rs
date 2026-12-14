@@ -362,6 +362,9 @@ impl Cell {
             "id": id,
             "payload": {"flow": {"id": id, "version": "1.0.0", "title": id}, "artifacts": arts}
         });
+        let packed =
+            norn_api::flow_definitions::pack_flow_payload(&b["payload"].to_string()).unwrap();
+        b["payload"] = j(&packed);
         let (st, adm) = self.post("/v1/definitions:admit", ADM, &b);
         assert_eq!((st, adm["admitted"].as_bool()), (200, Some(true)), "{adm}");
         b["signoff"] = json!({"restatementSha256": adm["restatementSha256"]});

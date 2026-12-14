@@ -542,8 +542,11 @@ pub(crate) fn install<E: SqlEngine>(cell: &Cell<E>) {
             artifact
         })
         .collect();
-    let body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
+    let mut body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
         "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Approve a melt" },
         "artifacts": artifacts } });
+    let packed =
+        norn_api::flow_definitions::pack_flow_payload(&body["payload"].to_string()).unwrap();
+    body["payload"] = serde_json::from_str(&packed).unwrap();
     admit_and_install(cell, body, None);
 }
