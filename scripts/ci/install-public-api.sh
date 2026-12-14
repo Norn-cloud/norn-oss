@@ -2,7 +2,7 @@
 set -euo pipefail
 dest=${1:?supply an installation directory}
 version=0.52.0
-digest=8bd3795967f0db84184bf5a9923b959eb1b37d7d2ce4683aed7347d0afac1eaa
+digest=7a7dbcf72c51b8f819c3c0b3596f117cedfd6ecb85454243dd6c98c297dc666b
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo "cargo-public-api: no pinned binary for $(uname -sm)" >&2; exit 1; }
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
