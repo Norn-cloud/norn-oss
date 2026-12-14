@@ -350,7 +350,6 @@ impl CoreLowerer {
                     return Ok(concat);
                 }
                 if let Some(profile) = self.scaled
-                    && !matches!((&lhs.1, &rhs.1), (CoreType::Int(_), CoreType::Int(_)))
                     && is_numeric_core_ty(&lhs.1)
                     && is_numeric_core_ty(&rhs.1)
                 {

@@ -306,7 +306,8 @@ impl CallbackDecisionHooks<'_, '_> {
         let item_schema =
             self.validate_ordered_fold_schemas(target, items, initial, checker, expansion)?;
         let items_path = self.resolve_or_stage_input_field(items, name, target.site)?;
-        let init_core = lower_expr_to_core_json(initial, self.scope, target.site)?;
+        let init_core =
+            lower_expr_to_core_scaled_json(initial, self.scope, Some(profile), target.site)?;
         let fold = self.build_ordered_fold_json(
             checker,
             expansion,

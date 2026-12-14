@@ -119,10 +119,10 @@ const fn convert_rounding(rounding: AuthoringRounding) -> Rounding {
 /// Converts a closed authoring [`ValueSchema`] to its refined [`CoreType`].
 #[must_use]
 pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
-    read_type(schema, None)
+    read_type(schema, None, DEFAULT_NUMBER_DECIMAL_SCALE)
 }
 
-fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>) -> CoreType {
+fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>, number_scale: u8) -> CoreType {
     match schema {
         ValueSchema::Boolean { .. } => CoreType::Bool,
         ValueSchema::Integer { .. } => CoreType::Int(IntRange {
@@ -155,7 +155,7 @@ fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>) -> CoreType {
         }
         ValueSchema::Number {
             norn_type: None, ..
-        } => CoreType::Decimal(Box::new(widest_decimal(DEFAULT_NUMBER_DECIMAL_SCALE))),
+        } => CoreType::Decimal(Box::new(widest_decimal(number_scale))),
         ValueSchema::String {
             temporal: Some(TemporalSchema::Timestamp),
             ..
@@ -177,7 +177,7 @@ fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>) -> CoreType {
         },
         ValueSchema::Null { .. } => untyped_none(),
         ValueSchema::Nullable(inner) => {
-            let core = read_type(inner, limits);
+            let core = read_type(inner, limits, number_scale);
             if matches!(core, CoreType::Option { .. }) {
                 core
             } else {
@@ -187,13 +187,13 @@ fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>) -> CoreType {
             }
         }
         ValueSchema::Array { items, .. } => CoreType::List {
-            elem: Box::new(read_type(items, limits)),
+            elem: Box::new(read_type(items, limits, number_scale)),
             max_len: limits.map_or_else(default_collection_max_items, |l| l.max_items),
         },
         ValueSchema::Object(obj) => {
             let mut members = BTreeMap::new();
             for (key, prop) in &obj.properties {
-                let mut ty = read_type(prop, limits);
+                let mut ty = read_type(prop, limits, number_scale);
                 if !obj.required.iter().any(|r| r == key) && !matches!(ty, CoreType::Option { .. })
                 {
                     ty = CoreType::Option {
@@ -504,7 +504,10 @@ impl CoreLowerer {
         schema: &ValueSchema,
         limits: Option<ReadLimits>,
     ) -> Result<Lowered, ExprError> {
-        let ty = read_type(schema, limits);
+        let number_scale = self
+            .scaled
+            .map_or(DEFAULT_NUMBER_DECIMAL_SCALE, |profile| profile.scale);
+        let ty = read_type(schema, limits, number_scale);
         if let [root, field] = segments
             && (root == "actor" || root == "clock")
         {
@@ -550,7 +553,7 @@ impl CoreLowerer {
                 let mut fields = BTreeMap::new();
                 let mut members = BTreeMap::new();
                 for (prop, prop_schema) in &obj.properties {
-                    let prop_ty = read_type(prop_schema, limits);
+                    let prop_ty = read_type(prop_schema, limits, number_scale);
                     let (id, bound_ty) = self.bind(
                         prop_ty,
                         Op::Read {
