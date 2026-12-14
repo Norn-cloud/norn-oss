@@ -77,12 +77,36 @@ export interface CheckerDiagnostic {
   readonly source?: import("./builder/diagnostics.ts").SourceLocation
 }
 
+type PackRelease = Readonly<{ artifactId: string; version: string }>
+type PinnedRelease = PackRelease & Readonly<{ sha256: string }>
+type PackInstanceRef = Readonly<{ instanceId: string; pack: PinnedRelease }>
+type EffectContract = Readonly<Record<
+  "capability" | "subjectType" | "unit" | "effectiveDate" | "authority" | "retryKey" | "compensation", string
+>>
+
+/** Advisory review data from the checker. A provider selection requires a new admission. */
+export interface BindingObligation {
+  readonly scope: Readonly<Partial<Record<"orgId" | "tenantId" | "workspaceId" | "environmentId" | "businessUnitId", string>>>
+  readonly consumer: PackInstanceRef
+  readonly source: "instance" | { readonly import: string }
+    | { readonly unresolved_dependency: PackRelease } | { readonly dependency: PinnedRelease }
+  readonly required: EffectContract | null
+  readonly selected: PackInstanceRef | null
+  readonly reason: "missing_provider" | "missing_requirement" | "review_required" | "ambiguous_provider"
+    | "incompatible_selection" | "cyclic_selection" | "stale_pin"
+  readonly conflictingFields?: ReadonlyArray<keyof EffectContract>
+  readonly proposals: ReadonlyArray<{ readonly provider: PackInstanceRef; readonly effect: EffectContract }>
+  /** Total candidates before the checker limits the returned list. */
+  readonly proposalCount: number
+}
+
 export interface CheckResult {
   readonly format: string
   readonly admitted: boolean
   readonly diagnostics: { readonly diagnostics: ReadonlyArray<CheckerDiagnostic> }
   readonly receipt: unknown
   readonly receiptSha256: string | null
+  readonly bindingObligations?: ReadonlyArray<BindingObligation>
 }
 
 /** `norn/diagnostic@2`: the checker's diagnostic with its registry tier and guidance. */

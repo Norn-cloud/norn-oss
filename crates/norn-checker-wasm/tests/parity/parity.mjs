@@ -184,6 +184,10 @@ Effect.runSync(Console.log(`${cases.length - failures}/${cases.length} cases byt
   assert.equal(item.reason, "review_required");
   assert.deepEqual(item.source, { import: "reserve" });
   assert.deepEqual(item.scope, root.scope);
+  assert.deepEqual(item.consumer, { instanceId: consumer.instanceId, pack: consumer.pack });
+  assert.equal(item.selected, null);
+  assert.equal(item.proposalCount, 1);
+  assert.equal(item.conflictingFields, undefined);
   assert.deepEqual(item.required, effect);
   assert.deepEqual(item.proposals, [{ provider: { instanceId: "stock", pack: provider.pack }, effect }]);
   assert.deepEqual(check([...set].reverse()).bindingObligations, [item]);
