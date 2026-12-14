@@ -73,10 +73,8 @@ fn typed_suites_variants_fact_checks_numbers_versions_and_defaults() -> Built {
         }
         checked += 1;
     }
-    assert!(
-        failures.is_empty() && checked >= 100,
-        "{checked} cases, {failures:#?}"
-    );
+    assert!(failures.is_empty(), "{checked} cases, {failures:#?}");
+    assert!(checked >= 100, "only {checked} cases");
     let (d, b, mut n) = (suite("/rules/checked_patch"), Eb::default(), 0);
     let (sl, e) = input(&d, Value::object::<&str>([]))?;
     let res = evaluate_explained_with_fact_check(&d, &sl, &e, b, |r| {
@@ -245,6 +243,15 @@ mod hegel {
             }
         });
         let adm = admit_gen("typed-ordered-fold", "example.fold.total.rule");
+        let probe = |bytes, width| {
+            let item = json!({"id":"a".repeat(bytes),"amount":1});
+            let init = json!({"total":0,"count":0,"ids":[],"segments":[vec![0;width]]});
+            let slice = value(&json!({"items":[item],"initial":init}));
+            ru(&adm, slice, 1_000_000)
+        };
+        assert!(probe(256, 64).is_ok());
+        super::eh(probe(257, 64), "ReadValue");
+        super::eh(probe(256, 65), "exceeds declared maxLen 64");
         heg(|tc| {
             let amounts = gs::integers::<i64>().min_value(-1000).max_value(1000);
             let amts = tc.draw(gs::vecs(amounts).max_size(32));
