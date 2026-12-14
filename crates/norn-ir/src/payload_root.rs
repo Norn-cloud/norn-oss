@@ -122,11 +122,8 @@ impl<'de> serde::de::Visitor<'de> for PayloadMapVisitor {
                     UxGuardMode::JsonText => {
                         let raw: Box<RawValue> = map.next_value()?;
                         if self.is_widget {
-                            let ux = crate::runtime::decode_guarded_definition_json_text(
-                                "Widget UX",
-                                raw.get(),
-                            )
-                            .map_err(serde::de::Error::custom)?;
+                            let ux = decode_guarded_definition_json_text("Widget UX", raw.get())
+                                .map_err(serde::de::Error::custom)?;
                             entries.insert(key, ux);
                         } else {
                             deferred_ux = Some(DeferredUx::Text(raw));
@@ -135,11 +132,8 @@ impl<'de> serde::de::Visitor<'de> for PayloadMapVisitor {
                     UxGuardMode::JsonValue => {
                         let value: serde_json::Value = map.next_value()?;
                         if self.is_widget {
-                            let ux = crate::runtime::decode_guarded_definition_json_value(
-                                "Widget UX",
-                                value,
-                            )
-                            .map_err(serde::de::Error::custom)?;
+                            let ux = decode_guarded_definition_json_value("Widget UX", value)
+                                .map_err(serde::de::Error::custom)?;
                             entries.insert(key, ux);
                         } else {
                             deferred_ux = Some(DeferredUx::Value(value));
@@ -273,13 +267,13 @@ impl<'de> serde::de::Visitor<'de> for ArtifactEnvelopeVisitor {
         if let Some(deferred) = payload.deferred_ux {
             let ux = match deferred {
                 DeferredUx::Text(raw) if kind == ArtifactKind::Widget => {
-                    crate::runtime::decode_guarded_definition_json_text("Widget UX", raw.get())
+                    decode_guarded_definition_json_text("Widget UX", raw.get())
                         .map_err(serde::de::Error::custom)?
                 }
                 DeferredUx::Text(raw) => serde_json::from_str::<JsonValue>(raw.get())
                     .map_err(serde::de::Error::custom)?,
                 DeferredUx::Value(value) if kind == ArtifactKind::Widget => {
-                    crate::runtime::decode_guarded_definition_json_value("Widget UX", value)
+                    decode_guarded_definition_json_value("Widget UX", value)
                         .map_err(serde::de::Error::custom)?
                 }
                 DeferredUx::Value(value) => {
@@ -322,4 +316,31 @@ where
         UxGuardMode::None
     };
     deserializer.deserialize_map(ArtifactEnvelopeVisitor { guard })
+}
+
+fn decode_guarded_definition_json_text(subject: &str, raw: &str) -> Result<JsonValue, String> {
+    let exact = crate::RuntimeValue::from_json_text(raw).map_err(|error| error.to_string())?;
+    let definition: JsonValue = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    let converted = crate::RuntimeValue::from_ir(&definition).map_err(|error| error.to_string())?;
+    if exact != converted {
+        return Err(format!(
+            "{subject} number changes value through the definition JSON representation"
+        ));
+    }
+    Ok(definition)
+}
+
+fn decode_guarded_definition_json_value(
+    subject: &str,
+    value: serde_json::Value,
+) -> Result<JsonValue, String> {
+    let exact = crate::RuntimeValue::from_json(value.clone()).map_err(|error| error.to_string())?;
+    let definition: JsonValue = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let converted = crate::RuntimeValue::from_ir(&definition).map_err(|error| error.to_string())?;
+    if exact != converted {
+        return Err(format!(
+            "{subject} number changes value through the definition JSON representation"
+        ));
+    }
+    Ok(definition)
 }
