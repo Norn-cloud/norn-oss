@@ -1,5 +1,8 @@
 //! Recursive lifecycle separation-of-duties (`SoD`) Datalog check for `RED-TEAM-1`.
 
+mod v2_creators;
+mod v2_guard;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_datalog::{
@@ -38,7 +41,7 @@ fn v2_host_actor_props(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>>
                     .entry(obj.to_owned())
                     .or_default()
                     .insert(prop.to_owned());
-            } else if !used.is_empty() || rule.is_none() {
+            } else {
                 caller_written.insert((obj.to_owned(), prop.to_owned()));
             }
         }
@@ -100,13 +103,34 @@ fn rule_has_sod(
     })
 }
 
+fn has_v2_actor_tracking(
+    set: &ExtractedSet,
+    ty: &norn_ir::ObjectTypeDef,
+    tracked_types: &BTreeSet<String>,
+) -> bool {
+    let mut current = Some(ty);
+    for _ in 0..=set.object_types.len() {
+        let Some(cur) = current else {
+            break;
+        };
+        if BTreeSet::contains(tracked_types, cur.name.as_str()) {
+            return true;
+        }
+        current = super::parent_object_type(set, cur);
+    }
+    false
+}
+
 fn collect_sod_entity_facts(
     set: &ExtractedSet,
     v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+    actor_tracked_types: &BTreeSet<String>,
     facts: &mut Facts,
 ) {
     for (type_name, ty) in &set.object_types {
-        if !sod_protected_props(set, ty, v2_actor_props).is_empty() {
+        if !sod_protected_props(set, ty, v2_actor_props).is_empty()
+            || has_v2_actor_tracking(set, ty, actor_tracked_types)
+        {
             push_fact(facts, "protected_creator", vec![s(type_name)]);
         }
         for lc in effective_object_lifecycles(set, ty) {
@@ -160,17 +184,17 @@ fn collect_sod_entity_facts(
     }
 }
 
-fn collect_sod_facts(set: &ExtractedSet) -> Facts {
-    let v2_actor_props = v2_host_actor_props(set);
-    let mut facts = Facts::new();
-    collect_sod_entity_facts(set, &v2_actor_props, &mut facts);
+fn collect_policy_grant_summary<'a>(
+    set: &'a ExtractedSet,
+    v2_actor_props: &BTreeMap<String, BTreeSet<String>>,
+) -> (BTreeMap<&'a str, (usize, usize)>, BTreeSet<String>) {
     let mut action_policy_grants = BTreeMap::<&str, (usize, usize)>::new();
     let mut all_policy_roles = BTreeSet::<String>::new();
     all_policy_roles.insert("*".to_owned());
     for policy in &set.policies {
         for rule in &policy.rules {
             all_policy_roles.extend(collect_rule_roles(rule));
-            let sod = rule_has_sod(set, rule, &v2_actor_props);
+            let sod = rule_has_sod(set, rule, v2_actor_props);
             for action_id in &rule.actions {
                 let entry = action_policy_grants.entry(action_id.as_str()).or_default();
                 entry.0 = entry.0.saturating_add(1);
@@ -180,6 +204,21 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
             }
         }
     }
+    (action_policy_grants, all_policy_roles)
+}
+
+fn collect_sod_facts(set: &ExtractedSet) -> Facts {
+    let v2_actor_props = v2_host_actor_props(set);
+    let v2_creators = v2_creators::analyze_v2_creators(set);
+    let mut facts = Facts::new();
+    collect_sod_entity_facts(
+        set,
+        &v2_actor_props,
+        &v2_creators.actor_tracked_types,
+        &mut facts,
+    );
+    let (action_policy_grants, all_policy_roles) =
+        collect_policy_grant_summary(set, &v2_actor_props);
     let mut create_actions = BTreeMap::<String, Vec<String>>::new();
     let mut transition_actions = BTreeMap::<String, Vec<(String, String, String)>>::new();
     for action in &set.actions {
@@ -242,6 +281,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
             None => collect_v2_sod_action_facts(
                 set,
                 action,
+                &v2_creators.immutable_creator_props,
                 &mut create_actions,
                 &mut transition_actions,
                 &mut facts,
@@ -262,6 +302,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> Facts {
 fn collect_v2_sod_action_facts(
     set: &ExtractedSet,
     action: &norn_ir::ActionRoot,
+    immutable_creator_props: &BTreeMap<String, BTreeSet<String>>,
     create_actions: &mut BTreeMap<String, Vec<String>>,
     transition_actions: &mut BTreeMap<String, Vec<(String, String, String)>>,
     facts: &mut Facts,
@@ -271,6 +312,8 @@ fn collect_v2_sod_action_facts(
     if v2_action.is_none() && transitions.is_empty() {
         return;
     }
+    let guarded_transitions =
+        v2_guard::v2_guarded_sod_transitions(set, action, immutable_creator_props);
     if action_v2_accepts_receipt(action) {
         push_fact(facts, "uses_receipt", vec![s(&action.action_id)]);
     }
@@ -298,6 +341,21 @@ fn collect_v2_sod_action_facts(
             .extend(created);
     }
     for (object_type, lc_prop, tr_id) in transitions {
+        if BTreeSet::contains(
+            &guarded_transitions,
+            &(object_type.clone(), lc_prop.clone(), tr_id.clone()),
+        ) {
+            push_fact(
+                facts,
+                "action_transition_sod",
+                vec![
+                    s(&action.action_id),
+                    s(&object_type),
+                    s(&lc_prop),
+                    s(&tr_id),
+                ],
+            );
+        }
         push_fact(
             facts,
             "transition_action",
@@ -375,6 +433,7 @@ fn sod_reachability_program() -> Program {
             pred("transition_action", 4, RelationKind::Input),
             pred("action_independent", 1, RelationKind::Input),
             pred("action_has_sod", 1, RelationKind::Input),
+            pred("action_transition_sod", 4, RelationKind::Input),
             pred("rule_has_sod", 1, RelationKind::Input),
             pred("create_grant", 2, RelationKind::Input),
             pred("transition_grant", 6, RelationKind::Input),
@@ -403,6 +462,7 @@ fn sod_reachability_program() -> Program {
                     Literal::Positive(atom("transition_edge", &["T", "L", "Tr", "S1", "S2"])),
                     Literal::Positive(atom("transition_action", &["A", "T", "L", "Tr"])),
                     Literal::Negative(atom("action_has_sod", &["A"])),
+                    Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
                 ],
             },
             Rule {
@@ -443,6 +503,7 @@ fn sod_reachability_program() -> Program {
                     Literal::Positive(atom("transition_target", &["T", "L", "Tr", "S"])),
                     Literal::Positive(atom("reaches_sensitive_without_sod", &["T", "L", "S"])),
                     Literal::Negative(atom("action_independent", &["A"])),
+                    Literal::Negative(atom("action_transition_sod", &["A", "T", "L", "Tr"])),
                     Literal::Negative(atom("rule_has_sod", &["RuleKey"])),
                     Literal::Negative(atom("uses_receipt", &["A"])),
                 ],
