@@ -174,12 +174,12 @@ fn check_tamper(
     (req, wit, ob_seq, deadline): (&super::LocalActor, &super::LocalActor, u64, u64),
 ) -> TestResult {
     let db = NativeEngine::open(db_path, norn_cell::StoreOptions::default())?;
-    let sql = "DELETE FROM _norn_fact_values WHERE object_type='supply.Transfer' AND version=1";
-    db.execute(sql, &[])?;
+    let sql = "DELETE FROM _norn_fact_values WHERE object_type=?1 AND version=1";
+    db.execute(sql, &[TRANSFER.into()])?;
     assert!(run.original(REQ, "req-a").is_none());
     db.execute(
-        &format!("DELETE FROM _norn_receipt WHERE commit_seq = {ob_seq}"),
-        &[],
+        "DELETE FROM _norn_receipt WHERE commit_seq=?1",
+        &[i64::try_from(ob_seq)?.into()],
     )?;
     assert!(
         unobs.original_batch(&[]).ok_or("u")?.window.is_none() && run.original_batch(&[]).is_some()
