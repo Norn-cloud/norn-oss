@@ -1,9 +1,10 @@
 //! Shared inputs for the native and signed hosted scaling examples.
-//! Keep transport, clocks and receipt checks in their respective drivers.
+//! Keep transport and clocks in their respective drivers.
 
-use norn_cell::cell_identity::CellId;
+use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
 use norn_cell::federation::{
-    ActorReceipt, AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology,
+    ActorReceipt, AuthorityBoundary, AuthorityKind, CellFrontier, PartitionPlacement,
+    PartitionTopology,
 };
 use norn_kernel::escrow::EscrowBudget;
 
@@ -28,12 +29,29 @@ pub(super) struct Workload {
 
 /// Bind request keys and durable results in cell order, independent of thread scheduling.
 pub(super) fn receipt_digest(
+    before: &[CellFrontier],
     queues: &[Vec<u64>],
     receipts: &[Vec<(u64, ActorReceipt)>],
 ) -> super::Run<String> {
     assert_eq!(queues.len(), receipts.len());
-    for (keys, turns) in queues.iter().zip(receipts) {
-        assert!(keys.iter().eq(turns.iter().map(|(key, _)| key)));
+    assert_eq!(before.len(), queues.len());
+    for (index, ((head, keys), turns)) in before.iter().zip(queues).zip(receipts).enumerate() {
+        let expected = CellOwnership {
+            cell: CellId::try_from(format!("{index:032x}"))?,
+            generation: OwnershipGeneration(0),
+        };
+        let mut seq = *head
+            .sequences()
+            .get(&expected.cell)
+            .ok_or("missing opening sequence")?;
+        assert_eq!(keys.len(), turns.len());
+        for (key, (recorded, receipt)) in keys.iter().zip(turns) {
+            seq = seq.checked_add(1).ok_or("spend sequence overflow")?;
+            assert_eq!(key, recorded);
+            assert_eq!(receipt.owner, expected);
+            assert_eq!(receipt.commit_seq, seq);
+            assert!(receipt.outgoing.is_none());
+        }
     }
     Ok(norn_ir::canonical::domain_hash_hex(
         b"norn.cell-scaling.spend-receipts/v1\0",

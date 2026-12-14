@@ -180,6 +180,11 @@ fn percentile(sorted: &[Duration], percent: usize) -> Run<u128> {
 
 fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     let budget = &cluster.budget;
+    let opening = cluster
+        .cells
+        .iter()
+        .map(|cell| cell.allocation(budget).map(|read| read.frontier))
+        .collect::<Result<Vec<_>, _>>()?;
     let spend = Cmd::Spend { budget, amount: 1 };
     let start = Instant::now();
     let workers = std::thread::scope(|scope| -> Run<Vec<_>> {
@@ -251,7 +256,7 @@ fn measure(cluster: &mut Cluster, queues: &[Vec<u64>]) -> Run<Value> {
     }
     samples.sort_unstable();
     Ok(json!({
-        "spend_receipts_sha256": workload::receipt_digest(queues, &retries)?,
+        "spend_receipts_sha256": workload::receipt_digest(&opening, queues, &retries)?,
         "spends": SPENDS, "wall_ns": elapsed.as_nanos(),
         "spends_per_second": Duration::from_secs(SPENDS.into()).div_duration_f64(elapsed),
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,

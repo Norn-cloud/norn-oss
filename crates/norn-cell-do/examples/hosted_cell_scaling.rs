@@ -298,6 +298,14 @@ fn reopen_and_retry(
 
 fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Value> {
     let budget = cluster.budget.clone();
+    let opening = cluster
+        .hosts
+        .iter_mut()
+        .map(|host| -> Run<_> {
+            let actor = host.federation().ok_or("missing hosted actor")?;
+            Ok(actor.actor().allocation(&budget)?.frontier)
+        })
+        .collect::<Run<Vec<_>>>()?;
     let start = Instant::now();
     let workers = std::thread::scope(|scope| -> Run<Vec<_>> {
         let mut handles = Vec::new();
@@ -357,7 +365,7 @@ fn measure(cluster: &mut Cluster, count: usize, queues: &[Vec<u64>]) -> Run<Valu
     let restored = reopen_and_retry(cluster, queues, &retries, Some(&checkpoints))?;
     samples.sort_unstable();
     Ok(json!({
-        "spend_receipts_sha256": workload::receipt_digest(queues, &retries)?,
+        "spend_receipts_sha256": workload::receipt_digest(&opening, queues, &retries)?,
         "spends": SPENDS, "wall_ns": elapsed.as_nanos(),
         "spends_per_second": Duration::from_secs(SPENDS.into()).div_duration_f64(elapsed),
         "p95_ns": percentile(&samples, 95)?, "p99_ns": percentile(&samples, 99)?,
