@@ -27,7 +27,7 @@ impl FlowLowering<'_> {
                 let required: BTreeSet<_> = record.required.iter().collect();
                 for (name, field) in &mut retained.properties {
                     let member = Self::retained_binding(field);
-                    *field = if required.contains(name) {
+                    *field = if BTreeSet::contains(&required, name) {
                         member
                     } else {
                         member.into_nullable()
