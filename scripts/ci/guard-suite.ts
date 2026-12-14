@@ -27,7 +27,6 @@ import {
   sha256File,
   which,
   withTempDir,
-  writeFileBytes,
   writeFileText,
   writeLine,
 } from "./lib/runtime.ts"

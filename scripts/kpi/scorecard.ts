@@ -53,7 +53,6 @@ const USAGE = [
 ].join("\n")
 
 interface ParsedArgs {
-  readonly help: boolean
   readonly norn: string
   readonly root: string
   readonly source: string
@@ -100,8 +99,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function parseArgs(argv: readonly string[]): Effect.Effect<ParsedArgs, ScriptError> {
-  return Effect.suspend(() => {
+function parseArgs(argv: readonly string[]): Effect.Effect<ParsedArgs | null, ScriptError> {
+  return Effect.suspend((): Effect.Effect<ParsedArgs | null, ScriptError> => {
     let norn: string | null = null
     let root = repoRootFromScript(import.meta.dir, 2)
     let source = SOURCE
@@ -130,24 +129,7 @@ function parseArgs(argv: readonly string[]): Effect.Effect<ParsedArgs, ScriptErr
     for (let i = 0; i < argv.length; i += 1) {
       const token = argv[i]!
       if (token === "-h" || token === "--help") {
-        return Effect.succeed({
-          help: true,
-          norn: "",
-          root,
-          source,
-          org,
-          env,
-          checkArtifacts,
-          checkBase,
-          checkContext,
-          scenario,
-          testBase,
-          rivet,
-          wasm,
-          samples,
-          baseline,
-          tolerancePct,
-        })
+        return Effect.succeed(null)
       }
       const eqIndex = token.indexOf("=")
       const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token
@@ -228,7 +210,6 @@ function parseArgs(argv: readonly string[]): Effect.Effect<ParsedArgs, ScriptErr
     }
 
     return Effect.succeed({
-      help: false,
       norn,
       root,
       source,
@@ -567,7 +548,7 @@ export function regressions(
 export function main(argv: readonly string[]): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
     const args = yield* parseArgs(argv)
-    if (args.help) {
+    if (args === null) {
       yield* writeLine(USAGE)
       return 0
     }
