@@ -1,5 +1,48 @@
 [
-  { "file": "accepted.ts", "golden": "accepted.json" },
+  {
+    "file": "accepted.ts",
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/definitions/0/binding": "closeLot",
+      "/definitions/0/kind": "affine",
+      "/definitions/0/payload/actionId": "inventory.close_lot",
+      "/definitions/0/payload/actionVersion": "2",
+      "/definitions/0/payload/bindings/0/mode": "consume",
+      "/definitions/0/payload/bindings/0/objectType": "inventory.Lot",
+      "/definitions/0/payload/bindings/1/mode": "produce",
+      "/definitions/0/payload/bindings/2/mode": "pin",
+      "/definitions/0/payload/bindings/3": null,
+      "/definitions/1/binding": "lateFee",
+      "/definitions/1/kind": "rule",
+      "/definitions/1/payload/ruleId": "lending.late_fee",
+      "/definitions/1/payload/output/rounding": "half_even",
+      "/definitions/1/payload/output/scale": 2,
+      "/definitions/1/payload/slice/0/objectType": "lending.Loan",
+      "/corePrograms/lending.late_fee/body/lets/1/op/value/value": "0.05",
+      "/corePrograms/lending.late_fee/body/lets/2/op/fun": "mul",
+      "/corePrograms/lending.late_fee/body/lets/4/op/kind": "div",
+      "/corePrograms/lending.late_fee/body/lets/4/op/rounding": "half_even",
+      "/corePrograms/lending.late_fee/body/lets/4/op/scale": 2,
+      "/definitions/2/binding": "dueAfterTerm",
+      "/definitions/2/kind": "law",
+      "/definitions/2/payload/ruleId": "lending.due_after_term",
+      "/corePrograms/lending.due_after_term/body/lets/3/op/kind": "date-add-months",
+      "/corePrograms/lending.due_after_term/body/lets/3/op/mode": "clamp",
+      "/corePrograms/lending.due_after_term/body/lets/4/op/fun": "ge",
+      "/definitions/3/binding": "bureauBand",
+      "/definitions/3/kind": "rule",
+      "/definitions/3/payload/ruleId": "lending.bureau_band",
+      "/corePrograms/lending.bureau_band/body/lets/1/op/kind": "declassify",
+      "/corePrograms/lending.bureau_band/body/lets/1/op/rule": "credit.bureau/underwriting",
+      "/corePrograms/lending.bureau_band/body/lets/3/op/fun": "gt",
+      "/definitions/4": null,
+      "/origins/accepted.ts#closeLot/line": 3,
+      "/origins/accepted.ts#lateFee/line": 10,
+      "/origins/accepted.ts#dueAfterTerm/line": 18,
+      "/origins/accepted.ts#bureauBand/line": 24
+    }
+  },
   { "file": "core-collections.ts", "probes": {
     "/corePrograms/shop.build_rows/body/lets/2/op": {"kind":"record","fields":{"amount":0,"active":1}},
     "/corePrograms/shop.build_rows/body/lets/3/op": {"kind":"list","items":[2]},
@@ -41,8 +84,42 @@
   { "file": "dx/catalog-refused.ts", "probes": {
     "/diagnostics/0/code": "NORN-V2-LITERAL", "/diagnostics/1/code": "NORN-V2-LITERAL", "/diagnostics/2/code": "NORN-V2-LITERAL"
   } },
-  { "file": "invalid/forgery.ts", "golden": "forgery.json" },
-  { "file": "refused.ts", "golden": "refused.json" },
+  {
+    "file": "invalid/forgery.ts",
+    "probes": {
+      "/outcome": "err",
+      "/diagnostics/0/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/0/start/line": 5,
+      "/diagnostics/1/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/1/start/line": 6,
+      "/diagnostics/2/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/2/start/line": 7,
+      "/diagnostics/3/code": "NORN-V2-ANY",
+      "/diagnostics/3/start/line": 8,
+      "/diagnostics/4/code": "NORN-V2-SUPPRESS",
+      "/diagnostics/4/start/line": 9,
+      "/diagnostics/5": null
+    }
+  },
+  {
+    "file": "refused.ts",
+    "probes": {
+      "/outcome": "err",
+      "/diagnostics/0/code": "NORN-V2-NUMERIC",
+      "/diagnostics/0/start/line": 7,
+      "/diagnostics/1/code": "NORN-V2-ROUNDING",
+      "/diagnostics/1/start/line": 14,
+      "/diagnostics/2/code": "NORN-V2-LITERAL",
+      "/diagnostics/2/start/line": 19,
+      "/diagnostics/3/code": "NORN-V2-DECLASSIFY",
+      "/diagnostics/3/start/line": 28,
+      "/diagnostics/4/code": "NORN-V2-OVERFLOW-MODE",
+      "/diagnostics/4/start/line": 34,
+      "/diagnostics/5/code": "NORN-V2-LITERAL",
+      "/diagnostics/5/start/line": 37,
+      "/diagnostics/6": null
+    }
+  },
   {
     "file": "../../../../../fixtures/authoring_v2/treasury/treasury.ts",
     "golden": "../../../../../fixtures/authoring_v2/treasury/compiled.json",

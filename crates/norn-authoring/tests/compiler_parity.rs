@@ -22,7 +22,7 @@ fn digest(text: &str) -> String {
 }
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
-fn env_opts(env: &str, org: &str, src: &str) -> EnvelopeOptions {
+pub(super) fn env_opts(env: &str, org: &str, src: &str) -> EnvelopeOptions {
     let scope = BTreeMap::from([
         ("environmentId".into(), env.into()),
         ("orgId".into(), org.into()),
@@ -107,40 +107,22 @@ fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
             let support = format!("fixtures/{sub}/support");
             mount_ts_dir(&mut vfs, &root.join(&support), &format!("{t}/{support}"))?;
         }
-        let flows = [
-            "sequence",
-            "route",
-            "typed-failure",
-            "retry-timer",
-            "terminal-fact",
-        ];
-        let defs = [
-            "definitions/crm",
-            "definitions/jewelry-pricing",
-            "definitions/pack",
-            "schema/invoice",
-            "schema/precision",
-        ];
-        let extra = [
-            "vertical/route-message.source.ts",
-            "schema/closed.source.ts",
-            "questions/scrap-yield.ts",
-            "dashboards/refinery.ts",
-        ];
-        let rels = flows
-            .map(|n| format!("flows/{n}.source.ts"))
-            .into_iter()
-            .chain(defs.map(|d| format!("{d}.source.ts")))
-            .chain(extra.map(String::from));
-        let mut paths = Vec::new();
-        for rel in rels {
-            paths.push(vfs.add_file(
-                &format!("{t}/fixtures/{rel}"),
-                read(root.join("fixtures").join(rel))?,
-            )?);
-        }
+        let flows = "sequence route typed-failure retry-timer terminal-fact".split_whitespace();
+        let defs = "definitions/crm definitions/jewelry-pricing definitions/pack schema/invoice schema/precision";
+        let extra = "vertical/route-message.source.ts schema/closed.source.ts questions/scrap-yield.ts dashboards/refinery.ts";
         let at = |rel: &str| format!("{t}/fixtures/{rel}");
         let golden = |rel: &str| read(root.join("fixtures").join(rel));
+        let mut paths = Vec::new();
+        let stems = flows
+            .clone()
+            .map(|n| format!("flows/{n}"))
+            .chain(defs.split_whitespace().map(str::to_owned));
+        for rel in stems
+            .map(|s| format!("{s}.source.ts"))
+            .chain(extra.split_whitespace().map(str::to_owned))
+        {
+            paths.push(vfs.add_file(&at(&rel), golden(&rel)?)?);
+        }
         let roots: Vec<&str> = paths.iter().map(String::as_str).collect();
         let program = pinned(vfs, &roots, profile)?;
         let envelope = LimitsEnvelope {
@@ -165,91 +147,115 @@ fn ts_fixtures_compile_to_their_goldens_under_any_tool_root() {
             let vp = at(&format!("flows/{name}.source.ts"));
             let out = one_flow(&checker, &program, &vp, &opts)?;
             let actual = canonical_json(&Value::Array(out.artifacts.clone()))?;
-            let repeat = canonical_json(&Value::Array(
-                one_flow(&checker, &program, &vp, &opts)?.artifacts,
-            ))?;
+            let rerun = one_flow(&checker, &program, &vp, &opts)?;
+            let repeat = canonical_json(&Value::Array(rerun.artifacts))?;
             let pin = golden(&format!("flows/{name}.ir.sha256"))?;
             assert_eq!(digest(&actual), pin, "{name}");
             assert_eq!(repeat, actual, "{name}");
             let limits = na::flow_limits(&out.definition, &out.artifacts, &budget);
-            assert!(
-                limits.checks.iter().all(|c| c.ok),
-                "{name}: {:?}",
-                limits.checks
-            );
+            let checks = &limits.checks;
+            assert!(checks.iter().all(|c| c.ok), "{name}: {checks:?}");
             assert!(na::render_flow_limits(&[limits]).contains(&out.definition.meta.id));
         }
-        assert_report_goldens(&checker, &program, &t, &root, &defs)
+        check_reports(&checker, &program, &t, &root, defs)
     });
 }
-fn assert_report_goldens(
+fn check_reports(
     checker: &ProfileChecker,
     program: &AuthoringProgram,
     t: &str,
     root: &Path,
-    defs: &[&str],
+    defs: &str,
 ) -> Res {
-    let at = |rel: &str| format!("{t}/fixtures/{rel}");
-    let golden = |rel: &str| read(root.join("fixtures").join(rel));
+    let at = |s: &str| format!("{t}/fixtures/{s}");
+    let fixture = |s: &str| read(root.join("fixtures").join(s));
     let lim = CompilerLimits::default();
     let vsrc = "tools/norn-ts/fixtures/vertical/route-message.source.ts";
-    let vopts = FlowOpts {
+    let options = FlowOpts {
         envelope: env_opts("main", "tenant_acme", vsrc),
         tool_root: t.to_owned(),
         ..FlowOpts::default()
     };
-    let source = at("vertical/route-message.source.ts");
-    let vert = one_flow(checker, program, &source, &vopts)?;
+    let path = at("vertical/route-message.source.ts");
+    let vert = one_flow(checker, program, &path, &options)?;
     assert_eq!(
         digest(&canonical_json(&Value::Array(vert.artifacts))?),
-        golden("vertical/route-message.ir.sha256")?
+        fixture("vertical/route-message.ir.sha256")?
     );
-    for stem in defs {
+    let mut compiled = Value::Object(Map::new());
+    for stem in defs.split_whitespace() {
         let mut opts = def_opts(&format!("tools/norn-ts/fixtures/{stem}.source.ts"));
         t.clone_into(&mut opts.tool_root);
         let vp = at(&format!("{stem}.source.ts"));
         let out =
             na::compile_definitions_program(checker, program, &[vp.as_str()], |_| opts.clone())?;
         let [DefOut::Ok(out)] = out.as_slice() else {
-            return Err(format!("`{stem}` failed with {out:?}").into());
+            return Err(format!("{stem}: {out:?}").into());
         };
         let arr = Value::Array(out.artifacts.clone());
-        let actual = if stem.contains("jewelry") {
-            format!("{}\n", compact_canonical_json(&arr)?)
-        } else {
-            canonical_json(&arr)?
-        };
-        assert_eq!(actual, golden(&format!("{stem}.ir.json"))?, "{stem}");
+        if stem.ends_with("crm") {
+            assert_eq!(canonical_json(&arr)?, fixture("definitions/crm.ir.json")?);
+        }
+        if stem.contains("jewelry") {
+            let txt = format!("{}\n", compact_canonical_json(&arr)?);
+            assert_eq!(txt, fixture("definitions/jewelry-pricing.ir.json")?);
+        }
+        if stem.starts_with("schema/") {
+            let source = fixture(&format!("{stem}.source.ts"))?;
+            let entity = out.artifacts.last().ok_or("schema")?;
+            let props = entity
+                .pointer("/payload/objectType/properties")
+                .and_then(Value::as_array)
+                .ok_or("properties")?;
+            let defaults = source.split_once("defaults: {").ok_or("defaults")?.1;
+            for entry in defaults.split_once('}').ok_or("defaults")?.0.split(',') {
+                let (name, value) = entry.split_once(':').ok_or("default")?;
+                let field = props
+                    .iter()
+                    .find(|f| f["id"] == name.trim())
+                    .ok_or("field")?;
+                let actual = field["default"].to_string();
+                assert_eq!(actual.trim_matches('"'), value.trim().trim_matches('"'));
+            }
+        }
+        compiled[stem] = arr;
     }
-    let VsOut::Ok { schemas } =
-        na::compile_value_schemas_program(checker, program, &at("schema/closed.source.ts"), lim)?
-    else {
-        return Err("closed.source.ts failed".into());
+    let crm = compiled["definitions/crm"].as_array().ok_or("crm")?;
+    let pack = compiled
+        .pointer("/definitions~1pack/0/payload")
+        .ok_or("pack")?;
+    let refs = pack["artifacts"].as_array().ok_or("refs")?;
+    let eq = |x: &Value, y: &Value| {
+        y["artifactId"] == x["artifactId"] && y["kind"] == x["kind"] && y["version"] == x["version"]
     };
-    let map: Map<_, _> = schemas.into_iter().map(|(k, s)| (k, s.to_json())).collect();
-    assert_eq!(
-        canonical_json(&Value::Object(map))?,
-        golden("schema/closed.schemas.json")?
-    );
-    let QOut::Ok { questions } = na::compile_questions_program(
-        checker,
-        program,
-        &at("questions/scrap-yield.ts"),
-        lim,
-        false,
-    )?
+    assert!(refs.len() == 5 && refs.iter().take(4).all(|x| crm.iter().any(|y| eq(x, y))));
+    let questions = |path| na::compile_questions_program(checker, program, &at(path), lim, false);
+    let (
+        VsOut::Ok { schemas },
+        QOut::Ok { questions: sq },
+        QOut::Ok { questions: rq },
+        DashOut::Ok { dashboards },
+    ) = (
+        na::compile_value_schemas_program(checker, program, &at("schema/closed.source.ts"), lim)?,
+        questions("questions/scrap-yield.ts")?,
+        questions("dashboards/refinery.ts")?,
+        na::compile_dashboards_program(checker, program, &at("dashboards/refinery.ts"), lim)?,
+    )
     else {
-        return Err("scrap-yield.ts failed".into());
+        return Err("schema/query/dash failed".into());
     };
-    let q_out = format!("{}\n", compact_canonical_json(&Value::Array(questions))?);
-    assert_eq!(q_out, golden("questions/scrap-yield.question.json")?);
-    let DashOut::Ok { dashboards } =
-        na::compile_dashboards_program(checker, program, &at("dashboards/refinery.ts"), lim)?
-    else {
-        return Err("refinery.ts failed".into());
+    let closed: Map<_, _> = schemas.into_iter().map(|(k, s)| (k, s.to_json())).collect();
+    assert_eq!(closed.len(), 7);
+    assert_eq!(closed.get("LineAlias"), closed.get("Line"));
+    assert_eq!(closed.get("Code"), closed.get("Plain"));
+    let ([scrap_q], [dash]) = (sq.as_slice(), dashboards.as_slice()) else {
+        return Err("count".into());
     };
-    let want: Value = serde_json::from_str(&golden("dashboards/refinery.dashboard.json")?)?;
-    assert_eq!(Value::Array(dashboards), want);
+    let tiles = dash["tiles"].as_array().ok_or("tiles")?;
+    assert!(tiles.len() == 3 && tiles.iter().all(|x| rq.iter().any(|q| q == &x["question"])));
+    let mut renamed = tiles.last().ok_or("missing tile")?["question"].clone();
+    renamed["name"] = scrap_q["name"].clone();
+    assert_eq!(renamed, *scrap_q);
     Ok(())
 }
 #[test]

@@ -23,7 +23,6 @@ pub(crate) const PATHS: &[&str] = &[
     "tools/norn-ts/profile/contract.json",
     "tools/norn-ts/profile/norn-effect-1.json",
     "tools/norn-ts/templates/three-systems/template.json",
-    "tools/norn-ts/test/existing-cli-pins.json",
     "verification/kernel-v2/manifest.json",
     "verification/ontology/registry-v0.json",
     "verification/profiles/constitution-one-create.json",

@@ -1,6 +1,6 @@
 //! Wave 3 (`spec == app`) authoring compiler integration test.
 
-use std::collections::BTreeMap;
+use super::compiler_parity::env_opts;
 
 use norn_authoring as na;
 
@@ -15,15 +15,7 @@ fn wave3_spec_eq_app_compiles_all_boilerplate_elimination_features() {
         let profile = na::Profile::load()?;
         let (_, mut vfs) = mount_pinned_packages(&profile)?;
         vfs.add_file("/app/spec.ts", include_str!("fixtures/wave3-spec.ts"))?;
-        let scope = BTreeMap::from([
-            ("environmentId".into(), "dev".into()),
-            ("orgId".into(), org),
-        ]);
-        let envelope = na::EnvelopeOptions {
-            scope,
-            source_path: "app/spec.ts".into(),
-            registry_package_path: None,
-        };
+        let envelope = env_opts("dev", &org, "app/spec.ts");
         let opts = na::DefinitionsCompileOptions {
             envelope,
             ..Default::default()
