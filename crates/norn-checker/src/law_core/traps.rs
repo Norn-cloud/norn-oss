@@ -193,28 +193,24 @@ pub(crate) fn precondition_calendar_sites(program: &CoreProgram, traps: &[TrapSi
         let Some(binding) = index.bindings.get(&site.at) else {
             return false;
         };
-        match &binding.op {
-            Op::SecondsBetween { from, to } => {
-                site.kind == TrapKind::Overflow
-                    && resolved(from)
-                    && resolved(to)
-                    && norn_core::INSTANT_MAX_NANOS
-                        .checked_sub(norn_core::INSTANT_MIN_NANOS)
-                        .is_some_and(|span| span <= norn_core::MAX_MANTISSA)
-            }
-            Op::ResolveLocalTimestamp { .. } => {
-                index.is_row_dep(site.at)
-                    && matches!(
-                        site.kind,
-                        TrapKind::InvalidLocalTimestamp
-                            | TrapKind::InvalidTimezone
-                            | TrapKind::AmbiguousLocalTime
-                            | TrapKind::NonexistentLocalTime
-                            | TrapKind::DateOverflow
-                    )
-                    && admissible_local_timestamp_trap(&binding.op, site.kind, &index)
-            }
-            _ => false,
+        if let Op::SecondsBetween { from, to } = &binding.op {
+            site.kind == TrapKind::Overflow
+                && resolved(from)
+                && resolved(to)
+                && norn_core::INSTANT_MAX_NANOS
+                    .checked_sub(norn_core::INSTANT_MIN_NANOS)
+                    .is_some_and(|span| span <= norn_core::MAX_MANTISSA)
+        } else {
+            index.is_row_dep(site.at)
+                && matches!(
+                    site.kind,
+                    TrapKind::InvalidLocalTimestamp
+                        | TrapKind::InvalidTimezone
+                        | TrapKind::AmbiguousLocalTime
+                        | TrapKind::NonexistentLocalTime
+                        | TrapKind::DateOverflow
+                )
+                && admissible_local_timestamp_trap(&binding.op, site.kind, &index)
         }
     })
 }
