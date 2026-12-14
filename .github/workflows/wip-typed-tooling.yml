@@ -1,0 +1,70 @@
+name: typed-tooling
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-typed-tooling]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Validate typed tooling
+        run: |
+          bun scripts/ci/moon-crates.ts --check
+          bun scripts/ci/name-gate.ts tree
+          tools/norn-ts/node_modules/.bin/tsrs --noEmit -p tsconfig.json
+      - name: Check clean, changed and invalid inputs
+        if: always()
+        run: |
+          set -euo pipefail
+          export NORN_CI_TASK=native-1
+          file=$(git ls-files 'crates/norn-ir/schema/*.schema.json' | head -1)
+          bun scripts/ci/fixture-patch.ts > "$RUNNER_TEMP/empty"
+          test ! -s "$RUNNER_TEMP/empty"
+          echo >> "$file"
+          bun scripts/ci/fixture-patch.ts > "$RUNNER_TEMP/patch-vars"
+          patch=$(sed -n 's/^patch=//p' "$RUNNER_TEMP/patch-vars")
+          digest=$(sed -n 's/^digest=//p' "$RUNNER_TEMP/patch-vars")
+          echo "$digest  $patch" | sha256sum -c -
+          git apply --check --reverse "$patch"
+          echo invalid > "$file"
+          if bun scripts/ci/fixture-patch.ts; then exit 1; fi
+          rm "$file"
+          ln -s "$RUNNER_TEMP/empty" "$file"
+          if bun scripts/ci/fixture-patch.ts; then exit 1; fi
+          git restore -- "$file"
+      - name: Compile updated guard
+        if: always()
+        run: |
+          cargo build --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate
+          crates/norn-skeleton-guard/target/debug/norn-gate check --no-cargo --only ring0-wasm-targets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: updated-gate
+          path: crates/norn-skeleton-guard/target/debug/norn-gate
+        if: always()
