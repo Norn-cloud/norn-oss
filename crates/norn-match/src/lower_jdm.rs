@@ -810,6 +810,8 @@ fn flip_cmp(op: BinOp) -> Option<BinOp> {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::Ne
         | BinOp::And
@@ -892,6 +894,8 @@ fn lower_numeric(
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::Ne
         | BinOp::And

@@ -99,6 +99,8 @@ fn integer_law_bound(
             | BinOp::Sub
             | BinOp::Mul
             | BinOp::Min
+            | BinOp::TryMul
+            | BinOp::NearestQuotients
             | BinOp::Max
             | BinOp::And
             | BinOp::Or,

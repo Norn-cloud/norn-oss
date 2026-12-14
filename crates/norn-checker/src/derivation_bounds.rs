@@ -395,7 +395,9 @@ fn binary(
                 &upper(z),
             );
         }
-        BinOp::Mul
+        BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Mul
         | BinOp::Eq
         | BinOp::Ne
         | BinOp::Lt

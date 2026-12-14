@@ -280,6 +280,12 @@ fn check_scaled_block(
                 }
             }
             Op::Bin { fun, .. } => match fun {
+                BinOp::TryMul | BinOp::NearestQuotients => {
+                    return Err(invalid(
+                        "decision.fold.unprofiled_arithmetic",
+                        "checked decimal operations require a fold arithmetic profile".into(),
+                    ));
+                }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => {
                     if is_numeric_type(&binding.ty) {
                         return Err(invalid(

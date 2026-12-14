@@ -1,6 +1,8 @@
 //! Scalar operators, each defined on abstractions (for the analyzer) beside
 //! its definition on values (for the evaluator) over the same arithmetic.
 
+mod quotient;
+
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -173,6 +175,7 @@ fn arith_of(fun: BinOp) -> Option<Arith> {
         BinOp::Add => Some(Arith::Add),
         BinOp::Sub => Some(Arith::Sub),
         BinOp::Mul => Some(Arith::Mul),
+        BinOp::TryMul | BinOp::NearestQuotients => None,
         BinOp::Min => Some(Arith::Min),
         BinOp::Max => Some(Arith::Max),
         BinOp::Eq
@@ -289,6 +292,23 @@ pub(crate) fn binary(
         return Ok((arith(op, a, b, traps)?, 0));
     }
     let ok = match fun {
+        BinOp::TryMul => {
+            if !matches!((a, b), (Abs::Dec { .. }, Abs::Dec { .. })) {
+                return Err("try-mul requires two decimals".into());
+            }
+            let mut product_traps = Traps::new();
+            let inner = arith(Arith::Mul, a, b, &mut product_traps)?;
+            let may_none = product_traps.remove(&TrapKind::Overflow);
+            traps.extend(product_traps);
+            return Ok((
+                Abs::Opt {
+                    may_none,
+                    inner: Box::new(inner),
+                },
+                0,
+            ));
+        }
+        BinOp::NearestQuotients => return quotient::range(a, b),
         BinOp::And | BinOp::Or => *a == Abs::Bool && *b == Abs::Bool,
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => false,
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -353,6 +373,19 @@ pub(crate) fn binary_value(
         joined.push_str(right);
         return Ok(Value::Text(joined));
     }
+    if fun == BinOp::TryMul {
+        return match arith_value(Arith::Mul, a, b) {
+            Ok(value) => Ok(Value::Some(Box::new(value))),
+            Err(Fault::Trap(TrapKind::Overflow)) => Ok(Value::None),
+            Err(error) => Err(error),
+        };
+    }
+    if fun == BinOp::NearestQuotients {
+        let (Value::Dec(left), Value::Dec(right)) = (a, b) else {
+            return Err(Fault::Shape);
+        };
+        return quotient::nearest(*left, *right);
+    }
     if let Some(op) = arith_of(fun) {
         return arith_value(op, a, b);
     }
@@ -371,7 +404,15 @@ pub(crate) fn binary_value(
         BinOp::Le => order != Ordering::Greater,
         BinOp::Gt => order == Ordering::Greater,
         BinOp::Ge => order != Ordering::Less,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max | BinOp::And | BinOp::Or => {
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Max
+        | BinOp::And
+        | BinOp::Or => {
             return Err(Fault::Shape);
         }
     }))
@@ -794,9 +835,15 @@ pub(crate) const fn negate(fun: BinOp) -> BinOp {
         BinOp::Ge => BinOp::Lt,
         BinOp::Le => BinOp::Gt,
         BinOp::Gt => BinOp::Le,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max | BinOp::And | BinOp::Or => {
-            fun
-        }
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Max
+        | BinOp::And
+        | BinOp::Or => fun,
     }
 }
 
@@ -813,6 +860,8 @@ pub(crate) const fn flip(fun: BinOp) -> BinOp {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::And
         | BinOp::Or => fun,
@@ -863,6 +912,8 @@ fn narrow_date((xlo, xhi): (Date, Date), fun: BinOp, (clo, chi): (Date, Date)) -
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::And
         | BinOp::Or => return Narrow::Keep,
@@ -906,6 +957,8 @@ pub(crate) fn narrow(x: &Abs, fun: BinOp, c: &Abs) -> Narrow {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::And
         | BinOp::Or => return Narrow::Keep,

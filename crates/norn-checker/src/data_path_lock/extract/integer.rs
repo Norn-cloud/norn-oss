@@ -51,6 +51,8 @@ pub(super) fn integer_refusal(rule: &JsonValue) -> Option<String> {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::Eq
         | BinOp::Ne
@@ -114,6 +116,8 @@ pub(super) fn core_integer_require(program: &norn_ir::v2::core::CoreProgram) -> 
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Min
+        | BinOp::TryMul
+        | BinOp::NearestQuotients
         | BinOp::Max
         | BinOp::Eq
         | BinOp::Ne

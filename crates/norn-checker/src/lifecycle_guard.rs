@@ -161,7 +161,11 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
                     BinOp::Le => Predicate::Le(lhs, rhs),
                     BinOp::Gt => Predicate::Gt(lhs, rhs),
                     BinOp::Ge => Predicate::Ge(lhs, rhs),
-                    BinOp::Mul | BinOp::Min | BinOp::Max => return None,
+                    BinOp::Mul
+                    | BinOp::TryMul
+                    | BinOp::NearestQuotients
+                    | BinOp::Min
+                    | BinOp::Max => return None,
                 };
                 (fact, nodes, depth)
             }
