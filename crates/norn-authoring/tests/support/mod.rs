@@ -1,20 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use norn_authoring::{BoundedVfs, Profile};
-use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
+use norn_testkit::hegel::TestCase;
 
 #[allow(clippy::expect_used, reason = "test property panic on error")]
 pub(crate) fn assert_hegel(
     cases: u64,
     mut property: impl FnMut(&TestCase) -> Result<(), Box<dyn std::error::Error>>,
 ) {
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled)
-        .suppress_health_check([HealthCheck::TooSlow]);
-    Hegel::new(move |tc| property(&tc).expect("boundary law"))
-        .settings(settings)
-        .run();
+    norn_testkit::assert_hegel(cases, move |tc| property(&tc).expect("boundary law"));
 }
 
 pub(crate) fn tool_root() -> PathBuf {

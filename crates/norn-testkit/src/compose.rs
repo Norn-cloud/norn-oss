@@ -1,20 +1,4 @@
-//! Decider composition for the monoid law.
-//!
-//! Deciders form a monoid under [`Product`]: two independent deciders run
-//! side by side over the product of their states, with inputs, events,
-//! commands, and rejections tagged [`Either`] side. [`Neutral`] (no inputs,
-//! unit state) is the identity. [`product_is_interleaving`] states the law
-//! that makes this a monoid: driving a product over an interleaved turn
-//! sequence is exactly driving each component over its own turns. Identity
-//! and associativity (up to the canonical re-tagging) follow from it, and the
-//! kernel test suite checks both directly.
-//!
-//! Timer and command ids are namespaced per side (`l/`, `r/`) so the two
-//! components cannot replace or cancel each other's timers in the cell's
-//! timer table.
-//!
-//! This is test support: the kernel has no composition API. It exists to
-//! state the composition law against real deciders.
+//! Decider composition ([`Product`], [`Neutral`], [`Either`]) for the monoid law.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -84,9 +68,7 @@ impl Side {
     }
 }
 
-/// Re-tags one component effect as a product effect: payloads are mapped
-/// with `command` / `input`, and command and timer ids are namespaced by
-/// `side`.
+/// Re-tags one component effect as a product effect with namespaced command/timer ids.
 pub fn lift_effect<C, I, PC, PI>(
     side: Side,
     effect: Effect<C, I>,

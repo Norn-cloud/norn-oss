@@ -26,7 +26,7 @@ mod cases {
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,
     };
-    use norn_testkit::hegel::{Hegel, Settings, generators as gs, tuples};
+    use norn_testkit::hegel::{Hegel, generators as gs, tuples};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
     type RawArm = (bool, i64, i64, u8, u8, Option<(i128, i128)>, bool);
@@ -269,7 +269,7 @@ mod cases {
                 tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
             );
         })
-        .settings(Settings::new().test_cases(64).derandomize(true))
+        .settings(norn_testkit::hegel_settings(64))
         .run();
     }
     fn interval(scale: u8, lo: &str, hi: &str) -> Pat {

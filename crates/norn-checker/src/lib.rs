@@ -335,10 +335,7 @@ pub fn is_canonical_timestamp(text: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Hegel, Settings};
-    let settings = Settings::new().test_cases(cases).derandomize(true);
-    let settings = settings.database(None);
-    Hegel::new(test).settings(settings).run();
+    norn_testkit::assert_hegel(cases, test);
 }
 
 #[cfg(test)]

@@ -69,10 +69,7 @@ pub(crate) fn set_codes(
     codes(&check_set(candidates, base))
 }
 pub fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Hegel, Settings};
-    let settings = Settings::new().test_cases(cases).derandomize(true);
-    let settings = settings.database(None);
-    Hegel::new(test).settings(settings).run();
+    norn_testkit::assert_hegel(cases, test);
 }
 pub fn ints<T: norn_testkit::hegel::generators::Integer>(
     lo: T,

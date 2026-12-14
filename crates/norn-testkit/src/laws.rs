@@ -1,16 +1,4 @@
-//! Model-free Decider laws over a driven turn sequence.
-//!
-//! The [`DeciderMachine`](crate::DeciderMachine) checks a decider against a
-//! reference model. The laws here need no model: they relate `step`,
-//! `decide`, `evolve`, and fresh decider instances to each other, so they
-//! apply to any decider (toy or real) and to any initial state, not only the
-//! one `initial_state` returns.
-//!
-//! Every law returns `Result<(), String>` so it composes with hegel
-//! generators through [`check_property`](crate::check_property).
-//! [`drive`], [`step_law`], and [`rejection_is_transparent`] take the `step`
-//! function as a [`StepFn`] parameter: a test passes [`norn_kernel::step`], a mutant self-test
-//! passes a deliberately broken one to prove the law can fail.
+//! Model-free Decider laws over a driven turn sequence (`step`, `decide`, `evolve`, replay).
 
 use std::convert::Infallible;
 use std::fmt;
@@ -80,16 +68,11 @@ pub(crate) fn exceeds(actual: usize, limit: u32) -> bool {
     u32::try_from(actual).map_or(true, |actual| actual > limit)
 }
 
-/// The kernel rules applied to an already-taken `decide` result: world check,
-/// the rejection, envelope caps in order (events, commands, timers), the
-/// perform-outside-main check, then an explicit `evolve` loop.
-///
-/// This is the independent oracle for [`norn_kernel::step`]; the model-based
-/// harness and [`drive`] share it.
+/// Independent oracle for [`norn_kernel::step`]: world, rejection, envelope caps, and `evolve`.
 ///
 /// # Errors
 ///
-/// The [`StepError`] `step` must return for this turn.
+/// Returns the [`StepError`] `step` must return for this turn.
 pub fn kernel_rules<D: Decider + ?Sized>(
     decider: &D,
     before: &D::State,
