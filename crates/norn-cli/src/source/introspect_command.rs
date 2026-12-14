@@ -461,7 +461,7 @@ mod tests {
                     assert!(
                         text.contains("implements: [\"core.Observation\"]")
                             && text.contains("role: \"happening\"")
-                            && text.contains(&format!("namespace: \"{ns}\"")),
+                            && text.contains(&format!("name: \"{ns}.Employees\"")),
                         "{text}"
                     );
                 }
@@ -510,9 +510,11 @@ mod tests {
         format!("GB{:02}WEST{account}", 98_u64.saturating_sub(rem))
     }
 
-    fn run_cli(argv: &str) -> Result<crate::authoring::CommandOutput, clap::Error> {
+    fn check_cli(argv: &str) -> Result<(), clap::Error> {
         let cli = <crate::Cli as clap::Parser>::try_parse_from(argv.split(' '))?;
-        Ok(crate::run(cli.command))
+        let out = crate::run(cli.command);
+        assert_eq!(out.exit_code, 0, "{argv}\n{}\n{}", out.stdout, out.stderr);
+        Ok(())
     }
 
     #[test]
@@ -570,7 +572,7 @@ mod tests {
                 "norn check --source {draft} --base std --strict-anchoring --org org_demo --env dev"
             );
             for argv in [format!("norn fmt --check {draft}"), check] {
-                assert_eq!(run_cli(&argv)?.exit_code, 0, "{argv}");
+                check_cli(&argv)?;
             }
             Ok(())
         });
@@ -619,7 +621,7 @@ mod tests {
                 "norn check --source {} --foundation --strict-anchoring --org o --env e",
                 draft.display()
             );
-            assert_eq!(run_cli(&argv)?.exit_code, 0, "{argv}");
+            check_cli(&argv)?;
             Ok(())
         });
     }

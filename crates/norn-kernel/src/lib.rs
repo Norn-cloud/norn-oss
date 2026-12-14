@@ -135,9 +135,11 @@ pub mod pack_mbt_support {
         ResourceCondition, ResourceOperand, ScopeDimension,
     };
     pub use norn_ir::mapping::MappingIr;
+    pub use norn_ir::v2::core::TallyMeasure;
     pub use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
     pub use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
-    pub use norn_ir::v2::ty::CoreType;
+    pub use norn_ir::v2::row::RowComparison;
+    pub use norn_ir::v2::ty::{CoreType, IntRange};
     pub use norn_ir::{
         ActionEffectProgram, ActionRoot, ActionUiEffect, AggregateFunction, ArtifactEnvelope,
         ArtifactPayload, ConsumptionMode, DataQualityOutcome, DataQualityRuleRef, Decimal,
