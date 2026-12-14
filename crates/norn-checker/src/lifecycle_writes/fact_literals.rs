@@ -81,7 +81,7 @@ fn sites(artifact: &ArtifactEnvelope) -> Vec<(String, Site)> {
                             format!(
                                 "/payload/graph/nodes/{node_index}/content/expressions/{index}/value"
                             ),
-                            Site::Records(literals::records(expression.value.as_str())),
+                            Site::Records(literals::records(&expression.value)),
                         ));
                     }
                 }
@@ -97,7 +97,7 @@ fn sites(artifact: &ArtifactEnvelope) -> Vec<(String, Site)> {
                             || output.field.clone(),
                             |path| format!("{path}.{}", output.field),
                         );
-                        table_member(&mut records, &field, cell.as_str());
+                        table_member(&mut records, &field, cell);
                     }
                     for record in records.into_values() {
                         out.push((
@@ -132,7 +132,7 @@ fn sites(artifact: &ArtifactEnvelope) -> Vec<(String, Site)> {
                         ])
                         .pointer;
                         if let (Some(member), Some(literal)) =
-                            (column, literals::whole_literal(cell.as_str()))
+                            (column, literals::whole_literal(cell))
                         {
                             out.push((
                                 pointer.clone(),
@@ -142,7 +142,7 @@ fn sites(artifact: &ArtifactEnvelope) -> Vec<(String, Site)> {
                                 },
                             ));
                         }
-                        out.push((pointer, Site::Records(literals::records(cell.as_str()))));
+                        out.push((pointer, Site::Records(literals::records(cell))));
                     }
                 }
             }
@@ -157,7 +157,11 @@ fn sites(artifact: &ArtifactEnvelope) -> Vec<(String, Site)> {
     out
 }
 
-fn table_member(records: &mut BTreeMap<String, Record>, field: &str, source: &str) {
+fn table_member(
+    records: &mut BTreeMap<String, Record>,
+    field: &str,
+    program: &norn_ir::v2::core::CoreProgram,
+) {
     if field.split(['.', '[']).next() != Some("facts") {
         return;
     }
@@ -167,7 +171,7 @@ fn table_member(records: &mut BTreeMap<String, Record>, field: &str, source: &st
             Some(Value::Object(patch)) => patch.clone(),
             _ => Record::default(),
         };
-        patch.insert_path(property, literals::whole_value(source));
+        patch.insert_path(property, literals::whole_value(program));
         record.insert("patch", Value::Object(patch));
     } else if let Some((fact, name)) = field.rsplit_once('.')
         && matches!(
@@ -178,7 +182,7 @@ fn table_member(records: &mut BTreeMap<String, Record>, field: &str, source: &st
         records
             .entry(fact.to_owned())
             .or_default()
-            .insert(name, literals::whole_value(source));
+            .insert(name, literals::whole_value(program));
     }
 }
 
@@ -856,7 +860,7 @@ fn collect_expression_fact_records(
             closed = false;
             continue;
         }
-        match literals::closed_fact_records(expression.value.as_str()) {
+        match literals::closed_fact_records(&expression.value) {
             Some(found) => records.extend(found),
             None => closed = false,
         }
@@ -910,10 +914,7 @@ fn collect_table_fact_records(
                 let Some(cell) = row.cells.get(*output_id) else {
                     continue;
                 };
-                if cell.as_str().trim().is_empty() {
-                    continue;
-                }
-                let Some(found) = literals::closed_fact_records(cell.as_str()) else {
+                let Some(found) = literals::closed_fact_records(cell) else {
                     return false;
                 };
                 records.extend(found);
@@ -933,10 +934,7 @@ fn collect_table_fact_records(
             let Some(cell) = row.cells.get(*output_id) else {
                 continue;
             };
-            if cell.as_str().trim().is_empty() {
-                continue;
-            }
-            table_member(&mut row_records, field, cell.as_str());
+            table_member(&mut row_records, field, cell);
         }
         records.extend(row_records.into_values());
     }

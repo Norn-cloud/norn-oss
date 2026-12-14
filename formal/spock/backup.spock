@@ -1,0 +1,93 @@
+// Safety only. All seven events, both releases and both payloads.
+// The finite search explores up to two source rows. No fairness assumption.
+const BAD_READ: Bool;
+const TORN_PUBLISH: Bool;
+const OVERWRITE: Bool;
+type Event = | Commit | Snapshot | Publish | Restore | Install | Read | Crash
+struct Image { rows: Seq<Int>, watermark: Int, format: Int }
+struct State {
+    source: Image, staged: Image, manifest: Image, target: Image,
+    copying: Bool, published: Bool, restoring: Bool, installed: Bool,
+    served: Bool, reader: Int,
+}
+fn empty_image() -> Image { Image { rows: [], watermark: 0, format: 1 } }
+fn prefix(img: Image, source: Image) -> Bool {
+    img.watermark == img.rows.len() && img.watermark <= source.rows.len()
+        && img.rows == source.rows.slice(0, img.watermark)
+}
+impl State {
+    action init() -> State {
+        let blank = empty_image();
+        State { source: blank, staged: blank, manifest: blank, target: blank,
+            copying: false, published: false, restoring: false, installed: false,
+            served: false, reader: 1 }
+    }
+    action submit(self, kind: Event, release: Int, payload: Int) -> State {
+        let s = Self { ..self, served: false, reader: release };
+        if kind == Commit && release >= s.source.format {
+            Self { ..s, source: Image { rows: s.source.rows.push(payload), format: release,
+                watermark: s.source.watermark + 1 } }
+        } else if kind == Snapshot {
+            Self { ..s, staged: s.source, copying: true }
+        } else if kind == Publish && s.copying {
+            let image = if TORN_PUBLISH { Image { ..s.staged, rows: [] } } else { s.staged };
+            Self { ..s, manifest: image, published: true, copying: false }
+        } else if kind == Restore && s.published && (!s.installed || OVERWRITE)
+                && release >= s.manifest.format {
+            Self { ..s, target: Image { ..s.manifest, format: release }, restoring: true }
+        } else if kind == Install && s.restoring {
+            Self { ..s, restoring: false, installed: true }
+        } else if kind == Read && s.installed {
+            Self { ..s, served: BAD_READ || release >= s.target.format }
+        } else if kind == Crash {
+            Self { ..s, copying: false, restoring: false,
+                target: if s.installed { s.target } else { empty_image() } }
+        } else { s }
+    }
+    action next(self) -> State {
+        any k: Event { any r in {1, 2} { any p in {1, 2} { self.submit(k, r, p) } } }
+    }
+    fn small(self) -> Bool { self.source.rows.len() <= 2 }
+    fn consistent(self) -> Bool {
+        self.source.watermark == self.source.rows.len()
+            && (self.published ==> prefix(self.manifest, self.source))
+            && (self.installed ==> prefix(self.target, self.source))
+    }
+    fn monotone(self, n: State) -> Bool {
+        n.source.watermark >= self.source.watermark && n.source.format >= self.source.format
+            && n.manifest.watermark >= self.manifest.watermark && n.manifest.format >= self.manifest.format
+            && (self.installed ==> (n.target == self.target && n.installed))
+    }
+    fn readable(self) -> Bool {
+        self.served ==> (self.installed && self.reader >= self.target.format)
+    }
+    fn installation(self, n: State) -> Bool {
+        (!self.installed && n.installed) ==> (self.restoring && n.target == self.target)
+    }
+}
+model backup {
+    const BAD_READ = false;
+    const TORN_PUBLISH = false;
+    const OVERWRITE = false;
+    init = State::init;
+    next = State::next;
+    constraints = [State::small];
+    invariants = [State::consistent, State::readable];
+    step_properties = [State::monotone, State::installation];
+    deadlock = false;
+}
+model stale_reader {
+    ..backup;
+    const BAD_READ = true;
+    expect = invariant(State::readable);
+}
+model partial_backup {
+    ..backup;
+    const TORN_PUBLISH = true;
+    expect = invariant(State::consistent);
+}
+model replace_installed {
+    ..backup;
+    const OVERWRITE = true;
+    expect = step_property(State::monotone);
+}

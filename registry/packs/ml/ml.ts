@@ -1,6 +1,128 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
+const ML_VERSION_DATASET_GUARD_BODY = {
+    lets: [
+      { id: 0, ty: { kind: "option", inner: { kind: "bool" } }, op: { kind: "read", path: { alias: "self", property: "contracts_passed" } } },
+      { id: 1, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 0 } },
+      {
+        id: 20, ty: { kind: "bool" }, op: {
+          kind: "if", cond: 1,
+          then: { lets: [
+            { id: 2, ty: { kind: "bool" }, op: { kind: "unwrap", value: 0 } },
+            { id: 19, ty: { kind: "bool" }, op: {
+              kind: "if", cond: 2,
+              then: { lets: [
+                { id: 3, ty: { kind: "option", inner: { kind: "text", maxBytes: 65536 } }, op: { kind: "read", path: { alias: "self", property: "evaluation_receipt" } } },
+                { id: 4, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 3 } },
+                { id: 18, ty: { kind: "bool" }, op: {
+                  kind: "if", cond: 4,
+                  then: { lets: [
+                    { id: 5, ty: { kind: "option", inner: { kind: "text", maxBytes: 65536 } }, op: { kind: "read", path: { alias: "self", property: "evaluation_revision" } } },
+                    { id: 6, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 5 } },
+                    { id: 17, ty: { kind: "bool" }, op: {
+                      kind: "if", cond: 6,
+                      then: { lets: [
+                        { id: 7, ty: { kind: "text", maxBytes: 65536 }, op: { kind: "unwrap", value: 5 } },
+                        { id: 8, ty: { kind: "text", maxBytes: 65536 }, op: { kind: "read", path: { alias: "self", property: "pinned_dataset_revision" } } },
+                        { id: 9, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 8, rhs: 7 } },
+                      ], result: 9 },
+                      otherwise: { lets: [{ id: 16, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 16 },
+                    } },
+                  ], result: 17 },
+                  otherwise: { lets: [{ id: 15, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 15 },
+                } },
+              ], result: 18 },
+              otherwise: { lets: [{ id: 14, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 14 },
+            } },
+          ], result: 19 },
+          otherwise: { lets: [{ id: 13, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 13 },
+        } },
+      ],
+  result: 20,
+} as const
+const ML_VERSION_DATASET_GUARD_PROGRAM = { params: [], body: ML_VERSION_DATASET_GUARD_BODY } as const
+
+const ML_VERSION_ARTIFACT_GUARD_BODY = {
+    lets: [
+      { id: 0, ty: { kind: "option", inner: { kind: "text", maxBytes: 65536 } }, op: { kind: "read", path: { alias: "self", property: "evaluated_artifact_sha256" } } },
+      { id: 1, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 0 } },
+      {
+        id: 20, ty: { kind: "bool" }, op: {
+          kind: "if", cond: 1,
+          then: { lets: [
+            { id: 2, ty: { kind: "text", maxBytes: 65536 }, op: { kind: "unwrap", value: 0 } },
+            { id: 3, ty: { kind: "text", maxBytes: 65536 }, op: { kind: "read", path: { alias: "self", property: "artifact_sha256" } } },
+            { id: 4, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 3, rhs: 2 } },
+            { id: 19, ty: { kind: "bool" }, op: {
+              kind: "if", cond: 4,
+              then: { lets: [
+                { id: 5, ty: { kind: "option", inner: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" } }, op: { kind: "read", path: { alias: "self", property: "evaluated_artifact_size" } } },
+                { id: 6, ty: { kind: "bool" }, op: { kind: "un", fun: "is-some", arg: 5 } },
+                { id: 18, ty: { kind: "bool" }, op: {
+                  kind: "if", cond: 6,
+                  then: { lets: [
+                    { id: 7, ty: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, op: { kind: "unwrap", value: 5 } },
+                    { id: 8, ty: { kind: "int", lo: "-9223372036854775808", hi: "9223372036854775807" }, op: { kind: "read", path: { alias: "self", property: "artifact_size" } } },
+                    { id: 9, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 8, rhs: 7 } },
+                  ], result: 9 },
+                  otherwise: { lets: [{ id: 17, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 17 },
+                } },
+              ], result: 18 },
+              otherwise: { lets: [{ id: 16, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 16 },
+            } },
+          ], result: 19 },
+          otherwise: { lets: [{ id: 15, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: false } } }], result: 15 },
+        } },
+      ],
+  result: 20,
+} as const
+const ML_VERSION_ARTIFACT_GUARD_PROGRAM = { params: [], body: ML_VERSION_ARTIFACT_GUARD_BODY } as const
+
+const ML_VERSION_DATASET_INVARIANT_PROGRAM = {
+  params: [],
+  body: {
+    lets: [
+      { id: 21, ty: { kind: "enum", values: ["candidate", "evaluated", "production", "retired"] }, op: { kind: "read", path: { alias: "self", property: "status" } } },
+      { id: 22, ty: { kind: "enum", values: ["production"] }, op: { kind: "const", value: { kind: "enum", value: "production" } } },
+      { id: 23, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 21, rhs: 22 } },
+      { id: 24, ty: { kind: "bool" }, op: {
+        kind: "if", cond: 23,
+        then: ML_VERSION_DATASET_GUARD_BODY,
+        otherwise: { lets: [{ id: 25, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 25 },
+      } },
+    ],
+    result: 24,
+  },
+} as const
+const ML_VERSION_ARTIFACT_INVARIANT_PROGRAM = {
+  params: [],
+  body: {
+    lets: [
+      { id: 21, ty: { kind: "enum", values: ["candidate", "evaluated", "production", "retired"] }, op: { kind: "read", path: { alias: "self", property: "status" } } },
+      { id: 22, ty: { kind: "enum", values: ["production"] }, op: { kind: "const", value: { kind: "enum", value: "production" } } },
+      { id: 23, ty: { kind: "bool" }, op: { kind: "bin", fun: "eq", lhs: 21, rhs: 22 } },
+      { id: 24, ty: { kind: "bool" }, op: {
+        kind: "if", cond: 23,
+        then: ML_VERSION_ARTIFACT_GUARD_BODY,
+        otherwise: { lets: [{ id: 25, ty: { kind: "bool" }, op: { kind: "const", value: { kind: "bool", value: true } } }], result: 25 },
+      } },
+    ],
+    result: 24,
+  },
+} as const
+
+const ML_VERSION_EVALUATED_ON_PINNED_DATASET_RULE = {
+  ruleId: "evaluated_on_pinned_dataset", ruleVersion: "3", params: {}, output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "ml.ModelVersionEvidence", key: "triggerObject" }],
+  program: ML_VERSION_DATASET_INVARIANT_PROGRAM,
+} as const
+const ML_VERSION_EVALUATED_ARTIFACT_RULE = {
+  ruleId: "evaluated_artifact_matches_registered", ruleVersion: "3", params: {}, output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "ml.ModelVersionEvidence", key: "triggerObject" }],
+  program: ML_VERSION_ARTIFACT_INVARIANT_PROGRAM,
+} as const
+
 // Content digest of `FORECAST_EVALUATOR_MANIFEST` in
 // `sdks/python/regression/norn_regression/receipt.py` (`ml.forecast.evaluate` v1).
 const FORECAST_EVALUATOR_MANIFEST_DIGEST =
@@ -34,19 +156,13 @@ export const ModelVersionEvidence = Norn.interfaceType({
   invariants: [{
     id: "evaluated_on_pinned_dataset",
     message: "A production model version has an authenticated evaluation receipt on its registered artifact and pinned dataset revision, and every output contract held.",
-    expression: Norn.expression(
-      Version,
-      (self) =>
-        self.status !== "production" ||
-        ((self.contracts_passed ?? false) &&
-          self.evaluation_receipt !== null &&
-          self.evaluation_revision !== null &&
-          self.pinned_dataset_revision === (self.evaluation_revision ?? "") &&
-          self.evaluated_artifact_sha256 !== null &&
-          self.artifact_sha256 === (self.evaluated_artifact_sha256 ?? "") &&
-          self.evaluated_artifact_size !== null &&
-          self.artifact_size === (self.evaluated_artifact_size ?? -1)),
-    ),
+    classification: "integrity",
+    rule: ML_VERSION_EVALUATED_ON_PINNED_DATASET_RULE,
+  }, {
+    id: "evaluated_artifact_matches_registered",
+    message: "The evaluated model artifact hash and size match the registered artifact.",
+    classification: "integrity",
+    rule: ML_VERSION_EVALUATED_ARTIFACT_RULE,
   }],
 })
 
@@ -87,18 +203,7 @@ export const ModelVersion = Norn.type({
   lifecycles: [{ property: "status", initial: ["candidate"], terminal: ["retired"], transitions: [
     { id: "accept_evaluation", from: ["candidate"], to: "evaluated" },
     { id: "promote", from: ["evaluated"], to: "production",
-      guards: [Norn.expression(
-        Version,
-        (self) =>
-          (self.contracts_passed ?? false) &&
-          self.evaluation_receipt !== null &&
-          self.evaluation_revision !== null &&
-          self.pinned_dataset_revision === (self.evaluation_revision ?? "") &&
-          self.evaluated_artifact_sha256 !== null &&
-          self.artifact_sha256 === (self.evaluated_artifact_sha256 ?? "") &&
-          self.evaluated_artifact_size !== null &&
-          self.artifact_size === (self.evaluated_artifact_size ?? -1),
-      )],
+      guards: [ML_VERSION_DATASET_GUARD_PROGRAM, ML_VERSION_ARTIFACT_GUARD_PROGRAM],
       guardRefusalCode: "core.projection.publication_guard" },
     { id: "retire", from: ["candidate", "evaluated", "production"], to: "retired" },
   ] }],

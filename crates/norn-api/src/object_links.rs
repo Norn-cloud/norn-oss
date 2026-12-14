@@ -172,7 +172,7 @@ impl LinkCursor {
 /// Every link id the cell's model declares.
 fn declared_links<E: SqlEngine>(host: &DevHost<E>) -> Result<BTreeSet<String>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     Ok(reader
         .model()
         .object_types()
@@ -237,7 +237,7 @@ fn parse_links(params: &ObjectLinkParams, links: &BTreeSet<String>) -> Result<Li
 }
 
 fn read_row_with_sources<E: SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     object_type: &str,
     id: &str,
 ) -> Result<Option<RowWithSources>, norn_cell::CellError> {
@@ -296,7 +296,7 @@ pub(crate) struct GatedFinding {
 
 /// Read the rows each link finding of `findings` names, under the lock.
 pub(crate) fn gate_findings<E: SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     findings: Vec<norn_ir::DataQualityFinding>,
 ) -> Result<Vec<GatedFinding>, norn_cell::CellError> {
     findings
@@ -584,8 +584,8 @@ pub(crate) fn visible_links_touching<E: SqlEngine>(
     Ok(ActorVisibleLinks { items, has_more })
 }
 
-/// The links of one candidate batch the caller may see, in cell order, each
-/// with the end of it the requested object `(object_type, id)` is.
+/// Links visible to the caller from one candidate batch, in cell order,
+/// after applying object and source access checks.
 fn visible_batch<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,

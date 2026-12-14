@@ -47,7 +47,7 @@
           "type": {
             "kind": "boolean"
           },
-          "computed": "self.total_amount > 10000"
+          "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "decimal", "scale": 6, "lo": "-79228162514264337593543.950335", "hi": "79228162514264337593543.950335"}, "op": {"kind": "read", "path": {"alias": "self", "property": "total_amount"}}}, {"id": 1, "ty": {"kind": "decimal", "scale": 6, "lo": "-79228162514264337593543.950335", "hi": "79228162514264337593543.950335"}, "op": {"kind": "const", "value": {"kind": "decimal", "value": "10000.000000"}}}, {"id": 2, "ty": {"kind": "bool"}, "op": {"kind": "bin", "fun": "gt", "lhs": 0, "rhs": 1}}], "result": 2}}
         },
         {
           "id": "status",

@@ -20,9 +20,9 @@ use crate::open_checkpoint::verify::DefinitionWalk;
 use crate::open_checkpoint::{self, OpenCheckpoint};
 use crate::payload_storage::ExportDecodeCursor;
 use crate::quantity::FormatBoundary;
-use crate::read::{LedgerEntry, StoreReader};
+use crate::read::{HostReader, LedgerEntry};
 use crate::store::InstalledDefinitionSet;
-use crate::{CellError, CellStore, LedgerHead, Receipt};
+use crate::{CellError, HostStore, LedgerHead, Receipt};
 
 /// Shared per-wake row budget for `Phase::History` and `Seed` definition folding,
 /// leaving generous headroom below the 512-row total per-wake bound.
@@ -179,8 +179,8 @@ impl HistoryWake<'_> {
     /// sub-reads, saving resume cursors whenever the wake budget is exhausted.
     pub(super) fn step<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
+        store: &HostStore<E>,
+        reader: &HostReader<'_, E>,
         start: Option<&OpenCheckpoint>,
         target: &LedgerHead,
         target_boundary: Option<FormatBoundary>,
@@ -231,7 +231,7 @@ impl HistoryWake<'_> {
 
     fn step_load_versions<E: SqlEngine>(
         &mut self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
         let HistoryInit::LoadVersions { after } = &mut self.staged.init else {
@@ -256,8 +256,8 @@ impl HistoryWake<'_> {
 
     fn step_verify_anchor<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
+        store: &HostStore<E>,
+        reader: &HostReader<'_, E>,
         start: Option<&OpenCheckpoint>,
         target_commits: u64,
         budget: &mut RowBudget,
@@ -299,8 +299,8 @@ impl HistoryWake<'_> {
 
     fn step_commits<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
+        store: &HostStore<E>,
+        reader: &HostReader<'_, E>,
         target_commits: u64,
         budget: &mut RowBudget,
         completed: &mut Vec<Arc<IndexedReceipt>>,
@@ -358,7 +358,7 @@ impl HistoryWake<'_> {
 
     fn next_receipt<E: SqlEngine>(
         &mut self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         target_commits: u64,
         budget: &mut RowBudget,
     ) -> Result<Arc<Receipt>, CellError> {
@@ -425,8 +425,8 @@ impl HistoryWake<'_> {
 
     fn step_commit_definition<E: SqlEngine>(
         &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
+        store: &HostStore<E>,
+        reader: &HostReader<'_, E>,
         active: &mut ActiveCommit,
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
@@ -546,7 +546,7 @@ impl HistoryWake<'_> {
 
     fn finish<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         target: &LedgerHead,
         target_boundary: Option<FormatBoundary>,
     ) -> Result<VerifiedPins, CellError> {
@@ -612,7 +612,7 @@ fn validate_quantity_receipt_header(receipt: &Receipt) -> Result<(), CellError> 
 }
 
 fn step_commit_events<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     versions: &[InstalledDefinitionSet],
     active: &mut ActiveCommit,
     from_genesis: bool,
@@ -754,7 +754,7 @@ fn verify_event_entry(
 }
 
 fn step_commit_written<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     active: &mut ActiveCommit,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {

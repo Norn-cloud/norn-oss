@@ -8,7 +8,7 @@ export const MetalHolding = Norn.type({ name: "jewelry.FoldHolding", title: "Mea
 })
 const ReceiptItem = Schema.Struct({ resource_code: Schema.String, gross: Schema.Finite, purity: Schema.Int, value: Schema.Finite, unit: Schema.Literal("g"), currency: Schema.Literal("USD") })
 const ReceiptState = Schema.Struct({ fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite, eligible: Schema.Boolean, sources: Schema.Array(Schema.String) })
-export const ReceiptStep = Norn.decision({ id: "jewelry.fold.receipt_step", title: "Normalize receipt", version: "1.0.0", contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: ReceiptState, item: ReceiptItem, index: Schema.Int }), output: ReceiptState }, input => ({
+export const ReceiptStep = Norn.decision({ id: "jewelry.fold.receipt_step", title: "Normalize receipt", version: "1.0.0", readLimits: { maxItems: 64, maxBytes: 256 }, contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: ReceiptState, item: ReceiptItem, index: Schema.Int }), output: ReceiptState }, input => ({
   fine: input.accumulator.fine + input.item.gross * input.item.purity / 1000, gross: input.accumulator.gross + input.item.gross, value: input.accumulator.value + input.item.value,
   eligible: input.accumulator.eligible && input.item.gross > 0 && input.item.purity > 0 && input.item.purity <= 1000 && input.item.value >= 0,
   sources: input.accumulator.sources.concat([input.item.resource_code]),
@@ -17,7 +17,7 @@ const HoldingSnapshot = Schema.Struct({ resource_code: Schema.String, quantity: 
 const HoldingItem = Schema.Struct({ resource_code: Schema.String, quantity: Schema.Finite, gross: Schema.Finite, purity: Schema.Int, value: Schema.Finite, unit: Schema.Literal("g"), currency: Schema.Literal("USD") })
 const Allocation = Schema.Struct({ resource_code: Schema.String, quantity: Schema.Finite, gross: Schema.Finite, value: Schema.Finite, residual_quantity: Schema.Finite, residual_value: Schema.Finite })
 const AllocationState = Schema.Struct({ demand: Schema.Finite, fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite, residual: Schema.Finite, residual_value: Schema.Finite, eligible: Schema.Boolean, allocations: Schema.Array(Allocation) })
-export const AllocateStep = Norn.decision({ id: "jewelry.fold.allocate_step", title: "Allocate original holding cost", version: "1.0.0", contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: AllocationState, item: HoldingItem, index: Schema.Int }), output: AllocationState }, input => {
+export const AllocateStep = Norn.decision({ id: "jewelry.fold.allocate_step", title: "Allocate original holding cost", version: "1.0.0", readLimits: { maxItems: 64, maxBytes: 256 }, contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: AllocationState, item: HoldingItem, index: Schema.Int }), output: AllocationState }, input => {
   const taken = input.item.quantity > 0 ? (input.accumulator.demand < input.item.quantity ? input.accumulator.demand : input.item.quantity) : 0
   const cost = input.item.quantity > 0 ? input.item.value * taken / input.item.quantity : 0
   const gross = input.item.quantity > 0 ? input.item.gross * taken / input.item.quantity : 0
@@ -28,9 +28,9 @@ export const AllocateStep = Norn.decision({ id: "jewelry.fold.allocate_step", ti
   }
 })
 const Product = Schema.Struct({ resource_code: Schema.String, gross: Schema.Finite, purity: Schema.Int, kind: Schema.Literals(["output", "loss", "byproduct"]), unit: Schema.Literal("g"), currency: Schema.Literal("USD") })
-const ProductAllocation = Schema.Struct({ resource_code: Schema.String, kind: Schema.String, fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite })
+const ProductAllocation = Schema.Struct({ resource_code: Schema.String, kind: Schema.Literals(["output", "loss", "byproduct"]), fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite })
 const MeltState = Schema.Struct({ funded_fine: Schema.Finite, funded_value: Schema.Finite, remaining_fine: Schema.Finite, remaining_gross: Schema.Finite, remaining_value: Schema.Finite, loss: Schema.Finite, loss_count: Schema.Int, output_count: Schema.Int, threshold: Schema.Finite, needs_approval: Schema.Boolean, eligible: Schema.Boolean, allocations: Schema.Array(ProductAllocation) })
-export const MeltStep = Norn.decision({ id: "jewelry.fold.melt_step", title: "Allocate funded conversion", version: "1.0.0", contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: MeltState, item: Product, index: Schema.Int }), output: MeltState }, input => {
+export const MeltStep = Norn.decision({ id: "jewelry.fold.melt_step", title: "Allocate funded conversion", version: "1.0.0", readLimits: { maxItems: 64, maxBytes: 256 }, contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: MeltState, item: Product, index: Schema.Int }), output: MeltState }, input => {
   const fine = input.item.gross * input.item.purity / 1000
   const loss = input.accumulator.loss + (input.item.kind === "loss" ? fine : 0)
   const cost = input.accumulator.funded_fine > 0 ? input.accumulator.funded_value * fine / input.accumulator.funded_fine : 0
@@ -41,7 +41,7 @@ export const MeltStep = Norn.decision({ id: "jewelry.fold.melt_step", title: "Al
     allocations: input.accumulator.allocations.concat([{ resource_code: input.item.resource_code, kind: input.item.kind, fine, gross: input.item.gross, value: cost }]),
   }
 })
-export const Plan = Norn.decision({ id: "jewelry.fold.plan", title: "Sell, scrap and melt allocation plan", version: "1.0.0", contract: "decide", scopeRequired: ["orgId", "environmentId"],
+export const Plan = Norn.decision({ id: "jewelry.fold.plan", title: "Sell, scrap and melt allocation plan", version: "1.0.0", readLimits: { maxItems: 64, maxBytes: 256 }, contract: "decide", scopeRequired: ["orgId", "environmentId"],
   input: Schema.Struct({ slice: Schema.Struct({ opening: HoldingSnapshot, scrap: ReceiptItem, products: Schema.Array(Product), sell_quantity: Schema.Finite, sale_price: Schema.Finite, threshold: Schema.Finite }), event: Schema.Struct({ kind: Schema.String }) }),
   output: Schema.Struct({ facts: Schema.Array(Schema.Struct({ op: Schema.Literal("delete"), objectType: Schema.Literal("jewelry.FoldHolding"), key: Schema.String })), commands: Schema.Array(Schema.Struct({ actionId: Schema.String, complete: Schema.Boolean, needs_approval: Schema.Boolean, sale_price: Schema.Finite, sale: AllocationState, receipt: ReceiptState, funding: AllocationState, melt: MeltState })), timers: Schema.Array(Schema.Struct({})) }),
 }, input => {

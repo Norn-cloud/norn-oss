@@ -1,21 +1,24 @@
+import { Result } from "effect"
+import { ValidationError } from "./validation.ts"
 /**
  * The one diagnostic shape the CLI prints: `norn/diagnostic@2`, the projection
  * the checker makes of its findings (`Diagnostic::to_json_v2`). The registry
  * is the authority for a code's tier, severity and guidance.
- * `generated/diagnostics.json` is the registry as the CLI reads it, kept
- * identical to `crates/norn-checker/conformance` by
- * `cli-code-registry.test.ts`, so the CLI can say what to do even when the
- * checker package cannot load.
+ * The checker exports `generated/diagnostics.json` for offline use, including
+ * cases where the checker package cannot load.
  *
  * A code that is not registered cannot be printed: both functions throw.
  */
-import { readFileSync } from "node:fs"
+import { readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import type { SourceLocation } from "./builder/diagnostics.ts"
 import type { Position } from "./native-compiler.ts"
 import type { CheckerDiagnostic, DiagnosticV2 } from "./checker-abi.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import type { ProjectError } from "./project.ts"
+
+const scalar = (value: unknown): string =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "?"
 
 export interface RegisteredCode {
   readonly code: string
@@ -48,9 +51,11 @@ export function registeredCodes(): ReadonlyMap<string, RegisteredCode> {
 }
 
 function registered(code: string): RegisteredCode {
-  const entry = registeredCodes().get(code)
-  if (!entry) throw new Error(`${code} is not a registered diagnostic code`)
-  return entry
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const entry = registeredCodes().get(code)
+    if (!entry) return yield* Result.fail(new ValidationError(`${code} is not a registered diagnostic code`))
+    return entry
+  }), error => error)
 }
 
 /** A CLI refusal as `norn/diagnostic@2`, with the registry's guidance for its code. */
@@ -88,10 +93,10 @@ export function formatWitnessLines(witness: unknown, indent = "  "): string[] {
           ? s.moves.map((mv) => {
               if (typeof mv !== "object" || mv === null) return String(mv)
               const m = mv as Readonly<Record<string, unknown>>
-              return `${String(m.side ?? "?")}:${String(m.label ?? "?")}`
+              return `${scalar(m.side)}:${scalar(m.label)}`
             }).join(", ")
           : ""
-        return `edge ${String(s.edge ?? "?")} [${moves}]`
+        return `edge ${scalar(s.edge)} [${moves}]`
       }).join(" -> ")
       parts.push(trace)
     }

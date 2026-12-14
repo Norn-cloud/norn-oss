@@ -4,8 +4,6 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use serde::Deserialize;
-
 use crate::baseline_shrink::git;
 use crate::production_ast::ModuleGraph;
 use crate::workspace_policy::read;
@@ -16,18 +14,29 @@ pub(crate) struct Entry {
     pub(crate) index_mode: Option<String>,
 }
 
-pub(crate) const NON_TOML_ALLOWLIST: &str = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+mod non_toml;
+
+pub(crate) const NON_TOML_ALLOWLIST: &str =
+    "crates/norn-skeleton-guard/src/workspace_files/non_toml.rs";
 
 pub(crate) fn non_toml_paths(text: &str) -> Result<BTreeSet<String>, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Allowlist {
-        paths: BTreeSet<String>,
+    #[derive(Default)]
+    struct Strings(BTreeSet<String>);
+    impl syn::visit::Visit<'_> for Strings {
+        fn visit_lit_str(&mut self, lit: &syn::LitStr) {
+            self.0.insert(lit.value());
+        }
     }
-
-    toml::from_str::<Allowlist>(text)
-        .map(|allowlist| allowlist.paths)
-        .map_err(|err| format!("{NON_TOML_ALLOWLIST}: {err}"))
+    let file = syn::parse_file(text).map_err(|err| format!("{NON_TOML_ALLOWLIST}: {err}"))?;
+    let mut strings = Strings::default();
+    for item in &file.items {
+        if let syn::Item::Const(item) = item
+            && item.ident == "PATHS"
+        {
+            syn::visit::Visit::visit_expr(&mut strings, &item.expr);
+        }
+    }
+    Ok(strings.0)
 }
 
 pub(crate) fn requires_toml(path: &str) -> bool {
@@ -35,12 +44,10 @@ pub(crate) fn requires_toml(path: &str) -> bool {
     let Some((stem, ext @ ("json" | "yml" | "yaml"))) = name.rsplit_once('.') else {
         return false;
     };
-    if matches!(
-        name,
-        "package.json" | "tsconfig.json" | "biome.json" | "moon.yml"
-    ) || [".schema.json", ".baseline.json", ".widget.json"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+    if matches!(name, "package.json" | "tsconfig.json" | "moon.yml")
+        || [".schema.json", ".baseline.json", ".widget.json"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
         || (stem.starts_with("tsconfig.") && ext == "json")
     {
         return false;
@@ -72,13 +79,15 @@ pub(crate) fn requires_toml(path: &str) -> bool {
 }
 
 pub(crate) fn toml_first(root: &Path, entries: &[Entry]) -> Result<Vec<Violation>, String> {
-    let allowed = non_toml_paths(&read(&root.join(NON_TOML_ALLOWLIST))?)?;
     let mut findings = Vec::new();
     for entry in entries {
         let path = &entry.path;
-        if requires_toml(path) && !allowed.contains(path) {
+        if requires_toml(path) && !non_toml::PATHS.contains(&path.as_str()) {
             match root.join(path).symlink_metadata() {
-                Ok(_) => findings.push(violation("toml-first", format!("{path}: use TOML"))),
+                Ok(_) => findings.push(violation(
+                    "toml-first",
+                    format!("{path}: move this data into typed code"),
+                )),
                 Err(err) if err.kind() == ErrorKind::NotFound => {}
                 Err(err) => return Err(format!("{path}: {err}")),
             }
@@ -124,7 +133,7 @@ pub(crate) fn list(root: &Path) -> Result<Vec<Entry>, String> {
         .collect())
 }
 
-fn source(root: &Path, path: &str) -> Result<Option<String>, String> {
+pub(crate) fn source(root: &Path, path: &str) -> Result<Option<String>, String> {
     let path = root.join(path);
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => read(&path).map(Some),
@@ -324,63 +333,4 @@ pub(crate) fn alchemy(root: &Path, entries: &[Entry]) -> Result<Vec<Violation>, 
         }
     }
     Ok(findings)
-}
-
-pub(crate) fn spec_links(root: &Path) -> Result<Vec<Violation>, String> {
-    let mut findings = Vec::new();
-    for manifest in [
-        "registry/standards/coverage.toml",
-        "registry/packs/projection.toml",
-        "docs/repo-settings.toml",
-        crate::laws::MANIFEST,
-    ] {
-        let source = crate::workspace_policy::read(&root.join(manifest))?;
-        let document: toml::Value =
-            toml::from_str(&source).map_err(|err| format!("{manifest}: {err}"))?;
-        let mut paths = std::collections::BTreeSet::new();
-        spec_paths(&document, &mut paths);
-        for link in paths {
-            let path = Path::new(link);
-            if path.as_os_str().is_empty()
-                || path.components().any(|part| {
-                    !matches!(
-                        part,
-                        std::path::Component::Normal(_) | std::path::Component::CurDir
-                    )
-                })
-                || !root.join(path).is_file()
-            {
-                findings.push(violation(
-                    "spec-links",
-                    format!("{manifest}: missing repository file {link:?}"),
-                ));
-            }
-        }
-    }
-    Ok(findings)
-}
-
-fn spec_paths<'a>(value: &'a toml::Value, paths: &mut std::collections::BTreeSet<&'a str>) {
-    if let Some(table) = value.as_table() {
-        for (key, value) in table {
-            match key.as_str() {
-                "path" => paths.extend(value.as_str()),
-                "evidence" => {
-                    paths.extend(value.as_str());
-                    paths.extend(
-                        value
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(toml::Value::as_str),
-                    );
-                }
-                _ => spec_paths(value, paths),
-            }
-        }
-    } else if let Some(array) = value.as_array() {
-        for item in array {
-            spec_paths(item, paths);
-        }
-    }
 }

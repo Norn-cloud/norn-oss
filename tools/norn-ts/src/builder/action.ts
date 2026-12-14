@@ -1,4 +1,5 @@
 import type { Json } from "../canonical.ts"
+import type { CoreWireProgram } from "./core-program.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
 import type { ExtensionDef, ObjectTypeDef } from "./entity.ts"
 import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
@@ -24,14 +25,14 @@ export interface ActionAggregateInput {
 /** Trusted row-level conditions and derivations for one owned collection (`OwnedCollectionAction`). */
 export interface OwnedCollectionAction {
   readonly id: string
-  readonly preconditions?: ReadonlyArray<string>
-  readonly derive?: Readonly<Record<string, string>>
+  readonly preconditions?: ReadonlyArray<CoreWireProgram>
+  readonly derive?: Readonly<Record<string, CoreWireProgram>>
 }
 
-/** One ordered, deterministic ZEN transformation of the action input. */
+/** One ordered, deterministic typed CoreProgram transformation of the action input. */
 export interface ActionInputDerivation {
   readonly field: string
-  readonly expression: string
+  readonly expression: CoreWireProgram
   /** Caller must supply this field before derivation; defaults to true. */
   readonly inputRequired?: boolean
 }
@@ -46,14 +47,26 @@ export interface ActionCreateLink {
 
 export type WriteChange = "created" | "modified" | "deleted"
 
+export interface ActionCommandChildMerge {
+  readonly field: string
+  readonly ownershipField: string
+  readonly ownershipValue: CoreWireProgram
+  readonly rowKeyField: string
+  readonly rows: CoreWireProgram
+}
+
 export interface ActionCommand {
   readonly connector: string
   readonly operation: "submit" | "create" | "update" | "cancel"
   readonly doctype: string
-  /** ZEN Expression naming the target record. */
-  readonly name?: string
-  /** Target field → ZEN Expression. */
-  readonly fields?: Readonly<Record<string, string>>
+  /** Typed CoreProgram naming the target record. */
+  readonly name?: CoreWireProgram
+  /** Target field → typed CoreProgram. */
+  readonly fields?: Readonly<Record<string, CoreWireProgram>>
+  /** Expected source version for guarded updates. */
+  readonly expectedModified?: CoreWireProgram
+  /** Owner-scoped child-table replacements declared by this command. */
+  readonly childMerges?: ReadonlyArray<ActionCommandChildMerge>
 }
 
 /** The object an effect writes, pinned by its entity artifact identity. */
@@ -140,10 +153,10 @@ export interface ActionDef extends Localized {
   readonly slice: ReadonlyArray<SliceDecl>
   /** Bounded fenced aggregate inputs over stored objects. */
   readonly aggregates?: ReadonlyArray<ActionAggregateInput>
-  /** Ordered ZEN expressions applied before input validation and preconditions. */
+  /** Ordered typed CorePrograms applied before input validation and preconditions. */
   readonly derive: ReadonlyArray<ActionInputDerivation>
-  /** Boolean ZEN Expressions over `input` and the declared `slice`. */
-  readonly preconditions: ReadonlyArray<string>
+  /** Boolean typed CorePrograms over `input` and the declared `slice`. */
+  readonly preconditions: ReadonlyArray<CoreWireProgram>
   readonly commands: ReadonlyArray<ActionCommand>
   readonly synchronousRule?: { readonly artifactId: string; readonly version: string }
   readonly createLinks?: ReadonlyArray<ActionCreateLink>
@@ -173,7 +186,7 @@ export function action(
   meta: Omit<ActionDef, "_tag" | "at" | "slice" | "derive" | "preconditions" | "commands" | "writes" | "distinctFrom" | "acknowledge"> & {
     readonly slice?: ReadonlyArray<SliceDecl>
     readonly derive?: ReadonlyArray<ActionInputDerivation>
-    readonly preconditions?: ReadonlyArray<string>
+    readonly preconditions?: ReadonlyArray<CoreWireProgram>
     readonly commands?: ReadonlyArray<ActionCommand>
     readonly writes?: ReadonlyArray<{ readonly entityKind: string; readonly change: WriteChange }>
     readonly distinctFrom?: ReadonlyArray<{ readonly target: string | Pick<ActionDef, "id">; readonly reason: string }>

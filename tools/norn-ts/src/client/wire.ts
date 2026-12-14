@@ -1,32 +1,46 @@
-/**
- * Checked decoders for the host's wire documents: `norn/refusal@2`, the action receipt and
- * pending answers of `POST /v1/actions/{actionId}`, and the object envelopes of
- * `GET /v1/objects/{type}[/{id}]`. Every value is rebuilt field by field after a check, so a
- * malformed or hostile body never reaches a view as a typed value.
- */
+import { Option, Schema } from "effect"
 import type { MaskMode, MaskedField, PendingDecision, Refusal, RefusalCategory, RefusalDiagnostic, RefusalReason } from "../v2/hooks.ts"
 
-/** A JSON object. */
 export type JsonRecord = Readonly<Record<string, unknown>>
 
-/** Whether `value` is a plain JSON object. */
+const Text = Schema.String
+const Count = Schema.Natural
+const Category = Schema.Literals(["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"])
+const Severity = Schema.Literals(["error", "warning", "info"])
+const Mode = Schema.Literals(["pseudonym", "redacted", "null", "last-n", "refuse"])
+
+const ReceiptBody = Schema.Struct({
+  outcome: Schema.Literals(["committed", "replayed"]),
+  objectType: Text,
+  objectId: Text,
+  version: Count,
+  receipt: Schema.Struct({ receiptHash: Text, commitSeq: Count, recordedAtMs: Count }),
+})
+const PendingBody = Schema.Struct({
+  outcome: Schema.Literal("pending"),
+  decision: Schema.Struct({ id: Text, expiresAtMs: Count }),
+})
+const DiagnosticBody = Schema.Struct({ severity: Severity, code: Text })
+
 export const isRecord = (value: unknown): value is JsonRecord => typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** The member `name` of a JSON object, or `undefined`. */
 export const field = (value: unknown, name: string): unknown => (isRecord(value) ? new Map(Object.entries(value)).get(name) : undefined)
-const text = (value: unknown, fallback: string): string => (typeof value === "string" ? value : fallback)
-const count = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null)
 
-const CATEGORIES: ReadonlyArray<RefusalCategory> = ["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"]
-const SEVERITIES: ReadonlyArray<RefusalDiagnostic["severity"]> = ["error", "warning", "info"]
-const MODES: ReadonlyArray<MaskMode> = ["pseudonym", "redacted", "null", "last-n", "refuse"]
+const decoded = <A, I>(schema: Schema.Codec<A, I>) => {
+  const decode = Schema.decodeUnknownOption(schema)
+  return (value: unknown): A | null => Option.getOrNull(decode(value))
+}
+const string = decoded(Text)
+const text = (value: unknown, fallback: string): string => string(value) ?? fallback
+const count = decoded(Count)
+const category = decoded(Category)
+const mode = decoded(Mode)
+const diagnosticHead = decoded(DiagnosticBody)
+const receiptBody = decoded(ReceiptBody)
+const pendingBody = decoded(PendingBody)
 
-const oneOf = <T extends string>(allowed: ReadonlyArray<T>, value: unknown): T | null => allowed.find((item) => item === value) ?? null
+export const maskMode = (value: unknown): MaskMode | null => mode(value)
 
-/** `value` as a mask mode, or `null` when it names none. */
-export const maskMode = (value: unknown): MaskMode | null => oneOf(MODES, value)
-
-/** A refusal the client raises itself (transport failures, malformed bodies, unchecked input). */
 export const clientRefusal = (code: string, message: string, category: RefusalCategory = "precondition", retryable = true): Refusal => ({
   format: "norn/refusal@2",
   retryable,
@@ -51,22 +65,14 @@ function decodeReason(raw: unknown, code: string): RefusalReason | null {
 
 function decodeDiagnostics(raw: unknown): ReadonlyArray<RefusalDiagnostic> | null {
   if (!Array.isArray(raw)) return null
-  const out: Array<RefusalDiagnostic> = []
-  for (const item of raw) {
-    const severity = oneOf(SEVERITIES, field(item, "severity"))
-    const code = field(item, "code")
-    if (severity === null || typeof code !== "string") continue
+  return raw.flatMap((item): ReadonlyArray<RefusalDiagnostic> => {
+    const head = diagnosticHead(isRecord(item) ? { severity: field(item, "severity"), code: field(item, "code") } : undefined)
+    if (head === null) return []
     const pointer = field(field(item, "span"), "pointer")
-    out.push({ code, severity, message: text(field(item, "message"), code), span: typeof pointer === "string" ? { pointer } : null })
-  }
-  return out
+    return [{ code: head.code, severity: head.severity, message: text(field(item, "message"), head.code), span: typeof pointer === "string" ? { pointer } : null }]
+  })
 }
 
-/**
- * Decodes a `norn/refusal@2` body. Operands come from `reason.values`; a body without a reason
- * but with a top-level `payload` object (test doubles, older mocks) carries it as the operands.
- * Anything that is not a refusal decodes to an `internal` refusal naming the problem.
- */
 export function decodeRefusal(raw: unknown): Refusal {
   const code = field(raw, "code")
   if (typeof code !== "string" || code.length === 0) {
@@ -78,7 +84,7 @@ export function decodeRefusal(raw: unknown): Refusal {
     retryable: field(raw, "retryable") === true,
     reason: decodeReason(raw, code),
     code,
-    category: oneOf(CATEGORIES, field(raw, "category")) ?? "internal",
+    category: category(field(raw, "category")) ?? "internal",
     message,
     explanation: text(field(raw, "explanation"), message),
   }
@@ -86,7 +92,6 @@ export function decodeRefusal(raw: unknown): Refusal {
   return diagnostics === null ? refusal : { ...refusal, diagnostics }
 }
 
-/** A committed or replayed call (`ActionReceipt`). */
 export interface ActionReceipt {
   readonly outcome: "committed" | "replayed"
   readonly objectType: string
@@ -97,62 +102,49 @@ export interface ActionReceipt {
   readonly recordedAtMs: number
 }
 
-/** The `200` receipt, or `null` when the body is not one. */
+const ownView = (raw: unknown, names: ReadonlyArray<string>): JsonRecord | undefined =>
+  isRecord(raw) ? Object.fromEntries(names.flatMap((name) => {
+    const value = field(raw, name)
+    return value === undefined ? [] : [[name, value]]
+  })) : undefined
+
 export function decodeReceipt(raw: unknown): ActionReceipt | null {
-  const outcome = oneOf(["committed", "replayed"], field(raw, "outcome"))
-  const objectType = field(raw, "objectType")
-  const objectId = field(raw, "objectId")
-  const version = count(field(raw, "version"))
-  const receipt = field(raw, "receipt")
-  const receiptHash = field(receipt, "receiptHash")
-  const commitSeq = count(field(receipt, "commitSeq"))
-  const recordedAtMs = count(field(receipt, "recordedAtMs"))
-  if (outcome === null || typeof objectType !== "string" || typeof objectId !== "string" || typeof receiptHash !== "string") return null
-  if (version === null || commitSeq === null || recordedAtMs === null) return null
+  const head = ownView(raw, ["outcome", "objectType", "objectId", "version"])
+  const body = receiptBody(head && { ...head, receipt: ownView(field(raw, "receipt"), ["receiptHash", "commitSeq", "recordedAtMs"]) })
+  if (body === null) return null
+  const { outcome, objectType, objectId, version, receipt: { receiptHash, commitSeq, recordedAtMs } } = body
   return { outcome, objectType, objectId, version, receiptHash, commitSeq, recordedAtMs }
 }
 
-/** The `202` pending decision, or `null` when the body is not one. */
 export function decodePending(raw: unknown): PendingDecision | null {
-  const decision = field(raw, "decision")
-  const id = field(decision, "id")
-  const expiresAtMs = count(field(decision, "expiresAtMs"))
-  return field(raw, "outcome") === "pending" && typeof id === "string" && expiresAtMs !== null ? { id, expiresAtMs } : null
+  const head = ownView(raw, ["outcome"])
+  const body = pendingBody(head && { ...head, decision: ownView(field(raw, "decision"), ["id", "expiresAtMs"]) })
+  return body === null ? null : { id: body.decision.id, expiresAtMs: body.decision.expiresAtMs }
 }
 
-/** One object read (`NornQueriedRecord`), before its values are checked against a row schema. */
 export interface ObjectEnvelope {
   readonly objectType: string
   readonly id: string
   readonly version: number | null
-  /** The stored values; `null` when the caller may count but not read the row. */
   readonly values: JsonRecord | null
   readonly withheld: boolean
-  /** Properties a policy keeps out of `values` on a readable row. */
   readonly withheldProperties: ReadonlyArray<string>
-  /** One entry per marking of every masked property, pointing at `/<property>`. */
   readonly maskedFields: ReadonlyArray<MaskedField>
 }
 
+const texts = (raw: unknown): ReadonlyArray<string> => (Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [])
+
 function decodeMasked(raw: unknown): ReadonlyArray<MaskedField> {
   if (!isRecord(raw)) return []
-  const out: Array<MaskedField> = []
-  for (const [property, entry] of Object.entries(raw)) {
-    const markings = field(entry, "markings")
-    const mode = oneOf(MODES, field(entry, "mode"))
+  return Object.entries(raw).flatMap(([property, entry]) => {
+    const marked = mode(field(entry, "mode"))
     const revealable = field(entry, "revealable") === true
-    const names = Array.isArray(markings) ? markings.filter((marking): marking is string => typeof marking === "string") : []
-    for (const marking of names.length > 0 ? names : [""]) {
-      out.push(mode === null ? { pointer: `/${property}`, marking, revealable } : { pointer: `/${property}`, marking, revealable, mode })
-    }
-  }
-  return out
+    const names = texts(field(entry, "markings"))
+    return (names.length > 0 ? names : [""]).map((marking): MaskedField =>
+      marked === null ? { pointer: `/${property}`, marking, revealable } : { pointer: `/${property}`, marking, revealable, mode: marked })
+  })
 }
 
-/**
- * Decodes a `GET /v1/objects/{type}/{id}` envelope, or `null` when `raw` is not one. A bare
- * row (no `values` / `withheld` keys) is read as a fully visible envelope of `objectType`.
- */
 export function decodeEnvelope(raw: unknown, objectType: string, id: string): ObjectEnvelope | null {
   if (!isRecord(raw)) return null
   const withheld = field(raw, "withheld")
@@ -161,25 +153,22 @@ export function decodeEnvelope(raw: unknown, objectType: string, id: string): Ob
     return { objectType, id, version: null, values: raw, withheld: false, withheldProperties: [], maskedFields: [] }
   }
   if (!withheld && !isRecord(values)) return null
-  const properties = field(raw, "withheldProperties")
   return {
     objectType: text(field(raw, "objectType"), objectType),
     id: text(field(raw, "id"), id),
     version: count(field(raw, "version")),
     values: !withheld && isRecord(values) ? values : null,
     withheld,
-    withheldProperties: Array.isArray(properties) ? properties.filter((name): name is string => typeof name === "string") : [],
+    withheldProperties: texts(field(raw, "withheldProperties")),
     maskedFields: decodeMasked(field(raw, "masked")),
   }
 }
 
-/** How many rows match a query (`NornQueryTotal`). */
 export interface QueryTotal {
   readonly count: number
   readonly approximate: boolean
 }
 
-/** One `GET /v1/objects/{type}` page before its rows are checked (`NornObjectQueryPage`). */
 export interface EnvelopePage {
   readonly records: ReadonlyArray<ObjectEnvelope>
   readonly next: string | null
@@ -187,7 +176,6 @@ export interface EnvelopePage {
   readonly quarantineCount: number
 }
 
-/** Decodes a query page, or `null` when `raw` is not one. */
 export function decodePage(raw: unknown, objectType: string): EnvelopePage | null {
   const records = field(raw, "records")
   if (!Array.isArray(records)) return null

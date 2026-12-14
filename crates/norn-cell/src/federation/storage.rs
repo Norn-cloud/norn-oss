@@ -6,7 +6,7 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::read::{to_i64, to_u64};
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
 const EVENT: &str = "core.cell.actor/v1";
 
@@ -76,7 +76,7 @@ impl Decision {
     }
 }
 
-pub(super) fn initialize<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), FederationError> {
+pub(super) fn initialize<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), FederationError> {
     let sql = reader.conn;
     sql.execute_batch(
         "CREATE TABLE IF NOT EXISTS _norn_actor_meta (
@@ -103,6 +103,18 @@ pub(super) fn initialize<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<()
     if get_lease(sql)?.is_some() {
         return Ok(());
     }
+    rebuild(reader)
+}
+
+pub(super) fn rebuild<E: SqlEngine>(reader: &HostReader<'_, E>) -> Result<(), FederationError> {
+    let sql = reader.conn;
+    sql.execute_batch(
+        "DELETE FROM _norn_actor_peer;
+         DELETE FROM _norn_actor_quota;
+         DELETE FROM _norn_actor_reservation;
+         DELETE FROM _norn_actor_inbox;
+         DELETE FROM _norn_actor_outbox;",
+    )?;
     write_lease(sql, &Lease::default())?;
     let cell = crate::cell_identity::read(sql)?;
     let mut after = 0;
@@ -170,17 +182,59 @@ fn validate_decision(
     {
         return Err(actor_corrupt(seq));
     }
-    if let Mutation::Reservation { record, .. } = &decision.mutation {
-        if record.reserve.validate().is_err() {
+    if let Mutation::Reservation { record, peer, .. } = &decision.mutation {
+        if record.reserve.state != CommitmentState::Reserved || record.reserve.validate().is_err() {
             return Err(actor_corrupt(seq));
         }
-        if let Some(message) = &decision.receipt.outgoing
-            && (message.commitment != record.reserve.commitment || message.state != record.state)
+        let incoming;
+        let message = match (&decision.receipt.outgoing, peer) {
+            (Some(message), None) if !decision.key.starts_with("inbox/") => message,
+            (None, Some((sender, generation))) => {
+                incoming = validate_incoming(decision, sender, *generation)?;
+                &incoming
+            }
+            (Some(_), _) | (None, None) => return Err(actor_corrupt(seq)),
+        };
+        if message.commitment != record.reserve.commitment
+            || message.state != record.state
+            || message.decided_at < record.reserve.decided_at
+            || (!message.state.is_terminal() && message != &record.reserve)
         {
             return Err(actor_corrupt(seq));
         }
+    } else if decision.key.starts_with("inbox/") {
+        return Err(actor_corrupt(seq));
     }
     Ok(())
+}
+
+/// Bind the rebuilt inbox to the same canonical bytes as a live retry.
+fn validate_incoming(
+    decision: &Decision,
+    sender: &super::CellId,
+    generation: OwnershipGeneration,
+) -> Result<CommitmentEnvelope, CellError> {
+    let seq = decision.receipt.commit_seq;
+    let message: CommitmentEnvelope =
+        serde_json::from_str(&decision.input).map_err(|error| CellError::LedgerCorrupt {
+            seq,
+            reason: format!(
+                "invalid actor inbox at line {}, column {}",
+                error.line(),
+                error.column()
+            ),
+        })?;
+    let (key, input) = super::decision::Request::Incoming(&message).identity()?;
+    if key != decision.key
+        || input != decision.input
+        || message.validate().is_err()
+        || message.recipient() != &decision.receipt.owner.cell
+        || message.sender() != sender
+        || message.sender_generation != generation
+    {
+        return Err(actor_corrupt(seq));
+    }
+    Ok(message)
 }
 
 fn actor_corrupt(seq: u64) -> CellError {
@@ -285,6 +339,36 @@ pub(super) fn pending(
     .into_iter()
     .map(|row| decode(&SqlRow(row).get::<String>(0)?))
     .collect()
+}
+
+pub(super) fn expiring(
+    sql: &impl SqlEngine,
+    target: &super::CellId,
+    limit: u32,
+) -> Result<Vec<CommitmentEnvelope>, CellError> {
+    sql.query(
+        "SELECT body FROM _norn_actor_reservation WHERE pending=1
+           AND json_extract(body, '$.reserve.commitment.target')=?1
+         ORDER BY json_extract(body, '$.reserve.commitment.expiresAt'), id LIMIT ?2",
+        params![target.as_str(), i64::from(limit)],
+    )?
+    .into_iter()
+    .map(|row| Ok(decode::<Reservation>(&SqlRow(row).get::<String>(0)?)?.reserve))
+    .collect()
+}
+
+pub(super) fn outgoing(
+    sql: &impl SqlEngine,
+    seq: u64,
+) -> Result<Option<CommitmentEnvelope>, CellError> {
+    sql.query_optional(
+        "SELECT body FROM _norn_actor_outbox WHERE seq=?1",
+        params![to_i64(seq, "outbox sequence")?],
+        |row| row.get::<String>(0),
+    )?
+    .as_deref()
+    .map(decode)
+    .transpose()
 }
 
 pub(super) fn outbox_exists(sql: &impl SqlEngine, seq: u64) -> Result<bool, CellError> {

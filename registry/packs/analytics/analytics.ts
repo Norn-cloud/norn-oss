@@ -193,8 +193,7 @@ export const metricSliceNonAdditiveRatioConsistent = Norn.law("non_additive_rati
   when: (self) => self.additivity === "non_additive",
   must: (self) =>
     self.denominator > 0 &&
-    (self.numerator - self.value * self.denominator) * 2000000 <= self.denominator &&
-    (self.value * self.denominator - self.numerator) * 2000000 <= self.denominator,
+    Norn.nearestQuotients(self.numerator, self.denominator).includes(self.value),
   because:
     "BI-ADD-1: a non-additive ratio slice requires a strictly positive denominator and value within half a scale-6 step of numerator / denominator.",
 })
@@ -317,8 +316,8 @@ const RecordMetricSliceInput = Schema.Struct({
   slice_key: Schema.String,
   additivity: Schema.Literals(["additive", "semi_additive", "non_additive"]),
   unit_code: Schema.String,
-  effective_at: Schema.String,
-  known_at: Schema.String,
+  effective_at: Norn.timestamp("utc"),
+  known_at: Norn.timestamp("utc"),
   numerator: Norn.decimal(6),
   denominator: Norn.decimal(6),
   value: Norn.decimal(6),
@@ -521,8 +520,8 @@ export const PreregisterStudy = Norn.action({
     study_code: Schema.String,
     population_digest: Schema.String,
     method_digest: Schema.String,
-    train_cutoff_at: Schema.String,
-    holdout_start_at: Schema.String,
+    train_cutoff_at: Norn.timestamp("utc"),
+    holdout_start_at: Norn.timestamp("utc"),
   }),
   output: Schema.Struct({ id: Schema.String }),
   slice: [
@@ -660,7 +659,7 @@ const RecordPublicationInput = Schema.Struct({
   study_code: Schema.String,
   receipt_digest: Schema.String,
   population_digest: Schema.String,
-  published_at: Schema.String,
+  published_at: Norn.timestamp("utc"),
   diagnostics_passed: Schema.Boolean,
   decision: Schema.Literals(["published", "withheld"]),
 })

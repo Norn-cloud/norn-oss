@@ -212,13 +212,13 @@ pub struct LinkRow {
     pub target: String,
 }
 
-/// **Transition**: one declared transition.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+/// One declared transition, keyed by its catalog member reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransitionRow {
     pub at: MemberRef,
     /// Declared guards, in semantic order.
-    pub guards: Vec<crate::ZenExpression>,
+    pub guards: Vec<crate::v2::core::CoreProgram>,
     pub from: Vec<String>,
     pub to: String,
 }

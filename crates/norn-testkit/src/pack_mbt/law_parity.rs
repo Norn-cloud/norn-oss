@@ -15,8 +15,8 @@ use norn_kernel::governing_laws::{
     LawEvaluationError, LinkTargets, LinkedTarget, evaluate_linked, link_law_index, reaches,
 };
 use norn_kernel::pack_mbt_support::{
-    DataQualityOutcome, DataQualityRuleRef, LawExampleVerdict as Verdict, LawIR, ObjectTypeDef,
-    ObjectTypeName, ZenExpression, evaluate_law_example_runtime as evaluate_law_example,
+    CoreProgram, DataQualityOutcome, DataQualityRuleRef, LawExampleVerdict as Verdict, LawIR,
+    ObjectTypeDef, ObjectTypeName, evaluate_law_example_runtime as evaluate_law_example,
     law_content_pin,
 };
 use norn_kernel::{CellCommit, CommitError, CommitReceipt, TypeCatalog};
@@ -212,16 +212,13 @@ fn lifecycle_steps(
 }
 
 /// The `self.<property>` inputs a guard reads.
-fn guard_inputs(guards: &[ZenExpression]) -> BTreeSet<String> {
-    let mut inputs = BTreeSet::new();
-    for guard in guards {
-        if let Ok(paths) =
-            norn_kernel::pack_mbt_support::expression_read_paths(guard.as_str(), "self")
-        {
-            inputs.extend(paths.into_iter().filter_map(|path| path.into_iter().next()));
-        }
-    }
-    inputs
+fn guard_inputs(guards: &[CoreProgram]) -> BTreeSet<String> {
+    guards
+        .iter()
+        .flat_map(CoreProgram::read_paths)
+        .filter(|path| path.alias == "self" && path.hops.is_empty())
+        .map(|path| path.property.as_str().to_owned())
+        .collect()
 }
 
 fn verify_single_law_example<H, F>(
@@ -491,41 +488,16 @@ pub(crate) fn immutable_lifecycle_state(
 }
 
 fn entity_invariants_violated(pack: &AdmittedPack, ty_name: &str, proposed: &JsonObject) -> bool {
-    let inv_fails = |expr: &ZenExpression| {
-        evaluate_guards(std::slice::from_ref(expr), proposed) == GuardEval::False
-    };
-    let mut visited = BTreeSet::new();
-    let mut walk_ty = pack
+    if let Some(def) = pack
         .object_types
         .iter()
-        .find(|ty| ty.name.as_str() == ty_name);
-    while let Some(def) = walk_ty {
-        if !visited.insert(def.name.as_str().to_owned()) {
-            break;
-        }
-        if def.invariants.iter().any(|inv| inv_fails(&inv.expression)) {
-            return true;
-        }
-        let iface_violated = def.implements.iter().any(|iface_name| {
-            pack.interfaces
-                .iter()
-                .find(|i| i.name.as_str() == iface_name.as_str())
-                .is_some_and(|iface| {
-                    iface
-                        .contract_owners(|n| pack.interfaces.iter().find(|i| i.name == *n))
-                        .into_iter()
-                        .flat_map(|owner| &owner.invariants)
-                        .any(|inv| inv_fails(&inv.expression))
-                })
-        });
-        if iface_violated {
-            return true;
-        }
-        walk_ty = def.extends.as_ref().and_then(|parent| {
-            pack.object_types
-                .iter()
-                .find(|ty| ty.name.as_str() == parent.as_str())
-        });
+        .find(|ty| ty.name.as_str() == ty_name)
+    {
+        return super::effective_invariants(pack, def)
+            .iter()
+            .any(|program| {
+                evaluate_guards(std::slice::from_ref(program), proposed) == GuardEval::False
+            });
     }
     false
 }

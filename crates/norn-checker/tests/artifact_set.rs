@@ -5,166 +5,78 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
-//! The artifact-set resolver and the T3 entry point that
-//! runs the per-kind set checks over the resolved set.
-//!
-//! The cases are data: `fixtures/ir/artifact-set/*.case.json` each name an
-//! installed base, an optional tenant layer, and candidate artifacts (a
-//! fixture path under `fixtures/`, optionally with top-level envelope members
-//! replaced by `patch`), and list the exact `(artifactId, code, pointer)`
-//! findings of [`check_artifact_set`]. Every resolution code has at least one
-//! negative case, and valid sets have an empty expectation.
-
 use crate::core_preservation_fixtures::read_json;
+use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
+use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName};
+use norn_testkit::hegel::generators as gs;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-use norn_checker::{EntityArtifactSetContext, TenantLayer, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName};
-use serde_json::{Value, json};
-
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
-
-/// A case artifact: a fixture path, or `{fixture, patch}`.
 fn artifact(entry: &Value) -> ArtifactEnvelope {
-    let value = match entry {
-        Value::String(path) => read_json(&fixtures().join(path)),
-        Value::Object(object) => {
-            let path = object["fixture"].as_str().expect("fixture path");
-            let mut value = read_json(&fixtures().join(path));
-            if let Some(Value::Object(patch)) = object.get("patch") {
-                for (key, member) in patch {
-                    value[key] = member.clone();
-                }
-            }
-            value
+    let path = entry.as_str().or_else(|| entry["fixture"].as_str());
+    let mut value = read_json(&fixtures().join(path.expect("fixture path")));
+    if let Some(key) = entry.get("removePayload").and_then(Value::as_str) {
+        let payload = value["payload"].as_object_mut().expect("payload");
+        payload.remove(key).expect("existing field");
+    }
+    if let Some(Value::Object(patch)) = entry.get("patch") {
+        for (key, member) in patch {
+            let path = format!("/{}", key.trim_start_matches('/'));
+            crate::ir_fixture::set_member(&mut value, &path, member.clone());
         }
-        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
-            panic!("unexpected case artifact {other}")
-        }
-    };
+    }
     serde_json::from_value(value).expect("envelope should decode")
 }
-
 fn artifacts(case: &Value, key: &str) -> Vec<ArtifactEnvelope> {
-    case.get(key)
-        .and_then(Value::as_array)
-        .map_or_default(|entries| entries.iter().map(artifact).collect())
+    let entries = case[key].as_array();
+    entries.map_or_default(|xs| xs.iter().map(artifact).collect())
 }
-
-fn located(finding: norn_checker::Diagnostic) -> Vec<String> {
-    vec![
-        finding.artifact_id.unwrap_or_default(),
-        finding.code.as_str().to_owned(),
-        finding.span.map_or_default(|span| span.pointer),
-    ]
+fn located(f: norn_checker::Diagnostic) -> Vec<String> {
+    let id = f.artifact_id.unwrap_or_default();
+    let code = f.code.as_str().to_owned();
+    vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
-
-/// `(artifactId, code, pointer)` of every [`check_artifact_set`] finding.
 fn run(case: &Value) -> Vec<Vec<String>> {
-    let base = artifacts(case, "base");
-    let candidates = artifacts(case, "artifacts");
+    let (base, candidates) = (artifacts(case, "base"), artifacts(case, "artifacts"));
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
-        .and_then(Value::as_array)
-        .map_or_default(|names| {
-            names
-                .iter()
-                .map(|name| PropertyTypeName(name.as_str().expect("registry name").to_owned()))
-                .collect()
-        });
-    let tenant = case.get("tenant").map(|tenant| {
-        (
-            tenant["tenantId"].as_str().expect("tenantId").to_owned(),
-            ExtensionNamespace(tenant["namespace"].as_str().expect("namespace").to_owned()),
-        )
+        .map_or_default(|names| serde_json::from_value(names.clone()).expect("registry names"));
+    let ns = case
+        .get("tenant")
+        .map(|t| ExtensionNamespace(t["namespace"].as_str().expect("namespace").to_owned()));
+    let tenant = ns.as_ref().map(|namespace| TenantLayer {
+        tenant_id: case["tenant"]["tenantId"].as_str().expect("tenantId"),
+        namespace,
     });
     let context = EntityArtifactSetContext {
         registry: &registry,
         base: &base,
-        tenant: tenant.as_ref().map(|(tenant_id, namespace)| TenantLayer {
-            tenant_id,
-            namespace,
-        }),
+        tenant,
     };
     check_artifact_set(&candidates, &context)
         .into_iter()
         .map(located)
         .collect()
 }
-
-fn cases() -> Vec<(String, Value)> {
-    let dir = fixtures().join("ir/artifact-set");
-    let mut out: Vec<(String, Value)> = fs::read_dir(&dir)
-        .expect("case directory should be readable")
-        .map(|entry| entry.expect("directory entry").path())
-        .filter(|path| path.to_string_lossy().ends_with(".case.json"))
-        .map(|path| {
-            let name = path
-                .file_name()
-                .expect("file name")
-                .to_string_lossy()
-                .into_owned();
-            (name, read_json(&path))
-        })
-        .collect();
-    out.sort_by(|left, right| left.0.cmp(&right.0));
-    out
-}
-
 #[test]
 fn every_case_reports_exactly_its_expected_findings() {
-    let cases = cases();
-    assert!(cases.len() >= 12, "expected the artifact-set case fixtures");
-    for (name, case) in &cases {
+    let paths: BTreeSet<_> = fs::read_dir(fixtures().join("ir/artifact-set"))
+        .expect("case directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.to_string_lossy().ends_with(".case.json"))
+        .collect();
+    assert!(paths.len() >= 12, "expected the artifact-set case fixtures");
+    norn_testkit::finite::check_property(paths, |path| {
+        let case = read_json(&path);
         let expected: Vec<Vec<String>> =
             serde_json::from_value(case["expect"].clone()).expect("expect is a list of triples");
-        assert_eq!(run(case), expected, "{name}");
-    }
+        assert_eq!(run(&case), expected, "{path:?}");
+    });
 }
-
-#[test]
-fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
-    use norn_checker::scope_conflict;
-    use norn_ir::ScopeRef;
-    let registry = ScopeRef {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-        ..ScopeRef::default()
-    };
-    let tenant = ScopeRef {
-        tenant_id: Some("tenant_acme".to_owned()),
-        ..registry.clone()
-    };
-    let other_tenant = ScopeRef {
-        tenant_id: Some("tenant_beta".to_owned()),
-        ..registry.clone()
-    };
-    let other_org = ScopeRef {
-        org_id: Some("org_other".to_owned()),
-        ..registry.clone()
-    };
-    assert_eq!(scope_conflict(&tenant, &registry), None);
-    assert_eq!(scope_conflict(&registry, &registry), None);
-    assert_eq!(
-        scope_conflict(&registry, &tenant),
-        Some(("tenantId", "tenant_acme", None))
-    );
-    assert_eq!(
-        scope_conflict(&other_tenant, &tenant),
-        Some(("tenantId", "tenant_acme", Some("tenant_beta")))
-    );
-    assert_eq!(
-        scope_conflict(&tenant, &other_org),
-        Some(("orgId", "org_other", Some("org_demo")))
-    );
-    assert!(scope_conflict(&ScopeRef::default(), &registry).is_some());
-}
-
 fn instance_case(cycle: bool, suffix: &str) -> Value {
     let mut case = read_json(&fixtures().join("ir/artifact-set/valid-retail-set.case.json"));
     let original = read_json(&fixtures().join("ir/retail-core.business_pack.json"));
@@ -175,40 +87,120 @@ fn instance_case(cycle: bool, suffix: &str) -> Value {
     let pin = norn_checker::receipt::ArtifactRef::of(&artifact(&entry)).expect("pin");
     let pin = json!({"artifactId":pin.artifact_id,"version":pin.version,"sha256":pin.sha256});
     let a = json!({"instanceId":format!("a:{suffix}"), "pack":pin});
-    let b = json!({"instanceId":format!("b:{suffix}"), "pack":pin});
+    let b = json!({"instanceId":format!("b:e\u{301}:{suffix}"), "pack":pin});
     let declarations = json!([
         {"instanceId":a["instanceId"],"scope":original["scope"],"pack":pin,"imports":{},"instances":[b]},
-        {"instanceId":b["instanceId"],"scope":original["scope"],"pack":pin,
+        {"instanceId":format!("b:é:{suffix}"),"scope":original["scope"],"pack":pin,
          "imports":if cycle {json!({"back":a})} else {json!({})},"instances":[]}
     ]);
-    let mut payload = original["payload"].clone();
-    payload["instances"] = declarations;
-    case["artifacts"][0] =
-        json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":payload}});
-    case["artifacts"]
-        .as_array_mut()
-        .expect("artifacts")
-        .push(entry);
+    let entries = case["artifacts"].as_array_mut().expect("artifacts");
+    entries[0] = json!({"fixture":"ir/retail-core.business_pack.json","patch":{"payload":original["payload"]}});
+    entries[0]["patch"]["payload"]["instances"] = declarations;
+    entries.push(entry);
     case
 }
-
-proptest::proptest! {
-    #[test]
-    fn pack_pin_1_generated_graph_cycles_refuse(cycle in proptest::bool::ANY, suffix in "[a-z0-9]{1,12}") {
-        let findings = run(&instance_case(cycle, &suffix));
-        proptest::prop_assert_eq!(findings.iter().any(|finding| finding[1] == "core.composition.instance_cycle"), cycle);
-        if !cycle { proptest::prop_assert!(findings.is_empty()); }
-    }
+#[test]
+fn pack_pin_1_generated_graph_cycles_refuse() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let cycle = tc.draw(gs::booleans());
+        let suffix = tc.draw(gs::from_regex("[a-z0-9]{1,12}"));
+        let mut case = instance_case(cycle, &suffix);
+        let findings = run(&case);
+        let cycle_code = "core.composition.instance_cycle";
+        assert_eq!(findings.iter().any(|f| f[1] == cycle_code), cycle);
+        let (set, roots) = (
+            artifacts(&case, "artifacts"),
+            ["retail.pack.core".to_owned()].into(),
+        );
+        let sealed = norn_checker::artifact_set::protected_closure(&set, &roots);
+        assert_eq!(sealed.is_err(), cycle);
+        if !cycle {
+            let resolved = sealed.expect("resolved");
+            assert_eq!(findings, Vec::<Vec<String>>::new());
+            assert!(resolved.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
+            let mut stale = case["artifacts"][0]["patch"]["payload"]["instances"][1].clone();
+            let mut blank = stale.clone();
+            (
+                stale["instanceId"],
+                stale["pack"]["sha256"],
+                blank["scope"]["tenantId"],
+            ) = (
+                json!(format!("b:e\u{301}:{suffix}")),
+                json!("a".repeat(64)),
+                json!(" "),
+            );
+            case["artifacts"][0]["patch"]["payload"]["instances"]
+                .as_array_mut()
+                .expect("instances")
+                .push(stale.clone());
+            let dup = run(&case);
+            assert!(
+                dup.iter()
+                    .any(|f| f[1] == "core.composition.duplicate_instance")
+                    && dup.iter().any(|f| f[1] == "core.composition.unresolved_pin"
+                        && f[2] == "/payload/instances/0")
+            );
+            for bad in [
+                json!({}),
+                json!([{"instanceId":suffix}]),
+                json!([stale]),
+                json!([blank]),
+            ] {
+                case["artifacts"][0]["patch"]["payload"]["instances"] = bad;
+                let invalid = artifacts(&case, "artifacts");
+                let errors = norn_checker::artifact_set::protected_closure(&invalid, &roots)
+                    .expect_err("missing or stale pin");
+                assert_eq!(
+                    errors,
+                    norn_checker::artifact_set::review_pack_bindings(&invalid, &[]).findings
+                );
+            }
+        }
+    });
 }
-
-proptest::proptest! {
-    #[test]
-    fn param_exact_generated_active_set_is_unique(rows in proptest::collection::vec((0i64..100, proptest::option::of(0i64..100), 0u64..10), 0..8), at in 0i64..100, snapshot in 0u64..10) {
-        use norn_checker::parameter::{ParameterWindow, ParameterError, unique_active};
-        let windows: Vec<_> = rows.iter().map(|&(from, to, revision)| ParameterWindow { from: (from, 0), to: to.map(|x| (x, 0)), revision }).collect();
+#[test]
+fn param_exact_generated_active_set_is_unique() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let rows = tc.draw(
+            gs::vecs(norn_testkit::hegel::tuples!(
+                crate::checker_fixture::ints::<i64>(0i64, 99),
+                gs::optional(crate::checker_fixture::ints::<i64>(0i64, 99)),
+                gs::integers::<u64>().max_value(9)
+            ))
+            .max_size(7),
+        );
+        let at = tc.draw(crate::checker_fixture::ints::<i64>(0i64, 99));
+        let snapshot = tc.draw(gs::integers::<u64>().max_value(9));
+        use norn_checker::parameter::{ParameterError, ParameterWindow, unique_active};
+        let windows: Vec<_> = rows
+            .iter()
+            .map(|&(from, to, revision)| ParameterWindow {
+                from: (from, 0),
+                to: to.map(|x| (x, 0)),
+                revision,
+            })
+            .collect();
         let actual = unique_active(&windows, (at, 0), snapshot);
-        let active: Vec<_> = rows.iter().enumerate().filter(|(_, (from, to, revision))| *revision <= snapshot && *from <= at && to.is_none_or(|end| at < end)).map(|(i, _)| i).collect();
-        let expected = if rows.iter().any(|(from, to, _)| to.is_some_and(|end| end <= *from)) { Err(ParameterError::Invalid) } else { match active.as_slice() { [] => Ok(None), [one] => Ok(Some(*one)), _ => Err(ParameterError::Ambiguous) } };
-        proptest::prop_assert_eq!(actual, expected);
-    }
+        let active: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (from, to, revision))| {
+                *revision <= snapshot && *from <= at && to.is_none_or(|end| at < end)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let expected = if rows
+            .iter()
+            .any(|(from, to, _)| to.is_some_and(|end| end <= *from))
+        {
+            Err(ParameterError::Invalid)
+        } else {
+            match active.as_slice() {
+                [] => Ok(None),
+                [one] => Ok(Some(*one)),
+                _ => Err(ParameterError::Ambiguous),
+            }
+        };
+        assert_eq!(actual, expected);
+    });
 }

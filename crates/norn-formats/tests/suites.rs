@@ -5,8 +5,7 @@
 //! `cargo test -p norn-formats --test suites <name>::` runs one former binary.
 //! A `#[path]` module owns its directory as a crate root does, so each suite's
 //! own `mod` and `#[path]` helpers resolve as they did when it was a binary.
-//! A new suite is a new module here: `scripts/codemods/fold_integration_tests.py`
-//! keeps this list and every reference to it in step.
+//! Register each new suite here and use its module path in test filters.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -20,6 +19,11 @@
 )]
 mod support;
 
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
+}
 #[path = "owl.rs"]
 mod owl;
 #[path = "owl_align.rs"]

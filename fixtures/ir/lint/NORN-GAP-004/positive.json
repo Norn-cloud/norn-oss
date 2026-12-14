@@ -1,95 +1,162 @@
 {
   "artifacts": [
     {
-      "irVersion": "0.1",
       "artifactId": "hr.Shift.entity",
-      "kind": "entity",
-      "namespace": "hr",
-      "name": "Shift",
-      "version": "0.1.0",
-      "lifecycle": "draft",
-      "scope": {
-        "orgId": "org_demo",
-        "environmentId": "dev"
-      },
       "dependencies": [],
-      "provenance": {
-        "source": "authoring_sdk",
-        "sourcePath": "fixtures/ir/lint",
-        "actorId": "user_fixture",
-        "createdAt": "2026-10-01T00:00:00Z"
-      },
+      "irVersion": "0.1",
+      "kind": "entity",
+      "lifecycle": "draft",
+      "name": "Shift",
+      "namespace": "hr",
       "payload": {
         "entityVersion": "2.0",
         "objectType": {
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
           "name": "hr.Shift",
           "properties": [
             {
               "id": "id",
-              "type": { "kind": "text" }
+              "type": {
+                "kind": "text"
+              }
             },
             {
               "id": "hours",
-              "type": { "kind": "integer" }
+              "type": {
+                "kind": "integer"
+              }
             },
             {
               "id": "work_date",
-              "type": { "kind": "date" }
+              "type": {
+                "kind": "date"
+              }
             }
-          ],
-          "identity": [
-            { "name": "primary", "properties": ["id"] }
           ]
         }
-      }
+      },
+      "provenance": {
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z",
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint"
+      },
+      "scope": {
+        "environmentId": "dev",
+        "orgId": "org_demo"
+      },
+      "version": "0.1.0"
     },
     {
-      "irVersion": "0.1",
       "artifactId": "hr.Shift.max_hours.law",
-      "kind": "law",
-      "namespace": "hr",
-      "name": "Max shift hours",
-      "version": "0.1.0",
-      "lifecycle": "draft",
-      "scope": {
-        "orgId": "org_demo",
-        "environmentId": "dev"
-      },
       "dependencies": [
         {
           "artifactId": "hr.Shift.entity",
           "kind": "entity",
-          "version": "0.1.0",
-          "required": true
+          "required": true,
+          "version": "0.1.0"
         }
       ],
-      "provenance": {
-        "source": "authoring_sdk",
-        "sourcePath": "fixtures/ir/lint",
-        "actorId": "user_fixture",
-        "createdAt": "2026-10-01T00:00:00Z"
-      },
+      "irVersion": "0.1",
+      "kind": "law",
+      "lifecycle": "draft",
+      "name": "Max shift hours",
+      "namespace": "hr",
       "payload": {
-        "lawVersion": "0.1",
         "id": "hr.Shift.max_hours",
+        "lawVersion": "0.1",
+        "modality": {
+          "kind": "always"
+        },
         "owner": "hr",
-        "severity": "error",
-        "rationale": "Shifts must not exceed maximum daily hours.",
         "provenance": {
           "source": "authoring_sdk",
           "sourcePath": "fixtures/ir/lint"
         },
-        "scope": {
-          "root": { "kind": "entity", "id": "hr.Shift" },
-          "objectTypes": ["hr.Shift"]
-        },
-        "subject": "hr.Shift",
-        "modality": { "kind": "always" },
+        "rationale": "Shifts must not exceed maximum daily hours.",
         "response": {
-          "kind": "predicate",
-          "expression": "self.hours <= 12"
-        }
-      }
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "self",
+                      "property": "hours"
+                    }
+                  },
+                  "ty": {
+                    "hi": "9223372036854775807",
+                    "kind": "int",
+                    "lo": "-9223372036854775808"
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "int",
+                      "value": 12
+                    }
+                  },
+                  "ty": {
+                    "hi": 12,
+                    "kind": "int",
+                    "lo": 12
+                  }
+                },
+                {
+                  "id": 2,
+                  "op": {
+                    "fun": "le",
+                    "kind": "bin",
+                    "lhs": 0,
+                    "rhs": 1
+                  },
+                  "ty": {
+                    "kind": "bool"
+                  }
+                }
+              ],
+              "result": 2
+            },
+            "params": []
+          },
+          "kind": "predicate"
+        },
+        "scope": {
+          "objectTypes": [
+            "hr.Shift"
+          ],
+          "root": {
+            "id": "hr.Shift",
+            "kind": "entity"
+          }
+        },
+        "severity": "error",
+        "subject": "hr.Shift"
+      },
+      "provenance": {
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z",
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint"
+      },
+      "scope": {
+        "environmentId": "dev",
+        "orgId": "org_demo"
+      },
+      "version": "0.1.0"
     }
   ]
 }

@@ -26,7 +26,58 @@
     },
     "rationale": "DATA-CAUSAL-1: an output snapshot cannot be known before the deriving activity started.",
     "response": {
-      "expression": "timestamp(self.activity.starts_at) <= timestamp(self.output_snapshot.known_at)",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "activity"
+                  ],
+                  "property": "starts_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "output_snapshot"
+                  ],
+                  "property": "known_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "le",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

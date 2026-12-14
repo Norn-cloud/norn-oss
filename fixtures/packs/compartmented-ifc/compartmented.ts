@@ -118,10 +118,11 @@ export const Dispatch = Norn.type({
             close: {
               to: "closed",
               guards: [
-                Norn.expression(
-                  Schema.Struct({ summary: Schema.String }),
-                  (self) => self.summary !== "",
-                ),
+                { params: [], body: { lets: [
+                  {id: 0, ty: {kind: "text", maxBytes: 1}, op: {kind: "const", value: {kind: "text", value: ""}}},
+                  {id: 1, ty: {kind: "text", maxBytes: 65536}, op: {kind: "read", path: {alias: "self", property: "summary"}}},
+                  {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "ne", lhs: 1, rhs: 0}},
+                ], result: 2 } },
               ],
             },
           },
@@ -131,6 +132,8 @@ export const Dispatch = Norn.type({
     },
   ],
 })
+
+const DossierCode = Schema.Struct({ code: Schema.String })
 
 export const DossierCodeNonEmpty = Norn.law({
   id: "intel.dossier.code_non_empty.law",
@@ -148,9 +151,9 @@ export const DossierCodeNonEmpty = Norn.law({
     },
     scope: { root: { kind: "entity", id: "intel.Dossier" }, objectTypes: ["intel.Dossier"] },
     subject: "intel.Dossier",
-    condition: "true",
+    condition: Norn.expression(DossierCode, _self => true),
     modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.code != ''" },
+    response: { kind: "predicate", expression: Norn.expression(DossierCode, self => self.code !== "") },
   },
   dependencies: [{ artifactId: "intel.Dossier.entity", kind: "entity", version: "0.1.0", required: true }],
 })

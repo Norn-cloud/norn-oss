@@ -7,10 +7,11 @@
 
 use super::common;
 use super::common::delegate_sql_engine;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::transparency::checkpoint_json;
-use norn_cell::{CellStore, CommitBatch, CommitOutcome, CommitPoint, StoreOptions};
+use norn_cell::{CommitBatch, CommitOutcome, CommitPoint, HostStore, StoreOptions};
 use serde_json::json;
 
 fn batch(key: &str) -> CommitBatch {
@@ -22,21 +23,22 @@ fn batch(key: &str) -> CommitBatch {
     }
 }
 
-fn open_bound(path: &std::path::Path) -> CellStore {
+fn open_bound(path: &std::path::Path) -> HostStore {
     let mut store =
-        CellStore::open(path, common::corpus_model(), StoreOptions::default()).expect("open");
+        HostStore::open(path, common::corpus_model(), StoreOptions::default()).expect("open");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
 }
 
-fn cell() -> CellStore {
-    let mut cell = CellStore::open_in_memory(common::corpus_model()).expect("cell");
+fn cell() -> HostStore {
+    let mut cell = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     cell.bind("scope", "org_demo/dev").expect("scope");
     cell
 }
 
-#[test]
-fn runtime_proofs_reject_tampering_forks_and_truncation() {
+#[hegel::test(cases(5))]
+fn runtime_proofs_reject_tampering_forks_and_truncation(tc: TestCase) {
+    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
     let mut store = cell();
     assert_eq!(
         checkpoint_json(&store.transparency_checkpoint().expect("empty root")).expect("JSON"),
@@ -44,7 +46,7 @@ fn runtime_proofs_reject_tampering_forks_and_truncation() {
     );
     assert!(store.transparency_inclusion(0).expect("query").is_none());
     assert!(store.transparency_consistency(0).expect("query").is_none());
-    let receipt = match store.commit(&batch("first")).expect("commit") {
+    let receipt = match store.commit(&batch(&id)).expect("commit") {
         CommitOutcome::Committed(receipt) => receipt,
         CommitOutcome::Replayed(_) => panic!("new commit"),
     };
@@ -95,14 +97,15 @@ fn runtime_proofs_reject_tampering_forks_and_truncation() {
     assert_eq!(value["timestamp"], 0);
 }
 
-#[test]
-fn reopen_replay_and_rollback_preserve_the_commitment() {
+#[hegel::test(cases(5))]
+fn reopen_replay_and_rollback_preserve_the_commitment(tc: TestCase) {
+    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut store = open_bound(&path);
-    store.commit(&batch("first")).expect("commit");
+    store.commit(&batch(&id)).expect("commit");
     let root = store.transparency_checkpoint().expect("checkpoint");
-    store.commit(&batch("first")).expect("replay");
+    store.commit(&batch(&id)).expect("replay");
     assert_eq!(store.transparency_checkpoint().expect("checkpoint"), root);
     assert!(
         store
@@ -118,18 +121,19 @@ fn reopen_replay_and_rollback_preserve_the_commitment() {
     assert_eq!(store.transparency_checkpoint().expect("checkpoint"), root);
     drop(store);
     let store =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("reopen");
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("reopen");
     assert_eq!(store.transparency_checkpoint().expect("checkpoint"), root);
 }
 
-#[test]
-fn another_handle_is_included_before_and_after_our_commit() {
+#[hegel::test(cases(5))]
+fn another_handle_is_included_before_and_after_our_commit(tc: TestCase) {
+    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut first = open_bound(&path);
     let mut second =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
-    first.commit(&batch("one")).expect("commit");
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
+    first.commit(&batch(&id)).expect("commit");
     assert_eq!(
         second.transparency_checkpoint().expect("root"),
         first.transparency_checkpoint().expect("root")
@@ -146,8 +150,8 @@ fn another_handle_is_included_before_and_after_our_commit() {
     );
 }
 
-#[test]
-fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
+#[hegel::test(cases(5))]
+fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error(tc: TestCase) {
     use norn_cell::{
         CellError,
         engine::{NativeEngine, SqlEngine, SqlValue},
@@ -164,17 +168,18 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
             self.0.query(sql, params)
         }
     }
+    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
     let mut first = open_bound(&path);
     let fail = Rc::new(Cell::new(false));
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    let mut second = CellStore::from_engine(
+    let mut second = HostStore::from_engine(
         FaultEngine(engine, Rc::clone(&fail)),
         common::corpus_model(),
     )
     .expect("open");
-    first.commit(&batch("one")).expect("commit");
+    first.commit(&batch(&id)).expect("commit");
     fail.set(true);
     assert!(matches!(
         second
@@ -197,9 +202,10 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     );
 }
 
-#[test]
-fn untrusted_proof_inputs_return_errors_without_panicking() {
+#[hegel::test(cases(5))]
+fn untrusted_proof_inputs_return_errors_without_panicking(tc: TestCase) {
     use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
+    let excess = draw(&tc, 65usize..=128);
     let inclusion = InclusionProof::try_from_bytes(vec![]).expect("empty path");
     let consistency = ConsistencyProof::try_from_bytes(vec![]).expect("empty path");
     let checkpoint = |size| Checkpoint::new([0; 32], size);
@@ -242,7 +248,7 @@ fn untrusted_proof_inputs_return_errors_without_panicking() {
             .verify_consistency(&checkpoint(1_u64 << 63), &consistency)
             .is_ok()
     );
-    for bytes in [vec![0], vec![0; 65 * 32]] {
+    for bytes in [vec![0], vec![0; excess.saturating_mul(32)]] {
         assert!(InclusionProof::try_from_bytes(bytes.clone()).is_err());
         assert!(ConsistencyProof::try_from_bytes(bytes).is_err());
     }

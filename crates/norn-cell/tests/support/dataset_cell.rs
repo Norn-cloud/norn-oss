@@ -1,7 +1,3 @@
-//! A cell with one object type, a source schema and mapping that read it
-//! field by field, and the given laws: the per-row path (observations
-//! mapped and committed one at a time) and the dataset path over the same
-//! definitions.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -12,22 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_checker::{ArtifactRef, EntityArtifactSetContext};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue as Value};
 use serde_json::json;
 
-/// One property and the source field of the same name it is mapped from.
 pub struct Field {
-    /// The property and field id.
     pub id: &'static str,
-    /// The property type (`{"kind": ...}`).
     pub kind: serde_json::Value,
-    /// Whether the field is required; an optional one is a nullable property.
     pub required: bool,
 }
 
-/// The per-row cell.
 pub type Cell =
     SqliteCell<norn_kernel::ObservationEvent, BTreeMap<String, Value>, BTreeMap<String, Value>>;
 
@@ -37,8 +28,6 @@ fn registry(path: &str) -> serde_json::Value {
         .expect("artifact JSON")
 }
 
-/// The type `name` with `fields` (the first is its identity), its source and
-/// mapping (`bench.dataset.mapping`), and `laws` (`(id, severity, expression)`).
 pub fn artifacts(
     name: &str,
     fields: &[Field],
@@ -47,7 +36,6 @@ pub fn artifacts(
     artifacts_with(name, fields, laws, &[], &[])
 }
 
-/// [`artifacts`] with invariants and explicit text bounds for selected fields.
 pub fn artifacts_with(
     name: &str,
     fields: &[Field],
@@ -104,12 +92,13 @@ pub fn artifacts_with(
         json!([]),
     );
     let laws = laws.iter().map(|(id, severity, expression)| {
+        let expr: serde_json::Value = serde_json::from_str(expression).expect("core law JSON");
         wrap(
             &format!("bench.{id}.law"),
             "law",
             json!({"id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"bench",
                 "provenance":provenance,"rationale":id,
-                "response":{"kind":"predicate","expression":expression},
+                "response":{"kind":"predicate","expression":expr},
                 "scope":{"objectTypes":[name],"root":{"kind":"entity","id":name}},
                 "severity":severity,"subject":name}),
             json!([{"artifactId":entity_id,"kind":"entity","required":true,"version":"1.0.0"}]),
@@ -178,7 +167,6 @@ pub fn artifacts_with(
     (candidate, base)
 }
 
-/// A cell with [`artifacts`] admitted by the checker and installed.
 pub fn cell(
     name: &str,
     fields: &[Field],
@@ -188,7 +176,6 @@ pub fn cell(
     cell_from_artifacts(&artifacts, &base)
 }
 
-/// Admit and install an explicit `(artifacts, base)` set into a test cell.
 pub fn cell_from_artifacts(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -232,7 +219,7 @@ pub fn cell_from_artifacts(
     let directory = tempfile::tempdir().expect("temporary cell");
     let database = directory.path().join("rows.sqlite");
     let mut store =
-        CellStore::open(&database, model.clone(), StoreOptions::default()).expect("SQLite");
+        HostStore::open(&database, model.clone(), StoreOptions::default()).expect("SQLite");
     store
         .install_definitions(
             model.clone(),
@@ -255,7 +242,7 @@ pub fn cell_from_artifacts(
         .expect("install");
     drop(store);
     let cell = Cell::new(
-        CellStore::open(&database, model, StoreOptions::default()).expect("cell connection"),
+        HostStore::open(&database, model, StoreOptions::default()).expect("cell connection"),
         "org_demo/dev",
         |_| BTreeMap::new(),
     )

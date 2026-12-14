@@ -8,11 +8,11 @@ use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::{CellStore, StoreOptions};
+use norn_cell::{HostStore, StoreOptions};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::base;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals, TokenPrincipals};
+use norn_cell_do::principal::{FixturePrincipals, TokenPrincipals};
 use norn_cell_do::server::{self, Request, Response};
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
@@ -72,6 +72,13 @@ pub(crate) fn json_of(response: &Response) -> Value {
         response.status
     );
     parsed.unwrap_or_default()
+}
+
+#[track_caller]
+pub(crate) fn field<'a>(doc: &'a Value, path: &str) -> &'a Value {
+    let value = doc.pointer(path);
+    assert!(value.is_some(), "missing {path} in {doc}");
+    value.unwrap_or(&Value::Null)
 }
 
 #[track_caller]
@@ -172,7 +179,7 @@ pub(crate) fn file_tenant(
     open_tenant(
         scope,
         move || {
-            NativeEngine::open(&path, StoreOptions::default()).map_err(|error| error.to_string())
+            crate::storage::open(&path, StoreOptions::default()).map_err(|error| error.to_string())
         },
         handle_key,
     )
@@ -184,7 +191,7 @@ pub(crate) fn submission(artifacts: &[Value]) -> Result<Value, String> {
 }
 
 pub(crate) fn fixture_host<E: SqlEngine>(
-    store: CellStore<E>,
+    store: HostStore<E>,
     scope: CellScope,
     fixtures: &'static [(&'static str, &'static [&'static str])],
 ) -> Result<(DevHost<E>, FixturePrincipals), String> {
@@ -201,33 +208,9 @@ pub(crate) fn demo_host(
     fixtures: &'static [(&'static str, &'static [&'static str])],
 ) -> Result<(DevHost<NativeEngine>, FixturePrincipals), String> {
     let scope = norn_cell_do::seed::demo_scope();
-    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
+    let engine = crate::storage::engine().map_err(|error| error.to_string())?;
     let store = norn_cell_do::seed::provision(engine, &scope).map_err(|error| error.to_string())?;
     fixture_host(store, scope, fixtures)
-}
-
-pub(crate) fn analytics_host(
-    engine: NativeEngine,
-) -> Result<(DevHost<NativeEngine>, DemoQuestions, FixturePrincipals), String> {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(engine, &scope).map_err(|error| format!("{error:?}"))?;
-    let (host, principals) = fixture_host(opened.store, scope.clone(), DEMO_FIXTURES)?;
-    let questions = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
-    Ok((host, questions, principals))
-}
-
-pub(crate) fn flow_cell(
-    fixtures: &'static [(&'static str, &'static [&'static str])],
-    builtins: norn_api::flow_definitions::Builtins,
-) -> Result<AnalyticsCell, String> {
-    let kinds = DefinitionKinds::default()
-        .with_roles(["viewer", "member", "admin", "owner"])
-        .with_restater(norn_api::definition_routes::checker_restatement)
-        .with_builtins(builtins);
-    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
-    AnalyticsCell::open(engine, fixtures, kinds, &[5; 32], |_, _| {})
 }
 
 pub(crate) struct AnalyticsCell<E: SqlEngine = NativeEngine> {
@@ -243,7 +226,7 @@ impl<E: SqlEngine> AnalyticsCell<E> {
         fixtures: &'static [(&'static str, &'static [&'static str])],
         kinds: DefinitionKinds,
         key: &[u8],
-        seed: impl FnOnce(&mut CellStore<E>, &str),
+        seed: impl FnOnce(&mut HostStore<E>, &str),
     ) -> Result<Self, String> {
         let scope = analytics::analytics_scope();
         let mut opened = analytics::provision(engine, &scope).map_err(|error| error.to_string())?;
@@ -343,12 +326,4 @@ pub(crate) fn dashboard(title: &str) -> serde_json::Result<Value> {
 
 /// Run a hosted property through the dev-only re-export. The attribute macro
 /// requires a direct dependency under the name `hegel`.
-pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
-    use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
-
-    let settings = Settings::new()
-        .test_cases(cases)
-        .database(Database::Disabled)
-        .suppress_health_check([HealthCheck::TooSlow]);
-    Hegel::new(property).settings(settings).run();
-}
+pub(crate) use crate::storage::assert_hegel;

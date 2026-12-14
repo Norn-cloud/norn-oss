@@ -3,7 +3,7 @@
 use crate as norn_cell;
 use crate::engine::{SqlEngine, params};
 use crate::system::META;
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 use norn_cell::federation;
 pub use norn_ir::cell_id::CellId;
 
@@ -218,7 +218,7 @@ pub(crate) fn generate(engine: &impl SqlEngine) -> Result<CellId, CellError> {
     CellId::try_from(value).map_err(|reason| CellError::Encoding(reason.to_owned()))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Open an engine under an explicit expected identity, refusing a different file.
     ///
     /// # Errors
@@ -259,7 +259,7 @@ impl<E: SqlEngine> CellStore<E> {
 }
 
 #[cfg(feature = "native")]
-impl CellStore<crate::engine::NativeEngine> {
+impl HostStore<crate::engine::NativeEngine> {
     /// Open or create a file under an explicitly supplied logical identity.
     ///
     /// # Errors

@@ -16,7 +16,8 @@ pub(super) struct Inventory {
     available_work: u64,
     origin: String,
     revision: String,
-    /// None means exploration did not finish, distinct from zero observed edges.
+    /// None means exploration did not finish. A completed search can still be sampled.
+    terminals: BTreeMap<String, Option<bool>>,
     transitions: BTreeMap<String, Option<Counts>>,
     laws: BTreeMap<String, Law>,
 }
@@ -53,7 +54,7 @@ impl Reached<'_> {
         witness
     }
 
-    pub(super) fn inventory(&self) -> Inventory {
+    pub(super) fn inventory(&self, reached_states: &BTreeSet<String>) -> Inventory {
         let mut inventory = Inventory::default();
         for (id, law) in &self.graph.inputs.laws {
             inventory.laws.insert(
@@ -64,6 +65,20 @@ impl Reached<'_> {
                     refusals: Some(0),
                 },
             );
+        }
+        inventory.terminals = self
+            .graph
+            .inputs
+            .machine
+            .lifecycle
+            .terminal
+            .iter()
+            .map(|terminal| (terminal.clone(), Some(false)))
+            .collect();
+        for state in reached_states {
+            if let Some(reached) = inventory.terminals.get_mut(state) {
+                *reached = Some(true);
+            }
         }
         for transition in &self.graph.inputs.machine.lifecycle.transitions {
             inventory
@@ -97,15 +112,26 @@ impl LifecycleCheck {
     pub(super) fn inventory_json(&self) -> Value {
         let inventory = &self.inventory;
         let subject = (&self.object_type, &self.property);
+        let reachability = |observed| match observed {
+            Some(true) => "witnessed",
+            Some(false) if self.grade == Grade::Proved => "unreachable",
+            _ => "unknown",
+        };
+        let terminals = inventory
+            .terminals
+            .iter()
+            .map(|(terminal, observed)| {
+                json!({
+                    "id": ["lifecycle_terminal_reachability", subject, terminal],
+                    "terminal": terminal, "result": reachability(*observed),
+                })
+            })
+            .collect::<Vec<_>>();
         let transitions = inventory
             .transitions
             .iter()
             .map(|(id, counts)| {
-                let result = match counts {
-                    Some(c) if c.accepted > 0 => "witnessed",
-                    Some(_) if self.grade == Grade::Proved => "unreachable",
-                    _ => "unknown",
-                };
+                let result = reachability(counts.as_ref().map(|c| c.accepted > 0));
                 json!({
                     "id": ["lifecycle_transition_non_vacuity", subject, id],
                     "transition": id, "result": result,
@@ -134,7 +160,7 @@ impl LifecycleCheck {
                        "sharedWork": inventory.shared_work, "availableWork": inventory.available_work,
                        "maxRows": MAX_ROWS,
                        "maxDomain": MAX_DOMAIN, "defaultSharedWork": WORK},
-            "transitions": transitions, "laws": laws,
+            "terminals": terminals, "transitions": transitions, "laws": laws,
         })
     }
 }
@@ -200,7 +226,6 @@ pub fn check_lifecycles_within(
                 check_one(
                     &Context {
                         pool,
-                        registry,
                         catalog: &catalog,
                         object,
                         property,
@@ -218,6 +243,9 @@ pub fn check_lifecycles_within(
                 .copied()
                 .unwrap_or_default()
                 .into();
+            for terminal in &machine.lifecycle.terminal {
+                inventory.terminals.entry(terminal.clone()).or_default();
+            }
             for transition in &machine.lifecycle.transitions {
                 inventory
                     .transitions

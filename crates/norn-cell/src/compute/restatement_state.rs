@@ -28,7 +28,7 @@ impl SlotPresence {
     }
 }
 
-/// Access mode for a question snapshot read on [`crate::CellStore`].
+/// Access mode for a question snapshot read on [`crate::HostStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SnapshotAccess {
     Main,

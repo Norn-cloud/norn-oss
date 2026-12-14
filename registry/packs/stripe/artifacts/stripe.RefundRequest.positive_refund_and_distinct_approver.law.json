@@ -26,7 +26,259 @@
     },
     "rationale": "Refund requests must have strictly positive minor units and enforce separation of duties.",
     "response": {
-      "expression": "(self.amount_cents > 0) and ((self.approver_id == null) or (self.approver_id != self.requester_id))",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "amount_cents"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 16,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 15
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "approver_id"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "arg": 3,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "arg": 4,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "cond": 5,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 7,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "approver_id"
+                                }
+                              },
+                              "ty": {
+                                "inner": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "kind": "option"
+                              }
+                            },
+                            {
+                              "id": 8,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "requester_id"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 9,
+                              "op": {
+                                "arg": 7,
+                                "fun": "is-some",
+                                "kind": "un"
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 13,
+                              "op": {
+                                "cond": 9,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 12,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 12
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 10,
+                                      "op": {
+                                        "kind": "unwrap",
+                                        "value": 7
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      }
+                                    },
+                                    {
+                                      "id": 11,
+                                      "op": {
+                                        "fun": "ne",
+                                        "kind": "bin",
+                                        "lhs": 10,
+                                        "rhs": 8
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 11
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 13
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 6
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 14
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 16
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

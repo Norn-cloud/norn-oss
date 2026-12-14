@@ -1,10 +1,10 @@
 //! Verification of installed definition receipts and their quantity activations.
 use super::{
-    CellError, CellStore, InstalledDefinitionSet, Model, Receipt, SqlEngine, definition_event,
+    CellError, HostStore, InstalledDefinitionSet, Model, Receipt, SqlEngine, definition_event,
     readmission_canonical_set_matches, validate_readmission_transition, verify_admission_receipt,
 };
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The typed install proof of retained definition version
     /// `versions[index]`, installed by `receipt`: its export record, admission
     /// receipt, readmission against the version before it, ledger event,
@@ -18,6 +18,15 @@ impl<E: SqlEngine> CellStore<E> {
         receipt: &Receipt,
         record: &crate::export::ExportRecord,
     ) -> Result<(), CellError> {
+        Self::verify_definition_install_model(versions, version_index, receipt, record).map(|_| ())
+    }
+
+    pub(crate) fn verify_definition_install_model(
+        versions: &[InstalledDefinitionSet],
+        version_index: usize,
+        receipt: &Receipt,
+        record: &crate::export::ExportRecord,
+    ) -> Result<Model, CellError> {
         let version = versions
             .get(version_index)
             .ok_or(CellError::OutOfRange("definition history index"))?;
@@ -95,6 +104,6 @@ impl<E: SqlEngine> CellStore<E> {
                 reason: "definition history disagrees with its typed export record".to_owned(),
             });
         }
-        Ok(())
+        Ok(installed_model)
     }
 }

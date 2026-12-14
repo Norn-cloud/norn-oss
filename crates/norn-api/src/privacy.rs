@@ -36,7 +36,7 @@ pub use disclosure::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use norn_cell::{CellStore, MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, HostStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -209,7 +209,7 @@ pub(crate) fn built_in_catalog() -> MarkingCatalog {
 /// # Errors
 /// The retained definitions cannot be read.
 pub(crate) fn catalog_of<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
 ) -> Result<(Option<u64>, MarkingCatalog), Refusal> {
     let version = reader.active_definitions_version().map_err(Refusal::host)?;
     let Some(set) = reader
@@ -238,7 +238,7 @@ pub(crate) fn catalog_of<E: SqlEngine>(
 /// # Errors
 /// A store failure.
 pub(crate) fn row_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
     row: &ObjectRecord,
 ) -> Result<Option<BTreeMap<String, Vec<String>>>, Refusal> {
@@ -251,7 +251,7 @@ pub(crate) fn row_markings<E: SqlEngine>(
 }
 
 fn row_version_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
     row: &ObjectRecord,
 ) -> Result<Option<BTreeMap<String, Vec<String>>>, norn_cell::CellError> {
@@ -274,7 +274,7 @@ fn row_version_markings<E: SqlEngine>(
 /// # Errors
 /// A store failure.
 fn discloses_source<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
     row: &ObjectRecord,
 ) -> Result<bool, norn_cell::CellError> {
@@ -288,7 +288,7 @@ fn discloses_source<E: SqlEngine>(
 /// # Errors
 /// A store failure.
 pub(crate) fn version_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     catalog: &MarkingCatalog,
     row: &ObjectRecord,
 ) -> Result<Option<BTreeMap<String, Vec<String>>>, Refusal> {
@@ -565,7 +565,7 @@ pub fn reveal<E: SqlEngine>(
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let (row, markings, sources) = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         if !reader.model().has_type(object_type) {
             return Err(crate::object_routes::not_found());
         }
@@ -635,7 +635,7 @@ pub(crate) fn record_reveal<E: SqlEngine>(
     let outcome = {
         let mut cell = host.cell()?;
         let current = cell
-            .store()
+            .owner()
             .read()
             .version(MAIN_WORLD, &row.object_type, &row.id)
             .map_err(Refusal::host)?;
@@ -677,7 +677,7 @@ pub(crate) fn record_reveal<E: SqlEngine>(
 /// unconditional `Values` (`disclosure.probe_withheld`) withhold inline member
 /// amounts as well as compact buckets because concrete row attributes are absent.
 fn withhold_answer_values<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &norn_checker::metric::compute::QuestionPlan,
     result: &mut norn_cell::compute::QueryResult,
     disclosure: &crate::flow_question::RowDisclosureState,
@@ -729,7 +729,7 @@ fn withhold_values_inner(
 fn redact_trace_contributions<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, world): (&str, &str),
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     contributions: &mut [norn_cell::compute::lineage::NumericContribution],
 ) -> Result<bool, Refusal> {
     let catalog = host.marking_catalog(reader)?;
@@ -799,7 +799,7 @@ fn is_implicit_id(model: &norn_cell::Model, object_type: &str, property: &str) -
 /// property carrying live (or, for stale materializations, historical)
 /// `_norn_markings` or lacking a marking snapshot.
 fn refuse_dynamic_filter_order_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     model: &norn_cell::Model,
     catalog: &MarkingCatalog,
     plan: &norn_checker::transform::TransformPlan,
@@ -853,7 +853,7 @@ fn grain_marked(marked: &[(String, Vec<String>)], grain: &[String]) -> bool {
 /// (failing closed to `norn.unknown-lineage` if any row lacks a snapshot, or if
 /// a stale materialized result reads a property with historical markings).
 pub(crate) fn effective_marked_columns<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     model: &norn_cell::Model,
     catalog: &MarkingCatalog,
     plan: &norn_checker::transform::TransformPlan,
@@ -904,7 +904,7 @@ pub(crate) fn effective_marked_columns<E: SqlEngine>(
 /// transform evaluation or refresh transaction.
 pub(crate) fn guard_transform_in_tx<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     model: &norn_cell::Model,
     plan: &norn_checker::transform::TransformPlan,
     eval_defs: Option<&(u64, String)>,
@@ -927,7 +927,7 @@ pub(crate) fn guard_transform_in_tx<E: SqlEngine>(
 /// serves it, pinning active definitions and dynamic markings to that snapshot.
 pub(crate) fn classify_transform_in_tx<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     model: &norn_cell::Model,
     plan: &norn_checker::transform::TransformPlan,
     eval_defs: Option<&(u64, String)>,

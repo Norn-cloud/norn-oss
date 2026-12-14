@@ -22,6 +22,7 @@
 //! or alias that is not a plain identifier (it becomes a ZEN path).
 
 mod call;
+use scope::property_core_type;
 
 use std::collections::BTreeMap;
 
@@ -982,6 +983,8 @@ struct Scope {
     base: String,
     /// Alias → the columns its scan reads: `id` and its stored properties.
     columns: BTreeMap<String, BTreeSet<String>>,
+    /// Flat row column name → `CoreType` used when lowering `input.<column>` reads.
+    column_types: BTreeMap<String, norn_ir::v2::ty::CoreType>,
 }
 
 struct Lowering<'c> {
@@ -989,54 +992,6 @@ struct Lowering<'c> {
     nodes: Map<String, Value>,
     inputs: Vec<(String, String)>,
     counter: usize,
-}
-
-/// A SQL number's ZEN literal: the same value as plain decimal text, without
-/// the leading zeros SQL allows and ZEN does not (`007.50` is `7.50`).
-fn zen_number(number: &str) -> String {
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-    let whole = whole.trim_start_matches('0');
-    let whole = if whole.is_empty() { "0" } else { whole };
-    if fraction.is_empty() {
-        whole.to_owned()
-    } else {
-        format!("{whole}.{fraction}")
-    }
-}
-
-/// The ZEN path of one row column, as the engine's own ZEN parser reads it:
-/// `input.c`, or `input["c"]` where `c` cannot follow a dot (a ZEN keyword
-/// such as `true`); a column neither form reads back as refuses.
-fn zen_column(column: &str, at: usize) -> Result<String, Refusal> {
-    let root = super::ROW_ROOT;
-    for path in [format!("{root}.{column}"), format!("{root}[\"{column}\"]")] {
-        if matches!(
-            norn_expr::row_expression(&path, root),
-            Ok(Some(norn_expr::RowExpr::Column(read))) if read == column
-        ) {
-            return Ok(path);
-        }
-    }
-    Err(refusal(
-        format!("column {column:?} has no ZEN path the engine reads back"),
-        at,
-    ))
-}
-
-/// A ZEN string literal holding exactly `text`. ZEN strings take no escapes:
-/// one ends at the next quote of its own kind, so `text` is quoted with a
-/// kind it does not contain, and text holding both kinds has no ZEN literal.
-fn zen_text(text: &str, at: usize) -> Result<String, Refusal> {
-    if !text.contains('"') {
-        Ok(format!("\"{text}\""))
-    } else if !text.contains('\'') {
-        Ok(format!("'{text}'"))
-    } else {
-        Err(refusal(
-            "a text holding both ' and \" has no exact ZEN literal; split it",
-            at,
-        ))
-    }
 }
 
 impl Lowering<'_> {
@@ -1059,6 +1014,38 @@ impl Lowering<'_> {
             properties.map(|property| property.id.as_str().to_owned())
         });
         std::iter::once("id".to_owned()).chain(stored).collect()
+    }
+
+    fn column_types_for(
+        &self,
+        object_type: &str,
+        prefix: &str,
+        optional: bool,
+    ) -> BTreeMap<String, norn_ir::v2::ty::CoreType> {
+        use norn_ir::v2::ty::CoreType;
+        let wrap = |ty: CoreType| {
+            if optional && !matches!(ty, CoreType::Option { .. }) {
+                CoreType::Option {
+                    inner: Box::new(ty),
+                }
+            } else {
+                ty
+            }
+        };
+        let mut out = BTreeMap::new();
+        out.insert(
+            format!("{prefix}id"),
+            wrap(CoreType::Text { max_bytes: 4096 }),
+        );
+        if let Some(Ok(object)) = self.catalog.object_type_named(object_type) {
+            for prop in object.properties.iter().filter(|p| !p.is_computed()) {
+                out.insert(
+                    format!("{prefix}{}", prop.id.as_str()),
+                    wrap(property_core_type(prop)),
+                );
+            }
+        }
+        out
     }
 
     fn scan(&mut self, source: &Source, at: usize) -> Result<String, Refusal> {
@@ -1168,6 +1155,9 @@ impl Lowering<'_> {
         let columns = self.columns(&join.source.name);
         scope.columns.insert(alias.clone(), columns);
         scope
+            .column_types
+            .extend(self.column_types_for(&join.source.name, &prefix, join.left));
+        scope
             .aliases
             .insert(alias, (join.source.name.clone(), prefix.clone()));
         let id = self.fresh("join");
@@ -1192,15 +1182,17 @@ impl Lowering<'_> {
             )]),
             base: select.from.alias.clone(),
             columns: BTreeMap::from([(select.from.alias.clone(), self.columns(&select.from.name))]),
+            column_types: self.column_types_for(&select.from.name, "", false),
         };
         for join in &select.joins {
             node = self.join(&node, &mut scope, join)?;
         }
         if let Some(filter) = &select.filter {
             let id = self.fresh("filter");
+            let (predicate, _) = scope.core_json(filter, 0)?;
             self.nodes.insert(
                 id.clone(),
-                json!({"op": "filter", "input": node, "predicate": scope.zen(filter, 0)?}),
+                json!({"op": "filter", "input": node, "predicate": predicate}),
             );
             node = id;
         }
@@ -1236,7 +1228,7 @@ impl Lowering<'_> {
                 return Err(refusal(format!("{name:?} is selected twice"), item.at));
             }
         }
-        let mut prepared: Vec<(String, String, usize)> = Vec::new();
+        let mut prepared: Vec<(String, Value, String, usize)> = Vec::new();
         let grain_columns: Vec<String> = std::iter::once(select.from.alias.clone())
             .chain(select.joins.iter().map(|join| join.source.alias.clone()))
             .map(|alias| scope.column(Some(&alias), "id", 0))
@@ -1274,7 +1266,8 @@ impl Lowering<'_> {
                         },
                         |(index, item)| name_of(item, index),
                     );
-                prepared.push((name.clone(), scope.zen(&value, *at)?, *at));
+                let (expr_val, expr_key) = scope.core_json(&value, *at)?;
+                prepared.push((name.clone(), expr_val, expr_key.clone(), *at));
                 if let Some(unit) = &grain_unit {
                     if !["day", "week", "month", "quarter", "year"].contains(&unit.as_str()) {
                         return Err(refusal(
@@ -1284,7 +1277,7 @@ impl Lowering<'_> {
                     }
                     group_by.push(json!({"column": name, "grain": unit}));
                 } else {
-                    carried.push((scope.zen(&value, *at)?, name.clone()));
+                    carried.push((expr_key, name.clone()));
                     group_by.push(json!({"column": name}));
                 }
                 keys.push((ex.clone(), name));
@@ -1336,20 +1329,22 @@ impl Lowering<'_> {
                         return Err(refusal("an aggregate takes one column", call.at));
                     };
                     let value_column = format!("{name}_value");
-                    prepared.push((value_column.clone(), scope.zen(arg, call.at)?, call.at));
+                    let (arg_val, arg_key) = scope.core_json(arg, call.at)?;
+                    prepared.push((value_column.clone(), arg_val, arg_key, call.at));
                     measures.push(json!({"name": name, "fn": function, "column": value_column}));
                 }
             }
             let projected = self.fresh("prepared");
             let mut columns: Vec<Value> = Vec::new();
             let mut value_of: BTreeMap<String, String> = BTreeMap::new();
-            let ids = grain_columns
-                .iter()
-                .map(|id| (id.clone(), format!("input.{id}"), 0));
-            for (name, expression, at) in ids.chain(prepared) {
-                match value_of.insert(name.clone(), expression.clone()) {
+            let ids = grain_columns.iter().map(|id| {
+                let (expr_val, expr_key) = scope.direct_column_json(id);
+                (id.clone(), expr_val, expr_key, 0)
+            });
+            for (name, expression, expr_key, at) in ids.chain(prepared) {
+                match value_of.insert(name.clone(), expr_key.clone()) {
                     None => columns.push(json!({"name": name, "expression": expression})),
-                    Some(earlier) if earlier == expression => {}
+                    Some(earlier) if earlier == expr_key => {}
                     Some(_) => {
                         return Err(refusal(
                             format!("{name:?} names two columns before grouping; alias it apart"),
@@ -1390,17 +1385,15 @@ impl Lowering<'_> {
                 continue;
             }
             seen.insert(name.clone());
-            let expression = scope.zen(&item.ex, item.at)?;
-            carried.push((expression.clone(), name.clone()));
+            let (expression, expr_key) = scope.core_json(&item.ex, item.at)?;
+            carried.push((expr_key, name.clone()));
             columns.push(json!({"name": name, "expression": expression}));
         }
         for column in &grain_columns {
             if !seen.contains(column) {
-                carried.push((format!("input.{column}"), column.clone()));
-                columns.insert(
-                    0,
-                    json!({"name": column, "expression": format!("input.{column}")}),
-                );
+                let (expression, expr_key) = scope.direct_column_json(column);
+                carried.push((expr_key, column.clone()));
+                columns.insert(0, json!({"name": column, "expression": expression}));
             }
         }
         let id = self.fresh("selected");
@@ -1512,22 +1505,19 @@ mod properties {
 
     use std::collections::BTreeSet;
 
-    use norn_ir::ArtifactEnvelope;
-    use proptest::collection::vec;
-    use proptest::option;
-    use proptest::prelude::*;
-    use proptest::sample::select;
+    use norn_ir::{ArtifactEnvelope, Decimal};
+    use norn_testkit::hegel::TestCase;
+    use norn_testkit::hegel::generators::{self as gs, Generator as _};
     use serde_json::{Value, json};
 
-    use norn_expr::{RowArithmetic, RowComparison, RowExpr, row_expression};
+    use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 
     use super::{
         Call, CallQualifier, Ex, Item, JoinClause, Over, RESERVED, Scope, Select, Source, SqlMeta,
         constant, lower_sql, parse, sql_artifact,
     };
-    use crate::Diagnostic;
-    use crate::codes;
     use crate::entity_instance::EffectiveCatalog;
+    use crate::{Diagnostic, codes};
 
     fn print_query(selects: &[Select]) -> String {
         selects
@@ -1632,20 +1622,29 @@ mod properties {
         }
     }
 
-    /// The tree the ZEN that `zen()` emits for `ex` must parse to: `ex` node
-    /// for node, its columns as `scope` names them. `None` for a call, which
-    /// is not a row expression.
+    /// Independent row projection of the SQL syntax. Both IS NULL and
+    /// NOT (x IS NOT NULL) lower to the same negated presence test.
     fn expected(ex: &Ex, scope: &Scope) -> Option<RowExpr> {
+        use RowComparison::{Equal, NotEqual};
         let boxed = |inner: &Ex| expected(inner, scope).map(Box::new);
+        let null_test = |value, cmp| RowExpr::Compare(cmp, value, Box::new(RowExpr::Null));
         Some(match ex {
             Ex::Column(alias, column) => {
                 RowExpr::Column(scope.column(alias.as_deref(), column, 0).ok()?)
             }
-            Ex::Number(text) => RowExpr::Number(super::zen_number(text).parse().ok()?),
+            Ex::Number(text) => {
+                RowExpr::Number(Decimal::parse_wire(&super::scope::zen_number(text)).ok()?)
+            }
             Ex::Text(text) => RowExpr::Text(text.clone()),
             Ex::Bool(flag) => RowExpr::Bool(*flag),
             Ex::Null => RowExpr::Null,
-            Ex::Not(inner) => RowExpr::Not(boxed(inner)?),
+            Ex::Not(inner) => {
+                if let Ex::IsNull(value, true) = inner.as_ref() {
+                    null_test(boxed(value)?, Equal)
+                } else {
+                    RowExpr::Not(boxed(inner)?)
+                }
+            }
             Ex::Negate(inner) => RowExpr::Negate(boxed(inner)?),
             Ex::Binary(op, left, right) => {
                 let (left, right) = (boxed(left)?, boxed(right)?);
@@ -1666,26 +1665,17 @@ mod properties {
                     _ => return None,
                 }
             }
-            Ex::IsNull(inner, negated) => RowExpr::Compare(
-                if *negated {
-                    RowComparison::NotEqual
-                } else {
-                    RowComparison::Equal
-                },
-                boxed(inner)?,
-                Box::new(RowExpr::Null),
-            ),
+            Ex::IsNull(inner, negated) => {
+                null_test(boxed(inner)?, if *negated { NotEqual } else { Equal })
+            }
             Ex::Case(condition, then, otherwise) => {
                 RowExpr::Conditional(boxed(condition)?, boxed(then)?, boxed(otherwise)?)
             }
             Ex::Coalesce(args) => {
-                let mut args = args.iter();
-                let first = expected(args.next()?, scope)?;
-                args.try_fold(first, |left, arg| {
-                    Some(RowExpr::Coalesce(
-                        Box::new(left),
-                        Box::new(expected(arg, scope)?),
-                    ))
+                let mut args = args.iter().rev();
+                let fallback = expected(args.next()?, scope)?;
+                args.try_fold(fallback, |right, arg| {
+                    Some(RowExpr::Coalesce(boxed(arg)?, Box::new(right)))
                 })?
             }
             Ex::Call(_) => return None,
@@ -1739,12 +1729,30 @@ mod properties {
         "upper",
     ];
 
-    fn word() -> BoxedStrategy<String> {
-        "[a-z_][a-z0-9_]{0,5}"
-            .prop_filter("a keyword is not a name", |word| {
-                !RESERVED.contains(&word.as_str())
-            })
-            .boxed()
+    fn choose(tc: &TestCase, weights: &[usize]) -> usize {
+        let total = weights.iter().sum::<usize>();
+        let mut roll = tc.draw(crate::ints(0, total.saturating_sub(1)));
+        for (index, weight) in weights.iter().enumerate() {
+            if roll < *weight {
+                return index;
+            }
+            roll = roll.saturating_sub(*weight);
+        }
+        weights.len().saturating_sub(1)
+    }
+
+    fn many<T>(tc: &TestCase, min: usize, max: usize, mut item: impl FnMut() -> T) -> Vec<T> {
+        let len = tc.draw(crate::ints::<usize>(min, max));
+        (0..len).map(|_| item()).collect()
+    }
+
+    fn maybe<T>(tc: &TestCase, item: impl FnOnce() -> T) -> Option<T> {
+        tc.draw(gs::booleans()).then(item)
+    }
+
+    fn word(tc: &TestCase) -> String {
+        let name = |word: &String| !RESERVED.contains(&word.as_str());
+        tc.draw(gs::from_regex("[a-z_][a-z0-9_]{0,5}").filter(name))
     }
 
     fn call(name: &str, args: Vec<Ex>, distinct: bool, over: Option<Over>) -> Ex {
@@ -1758,107 +1766,119 @@ mod properties {
         })
     }
 
-    fn key(ex: BoxedStrategy<Ex>) -> BoxedStrategy<Ex> {
-        ex.prop_filter("a key is not a constant", |ex| !constant(ex))
-            .boxed()
+    type Leaf<'a> = &'a dyn Fn(&TestCase) -> Ex;
+
+    fn key(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Ex {
+        let drawn = (0..8).map(|_| ex(tc)).find(|drawn| !constant(drawn));
+        drawn.unwrap_or_else(|| columns(tc))
     }
 
-    fn over(ex: BoxedStrategy<Ex>) -> impl Strategy<Value = Over> {
-        (
-            vec(key(ex.clone()), 0..2),
-            vec((key(ex), any::<bool>()), 0..2),
-        )
-            .prop_map(|(partition, order)| Over { partition, order })
+    fn over(tc: &TestCase, ex: &dyn Fn(&TestCase) -> Ex, columns: Leaf<'_>) -> Over {
+        let partition = many(tc, 0, 1, || key(tc, ex, columns));
+        let order = many(tc, 0, 1, || (key(tc, ex, columns), tc.draw(gs::booleans())));
+        Over { partition, order }
+    }
+
+    fn binary(tc: &TestCase, inner: &dyn Fn(&TestCase) -> Ex) -> Ex {
+        let op = tc.draw(gs::sampled_from(&OPERATORS[..]));
+        let (left, right) = (inner(tc), inner(tc));
+        let refused =
+            COMPARISONS.contains(&op) && (matches!(left, Ex::Null) || matches!(right, Ex::Null));
+        tc.assume(!refused);
+        Ex::Binary(op, Box::new(left), Box::new(right))
+    }
+
+    fn compound(tc: &TestCase, inner: &dyn Fn(&TestCase) -> Ex, calls: Option<Leaf<'_>>) -> Ex {
+        let boxed = |tc: &TestCase| Box::new(inner(tc));
+        match choose(tc, &[1, 1, 1, 1, 1, 1, usize::from(calls.is_some())]) {
+            0 => Ex::Not(boxed(tc)),
+            1 => Ex::Negate(boxed(tc)),
+            2 => binary(tc, inner),
+            3 => Ex::IsNull(boxed(tc), tc.draw(gs::booleans())),
+            4 => Ex::Case(boxed(tc), boxed(tc), boxed(tc)),
+            5 => Ex::Coalesce(many(tc, 2, 3, || inner(tc))),
+            _ => {
+                let columns = calls.expect("calls are drawn only over columns");
+                let name = tc.draw(gs::sampled_from(&FUNCTIONS[..])).to_owned();
+                let args = many(tc, 0, 2, || inner(tc));
+                let raw = tc.draw(crate::ints(0_u8, 2));
+                let over = maybe(tc, || over(tc, inner, columns));
+                let qualifier = match (raw, args.is_empty()) {
+                    (1, true) => CallQualifier::Star,
+                    (2, false) => CallQualifier::Distinct,
+                    _ => CallQualifier::Plain,
+                };
+                Ex::Call(Call {
+                    name,
+                    args,
+                    qualifier,
+                    over,
+                    at: 0,
+                })
+            }
+        }
+    }
+
+    fn number(tc: &TestCase) -> Ex {
+        Ex::Number(tc.draw(gs::from_regex("[0-9]{1,4}(\\.[0-9]{1,2})?")))
     }
 
     /// Row expressions over `columns`, up to three levels deep.
-    fn expression(columns: BoxedStrategy<Ex>) -> BoxedStrategy<Ex> {
-        let leaf = prop_oneof![
-            4 => columns,
-            1 => "[0-9]{1,4}(\\.[0-9]{1,2})?".prop_map(Ex::Number),
-            1 => "[a-z '%-]{0,6}".prop_map(Ex::Text),
-            1 => any::<bool>().prop_map(Ex::Bool),
-            1 => Just(Ex::Null),
-        ];
-        leaf.prop_recursive(3, 16, 3, |inner| {
-            prop_oneof![
-                inner.clone().prop_map(|ex| Ex::Not(Box::new(ex))),
-                inner.clone().prop_map(|ex| Ex::Negate(Box::new(ex))),
-                (select(&OPERATORS[..]), inner.clone(), inner.clone())
-                    .prop_filter(
-                        "a comparison with a NULL literal refuses",
-                        |(op, left, right)| {
-                            !(COMPARISONS.contains(op)
-                                && (matches!(left, Ex::Null) || matches!(right, Ex::Null)))
-                        }
-                    )
-                    .prop_map(|(op, left, right)| Ex::Binary(op, Box::new(left), Box::new(right))),
-                (inner.clone(), any::<bool>())
-                    .prop_map(|(ex, negated)| Ex::IsNull(Box::new(ex), negated)),
-                (inner.clone(), inner.clone(), inner.clone()).prop_map(|(c, t, e)| Ex::Case(
-                    Box::new(c),
-                    Box::new(t),
-                    Box::new(e)
-                )),
-                vec(inner.clone(), 2..4).prop_map(Ex::Coalesce),
-                (
-                    select(&FUNCTIONS[..]),
-                    vec(inner.clone(), 0..3),
-                    0u8..3,
-                    option::of(over(inner)),
-                )
-                    .prop_map(|(name, args, raw, over)| {
-                        let qualifier = match (raw, args.is_empty()) {
-                            (1, true) => CallQualifier::Star,
-                            (2, false) => CallQualifier::Distinct,
-                            _ => CallQualifier::Plain,
-                        };
-                        Ex::Call(Call {
-                            name: name.to_owned(),
-                            args,
-                            qualifier,
-                            over,
-                            at: 0,
-                        })
-                    }),
-            ]
-        })
-        .boxed()
+    fn expression(tc: &TestCase, columns: Leaf<'_>, depth: u8) -> Ex {
+        if depth > 0 && tc.draw(gs::booleans()) {
+            let inner = |tc: &TestCase| expression(tc, columns, depth.saturating_sub(1));
+            return compound(tc, &inner, Some(columns));
+        }
+        match choose(tc, &[4, 1, 1, 1, 1]) {
+            0 => columns(tc),
+            1 => number(tc),
+            2 => Ex::Text(tc.draw(gs::from_regex("[a-z '%-]{0,6}"))),
+            3 => Ex::Bool(tc.draw(gs::booleans())),
+            _ => Ex::Null,
+        }
     }
 
-    fn any_select() -> impl Strategy<Value = Select> {
-        let column = (option::of(word()), word())
-            .prop_map(|(alias, column)| Ex::Column(alias, column))
-            .boxed();
-        let ex = expression(column);
-        let item = prop_oneof![
-            1 => Just(Item { ex: Ex::Null, alias: None, star: true, at: 0 }),
-            6 => (ex.clone(), option::of(word()))
-                .prop_map(|(ex, alias)| Item { ex, alias, star: false, at: 0 }),
-        ];
-        let source =
-            ("[A-Za-z][A-Za-z0-9_.]{0,8}", word()).prop_map(|(name, alias)| Source { name, alias });
-        let join =
-            (source.clone(), any::<bool>(), ex.clone()).prop_map(|(source, left, on)| JoinClause {
-                source,
-                left,
-                on,
+    fn any_select(tc: &TestCase) -> Select {
+        let column = |tc: &TestCase| Ex::Column(maybe(tc, || word(tc)), word(tc));
+        let ex = |tc: &TestCase| expression(tc, &column, 3);
+        let star = Item {
+            ex: Ex::Null,
+            alias: None,
+            star: true,
+            at: 0,
+        };
+        let item = || match choose(tc, &[1, 6]) {
+            0 => star.clone(),
+            _ => Item {
+                ex: ex(tc),
+                alias: maybe(tc, || word(tc)),
+                star: false,
                 at: 0,
-            });
-        (
-            vec(item, 1..4),
-            source,
-            vec(join, 0..3),
-            option::of(ex.clone()),
-            vec(key(ex), 0..3),
-        )
-            .prop_map(|(items, from, joins, filter, keys)| Select {
-                items,
-                from,
-                joins,
-                filter,
-                group_by: keys.into_iter().map(|key| (key, 0)).collect(),
-            })
+            },
+        };
+        let source = || Source {
+            name: tc.draw(gs::from_regex("[A-Za-z][A-Za-z0-9_.]{0,8}")),
+            alias: word(tc),
+        };
+        let items = many(tc, 1, 3, item);
+        let from = source();
+        let join = || JoinClause {
+            source: source(),
+            left: tc.draw(gs::booleans()),
+            on: ex(tc),
+            at: 0,
+        };
+        let joins = many(tc, 0, 2, join);
+        let filter = maybe(tc, || ex(tc));
+        let keys = many(tc, 0, 2, || key(tc, &ex, &column));
+        let group_by = keys.into_iter().map(|key| (key, 0)).collect();
+        Select {
+            items,
+            from,
+            joins,
+            filter,
+            group_by,
+        }
     }
 
     fn column(alias: &str, name: &str) -> Ex {
@@ -1876,143 +1896,105 @@ mod properties {
 
     /// In-dialect queries over the shop catalog: a projection, a grouped
     /// query or a window, with up to two declared joins and an optional filter.
-    fn shop_query() -> impl Strategy<Value = Vec<Select>> {
-        (0..3_usize, any::<bool>()).prop_flat_map(|(joins, left)| {
-            let mut names = vec![
-                ("o", "id"),
-                ("o", "amount"),
-                ("o", "rate"),
-                ("o", "note"),
-                ("o", "placed_at"),
-            ];
-            let mut clauses = Vec::new();
-            if joins >= 1 {
-                names.extend([("c", "id"), ("c", "email"), ("c", "region")]);
-                clauses.push(JoinClause {
-                    source: Source {
-                        name: "shop.Customer".to_owned(),
-                        alias: "c".to_owned(),
-                    },
-                    left,
-                    on: Ex::Binary(
-                        "==",
-                        Box::new(column("o", "customer")),
-                        Box::new(column("c", "id")),
-                    ),
-                    at: 0,
-                });
-            }
-            if joins >= 2 {
-                names.extend([("l", "id"), ("l", "email"), ("l", "source")]);
-                clauses.push(JoinClause {
-                    source: Source {
-                        name: "shop.Lead".to_owned(),
-                        alias: "l".to_owned(),
-                    },
-                    left: false,
-                    on: Ex::Binary(
-                        "==",
-                        Box::new(column("l", "email")),
-                        Box::new(column("c", "email")),
-                    ),
-                    at: 0,
-                });
-            }
-            let columns = select(names)
-                .prop_map(|(alias, name)| column(alias, name))
-                .boxed();
-            let ex = expression(columns.clone());
-            let week = call(
-                "date_trunc",
-                vec![Ex::Text("week".to_owned()), column("o", "placed_at")],
-                false,
-                None,
-            );
-            let projection = vec(ex.clone(), 1..4)
-                .prop_map(|items| -> (Vec<Item>, Vec<Ex>) {
-                    (
-                        items
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, ex)| aliased(i, ex))
-                            .collect(),
-                        Vec::new(),
-                    )
-                })
-                .boxed();
-            let grouped = (
-                vec(prop_oneof![3 => columns.clone(), 1 => Just(week)], 1..3),
-                vec(
-                    (
-                        select(&["sum", "count", "min", "max"][..]),
-                        columns.clone(),
-                        any::<bool>(),
-                    ),
-                    0..3,
-                ),
-            )
-                .prop_map(|(keys, measures)| -> (Vec<Item>, Vec<Ex>) {
-                    let mut items: Vec<Item> = keys
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(|(i, key)| aliased(i, key))
-                        .collect();
-                    for (function, measured, distinct) in measures {
-                        let distinct = distinct && function == "count";
-                        items.push(aliased(
-                            items.len(),
-                            call(function, vec![measured], distinct, None),
-                        ));
+    fn shop_query(tc: &TestCase) -> Vec<Select> {
+        let joins = tc.draw(crate::ints(0_usize, 2));
+        let left = tc.draw(gs::booleans());
+        let mut names: Vec<_> = ["id", "amount", "rate", "note", "placed_at"]
+            .map(|n| ("o", n))
+            .into();
+        let source = |name: &str, alias: &str| Source {
+            name: name.to_owned(),
+            alias: alias.to_owned(),
+        };
+        let eq = |l, r| Ex::Binary("==", Box::new(l), Box::new(r));
+        let mut clauses = Vec::new();
+        if joins >= 1 {
+            names.extend([("c", "id"), ("c", "email"), ("c", "region")]);
+            let on = eq(column("o", "customer"), column("c", "id"));
+            clauses.push(JoinClause {
+                source: source("shop.Customer", "c"),
+                left,
+                on,
+                at: 0,
+            });
+        }
+        if joins >= 2 {
+            names.extend([("l", "id"), ("l", "email"), ("l", "source")]);
+            let on = eq(column("l", "email"), column("c", "email"));
+            clauses.push(JoinClause {
+                source: source("shop.Lead", "l"),
+                left: false,
+                on,
+                at: 0,
+            });
+        }
+        let columns = |tc: &TestCase| {
+            let (alias, name) = tc.draw(gs::sampled_from(names.clone()));
+            column(alias, name)
+        };
+        let ex = |tc: &TestCase| expression(tc, &columns, 3);
+        let week_args = vec![Ex::Text("week".to_owned()), column("o", "placed_at")];
+        let week = call("date_trunc", week_args, false, None);
+        let aliases = |exs: Vec<Ex>| -> Vec<Item> {
+            exs.into_iter()
+                .enumerate()
+                .map(|(i, ex)| aliased(i, ex))
+                .collect()
+        };
+        let (items, keys): (Vec<Item>, Vec<Ex>) = match choose(tc, &[1, 1, 1]) {
+            0 => (aliases(many(tc, 1, 3, || ex(tc))), Vec::new()),
+            1 => {
+                let keys = many(tc, 1, 2, || {
+                    if choose(tc, &[3, 1]) == 0 {
+                        columns(tc)
+                    } else {
+                        week.clone()
                     }
-                    (items, keys)
-                })
-                .boxed();
-            let windowed = (
-                vec(columns.clone(), 1..3),
-                select(&["row_number", "rank", "lag", "sum"][..]),
-                columns.clone(),
-                columns,
-            )
-                .prop_map(
-                    |(plain, function, partition, value)| -> (Vec<Item>, Vec<Ex>) {
-                        let args = if matches!(function, "lag" | "sum") {
-                            vec![value]
-                        } else {
-                            Vec::new()
-                        };
-                        let over = Over {
-                            partition: vec![partition],
-                            order: vec![(column("o", "id"), false)],
-                        };
-                        let mut items: Vec<Item> = plain
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, ex)| aliased(i, ex))
-                            .collect();
-                        items.push(aliased(
-                            items.len(),
-                            call(function, args, false, Some(over)),
-                        ));
-                        (items, Vec::new())
-                    },
-                )
-                .boxed();
-            (prop_oneof![projection, grouped, windowed], option::of(ex)).prop_map(
-                move |((items, keys), filter): ((Vec<Item>, Vec<Ex>), Option<Ex>)| {
-                    vec![Select {
-                        items,
-                        from: Source {
-                            name: "shop.Order".to_owned(),
-                            alias: "o".to_owned(),
-                        },
-                        joins: clauses.clone(),
-                        filter,
-                        group_by: keys.into_iter().map(|key| (key, 0)).collect(),
-                    }]
-                },
-            )
-        })
+                });
+                let measures = many(tc, 0, 2, || {
+                    (
+                        tc.draw(gs::sampled_from(&["sum", "count", "min", "max"][..])),
+                        columns(tc),
+                        tc.draw(gs::booleans()),
+                    )
+                });
+                let mut items = aliases(keys.clone());
+                for (function, measured, distinct) in measures {
+                    let distinct = distinct && function == "count";
+                    let measure = call(function, vec![measured], distinct, None);
+                    items.push(aliased(items.len(), measure));
+                }
+                (items, keys)
+            }
+            _ => {
+                let plain = many(tc, 1, 2, || columns(tc));
+                let function = tc.draw(gs::sampled_from(&["row_number", "rank", "lag", "sum"][..]));
+                let partition = columns(tc);
+                let value = columns(tc);
+                let args = [value]
+                    .into_iter()
+                    .filter(|_| matches!(function, "lag" | "sum"))
+                    .collect();
+                let over = Over {
+                    partition: vec![partition],
+                    order: vec![(column("o", "id"), false)],
+                };
+                let mut items = aliases(plain);
+                items.push(aliased(
+                    items.len(),
+                    call(function, args, false, Some(over)),
+                ));
+                (items, Vec::new())
+            }
+        };
+        let filter = maybe(tc, || ex(tc));
+        vec![Select {
+            items,
+            from: source("shop.Order", "o"),
+            joins: clauses,
+            filter,
+            group_by: keys.into_iter().map(|key| (key, 0)).collect(),
+        }]
     }
 
     fn entity(name: &str, object_type: Value) -> ArtifactEnvelope {
@@ -2079,16 +2061,15 @@ mod properties {
         )
     }
 
-    fn registered(found: &[Diagnostic]) -> Result<(), TestCaseError> {
-        prop_assert!(!found.is_empty(), "a refusal names at least one code");
+    fn assert_registered(found: &[Diagnostic]) {
+        assert!(!found.is_empty(), "a refusal names at least one code");
         for diagnostic in found {
-            prop_assert!(
+            assert!(
                 codes::lookup(diagnostic.code.as_str()).is_some(),
                 "unregistered code {}",
                 diagnostic.code.as_str()
             );
         }
-        Ok(())
     }
 
     const SOUP: [&str; 48] = [
@@ -2145,10 +2126,7 @@ mod properties {
     /// `ex` reads a column that no ZEN path reads back.
     fn pathless(ex: &Ex, scope: &Scope) -> bool {
         match ex {
-            Ex::Column(alias, column) => scope
-                .column(alias.as_deref(), column, 0)
-                .and_then(|name| super::zen_column(&name, 0))
-                .is_err(),
+            Ex::Column(alias, column) => scope.column(alias.as_deref(), column, 0).is_err(),
             Ex::Not(inner) | Ex::Negate(inner) | Ex::IsNull(inner, _) => pathless(inner, scope),
             Ex::Binary(_, left, right) => pathless(left, scope) || pathless(right, scope),
             Ex::Case(condition, then, otherwise) => {
@@ -2203,64 +2181,37 @@ mod properties {
     /// Row expressions over adversarial names and text: ZEN keywords as
     /// (quoted) column names, and text with quotes, backslashes, template
     /// markers, control characters and non-ASCII.
-    fn adversarial_expression() -> BoxedStrategy<Ex> {
-        let columns = (option::of(Just("o".to_owned())), select(&TRICKY[..]))
-            .prop_map(|(alias, column)| Ex::Column(alias, column.to_owned()))
-            .boxed();
-        let leaf = prop_oneof![
-            3 => columns,
-            1 => "[0-9]{1,4}(\\.[0-9]{1,2})?".prop_map(Ex::Number),
-            2 => "[a-z\"\\\\'`$}{\n\t é漢😀-]{0,8}".prop_map(Ex::Text),
-            1 => any::<bool>().prop_map(Ex::Bool),
-            1 => Just(Ex::Null),
-        ];
-        leaf.prop_recursive(3, 16, 3, |inner| {
-            prop_oneof![
-                inner.clone().prop_map(|ex| Ex::Not(Box::new(ex))),
-                inner.clone().prop_map(|ex| Ex::Negate(Box::new(ex))),
-                (select(&OPERATORS[..]), inner.clone(), inner.clone())
-                    .prop_filter(
-                        "a comparison with a NULL literal refuses",
-                        |(op, left, right)| {
-                            !(COMPARISONS.contains(op)
-                                && (matches!(left, Ex::Null) || matches!(right, Ex::Null)))
-                        }
-                    )
-                    .prop_map(|(op, left, right)| Ex::Binary(op, Box::new(left), Box::new(right))),
-                (inner.clone(), any::<bool>())
-                    .prop_map(|(ex, negated)| Ex::IsNull(Box::new(ex), negated)),
-                (inner.clone(), inner.clone(), inner.clone()).prop_map(|(c, t, e)| Ex::Case(
-                    Box::new(c),
-                    Box::new(t),
-                    Box::new(e)
-                )),
-                vec(inner, 2..4).prop_map(Ex::Coalesce),
-            ]
-        })
-        .boxed()
+    fn adversarial_expression(tc: &TestCase, depth: u8) -> Ex {
+        if depth > 0 && tc.draw(gs::booleans()) {
+            let inner = |tc: &TestCase| adversarial_expression(tc, depth.saturating_sub(1));
+            return compound(tc, &inner, None);
+        }
+        match choose(tc, &[3, 1, 2, 1, 1]) {
+            0 => Ex::Column(
+                maybe(tc, || "o".to_owned()),
+                tc.draw(gs::sampled_from(&TRICKY[..])).to_owned(),
+            ),
+            1 => number(tc),
+            2 => Ex::Text(tc.draw(gs::from_regex("[a-z\"\\\\'`$}{\n\t é漢😀-]{0,8}"))),
+            3 => Ex::Bool(tc.draw(gs::booleans())),
+            _ => Ex::Null,
+        }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
-
-        /// `zen()` builds ZEN text; this proves the text means the SQL. A
-        /// query filtering and projecting adversarial expressions is lowered,
-        /// and each emitted ZEN expression, parsed by the engine's own ZEN
-        /// parser, equals the parsed SQL expression node for node: the same
-        /// operators, column references, literals and null handling.
-        #[test]
-        fn emitted_zen_parses_to_the_sql_tree(
-            filter in adversarial_expression(),
-            value in adversarial_expression(),
-        ) {
+    /// Compare the row trees projected from typed Core with an independent
+    /// translation of the parsed SQL, including null tests and lazy fallbacks.
+    #[test]
+    fn emitted_zen_parses_to_the_sql_tree() {
+        crate::hegel(512, |tc| {
+            let filter = adversarial_expression(&tc, 3);
+            let value = adversarial_expression(&tc, 3);
             let sql = format!(
                 "SELECT {} AS v FROM \"shop.Order\" AS o WHERE {}",
                 print_ex_with(&value, true),
                 print_ex_with(&filter, true)
             );
-            let parsed = parse(&sql).map_err(|refused| {
-                TestCaseError::fail(format!("{sql}: {} at {}", refused.message, refused.at))
-            })?;
+            let parsed = parse(&sql)
+                .unwrap_or_else(|refused| panic!("{sql}: {} at {}", refused.message, refused.at));
             let select = parsed.first().expect("one select");
             let scope = Scope {
                 aliases: std::collections::BTreeMap::from([(
@@ -2269,81 +2220,133 @@ mod properties {
                 )]),
                 base: "o".to_owned(),
                 columns: std::collections::BTreeMap::new(),
+                column_types: std::collections::BTreeMap::new(),
             };
             let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool(), &BTreeSet::new());
             let plan = match lower_sql(&sql, &catalog) {
                 Ok(plan) => plan,
                 Err(found) => {
-                    prop_assert!(
+                    assert!(
                         unquotable(&filter)
                             || unquotable(&value)
                             || pathless(&filter, &scope)
                             || pathless(&value, &scope),
-                        "{}: {:?}",
-                        sql,
-                        found
+                        "{sql}: {found:?}"
                     );
-                    prop_assert!(found.iter().all(|d| d.code.as_str() == super::SQL_UNSUPPORTED));
-                    return Ok(());
+                    assert!(
+                        found
+                            .iter()
+                            .all(|d| d.code.as_str() == super::SQL_UNSUPPORTED)
+                    );
+                    return;
                 }
             };
             let nodes = plan.nodes.as_object().expect("nodes");
-            let predicate = nodes
-                .values()
-                .find(|node| node["op"] == "filter")
-                .and_then(|node| node["predicate"].as_str())
-                .expect("a filter node");
-            let projected = nodes
-                .values()
-                .filter(|node| node["op"] == "project")
-                .flat_map(|node| node["columns"].as_array().into_iter().flatten())
-                .find(|column| column["name"] == "v")
-                .and_then(|column| column["expression"].as_str())
-                .expect("the projected value");
-            for (zen, ex) in [(predicate, select.filter.as_ref().expect("filter")), (projected, &select.items[0].ex)] {
-                let tree = row_expression(zen, "input")
-                    .map_err(|error| TestCaseError::fail(format!("{zen:?} does not parse: {error}")))?;
-                prop_assert_eq!(tree, expected(ex, &scope), "SQL {} lowered to {:?}", sql, zen);
+            let predicate: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+                nodes
+                    .values()
+                    .find(|node| node["op"] == "filter")
+                    .and_then(|node| node.get("predicate"))
+                    .expect("a filter node")
+                    .clone(),
+            )
+            .expect("filter CoreProgram");
+            let projected: norn_ir::v2::core::CoreProgram = serde_json::from_value(
+                nodes
+                    .values()
+                    .filter(|node| node["op"] == "project")
+                    .flat_map(|node| node["columns"].as_array().into_iter().flatten())
+                    .find(|column| column["name"] == "v")
+                    .and_then(|column| column.get("expression"))
+                    .expect("the projected value")
+                    .clone(),
+            )
+            .expect("projected CoreProgram");
+            for (program, ex) in [
+                (&predicate, select.filter.as_ref().expect("filter")),
+                (&projected, &select.items[0].ex),
+            ] {
+                use norn_ir::v2::{
+                    core::{BinOp, Op},
+                    ty::CoreType,
+                };
+                let mut concatenates = false;
+                crate::core_expr::each_let(program, &mut |binding| {
+                    concatenates |= matches!(
+                        binding.op,
+                        Op::Bin {
+                            fun: BinOp::Add,
+                            ..
+                        }
+                    ) && matches!(binding.ty, CoreType::Text { .. });
+                });
+                let tree = norn_expr::row_expression(program, "input");
+                assert_eq!(
+                    tree,
+                    if concatenates {
+                        None
+                    } else {
+                        expected(ex, &scope)
+                    },
+                    "SQL {sql} lowered to {program:?}"
+                );
             }
-        }
+        });
+    }
 
-        /// print → parse → print is the identity: the parser reads every
-        /// construct of the dialect as written, with nothing dropped.
-        #[test]
-        fn a_printed_query_parses_back_to_itself(query in vec(any_select(), 1..3)) {
+    /// print → parse → print is the identity: the parser reads every
+    /// construct of the dialect as written, with nothing dropped.
+    #[test]
+    fn a_printed_query_parses_back_to_itself() {
+        crate::hegel(512, |tc| {
+            let query = many(&tc, 1, 2, || any_select(&tc));
             let text = print_query(&query);
-            let parsed = parse(&text).map_err(|refused| {
-                TestCaseError::fail(format!("{text}: {} at {}", refused.message, refused.at))
-            })?;
-            prop_assert_eq!(print_query(&parsed), text);
-        }
+            let parsed = parse(&text)
+                .unwrap_or_else(|refused| panic!("{text}: {} at {}", refused.message, refused.at));
+            assert_eq!(print_query(&parsed), text);
+        });
+    }
 
-        /// Every query the parser accepts lowers to a plan that the checker
-        /// admits or refuses with a registered code.
-        #[test]
-        fn an_accepted_query_is_admitted_or_refused_with_a_registered_code(query in shop_query()) {
+    /// Every query the parser accepts lowers to a plan that the checker
+    /// admits or refuses with a registered code.
+    #[test]
+    fn an_accepted_query_is_admitted_or_refused_with_a_registered_code() {
+        crate::hegel(512, |tc| {
+            let query = shop_query(&tc);
             let text = print_query(&query);
-            prop_assert!(parse(&text).is_ok(), "the parser refused its own print: {}", text);
+            assert!(
+                parse(&text).is_ok(),
+                "the parser refused its own print: {text}"
+            );
             match compile(&text) {
                 Ok(artifact) => {
-                    prop_assert_eq!(artifact["payload"]["calc"]["kind"].as_str(), Some("relational"));
+                    assert_eq!(
+                        artifact["payload"]["calc"]["kind"].as_str(),
+                        Some("relational")
+                    );
                 }
-                Err(found) => registered(&found)?,
+                Err(found) => assert_registered(&found),
             }
-        }
+        });
+    }
 
-        /// No text panics the dialect or the checker behind it; anything
-        /// refused is refused with a registered code.
-        #[test]
-        fn no_text_panics_and_every_refusal_is_registered(
-            text in prop_oneof![
-                "\\PC{0,80}",
-                vec(select(&SOUP[..]), 0..30).prop_map(|tokens| tokens.join(" ")),
-            ]
-        ) {
+    /// No text panics the dialect or the checker behind it; anything
+    /// refused is refused with a registered code.
+    #[test]
+    fn no_text_panics_and_every_refusal_is_registered() {
+        crate::hegel(512, |tc| {
+            let text = if tc.draw(gs::booleans()) {
+                tc.draw(
+                    gs::text()
+                        .max_size(80)
+                        .exclude_categories(&["Cc", "Cf", "Cs", "Co", "Cn"]),
+                )
+            } else {
+                many(&tc, 0, 29, || tc.draw(gs::sampled_from(&SOUP[..]))).join(" ")
+            };
             if let Err(found) = compile(&text) {
-                registered(&found)?;
+                assert_registered(&found);
             }
-        }
+        });
     }
 }

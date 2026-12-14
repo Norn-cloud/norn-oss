@@ -1,56 +1,133 @@
 {
-  "irVersion": "0.1",
   "artifactId": "commerce.sales_order.submit_invoice.action",
-  "kind": "action",
-  "namespace": "commerce",
-  "name": "Submit invoice",
-  "version": "0.1.0",
-  "lifecycle": "draft",
-  "scope": {
-    "orgId": "org_demo",
-    "environmentId": "dev"
-  },
   "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "draft",
+  "name": "Submit invoice",
+  "namespace": "commerce",
+  "payload": {
+    "actionId": "commerce.sales_order.submit_invoice",
+    "description": "Invoice an approved sales order: fires the declared invoice transition of its status lifecycle.",
+    "effectProgram": {
+      "entityArtifactId": "commerce.SalesOrder.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "status",
+      "objectIdField": "so_number",
+      "objectKind": "commerce.SalesOrder",
+      "transition": "invoice"
+    },
+    "idempotent": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "so_number": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "so_number"
+      ],
+      "type": "object"
+    },
+    "ledgerCategory": "sales.sales_order",
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "so_number": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "so_number"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "so_number"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "len",
+                "kind": "un"
+              },
+              "ty": {
+                "hi": 65536,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 1,
+                "rhs": 2
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 3
+        },
+        "params": []
+      }
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Submit invoice",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "commerce.SalesOrder"
+      }
+    ]
+  },
   "provenance": {
     "source": "authoring_sdk",
     "sourcePath": "fixtures/ir/commerce-sales-order-submit-invoice.action.json"
   },
-  "payload": {
-    "actionId": "commerce.sales_order.submit_invoice",
-    "title": "Submit invoice",
-    "description": "Invoice an approved sales order: fires the declared invoice transition of its status lifecycle.",
-    "scopeRequired": ["orgId", "environmentId"],
-    "idempotent": false,
-    "ledgered": true,
-    "ledgerCategory": "sales.sales_order",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "so_number": { "type": "string" }
-      },
-      "required": ["so_number"],
-      "additionalProperties": false
-    },
-    "outputSchema": {
-      "type": "object",
-      "properties": {
-        "so_number": { "type": "string" }
-      },
-      "required": ["so_number"],
-      "additionalProperties": false
-    },
-    "preconditions": ["len(so_number) > 0"],
-    "writes": [
-      { "entityKind": "commerce.SalesOrder", "change": "modified" }
-    ],
-    "effectProgram": {
-      "kind": "fire_transition",
-      "objectIdField": "so_number",
-      "objectKind": "commerce.SalesOrder",
-      "entityArtifactId": "commerce.SalesOrder.entity",
-      "entityArtifactVersion": "0.1.0",
-      "lifecycle": "status",
-      "transition": "invoice"
-    }
-  }
+  "scope": {
+    "environmentId": "dev",
+    "orgId": "org_demo"
+  },
+  "version": "0.1.0"
 }

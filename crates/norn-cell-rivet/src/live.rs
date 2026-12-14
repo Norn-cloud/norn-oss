@@ -165,9 +165,11 @@ fn dependencies(path: &str, query: &str) -> Vec<Dependency> {
     vec![match path {
         "/v1/inbox" => Dependency::Inbox,
         "/v1/decisions" | "/v1/decisions:requested" => Dependency::Decisions,
-        "/v1/access" | "/v1/definitions" | "/v1/definitions:list" | "/v1/questions:catalog" => {
-            Dependency::Policy
-        }
+        "/v1/access"
+        | "/v1/definitions"
+        | "/v1/definitions:list"
+        | "/v1/labels"
+        | "/v1/questions:catalog" => Dependency::Policy,
         "/v1/scenarios" => Dependency::Scenarios,
         _ if path.starts_with("/v1/scenarios/") => Dependency::Scenarios,
         _ if path.starts_with("/v1/runs/") => Dependency::Runs,

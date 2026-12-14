@@ -22,6 +22,19 @@ verus! {
         requires successor(version, Some(next)),
         ensures next > version,
     {}
+
+    /// A live version has at most one immediate predecessor.
+    proof fn successor_injective(left: u64, right: u64, next: u64)
+        requires
+            successor(left, Some(next)),
+            successor(right, Some(next)),
+        ensures
+            left == right,
+    {
+        assert(left as int + 1 == next as int);
+        assert(right as int + 1 == next as int);
+        assert(left as int == right as int);
+    }
 }
 
 /// Return the strictly next version, refusing exhaustion rather than wrapping.

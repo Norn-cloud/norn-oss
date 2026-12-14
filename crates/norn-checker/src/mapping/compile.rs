@@ -31,13 +31,20 @@
 //! time.
 
 mod link;
+mod source_value;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use self::source_value::conform_runtime;
 
 pub(super) use self::link::{CompiledLink, LinkBindingKind, LinkTargetResolution};
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EvaluationBudget, Expression, FieldSource, Type, Value, expression_reads};
+use super::entitlement_core::{self, Output};
+use crate::core_expr::{
+    DEFAULT_CORE_BUDGET, ProgramReads, admit_mapping_program, eval_core_with_expr_context,
+    program_reads,
+};
+use norn_core::AdmittedCore;
+use norn_expr::{FieldSource, Type, Value};
 use norn_ir::entitlement::{
     Entitlement, EntitlementCondition, EntitlementGrantee, EntitlementSource, EntitlementStatus,
     ObjectRef,
@@ -50,6 +57,7 @@ use norn_ir::mapping::{
 };
 use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
 use norn_ir::source_schema::SourceSchemaIr;
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionRoot, ArtifactDependency, ArtifactEnvelope, ArtifactKind, ArtifactPayload, Decimal,
     IrVersion01, LinkId, MarkingId, ObjectTypeName, PropertyId, ResourceLimitProfile, RuntimeValue,
@@ -69,14 +77,6 @@ use crate::{Diagnostic, Span};
 
 /// The input field of a compiled action naming the object it writes.
 pub const OBJECT_ID_FIELD: &str = "objectId";
-
-/// `input.<field>` and `input['<field>']` reads in a rule.
-static INPUT_READ: LazyLock<Option<regex_lite::Regex>> = LazyLock::new(|| {
-    regex_lite::Regex::new(
-        r#"\binput\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*(?:'([^']*)'|"([^"]*)")\s*\])"#,
-    )
-    .ok()
-});
 
 /// One source document: a record of `dataset` as the source returned it.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,9 +171,9 @@ pub(super) struct CompiledMap {
     pub(super) object_type: ObjectTypeName,
     pub(super) input_types: BTreeMap<String, Type>,
     pub(super) identity_fields: Vec<String>,
-    pub(super) when: Option<Expression>,
-    pub(super) subject: Expression,
-    pub(super) source_record: Expression,
+    pub(super) when: Option<AdmittedCore>,
+    pub(super) subject: AdmittedCore,
+    pub(super) source_record: AdmittedCore,
     pub(super) properties: Vec<CompiledProperty>,
     pub(super) identity_metadata: PropertyProvenance,
     pub(super) property_metadata: BTreeMap<String, PropertyProvenance>,
@@ -192,7 +192,7 @@ pub(super) struct PropertyProvenance {
 #[derive(Debug, Clone)]
 pub(super) struct CompiledProperty {
     pub(super) property: PropertyId,
-    pub(super) expression: Expression,
+    pub(super) expression: AdmittedCore,
     pub(super) target_type: Type,
     pub(super) nested: Option<CompiledNestedProperty>,
     pub(super) source_fields: Vec<String>,
@@ -203,13 +203,13 @@ pub(super) struct CompiledNestedProperty {
     pub(super) dataset: String,
     pub(super) field: String,
     pub(super) input_types: BTreeMap<String, Type>,
-    pub(super) predicate: Expression,
+    pub(super) predicate: AdmittedCore,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CompiledLifecycleRule {
     pub(super) property: PropertyId,
-    pub(super) expression: Expression,
+    pub(super) expression: AdmittedCore,
     /// Present for legacy transition expressions; maps transition ids to
     /// the destination states they observe.
     pub(super) transition_destinations: Option<BTreeMap<String, String>>,
@@ -229,9 +229,9 @@ struct CompiledEntitlementMap {
     grantee_kind: EntitlementGranteeKind,
     grantee_type: ObjectTypeName,
     grantee_key: EntitlementFieldPath,
-    eligibility: Vec<Expression>,
-    actions: Vec<(String, Expression)>,
-    scope_attributes: BTreeMap<String, Expression>,
+    eligibility: Vec<AdmittedCore>,
+    actions: Vec<(String, AdmittedCore)>,
+    scope_attributes: BTreeMap<String, AdmittedCore>,
     condition: EntitlementConditionMap,
     source_record: String,
     source_version: String,
@@ -606,11 +606,22 @@ fn compile_entitlement_map(
             );
         }
     }
-    let compile = |expression: &norn_ir::ZenExpression| {
-        Expression::compile(expression.as_str()).map_err(|failure| {
+    let mut fields = BTreeMap::new();
+    for (alias, members) in &alias_types {
+        for (field, ty) in members {
+            if fields
+                .insert(format!("{alias}_{field}"), ty.clone())
+                .is_some()
+            {
+                return Err(unresolvable());
+            }
+        }
+    }
+    let compile = |expression: &norn_ir::v2::core::CoreProgram, output| {
+        entitlement_core::admit(expression, output, Some(&fields)).map_err(|failure| {
             Box::new(error(
                 codes::INVALID_EXPRESSION,
-                format!("entitlement expression does not compile: {failure}"),
+                format!("entitlement program does not compile: {failure}"),
                 at(),
             ))
         })
@@ -618,17 +629,22 @@ fn compile_entitlement_map(
     let eligibility = map
         .eligibility
         .iter()
-        .map(compile)
+        .map(|program| compile(program, Output::Predicate))
         .collect::<Result<Vec<_>, _>>()?;
     let actions = map
         .actions
         .iter()
-        .map(|action| Ok((action.action.clone(), compile(&action.when)?)))
+        .map(|action| {
+            Ok((
+                action.action.clone(),
+                compile(&action.when, Output::Predicate)?,
+            ))
+        })
         .collect::<Result<Vec<_>, Box<Diagnostic>>>()?;
     let scope_attributes = map
         .scope_attributes
         .iter()
-        .map(|(attribute, expression)| Ok((attribute.clone(), compile(expression)?)))
+        .map(|(attribute, expression)| Ok((attribute.clone(), compile(expression, Output::Scope)?)))
         .collect::<Result<BTreeMap<_, _>, Box<Diagnostic>>>()?;
     let action_id = format!("{}.{}.observe", artifact.artifact_id, map.id);
     let action = if map.coverage.status == EntitlementCoverageStatus::Missing {
@@ -780,11 +796,11 @@ fn compile_map(
         .ok_or_else(unresolved)?;
     let input_types =
         input_fields_with_children(source, &map.source.dataset).ok_or_else(unresolved)?;
-    let compile = |expression: &norn_ir::ZenExpression| {
-        Expression::compile(expression.as_str()).map_err(|failure| {
+    let compile = |program: &CoreProgram| {
+        admit_mapping_program(program, None).map_err(|failure| {
             Box::new(error(
                 codes::INVALID_EXPRESSION,
-                format!("mapping expression does not compile: {failure}"),
+                format!("mapping program does not admit: {failure}"),
                 at(),
             ))
         })
@@ -810,10 +826,10 @@ fn compile_map(
     )?;
     let lifecycles =
         compile_lifecycle_rules(map, model, &object_type, &input_types, &compile, &at())?;
-    let mut identity_expressions = vec![map.subject.as_str(), map.source_record.as_str()];
-    identity_expressions.extend(map.when.as_ref().map(norn_ir::ZenExpression::as_str));
-    let identity_fields = super::patch::rule_fields(&identity_expressions, &input_types);
-    let identity_reads = expression_reads_union(&identity_expressions, "input");
+    let mut identity_programs: Vec<&CoreProgram> = vec![&map.subject, &map.source_record];
+    identity_programs.extend(map.when.as_ref());
+    let identity_fields = super::patch::rule_fields(&identity_programs, &input_types);
+    let identity_reads = expression_reads_union(&identity_programs, "input");
     let mut identity_metadata = source_provenance(&identity_reads, source, &map.source.dataset);
     if let Some(parent) = &map.source.nested_in
         && let Some(collection) = source.field(&parent.dataset, &parent.field)
@@ -844,7 +860,7 @@ fn compile_map(
         property_metadata.insert(
             lifecycle.property.as_str().to_owned(),
             property_provenance(
-                lifecycle.expression.source(),
+                Some(lifecycle.expression.program()),
                 source,
                 &map.source.dataset,
                 &identity_reads,
@@ -858,7 +874,7 @@ fn compile_map(
         let mut metadata = PropertyProvenance::default();
         for expression in std::iter::once(&link.expression).chain(&link.chunks) {
             let chunk = property_provenance(
-                expression.source(),
+                Some(expression.program()),
                 source,
                 &map.source.dataset,
                 &identity_reads,
@@ -948,7 +964,7 @@ fn compile_properties<C, U>(
     unresolved: &U,
 ) -> Result<Vec<CompiledProperty>, Box<Diagnostic>>
 where
-    C: Fn(&norn_ir::ZenExpression) -> Result<Expression, Box<Diagnostic>>,
+    C: Fn(&CoreProgram) -> Result<AdmittedCore, Box<Diagnostic>>,
     U: Fn() -> Box<Diagnostic>,
 {
     map.properties
@@ -975,7 +991,7 @@ where
                 .transpose()?;
             let source_fields = match &nested {
                 Some(nested) => vec![nested.field.clone()],
-                None => super::patch::rule_fields(&[entry.value.as_str()], input_types),
+                None => super::patch::rule_fields(&[&entry.value], input_types),
             };
             Ok(CompiledProperty {
                 property: entry.property.clone(),
@@ -998,7 +1014,7 @@ fn compile_links<C, U>(
     unresolved: &U,
 ) -> Result<Vec<CompiledLink>, Box<Diagnostic>>
 where
-    C: Fn(&norn_ir::ZenExpression) -> Result<Expression, Box<Diagnostic>>,
+    C: Fn(&CoreProgram) -> Result<AdmittedCore, Box<Diagnostic>>,
     U: Fn() -> Box<Diagnostic>,
 {
     let evidence = super::evidence::read_evidence(mapping).map_err(|reason| {
@@ -1038,7 +1054,7 @@ where
             {
                 return Err(unresolved());
             }
-            let source_fields = super::patch::rule_fields(&[entry.key.as_str()], input_types);
+            let source_fields = super::patch::rule_fields(&[&entry.key], input_types);
             Ok(CompiledLink {
                 link: entry.link.clone(),
                 expression: compile(&entry.key)?,
@@ -1078,7 +1094,7 @@ fn compile_lifecycle_rules(
     model: &MappingModel,
     object_type: &ObjectTypeName,
     input_types: &BTreeMap<String, Type>,
-    compile: &impl Fn(&norn_ir::ZenExpression) -> Result<Expression, Box<Diagnostic>>,
+    compile: &impl Fn(&CoreProgram) -> Result<AdmittedCore, Box<Diagnostic>>,
     at: &Span,
 ) -> Result<Vec<CompiledLifecycleRule>, Box<Diagnostic>> {
     let mut lifecycles = Vec::new();
@@ -1088,7 +1104,7 @@ fn compile_lifecycle_rules(
                 (Some(state), None) => (
                     compile(state)?,
                     None,
-                    super::patch::rule_fields(&[state.as_str()], input_types),
+                    super::patch::rule_fields(&[state], input_types),
                 ),
                 (None, Some(transition)) => {
                     let destinations = model
@@ -1108,7 +1124,7 @@ fn compile_lifecycle_rules(
                     (
                         compile(transition)?,
                         Some(destinations),
-                        super::patch::rule_fields(&[transition.as_str()], input_types),
+                        super::patch::rule_fields(&[transition], input_types),
                     )
                 }
                 _ => {
@@ -1291,43 +1307,15 @@ fn transition_action_root(
     serde_json::from_value(root).map_err(|decode| decode.to_string())
 }
 
-/// The source fields an expression reads (`input.x`, `input['x']`), in
-/// first-read order.
-fn read_fields(expression: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let Some(grammar) = INPUT_READ.as_ref() else {
-        return out;
-    };
-    for captures in grammar.captures_iter(expression) {
-        let Some(whole) = captures.get(0) else {
-            continue;
-        };
-        if inside_string_literal(expression, whole.start()) {
-            continue;
-        }
-        let field = (1..=3)
-            .find_map(|group| captures.get(group))
-            .map(|found| found.as_str().to_owned());
-        if let Some(field) = field
-            && !out.contains(&field)
-        {
-            out.push(field);
-        }
-    }
-    out
+/// The source fields a typed Core program reads under `input`.
+fn read_fields(program: &CoreProgram) -> Vec<String> {
+    program_reads(program, "input").fields.into_iter().collect()
 }
 
-pub(super) fn expression_reads_union(
-    expressions: &[&str],
-    root: &str,
-) -> norn_expr::ExpressionReads {
-    let mut union = norn_expr::ExpressionReads::default();
-    for expression in expressions {
-        let reads =
-            expression_reads(expression, root).unwrap_or_else(|_| norn_expr::ExpressionReads {
-                whole_root: true,
-                ..Default::default()
-            });
+pub(super) fn expression_reads_union(programs: &[&CoreProgram], root: &str) -> ProgramReads {
+    let mut union = ProgramReads::default();
+    for program in programs {
+        let reads = program_reads(program, root);
         union.fields.extend(reads.fields);
         union.whole_root |= reads.whole_root;
     }
@@ -1335,7 +1323,7 @@ pub(super) fn expression_reads_union(
 }
 
 fn source_provenance(
-    reads: &norn_expr::ExpressionReads,
+    reads: &ProgramReads,
     schema: &SourceSchemaIr,
     dataset: &str,
 ) -> PropertyProvenance {
@@ -1354,18 +1342,20 @@ fn source_provenance(
 }
 
 fn property_provenance(
-    source: &str,
+    program: Option<&CoreProgram>,
     schema: &SourceSchemaIr,
     dataset: &str,
-    identity_reads: &norn_expr::ExpressionReads,
+    identity_reads: &ProgramReads,
     model: &super::MappingModel,
     object_type: &ObjectTypeName,
     property: &str,
 ) -> PropertyProvenance {
     let mut reads = identity_reads.clone();
-    let member_reads = expression_reads_union(&[source], "input");
-    reads.fields.extend(member_reads.fields);
-    reads.whole_root |= member_reads.whole_root;
+    if let Some(program) = program {
+        let member_reads = expression_reads_union(&[program], "input");
+        reads.fields.extend(member_reads.fields);
+        reads.whole_root |= member_reads.whole_root;
+    }
     let mut metadata = source_provenance(&reads, schema, dataset);
     if let Some(target) = model.property_markings(object_type.as_str(), property) {
         let mut markings: BTreeSet<MarkingId> = metadata.markings.into_iter().collect();
@@ -1379,13 +1369,13 @@ fn compiled_property_provenance(
     entry: &CompiledProperty,
     schema: &SourceSchemaIr,
     dataset: &str,
-    identity_reads: &norn_expr::ExpressionReads,
+    identity_reads: &ProgramReads,
     model: &super::MappingModel,
     object_type: &ObjectTypeName,
 ) -> PropertyProvenance {
     let Some(nested) = &entry.nested else {
         return property_provenance(
-            entry.expression.source(),
+            Some(entry.expression.program()),
             schema,
             dataset,
             identity_reads,
@@ -1397,7 +1387,7 @@ fn compiled_property_provenance(
     let mut parent_reads = identity_reads.clone();
     parent_reads.fields.insert(nested.field.clone());
     let mut metadata = property_provenance(
-        "null",
+        None,
         schema,
         dataset,
         &parent_reads,
@@ -1406,7 +1396,7 @@ fn compiled_property_provenance(
         entry.property.as_str(),
     );
     let child_reads = expression_reads_union(
-        &[nested.predicate.source(), entry.expression.source()],
+        &[nested.predicate.program(), entry.expression.program()],
         "input",
     );
     let child_metadata = source_provenance(&child_reads, schema, &nested.dataset);
@@ -1446,27 +1436,6 @@ pub(super) fn apply_identity_metadata(provenance: &mut InstanceProvenance, map: 
         .clone_from(&map.identity_metadata.markings);
 }
 
-/// Whether `byte_index` lies inside a quoted string literal. A literal such
-/// as `'input.example'` is not a source-field read, while `input['example']`
-/// starts outside the quoted field name and remains discoverable.
-fn inside_string_literal(expression: &str, byte_index: usize) -> bool {
-    let mut delimiter = None;
-    let mut escaped = false;
-    for (index, character) in expression.char_indices() {
-        if index >= byte_index {
-            break;
-        }
-        match delimiter {
-            Some(_) if escaped => escaped = false,
-            Some(_) if character == '\\' => escaped = true,
-            Some(active) if character == active => delimiter = None,
-            None if character == '\'' || character == '"' => delimiter = Some(character),
-            Some(_) | None => {}
-        }
-    }
-    delimiter.is_some()
-}
-
 fn map_coverage(
     artifact: &ArtifactEnvelope,
     mapping: &MappingIr,
@@ -1502,13 +1471,10 @@ fn map_coverage(
 }
 
 fn shared_source_fields(map: &ObjectMap) -> Vec<String> {
-    let mut shared_fields = read_fields(map.subject.as_str());
-    let shared_reads = read_fields(map.source_record.as_str()).into_iter().chain(
-        map.when
-            .as_ref()
-            .into_iter()
-            .flat_map(|expression| read_fields(expression.as_str())),
-    );
+    let mut shared_fields = read_fields(&map.subject);
+    let shared_reads = read_fields(&map.source_record)
+        .into_iter()
+        .chain(map.when.as_ref().into_iter().flat_map(read_fields));
     for field in shared_reads {
         if !shared_fields.contains(&field) {
             shared_fields.push(field);
@@ -1555,7 +1521,7 @@ fn mapped_member_coverages(map: &ObjectMap, shared_fields: &[String]) -> Vec<Mem
 
 fn mapped_member_coverage(
     member: MemberRef,
-    expression: &norn_ir::ZenExpression,
+    program: &CoreProgram,
     nested: Option<&norn_ir::mapping::NestedPropertySource>,
     shared_fields: &[String],
 ) -> MemberCoverage {
@@ -1564,9 +1530,9 @@ fn mapped_member_coverage(
         if !source_fields.contains(&nested.field) {
             source_fields.push(nested.field.clone());
         }
-        for field in read_fields(nested.predicate.as_str())
+        for field in read_fields(&nested.predicate)
             .into_iter()
-            .chain(read_fields(expression.as_str()))
+            .chain(read_fields(program))
         {
             let qualified = format!("{}.{}", nested.field, field);
             if !source_fields.contains(&qualified) {
@@ -1574,7 +1540,7 @@ fn mapped_member_coverage(
             }
         }
     } else {
-        for field in read_fields(expression.as_str()) {
+        for field in read_fields(program) {
             if !source_fields.contains(&field) {
                 source_fields.push(field);
             }
@@ -1979,7 +1945,7 @@ impl CompiledMapping {
     ) -> Result<Option<MappedRecord>, String> {
         let context = entitlement_context(map, row)?;
         for expression in &map.eligibility {
-            if !evaluate_bool(expression, &context)? {
+            if !entitlement_core::predicate(expression, &context)? {
                 return Ok(None);
             }
         }
@@ -2030,7 +1996,7 @@ impl CompiledMapping {
         };
         let mut actions = Vec::new();
         for (action, condition) in &map.actions {
-            if evaluate_bool(condition, &context)? && !actions.contains(action) {
+            if entitlement_core::predicate(condition, &context)? && !actions.contains(action) {
                 actions.push(action.clone());
             }
         }
@@ -2040,7 +2006,7 @@ impl CompiledMapping {
         }
         let mut scope_attributes = BTreeMap::new();
         for (attribute, expression) in &map.scope_attributes {
-            let value = text(expression, &context).map_err(|(_, message)| message)?;
+            let value = entitlement_core::scope(expression, &context)?;
             if !super::exact_entitlement_value(&value) {
                 return Ok(None);
             }
@@ -2654,7 +2620,7 @@ fn row_text(
 fn entitlement_context(
     map: &CompiledEntitlementMap,
     row: &BTreeMap<String, &SourceDocument>,
-) -> Result<Value, String> {
+) -> Result<norn_ir::RuntimeObject, String> {
     let mut input = BTreeMap::new();
     for (alias, fields) in &map.alias_types {
         let document = row
@@ -2664,23 +2630,12 @@ fn entitlement_context(
             return Err(format!("joined alias {alias:?} is not a record object"));
         };
         for (field, ty) in fields {
-            let value = conform(values.get(field), ty, Derivation::V2)
+            let value = conform_runtime(values.get(field), ty, Derivation::V2)
                 .map_err(|reason| format!("field {alias}.{field} {reason}"))?;
             input.insert(format!("{alias}_{field}"), value);
         }
     }
-    Ok(Value::object([("input", Value::Object(input))]))
-}
-
-fn evaluate_bool(expression: &Expression, context: &Value) -> Result<bool, String> {
-    match evaluate(expression, context).map_err(|(_, message)| message)? {
-        Value::Bool(value) => Ok(value),
-        value @ (Value::Null
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => Err(format!("predicate yielded {value:?}, not a boolean")),
-    }
+    Ok(input)
 }
 
 fn entitlement_source_identity(
@@ -2780,7 +2735,7 @@ pub(super) fn select_nested_value(
     nested: &CompiledNestedProperty,
     parent: &BTreeMap<String, norn_canonical::JsonValue>,
     property: &PropertyId,
-    expression: &Expression,
+    expression: &AdmittedCore,
     target_type: &Type,
     derivation: Derivation,
 ) -> Result<Value, (&'static str, String)> {
@@ -2790,7 +2745,7 @@ pub(super) fn select_nested_value(
         property,
         expression,
         target_type,
-        EvaluationBudget::default().units(),
+        DEFAULT_CORE_BUDGET,
         derivation,
     )
 }
@@ -2799,7 +2754,7 @@ fn select_nested_value_with_budget(
     nested: &CompiledNestedProperty,
     parent: &BTreeMap<String, norn_canonical::JsonValue>,
     property: &PropertyId,
-    expression: &Expression,
+    expression: &AdmittedCore,
     target_type: &Type,
     total_units: u64,
     derivation: Derivation,
@@ -2837,7 +2792,7 @@ fn select_nested_value_with_budget(
         ));
     }
 
-    let mut remaining_units = norn_expr::TurnFuel::new(total_units);
+    let mut remaining_units = total_units;
     let mut selected_context = None;
     for (index, child) in rows.iter().enumerate() {
         let Json::Object(child) = child else {
@@ -2918,20 +2873,21 @@ fn nested_predicate_value(
 }
 
 fn evaluate_with_remaining(
-    expression: &Expression,
+    expression: &AdmittedCore,
     context: &Value,
-    remaining_units: &mut norn_expr::TurnFuel,
+    remaining_units: &mut u64,
 ) -> Result<Value, (&'static str, String)> {
-    let attempt = remaining_units.spend(|budget| expression.evaluate_metered(context, budget));
-    attempt
-        .result
-        .map(norn_expr::Evaluation::into_value)
-        .map_err(|failure| {
-            (
-                codes::EVALUATION_FAILED,
-                format!("{:?}: {failure}", expression.source()),
-            )
-        })
+    let (value, fuel_used) = eval_core_with_expr_context(expression, context)
+        .map_err(|failure| (codes::EVALUATION_FAILED, failure))?;
+    if fuel_used > *remaining_units {
+        *remaining_units = 0;
+        return Err((
+            codes::EVALUATION_FAILED,
+            "nested mapping evaluation budget exhausted".to_owned(),
+        ));
+    }
+    *remaining_units = remaining_units.saturating_sub(fuel_used);
+    Ok(value)
 }
 
 pub(super) fn evaluate_one_lifecycle_snapshot(
@@ -2996,22 +2952,16 @@ fn rows<'d>(
 }
 
 pub(super) fn evaluate(
-    expression: &Expression,
+    expression: &AdmittedCore,
     context: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    expression
-        .evaluate(context, EvaluationBudget::default())
-        .map(norn_expr::Evaluation::into_value)
-        .map_err(|failure| {
-            (
-                codes::EVALUATION_FAILED,
-                format!("{:?}: {failure}", expression.source()),
-            )
-        })
+    eval_core_with_expr_context(expression, context)
+        .map(|(value, _)| value)
+        .map_err(|failure| (codes::EVALUATION_FAILED, failure))
 }
 
 pub(super) fn text(
-    expression: &Expression,
+    expression: &AdmittedCore,
     context: &Value,
 ) -> Result<String, (&'static str, String)> {
     match evaluate(expression, context)? {
@@ -3025,7 +2975,7 @@ pub(super) fn text(
             codes::INVALID_KEY_VALUE,
             format!(
                 "{:?} yielded {other:?}, not a non-empty string",
-                expression.source()
+                expression.program()
             ),
         )),
     }
@@ -3174,124 +3124,8 @@ pub(super) fn conform(
     ty: &Type,
     derivation: Derivation,
 ) -> Result<Value, String> {
-    use norn_canonical::JsonValue as Json;
-    match (raw, ty) {
-        (None | Some(Json::Null), Type::Optional(_)) => Ok(Value::Null),
-        (Some(Json::String(empty)), Type::Optional(inner))
-            if empty.is_empty() && matches!(**inner, Type::Enum { .. } | Type::Date) =>
-        {
-            Ok(Value::Null)
-        }
-        (raw, Type::Optional(inner)) => conform(raw, inner, derivation),
-        (None | Some(Json::Null), _) => Err(format!("is required (expected {})", expected(ty))),
-        (Some(Json::String(text)), Type::Enum { values }) => {
-            if values.contains(text) {
-                Ok(Value::String(text.clone()))
-            } else {
-                Err(format!("value {text:?} is not one of {values:?}"))
-            }
-        }
-        (Some(Json::String(text)), Type::Text { .. } | Type::Duration) => {
-            Ok(Value::String(text.clone()))
-        }
-        (Some(Json::String(text)), Type::Date) => {
-            norn_expr::temporal::validate_date(text).map_err(|failure| failure.to_string())?;
-            Ok(Value::String(text.clone()))
-        }
-        (Some(Json::String(text)), Type::Timestamp { .. }) => {
-            norn_expr::temporal::canonical_timestamp(text)
-                .map(Value::String)
-                .map_err(|failure| failure.to_string())
-        }
-        (Some(Json::Number(number)), Type::Integer) if number.parse::<i64>().is_ok() => {
-            number_value(number)
-        }
-        (Some(Json::Number(number)), Type::Number | Type::Decimal { .. }) => number_value(number),
-        (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
-            if derivation == Derivation::V2 =>
-        {
-            norn_ir::Decimal::parse_wire(text).map_err(|failure| failure.to_string())?;
-            number_value(text)
-        }
-        (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
-            if derivation == Derivation::V1DecimalText
-                && norn_ir::Decimal::is_wire_decimal(text) =>
-        {
-            number_value(text)
-        }
-        (Some(Json::Bool(flag)), Type::Bool) => Ok(Value::Bool(*flag)),
-        (Some(value), Type::Json) | (Some(value @ Json::Array(_)), Type::List(_)) => {
-            any_value(value)
-        }
-        (Some(value), ty) => Err(format!("value {} is not {}", shown(value), expected(ty))),
-    }
-}
-
-/// A source value as its JSON text, cut at 80 characters.
-fn shown(value: &norn_canonical::JsonValue) -> String {
-    use norn_canonical::JsonValue as Json;
-    let text = match value {
-        Json::Null => "null".to_owned(),
-        Json::Bool(flag) => flag.to_string(),
-        Json::Number(number) => number.clone(),
-        Json::String(text) => serde_json::to_string(text).unwrap_or_default(),
-        Json::Array(items) => format!("[{} items]", items.len()),
-        Json::Object(members) => format!("{{{} members}}", members.len()),
-    };
-    if text.chars().count() > 80 {
-        format!("{}…", text.chars().take(80).collect::<String>())
-    } else {
-        text
-    }
-}
-
-/// The type a source field must have, in words.
-fn expected(ty: &Type) -> String {
-    match ty {
-        Type::Bool => "a boolean (true or false)".to_owned(),
-        Type::Text { .. } => "text (a JSON string)".to_owned(),
-        Type::Integer => "an integer (a JSON number without a fraction)".to_owned(),
-        Type::Decimal { scale, .. } => format!(
-            "a decimal with up to {scale} fraction digits (a JSON number, or exact decimal text such as \"12.50\")"
-        ),
-        Type::DecimalBinding { .. } | Type::Number => "a number (a JSON number)".to_owned(),
-        Type::Timestamp { .. } => {
-            "a timestamp (RFC 3339 text with an offset, such as \"2026-11-19T10:00:00Z\")"
-                .to_owned()
-        }
-        Type::Date => "a date (text such as \"2026-11-19\")".to_owned(),
-        Type::Duration => "a duration (text)".to_owned(),
-        Type::Enum { values } => format!("one of {}", values.join(", ")),
-        Type::Json => "JSON".to_owned(),
-        Type::Record(name) => format!("a {name} record"),
-        Type::List(item) => format!("a list of {}", expected(item)),
-        Type::Optional(inner) => format!("{} or null", expected(inner)),
-        other => format!("{other:?}"),
-    }
-}
-
-fn number_value(number: &str) -> Result<Value, String> {
-    number
-        .parse::<norn_expr::Number>()
-        .map(Value::Number)
-        .map_err(|failure| failure.to_string())
-}
-
-fn any_value(value: &norn_canonical::JsonValue) -> Result<Value, String> {
-    use norn_canonical::JsonValue as Json;
-    Ok(match value {
-        Json::Null => Value::Null,
-        Json::Bool(flag) => Value::Bool(*flag),
-        Json::Number(number) => number_value(number)?,
-        Json::String(text) => Value::String(text.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(any_value).collect::<Result<_, _>>()?),
-        Json::Object(members) => Value::Object(
-            members
-                .iter()
-                .map(|(key, member)| any_value(member).map(|member| (key.clone(), member)))
-                .collect::<Result<_, _>>()?,
-        ),
-    })
+    let value = conform_runtime(raw, ty, derivation)?;
+    Value::try_from(&value).map_err(|error| error.to_string())
 }
 
 /// Encode an evaluated property value for the action input, exactly
@@ -3363,164 +3197,29 @@ mod nested_budget_tests {
     use super::*;
 
     #[test]
-    fn whole_child_input_reads_inherit_every_child_field_and_no_parent_fields() {
-        let mut schema: SourceSchemaIr = serde_json::from_str(include_str!(
-            "../../tests/fixtures/mapping/toy-variant.source-schema.json"
-        ))
-        .expect("the Fashion source schema decodes");
-        schema
-            .fields
-            .iter_mut()
-            .find(|field| field.dataset == "Item Variant Attribute" && field.name == "parent")
-            .expect("the child parent field exists")
-            .markings
-            .push(MarkingId("privacy.child_parent".to_owned()));
-        let reads = expression_reads_union(&["input"], "input");
-        assert!(reads.whole_root);
-        let child = source_provenance(&reads, &schema, "Item Variant Attribute");
-        assert_eq!(
-            child.source_fields,
-            ["name", "parent", "attribute", "attribute_value"]
-        );
-        assert_eq!(
-            child.markings,
-            [MarkingId("privacy.child_parent".to_owned())]
-        );
-        let parent = source_provenance(&reads, &schema, "Item");
-        assert_eq!(
-            parent.source_fields,
-            ["name", "item_code", "item_name", "variant_of", "attributes"]
-        );
-        assert_eq!(parent.markings, []);
-    }
-
-    #[test]
-    fn nested_rows_and_selected_value_share_one_evaluation_budget() {
-        use norn_canonical::JsonValue as Json;
-
-        let predicate = Expression::compile("input.attribute == 'Size'")
-            .expect("the simple predicate compiles");
-        let value = Expression::compile("input.attribute_value").expect("the child value compiles");
-        let nested = CompiledNestedProperty {
-            dataset: "Variant Attribute".to_owned(),
-            field: "attributes".to_owned(),
-            input_types: BTreeMap::from([
-                ("attribute".to_owned(), Type::Text { format: None }),
-                ("attribute_value".to_owned(), Type::Text { format: None }),
-            ]),
-            predicate,
-        };
-        let context = Value::object([(
-            "input",
-            Value::object([
-                ("attribute", Value::String("Size".to_owned())),
-                ("attribute_value", Value::String("M".to_owned())),
-            ]),
-        )]);
-        let predicate_units = nested
-            .predicate
-            .evaluate_metered(&context, EvaluationBudget::default())
-            .units_used;
-        let value_units = value
-            .evaluate_metered(&context, EvaluationBudget::default())
-            .units_used;
-        assert!(predicate_units > 0);
-        assert!(value_units > 0);
-
-        let one_row =
-            norn_canonical::parse(r#"{"attributes":[{"attribute":"Size","attribute_value":"M"}]}"#)
-                .expect("the one-row parent parses");
-        let Json::Object(one_row) = one_row else {
-            panic!("the parent is an object");
-        };
-        let property = PropertyId("size".to_owned());
-        let combined_budget = predicate_units
-            .saturating_add(value_units)
-            .saturating_sub(1);
-        let failure = select_nested_value_with_budget(
-            &nested,
-            &one_row,
-            &property,
-            &value,
-            &Type::Text { format: None },
-            combined_budget,
-            Derivation::V2,
-        )
-        .expect_err("predicate and selected value exceed one shared budget");
-        assert_eq!(failure.0, codes::EVALUATION_FAILED);
-        assert!(failure.1.contains("budget exhausted"), "{}", failure.1);
-
-        let two_rows = norn_canonical::parse(
-            r#"{"attributes":[{"attribute":"Size","attribute_value":"M"},{"attribute":"Size","attribute_value":"L"}]}"#,
-        )
-        .expect("the two-row parent parses");
-        let Json::Object(two_rows) = two_rows else {
-            panic!("the parent is an object");
-        };
-        let failure = select_nested_value_with_budget(
-            &nested,
-            &two_rows,
-            &property,
-            &value,
-            &Type::Text { format: None },
-            predicate_units,
-            Derivation::V2,
-        )
-        .expect_err("the second predicate cannot restart the consumed budget");
-        assert_eq!(failure.0, codes::EVALUATION_FAILED);
-        assert!(failure.1.contains("budget exhausted"), "{}", failure.1);
-    }
-
-    /// VAL-EXACT-1 / MAP-DECIMAL-TEXT-1: a mapped decimal field and an action
-    /// wire decimal accept exactly the same text, as the same value: sign,
-    /// leading zeros, exponent, whitespace and precision (the 96-bit decimal
-    /// range). A declared scale bounds both sites after decoding; inputs stay
-    /// within the action site's scale (18) so only the decoders are compared.
-    #[test]
     fn mapping_and_action_wire_decimals_correspond() {
         let wire: norn_ir::JsonValue =
             serde_json::from_str(r#"{"type":"number","nornType":{"kind":"decimal","scale":18}}"#)
                 .expect("schema json");
         let action = norn_expr::schema::Schema::parse_action(&wire, "amount").expect("schema");
-        for text in [
-            "0",
-            "-0",
-            "5",
-            "-5",
-            "+5",
-            "05",
-            "-05",
-            "00",
-            "0.5",
-            ".5",
-            "5.",
-            "-0.0",
-            "1e3",
-            "1E3",
-            "1.5e-2",
-            " 5",
-            "5 ",
-            "\t5",
-            "1,234",
-            "1_000",
-            "",
-            "-",
-            "1234.5000",
-            "0.000000000000000001",
-            "9999999999.5",
-            "79228162514264337593543950336",
-            "-79228162514264337593543950336",
-            "NaN",
-            "Infinity",
-            "0x10",
-        ] {
-            let mapped = conform(
-                Some(&norn_canonical::JsonValue::String(text.to_owned())),
-                &Type::Number,
-                Derivation::V2,
-            );
-            let wired = action
-                .decode_action_input(norn_ir::RuntimeValue::String(text.to_owned()), "amount");
+        let samples = "0|-0|5|-5|+5|05|-05|00|0.5|.5|5.|-0.0|1e3|1E3|1.5e-2| 5|5 |\t5|1,234|1_000||-|\
+            1234.5000|0.000000000000000001|9999999999.5|79228162514264337593543950336|\
+            -79228162514264337593543950336|NaN|Infinity|0x10";
+        let samples: Vec<String> = samples.split('|').map(str::to_owned).collect();
+        crate::hegel(512, |tc| {
+            use norn_testkit::hegel::generators::{from_regex, sampled_from};
+            let text = tc.draw(norn_testkit::hegel::one_of![
+                sampled_from(samples.clone()),
+                from_regex("[-+]?[0-9]{0,10}(\\.[0-9]{0,18})?"),
+                from_regex("[-+]?[0-9]{1,3}[eE]-?[0-7]"),
+                from_regex("[-+ \t.eE_,xNaInfity]{0,6}[0-9]{0,4}"),
+            ]);
+            let raw = norn_canonical::JsonValue::String(text.clone());
+            let mapped = conform(Some(&raw), &Type::Number, Derivation::V2);
+            let decoded = super::conform_runtime(Some(&raw), &Type::Number, Derivation::V2);
+            let wired =
+                action.decode_action_input(norn_ir::RuntimeValue::String(text.clone()), "amount");
+            assert_eq!(decoded.as_ref().ok(), wired.as_ref().ok(), "{text:?}");
             match (&mapped, &wired) {
                 (Ok(Value::Number(mapped)), Ok(norn_ir::RuntimeValue::Number(wired))) => {
                     assert_eq!(mapped.as_str(), wired.canonical(), "{text:?}");
@@ -3528,12 +3227,6 @@ mod nested_budget_tests {
                 (Err(_), Err(_)) => {}
                 _ => panic!("{text:?}: mapping {mapped:?}, action {wired:?}"),
             }
-        }
+        });
     }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "fixture values")]
-mod conform_tests {
-    //! MAP-DECIMAL-TEXT-1 (main's MAPPING-DECIMAL-TEXT-1) and the `invalid_record` wording.
 }

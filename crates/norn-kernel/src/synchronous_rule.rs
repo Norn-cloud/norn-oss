@@ -205,9 +205,9 @@ impl SynchronousRule {
                 }
             }
         }
-        let values =
-            crate::decision_commit::expr_value(&RuntimeValue::Object(slice)).map_err(refused)?;
-        let event = crate::decision_commit::expr_value(&event).map_err(refused)?;
+        let values = norn_expr::decision::value_from_runtime(&RuntimeValue::Object(slice))
+            .map_err(ActionRefusal::from)?;
+        let event = norn_expr::decision::value_from_runtime(&event).map_err(ActionRefusal::from)?;
         let slice = self
             .decision
             .validate_slice(values)
@@ -218,7 +218,8 @@ impl SynchronousRule {
             .map_err(ActionRefusal::from)?;
         if let Some(principal) = principal {
             let values = RuntimeValue::Object(principal.values.clone());
-            let values = crate::decision_commit::expr_value(&values).map_err(refused)?;
+            let values =
+                norn_expr::decision::value_from_runtime(&values).map_err(ActionRefusal::from)?;
             event = self
                 .decision
                 .bind_principal(event, values)

@@ -11,7 +11,7 @@ use crate::link_claim_frontier::{
     DISPUTE_RESOLUTION, DisputeResolutionRecord, FRONTIER_STORAGE_VERSION, LINK_CLAIM_FRONTIER,
     claim_source_meta_cached, dispute_consumption_valid, insert_claim_row, parse_claim_from_values,
 };
-use crate::read::{LedgerHead, StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, LedgerHead, to_i64, to_u64};
 use crate::system::{FACT_VALUES, LEDGER, RECEIPT};
 
 const LINK_CLAIM_CHECKPOINT_TABLE: &str = "_norn_link_claim_checkpoint";
@@ -321,7 +321,7 @@ fn checkpoint_authenticates_open<E: SqlEngine>(
 /// Verify or rebuild the link-claim frontier on open, using an authenticated
 /// open checkpoint to skip full historical decoding when proven unchanged.
 pub(crate) fn verify_open<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     admission: crate::engine_release::Admission,
     trusted: Option<&crate::open_checkpoint::OpenCheckpoint>,
 ) -> Result<(), CellError> {
@@ -362,7 +362,7 @@ impl JournalPass {
     pub(crate) fn get<E: SqlEngine>(
         &mut self,
         conn: &E,
-        reader: Option<&StoreReader<'_, E>>,
+        reader: Option<&HostReader<'_, E>>,
         commit_seq: u64,
     ) -> Result<Option<&ExportRecord>, CellError> {
         if !self.has_table {
@@ -391,7 +391,7 @@ impl JournalPass {
     pub(crate) fn precedes_journal<E: SqlEngine>(
         &mut self,
         conn: &E,
-        reader: Option<&StoreReader<'_, E>>,
+        reader: Option<&HostReader<'_, E>>,
         commit_seq: u64,
         allow_empty_journal: bool,
     ) -> Result<bool, CellError> {
@@ -424,7 +424,7 @@ impl JournalPass {
 /// claims, disputes, or zero-write observations. Falls back to full replay on
 /// any missing/invalid checkpoint, tampered table row, or post-checkpoint delta.
 pub(crate) fn verify_or_rebuild_on_open_checkpointed<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     force_rebuild: bool,
     trusted: Option<&crate::open_checkpoint::OpenCheckpoint>,
 ) -> Result<(), CellError> {
@@ -442,7 +442,7 @@ pub(crate) fn verify_or_rebuild_on_open_checkpointed<E: SqlEngine>(
 /// open, rebuilding deterministically if `force_rebuild` is set (upgrade from `< 13`)
 /// or any missing, extra, or in-place modified row is detected.
 pub(crate) fn verify_or_rebuild_on_open<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     force_rebuild: bool,
 ) -> Result<(), CellError> {
     let mut journal = JournalPass::new(reader.conn)?;
@@ -456,7 +456,7 @@ pub(crate) fn verify_or_rebuild_on_open<E: SqlEngine>(
 /// Full field-for-field drift check against immutable snapshots, receipts and
 /// ledger events. Authenticate lookup predicates as well as derived rows.
 pub(crate) fn frontier_has_drift<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
 ) -> Result<bool, CellError> {
     let mut journal = JournalPass::new(reader.conn)?;
     crate::export_journal_residue::verify_zero_write_delete_inbox(reader, &mut journal)?;
@@ -464,7 +464,7 @@ pub(crate) fn frontier_has_drift<E: SqlEngine>(
 }
 
 fn indexes_have_drift<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     journal: &mut JournalPass,
 ) -> Result<bool, CellError> {
     let (expected_claims, expected_superseded) =
@@ -554,7 +554,7 @@ fn indexes_have_drift<E: SqlEngine>(
 )]
 pub(crate) fn decode_claims_from_fact_values<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
 ) -> Result<(Vec<(String, u64, u64, ObservedLinkClaim)>, BTreeSet<String>), CellError> {
     let rows = conn.query(
         &format!(
@@ -624,7 +624,7 @@ pub(crate) fn decode_claims_from_fact_values<E: SqlEngine>(
 
 fn expected_dispute_resolutions<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     journal: &mut JournalPass,
 ) -> Result<Vec<DisputeResolutionRecord>, CellError> {
     let has_ledger = conn
@@ -713,7 +713,7 @@ fn expected_dispute_resolutions<E: SqlEngine>(
 
 pub(crate) fn rebuild<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     journal: &mut JournalPass,
 ) -> Result<(), CellError> {
     conn.execute(&format!("DELETE FROM \"{LINK_CLAIM_FRONTIER}\""), params![])?;
@@ -761,7 +761,7 @@ enum FrontierRevision {
     Database((u64, u64)),
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn frontier_revision(&self) -> Result<FrontierRevision, CellError> {
         if self.conn.read_isolation() == ReadIsolation::ExclusiveSynchronous {
             return Ok(FrontierRevision::Exclusive);

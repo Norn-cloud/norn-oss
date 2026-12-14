@@ -1,10 +1,11 @@
+import { Data, Result } from "effect"
 /**
  * Loader for the machine-readable `norn-effect/1` profile
  * (`profile/norn-effect-1.json`). The JSON is the single source of the
  * admitted/rejected symbol tables and the stable `NORN-FLOW-*` codes; the
  * checker and the corpus tests read it, nothing duplicates it in code.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "./file-system.ts"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -83,32 +84,36 @@ export interface Profile {
   readonly rejectedConstructs: ReadonlyArray<RejectedConstruct>
 }
 
-export class ProfileError extends Error {}
+export class ProfileError extends Data.TaggedError("ProfileError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
 
 let cachedDefaultProfile: Profile | undefined
 
 /** Load and structurally validate the profile: every referenced code and row must exist. */
 export function loadProfile(path: string = PROFILE_PATH): Profile {
-  if (path === PROFILE_PATH && cachedDefaultProfile !== undefined) return cachedDefaultProfile
-  const profile = JSON.parse(readFileSync(path, "utf8")) as Profile
-  const codes = new Set(Object.keys(profile.diagnostics))
-  const requireCode = (code: string, where: string) => {
-    if (!codes.has(code)) throw new ProfileError(`${where}: unknown diagnostic code ${code}`)
-  }
-  const seen = new Set<string>()
-  for (const a of profile.admitted) {
-    if (!(a.row in profile.rows)) throw new ProfileError(`admitted ${a.symbol}: unknown row ${a.row}`)
-    if (seen.has(a.symbol)) throw new ProfileError(`duplicate symbol ${a.symbol}`)
-    seen.add(a.symbol)
-  }
-  for (const r of profile.rejected) {
-    requireCode(r.code, `rejected ${r.symbol}`)
-    if (seen.has(r.symbol)) throw new ProfileError(`symbol both admitted and rejected: ${r.symbol}`)
-    seen.add(r.symbol)
-  }
-  for (const m of profile.rejectedModules) requireCode(m.code, `rejectedModules ${m.module}`)
-  for (const c of profile.rejectedConstructs) requireCode(c.code, `rejectedConstructs ${c.construct}`)
-  requireCode(profile.defaultCode, "defaultCode")
-  if (path === PROFILE_PATH) cachedDefaultProfile = profile
-  return profile
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (path === PROFILE_PATH && cachedDefaultProfile !== undefined) return cachedDefaultProfile
+    const profile = JSON.parse(readFileSync(path, "utf8")) as Profile
+    const codes = new Set(Object.keys(profile.diagnostics))
+    const requireCode = (code: string, where: string) => Result.getOrThrowWith(Result.gen(function* () {
+        if (!codes.has(code)) return yield* Result.fail(new ProfileError(`${where}: unknown diagnostic code ${code}`))
+      }), error => error)
+    const seen = new Set<string>()
+    for (const a of profile.admitted) {
+      if (!(a.row in profile.rows)) return yield* Result.fail(new ProfileError(`admitted ${a.symbol}: unknown row ${a.row}`))
+      if (seen.has(a.symbol)) return yield* Result.fail(new ProfileError(`duplicate symbol ${a.symbol}`))
+      seen.add(a.symbol)
+    }
+    for (const r of profile.rejected) {
+      requireCode(r.code, `rejected ${r.symbol}`)
+      if (seen.has(r.symbol)) return yield* Result.fail(new ProfileError(`symbol both admitted and rejected: ${r.symbol}`))
+      seen.add(r.symbol)
+    }
+    for (const m of profile.rejectedModules) requireCode(m.code, `rejectedModules ${m.module}`)
+    for (const c of profile.rejectedConstructs) requireCode(c.code, `rejectedConstructs ${c.construct}`)
+    requireCode(profile.defaultCode, "defaultCode")
+    if (path === PROFILE_PATH) cachedDefaultProfile = profile
+    return profile
+  }), error => error)
 }

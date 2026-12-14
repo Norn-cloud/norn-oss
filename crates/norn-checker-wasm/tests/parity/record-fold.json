@@ -1,0 +1,154 @@
+{
+  "params": [
+    {
+      "name": "items",
+      "ty": {
+        "kind": "list",
+        "maxLen": 3,
+        "elem": {
+          "kind": "record",
+          "members": {
+            "amount": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 10
+            }
+          }
+        }
+      }
+    }
+  ],
+  "tables": [],
+  "body": {
+    "lets": [
+      {
+        "id": 0,
+        "ty": {
+          "kind": "list",
+          "maxLen": 3,
+          "elem": {
+            "kind": "record",
+            "members": {
+              "amount": {
+                "kind": "int",
+                "lo": 0,
+                "hi": 10
+              }
+            }
+          }
+        },
+        "op": {
+          "kind": "param",
+          "param": 0
+        }
+      },
+      {
+        "id": 1,
+        "ty": {
+          "kind": "int",
+          "lo": 0,
+          "hi": 10
+        },
+        "op": {
+          "kind": "const",
+          "value": {
+            "kind": "int",
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": 2,
+        "ty": {
+          "kind": "int",
+          "lo": 0,
+          "hi": 10
+        },
+        "op": {
+          "kind": "fold",
+          "list": 0,
+          "init": 1,
+          "acc": 3,
+          "elem": 4,
+          "step": {
+            "lets": [
+              {
+                "id": 5,
+                "ty": {
+                  "kind": "int",
+                  "lo": 0,
+                  "hi": 10
+                },
+                "op": {
+                  "kind": "field",
+                  "record": 4,
+                  "field": "amount"
+                }
+              },
+              {
+                "id": 6,
+                "ty": {
+                  "kind": "option",
+                  "inner": {
+                    "kind": "int",
+                    "lo": 0,
+                    "hi": 1
+                  }
+                },
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "adjustment"
+                  }
+                }
+              },
+              {
+                "id": 7,
+                "ty": {
+                  "kind": "int",
+                  "lo": 0,
+                  "hi": 1
+                },
+                "op": {
+                  "kind": "unwrap",
+                  "value": 6
+                }
+              },
+              {
+                "id": 8,
+                "ty": {
+                  "kind": "int",
+                  "lo": -10,
+                  "hi": 10
+                },
+                "op": {
+                  "kind": "bin",
+                  "fun": "sub",
+                  "lhs": 5,
+                  "rhs": 3
+                }
+              },
+              {
+                "id": 9,
+                "ty": {
+                  "kind": "int",
+                  "lo": -10,
+                  "hi": 11
+                },
+                "op": {
+                  "kind": "bin",
+                  "fun": "add",
+                  "lhs": 8,
+                  "rhs": 7
+                }
+              }
+            ],
+            "result": 9
+          }
+        }
+      }
+    ],
+    "result": 2
+  }
+}

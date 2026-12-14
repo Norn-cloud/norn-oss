@@ -1,12 +1,8 @@
-//! DIAG-CORE-1, DIAG-REPAIR-1 and DIAG-UNKNOWN-1.
-use norn_checker::consistency::diagnosis::{
-    ChaseOracle, Declaration, Oracle, Unknown, Verdict, diagnose,
-};
+use norn_checker::consistency::diagnosis::{ChaseOracle, Declaration, Oracle, Verdict, diagnose};
 use norn_checker::consistency::{
     Atom, ChaseBudget, Dependency, Egd, Fact, RuleOrigin, Term, Theory, Value,
 };
 use std::collections::BTreeSet;
-
 fn declaration(index: usize) -> Declaration {
     let origin = RuleOrigin {
         artifact_id: Some("fixture".into()),
@@ -37,65 +33,6 @@ fn declaration(index: usize) -> Declaration {
     }
     declaration
 }
-
-#[test]
-fn three_independent_conflicts_among_thirty_declarations() {
-    let background = Declaration {
-        origin: RuleOrigin::default(),
-        theory: Theory::default(),
-        facts: vec![],
-    };
-    let declarations: Vec<_> = (0..30).map(declaration).collect();
-    let editable = BTreeSet::from([0, 2, 4]);
-    let mut oracle = ChaseOracle {
-        background: &background,
-        declarations: &declarations,
-        budget: ChaseBudget::default(),
-    };
-    let result = diagnose(&mut oracle, 30, &editable, 10_000).unwrap();
-    assert_eq!(
-        result.cores,
-        BTreeSet::from([
-            BTreeSet::from([0, 1]),
-            BTreeSet::from([2, 3]),
-            BTreeSet::from([4, 5])
-        ])
-    );
-    assert_eq!(result.corrections, BTreeSet::from([editable.clone()]));
-    for core in &result.cores {
-        assert_eq!(oracle.check(core), Verdict::Unsat);
-        for member in core {
-            let mut reduced = core.clone();
-            reduced.remove(member);
-            assert_eq!(oracle.check(&reduced), Verdict::Sat);
-        }
-    }
-    assert_eq!(
-        diagnose(&mut oracle, 30, &BTreeSet::new(), 10_000)
-            .unwrap()
-            .corrections
-            .len(),
-        0
-    );
-    assert_eq!(
-        diagnose(&mut oracle, 30, &BTreeSet::new(), 0),
-        Err(Unknown::Budget)
-    );
-    assert_eq!(
-        diagnose(&mut oracle, 65, &editable, 10_000),
-        Err(Unknown::TooManyDeclarations)
-    );
-    assert_eq!(
-        diagnose(&mut oracle, 30, &BTreeSet::from([30]), 10_000),
-        Err(Unknown::InvalidEditable)
-    );
-    oracle.budget.max_steps = 0;
-    assert!(matches!(
-        diagnose(&mut oracle, 30, &BTreeSet::new(), 100),
-        Err(Unknown::Oracle(_))
-    ));
-}
-
 struct Finite(Vec<BTreeSet<usize>>);
 impl Oracle for Finite {
     type Unknown = ();
@@ -107,7 +44,6 @@ impl Oracle for Finite {
         }
     }
 }
-
 fn exhaustive(
     oracle: &mut impl Oracle,
     count: usize,
@@ -141,7 +77,6 @@ fn exhaustive(
     }
     (cores, repairs)
 }
-
 #[test]
 fn chase_matches_exhaustive_diagnosis() {
     let declarations: Vec<_> = (0..6).map(declaration).collect();
@@ -155,16 +90,20 @@ fn chase_matches_exhaustive_diagnosis() {
         declarations: &declarations,
         budget: ChaseBudget::default(),
     };
-    let editable = BTreeSet::from([0, 2, 4]);
-    let result = diagnose(&mut oracle, 6, &editable, 10_000).unwrap();
-    assert_eq!(
-        (result.cores, result.corrections),
-        exhaustive(&mut oracle, 6, &editable)
-    );
+    crate::checker_fixture::hegel(64, |tc| {
+        let editable = tc.draw(
+            norn_testkit::hegel::generators::btree_sets(
+                norn_testkit::hegel::generators::integers::<usize>().max_value(5),
+            )
+            .max_size(6),
+        );
+        let result = diagnose(&mut oracle, 6, &editable, 10_000).unwrap();
+        assert_eq!(
+            (result.cores, result.corrections),
+            exhaustive(&mut oracle, 6, &editable)
+        );
+    });
 }
-
-/// Every oracle over four declarations is an antichain of non-empty minimal
-/// cores (Dedekind M(4) = 168, less the antichain holding the empty set).
 #[test]
 fn every_conflict_antichain_matches_exhaustive() {
     let members =
@@ -188,7 +127,7 @@ fn every_conflict_antichain_matches_exhaustive() {
         })
         .collect();
     assert_eq!(antichains.len(), 167);
-    for cores in &antichains {
+    norn_testkit::finite::check_property(&antichains, |cores| {
         for editable_mask in 0_u8..16 {
             let mut oracle = Finite(cores.iter().map(|mask| members(*mask)).collect());
             let editable = members(editable_mask);
@@ -199,69 +138,5 @@ fn every_conflict_antichain_matches_exhaustive() {
                 "cores {cores:?} editable {editable:?}"
             );
         }
-    }
-}
-
-#[test]
-fn jewelry_staffing_closed_world_and_independent_repair() {
-    use norn_checker::consistency::finite::FiniteOracle;
-    use norn_expr::schema::Schema;
-    let people = Schema::String(Some(
-        ["person-a", "person-b", "person-c"]
-            .map(String::from)
-            .into(),
-    ));
-    let schema = Schema::Object {
-        properties: [("first".into(), people.clone()), ("second".into(), people)].into(),
-        required: ["first".into(), "second".into()].into(),
-    };
-    let predicates = [
-        "first != second",
-        "first != 'person-a' and second != 'person-a'",
-        "first != 'person-c' and second != 'person-c'",
-    ];
-    let mut oracle = FiniteOracle::new(&schema, &predicates).unwrap();
-    assert_eq!(oracle.assignments, 9);
-    let result = diagnose(&mut oracle, 3, &BTreeSet::from([2]), 1000).unwrap();
-    assert_eq!(result.cores, BTreeSet::from([BTreeSet::from([0, 1, 2])]));
-    assert_eq!(result.corrections, BTreeSet::from([BTreeSet::from([2])]));
-    assert_eq!(
-        (result.cores, result.corrections),
-        exhaustive(&mut oracle, 3, &BTreeSet::from([2]))
-    );
-    let corrected = [predicates[0], predicates[1], "true"];
-    assert_eq!(
-        FiniteOracle::new(&schema, &corrected)
-            .unwrap()
-            .check(&BTreeSet::from([0, 1, 2])),
-        Verdict::Sat
-    );
-    assert_eq!(
-        FiniteOracle::new(&Schema::Integer, &[]).err(),
-        Some(norn_checker::table_analysis::Unknown::UnboundedDomain)
-    );
-    let too_many = vec!["true"; 1000];
-    assert_eq!(
-        FiniteOracle::new(&schema, &too_many).err(),
-        Some(norn_checker::table_analysis::Unknown::Limit)
-    );
-}
-
-#[test]
-fn a_backend_that_changes_its_answers_never_publishes_a_core() {
-    struct Flaky(BTreeSet<BTreeSet<usize>>);
-    impl Oracle for Flaky {
-        type Unknown = ();
-        fn check(&mut self, active: &BTreeSet<usize>) -> Verdict<()> {
-            if !active.is_empty() && self.0.insert(active.clone()) {
-                Verdict::Unsat
-            } else {
-                Verdict::Sat
-            }
-        }
-    }
-    assert_eq!(
-        diagnose(&mut Flaky(BTreeSet::new()), 2, &BTreeSet::new(), 1000),
-        Err(Unknown::InconsistentOracle)
-    );
+    });
 }

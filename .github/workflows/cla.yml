@@ -46,21 +46,22 @@ jobs:
           fi
           signatures=$(gh api "repos/$REPOSITORY/contents/signatures/cla-v1.json?ref=cla-signatures" --jq .content | base64 -d)
           authors=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/commits" --jq '.[] | .author.login // "?"')
-          printf '%s\n%s\n' "$OPENER" "$authors" | SIGNATURES="$signatures" python3 -I -c '
-          import json, os, sys
-          phrase = "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms."
-          signed = {entry["name"] for entry in json.loads(os.environ["SIGNATURES"])["signedContributors"]}
-          signed |= set(json.loads(os.environ["ALLOWLIST"]))
-          if any(line.strip().lstrip("> ").strip() == phrase for line in os.environ["BODY"].splitlines()):
-              signed.add(os.environ["OPENER"])
-          logins = sorted({line.strip() for line in sys.stdin if line.strip()})
-          unknown = "?" in logins
-          missing = [login for login in logins if login != "?" and login not in signed]
-          if unknown:
-              print("::error::a commit has no GitHub account as its author; amend it to use your account email")
-          for login in missing:
-              print(f"::error::{login} has not signed the Norn CLA v1; add the signing line from CONTRIBUTING.md to the pull request description")
-          sys.exit(1 if unknown or missing else 0)
+          printf '%s\n%s\n' "$OPENER" "$authors" | SIGNATURES="$signatures" node -e '
+          const { env } = process
+          const input = require("node:fs").readFileSync(0, "utf8")
+          const accepts = body => body.split(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).some(line =>
+            line.trim().replace(/^[> ]+/, "").trim() === "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms.")
+          const signed = new Set(JSON.parse(env.SIGNATURES).signedContributors.map(entry => entry.name))
+          for (const login of JSON.parse(env.ALLOWLIST)) signed.add(login)
+          if (accepts(env.BODY)) signed.add(env.OPENER)
+          for (const login of new Set(input.split("\n").map(line => line.trim()).filter(Boolean).sort())) {
+            if (login === "?") {
+              console.error("::error::a commit has no GitHub account as its author; amend it to use your account email")
+            } else if (!signed.has(login)) {
+              console.error("::error::" + login + " has not signed the Norn CLA v1; add the signing line from CONTRIBUTING.md to the pull request description")
+            } else continue
+            process.exitCode = 1
+          }
           '
 
   record:
@@ -85,26 +86,25 @@ jobs:
           current=$(gh api "repos/$REPOSITORY/contents/$path?ref=cla-signatures")
           blob=$(jq -r .sha <<< "$current")
           status=0
-          updated=$(jq -r .content <<< "$current" | base64 -d | PULLS="$pulls" python3 -I -c '
-          import json, os, sys
-          phrase = "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms."
-          document = json.load(sys.stdin)
-          entries = document["signedContributors"]
-          names = {entry["name"] for entry in entries}
-          added = 0
-          for pull in json.loads(os.environ["PULLS"]):
-              if pull["login"] in names:
-                  continue
-              if not any(line.strip().lstrip("> ").strip() == phrase for line in pull["body"].splitlines()):
-                  continue
-              entries.append({"name": pull["login"], "id": pull["id"], "comment_id": 0,
-                              "created_at": pull["merged_at"], "repoId": int(os.environ["REPO_ID"]),
-                              "pullRequestNo": pull["number"]})
-              names.add(pull["login"])
-              added += 1
-          if not added:
-              sys.exit(3)
-          print(json.dumps(document, indent=2))
+          updated=$(jq -r .content <<< "$current" | base64 -d | PULLS="$pulls" node -e '
+          const { env } = process
+          const input = require("node:fs").readFileSync(0, "utf8")
+          const accepts = body => body.split(/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).some(line =>
+            line.trim().replace(/^[> ]+/, "").trim() === "I have read the Norn CLA v1 and agree to its applicable individual and corporate terms.")
+          const doc = JSON.parse(input)
+          const entries = doc.signedContributors
+          const names = new Set(entries.map(entry => entry.name))
+          const before = entries.length
+          const repoId = Number(env.REPO_ID)
+          if (!Number.isSafeInteger(repoId) || repoId <= 0) throw new Error("Invalid repository ID")
+          for (const pull of JSON.parse(env.PULLS)) {
+            if (names.has(pull.login) || !accepts(pull.body)) continue
+            entries.push({name: pull.login, id: pull.id, comment_id: 0,
+              created_at: pull.merged_at, repoId, pullRequestNo: pull.number})
+            names.add(pull.login)
+          }
+          if (before === entries.length) process.exit(3)
+          console.log(JSON.stringify(doc, null, 2))
           ') || status=$?
           case $status in
             0) ;;

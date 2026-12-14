@@ -461,7 +461,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn snapshot(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         actor: &str,
     ) -> Result<norn_api::question_routes::QuestionSnapshot, Refusal> {
@@ -469,7 +469,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn snapshot_at(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,
@@ -504,7 +504,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         visible: &mut dyn FnMut(
@@ -516,7 +516,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate_known_at(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         cutoff: norn_cell::KnowledgeCutoff,
@@ -530,7 +530,7 @@ impl<E: SqlEngine> norn_api::question_routes::QuestionRuntime<E> for ScopedQuest
     }
     fn evaluate_in_fork(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
         plan: &norn_checker::metric::compute::QuestionPlan,
         context: norn_cell::compute::QueryContext,
         visible: &mut dyn FnMut(
@@ -723,26 +723,32 @@ mod tests {
 
     #[test]
     fn acting_caller_for_wake_accepts_known_tables_and_fails_closed_otherwise() {
-        let table = crate::policy::DEMO_GRANTS.version;
-        assert!(
-            acting_caller_for_wake(
-                &starter("user", norn_api::principal::STUDIO_ROLES.version),
-                table,
-            )
-            .is_some()
-        );
-        assert!(
-            acting_caller_for_wake(&starter("service", crate::principal::FIXTURE_ROLES), table)
+        crate::property::assert_hegel(8, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
+            let table = crate::policy::DEMO_GRANTS.version;
+            assert!(
+                acting_caller_for_wake(
+                    &starter("user", norn_api::principal::STUDIO_ROLES.version),
+                    table,
+                )
                 .is_some()
-        );
-        assert!(acting_caller_for_wake(&starter("user", table), table).is_some());
-        assert!(
-            acting_caller_for_wake(&starter("user", "forged-table/99"), table).is_none(),
-            "unknown role table must fail closed"
-        );
-        assert!(
-            acting_caller_for_wake(&starter("agent", table), table).is_none(),
-            "unknown actor kind must fail closed"
-        );
+            );
+            assert!(
+                acting_caller_for_wake(&starter("service", crate::principal::FIXTURE_ROLES), table)
+                    .is_some()
+            );
+            assert!(acting_caller_for_wake(&starter("user", table), table).is_some());
+            assert!(
+                acting_caller_for_wake(&starter("user", sample), table).is_none(),
+                "unknown role table must fail closed"
+            );
+            assert!(
+                acting_caller_for_wake(&starter(sample, table), table).is_none(),
+                "unknown actor kind must fail closed"
+            );
+        });
     }
 }

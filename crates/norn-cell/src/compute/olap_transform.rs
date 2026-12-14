@@ -5,7 +5,7 @@
 //! may read; each link the plan joins along becomes one edge table. Every
 //! node lowers to one CTE carrying its columns, a sortable key column per
 //! timestamp and its row lineage (`__m`, the member list). Expressions lower
-//! through `norn_expr::row_expression`; anything outside that subset, a
+//! through `norn_expr::row_tree`; anything outside that subset, a
 //! normalized key join, a computed timestamp, an unsupported type or a
 //! decimal scale above 18 refuses `core.compute.unsupported_engine` rather
 //! than run with other semantics. Values are bound or quoted, extensions and
@@ -22,7 +22,7 @@ use norn_checker::transform::{
 use norn_ir::metric::TimeGrain;
 use norn_ir::{AggregateFn, Decimal, DedupeKeep, JoinKind, RuntimeValue, SortDirection, WindowFn};
 
-use super::{CellError, CellStore, Engine, SqlEngine, UNSUPPORTED_ENGINE, refused};
+use super::{CellError, Engine, HostStore, SqlEngine, UNSUPPORTED_ENGINE, refused};
 use crate::ObjectRecord;
 use crate::compute::transform::{RowAccess, TransformResult, eval_refusal};
 
@@ -37,7 +37,7 @@ fn unsupported<T>() -> Result<T, CellError> {
     Err(refused(UNSUPPORTED_ENGINE))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// VIEW-ENGINE-1: evaluate an admitted transform in embedded `DuckDB` over
     /// the authorized snapshot [`Self::evaluate_transform`] reads; the
     /// envelope differs only in its engine label.
@@ -179,14 +179,14 @@ fn sql(tree: &RowExpr, schema: &NodeSchema) -> Result<String, CellError> {
         RowExpr::Null => "NULL".to_owned(),
         RowExpr::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_owned(),
         RowExpr::Number(number) => {
-            let text = number.as_str();
+            let text = number.canonical();
             let scale = text
                 .split_once('.')
                 .map_or(0, |(_, fraction)| fraction.len());
             if scale > 18 {
                 return unsupported();
             }
-            format!("CAST({} AS DECIMAL(38,{scale}))", literal(text))
+            format!("CAST({} AS DECIMAL(38,{scale}))", literal(&text))
         }
         RowExpr::Text(text) => literal(text),
         RowExpr::Column(name) => {

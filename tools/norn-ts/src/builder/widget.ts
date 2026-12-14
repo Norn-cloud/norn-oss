@@ -1,5 +1,7 @@
+import { Data, Effect } from "effect"
 import type { Json } from "../canonical.ts"
 import { UI_SDK } from "../../generated/ui-sdk.ts"
+import { type CoreWireProgram, coreConstText } from "./core-program.ts"
 import { type EnvelopeOptions, envelope } from "./envelope.ts"
 import type { LocaleText } from "./labels.ts"
 import type { Message } from "./message.ts"
@@ -11,7 +13,7 @@ export type Text = Message | LocaleText
 
 type Catalog = typeof UI_SDK.components
 /** A UI SDK primitive at the version the checker's catalog pins (`ui-sdk:<component>`). */
-export type UiSdkComponent = keyof Catalog & string
+export type UiSdkComponent = Extract<keyof Catalog, string>
 /** The options of `C` a page may bind: every option that is not a callback or a structure. */
 export type UiSdkProp<C extends UiSdkComponent> = Catalog[C]["props"][number]
 /** The callbacks of `C`, which a page raises as `user` events that name the node (`emits`). */
@@ -26,8 +28,14 @@ export type CallOutcome =
   | "stale" | "subscription_refused" | "timeout" | "cancelled"
 export type RefusalCategory = "visibility" | "permission" | "precondition" | "conflict" | "invalid" | "limit" | "internal"
 export type StateRole = "idle" | "pending" | "error" | "terminal"
-/** A ZEN expression over `input.fields` and `input.event`. */
-export type Zen = string
+/** A typed CoreProgram expression over `input.fields` and `input.event`. */
+export type WidgetExpr = CoreWireProgram
+
+/** A typed boolean widget condition (`norn_ir::WidgetCondition`). */
+export interface WidgetCondition {
+  readonly expression: CoreWireProgram
+  readonly inputs: Readonly<Record<string, unknown>>
+}
 
 export interface ArtifactRef { readonly id: string; readonly version: string }
 export interface PropertyRef { readonly bindingId: string; readonly propertyId: string }
@@ -61,7 +69,7 @@ export interface MachineState {
 }
 
 export type MachineEffect =
-  | { readonly kind: "start"; readonly call: MachineCall; readonly input?: Readonly<Record<string, Zen>> }
+  | { readonly kind: "start"; readonly call: MachineCall; readonly input?: Readonly<Record<string, WidgetExpr>> }
   | { readonly kind: "cancel" }
   | { readonly kind: "navigate"; readonly itemId: string }
 
@@ -70,8 +78,8 @@ export interface MachineTransition {
   readonly from: string
   readonly on: string
   readonly target: string
-  readonly guard?: Zen
-  readonly assign?: Readonly<Record<string, Zen>>
+  readonly guard?: WidgetExpr
+  readonly assign?: Readonly<Record<string, WidgetExpr>>
   readonly effects?: ReadonlyArray<MachineEffect>
 }
 
@@ -83,9 +91,9 @@ export interface Machine {
   readonly transitions: ReadonlyArray<MachineTransition>
 }
 
-/** Quote literal text for ZEN expression slots. */
-export function literal(text: string): Zen {
-  return JSON.stringify(text)
+/** Construct a typed constant text CoreProgram for widget expression slots. */
+export function literal(text: string): WidgetExpr {
+  return coreConstText(text)
 }
 
 type TypedMachine<State extends string, Event extends string> = Omit<Machine, "states" | "events" | "initialStateId" | "transitions"> & {
@@ -109,7 +117,7 @@ export type Component<State extends string = string> =
   | { readonly kind: "action"; readonly placementId: string }
   | { readonly kind: "navigation"; readonly itemId: string }
   | { readonly kind: "control"; readonly label: Text; readonly input: "trigger" | "choice" | "text" }
-  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, Zen>>; readonly heldIn?: ReadonlyArray<State> }
+  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, WidgetExpr>>; readonly heldIn?: ReadonlyArray<State> }
 
 export type ListState = "loading" | "empty" | "unavailable"
 export const LIST_STATES: ReadonlyArray<ListState> = ["loading", "empty", "unavailable"]
@@ -123,18 +131,18 @@ export interface WidgetNode<State extends string = string> {
   readonly children?: ReadonlyArray<WidgetNode<State>>
 }
 
-/** A UI SDK primitive placed on a page: its bindable options as ZEN, and the states it is held open in. */
+/** A UI SDK primitive placed on a page: its bindable options as typed CorePrograms, and the states it is held open in. */
 export function uiSdk<C extends UiSdkComponent, const State extends string = never>(
   nodeId: string,
   component: C,
-  options: { readonly props?: Partial<Record<UiSdkProp<C>, Zen>>; readonly heldIn?: ReadonlyArray<State>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode<State>> } = {},
+  options: { readonly props?: Partial<Record<UiSdkProp<C>, WidgetExpr>>; readonly heldIn?: ReadonlyArray<State>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode<State>> } = {},
 ): WidgetNode<State> {
   return {
     nodeId,
     component: {
       kind: "catalog",
       entry: { entryId: `ui-sdk:${component}` },
-      ...(options.props === undefined ? {} : { props: options.props as Readonly<Record<string, Zen>> }),
+      ...(options.props === undefined ? {} : { props: options.props as Readonly<Record<string, WidgetExpr>> }),
       ...(options.heldIn === undefined ? {} : { heldIn: options.heldIn }),
     },
     ...(options.behaviors === undefined ? {} : { behaviors: options.behaviors }),
@@ -195,7 +203,7 @@ export function page<const State extends string, const Event extends string>(
 export interface ActionBinding {
   readonly bindingId: string
   readonly action: ArtifactRef
-  readonly inputMapping?: Readonly<Record<string, Zen>>
+  readonly inputMapping?: Readonly<Record<string, WidgetExpr>>
   readonly requiredCapability: string
 }
 
@@ -226,9 +234,7 @@ export function widget(def: Omit<WidgetDef, "_tag">): WidgetDef {
   return { _tag: "Widget", ...def }
 }
 
-export class MissingListStates extends Error {
-  readonly _tag = "MissingListStates"
-}
+export class MissingListStates extends Data.TaggedError("MissingListStates")<{ readonly message: string }> {}
 
 const readsOf = (machine: Machine): ReadonlySet<string> => {
   const calls = [
@@ -241,31 +247,37 @@ const readsOf = (machine: Machine): ReadonlySet<string> => {
   ])
 }
 
-const requireListStates = (page: Page): void => {
-  if (page.machine === undefined) return
+const requireListStates = (page: Page): Effect.Effect<void, MissingListStates> => {
+  if (page.machine === undefined) return Effect.void
   const reads = readsOf(page.machine)
-  const visit = (value: WidgetNode): void => {
+  const visit = (value: WidgetNode): Effect.Effect<void, MissingListStates> => {
     const component = value.component
     if (component.kind === "list" && reads.has(component.dataBindingId)) {
       const declared = new Set(component.states ?? [])
       const missing = LIST_STATES.filter((state) => !declared.has(state))
       if (missing.length > 0) {
-        throw new MissingListStates(
-          `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
-        )
+        return Effect.fail(new MissingListStates({
+          message: `page "${page.pageId}" list "${value.nodeId}": the page machine reads binding "${component.dataBindingId}", so the list must declare states ${LIST_STATES.join(", ")} (missing: ${missing.join(", ")})`,
+        }))
       }
     }
-    for (const child of value.children ?? []) visit(child)
+    return Effect.forEach(value.children ?? [], visit, { discard: true })
   }
-  visit(page.root)
+  return visit(page.root)
 }
 
 const node = (value: WidgetNode): Json => ({ ...value, children: (value.children ?? []).map(node) }) as unknown as Json
 
 /** Lower a widget definition to its `widget` artifact envelope. */
 export function lowerWidget(def: WidgetDef, options: EnvelopeOptions): Json {
+  return Effect.runSync(checkWidget(def, options))
+}
+
+export const checkWidget = (def: WidgetDef, options: EnvelopeOptions): Effect.Effect<Json, MissingListStates> =>
+  Effect.forEach(def.pages, requireListStates, { discard: true }).pipe(Effect.map(() => widgetEnvelope(def, options)))
+
+function widgetEnvelope(def: WidgetDef, options: EnvelopeOptions): Json {
   const contract = def.contract ?? {}
-  def.pages.forEach(requireListStates)
   const ux = {
     uxVersion: "0.1",
     pages: def.pages.map((page) => ({

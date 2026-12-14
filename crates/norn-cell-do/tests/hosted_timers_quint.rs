@@ -13,6 +13,13 @@
 //! tries them (the failures `run_due` reports and the timers its commits
 //! consume, each in sequence), each failed slot's persisted retry record,
 //! and the wake the pass returns.
+//!
+//! This replay is the production-side correspondence for the retained
+//! `HostedTimersProgressProofs` obligations: bounded due-work budget, retry
+//! persistence, and a healthy deadline progressing behind failed items. It
+//! exercises `norn_api::timers::{run_due,next_due}` against generated model
+//! traces. The kernel `timer_schedule` theorem only covers ready-item
+//! selection, so it does not discharge these hosted scheduling obligations.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,7 +36,7 @@ use norn_api::host::DevHost;
 use norn_api::scope::CellScope;
 use norn_api::timers::{MAX_DUE_STEPS, STUCK_RETRY_MS, next_due, run_due};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellStore, Model, StoreOptions};
+use norn_cell::{HostStore, Model, StoreOptions};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
 
@@ -100,8 +107,8 @@ fn marker() -> Model {
     Model::from_definitions(&[def], &[]).unwrap()
 }
 
-fn store(path: &Path) -> CellStore<NativeEngine> {
-    CellStore::open(path, marker(), StoreOptions::default()).unwrap()
+fn store(path: &Path) -> HostStore<NativeEngine> {
+    HostStore::open(path, marker(), StoreOptions::default()).unwrap()
 }
 
 fn host(path: &Path) -> DevHost<NativeEngine> {
@@ -285,11 +292,7 @@ fn hosted_timers_quint_traces() {
             let (before, after) = (&pair[0], &pair[1]);
             let now = int(before, "now");
             let asked = next_due(&cell).unwrap().map(|at| at.max(ms(now)));
-            assert_eq!(
-                asked,
-                wake_ms(before),
-                "{name} step {step}: the cell's next deadline"
-            );
+            crate::storage::assert_oracle!((&name, step), asked, wake_ms(before));
             let (old, new) = (slots(before), slots(after));
             if old == new {
                 continue;

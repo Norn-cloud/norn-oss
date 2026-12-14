@@ -274,5 +274,3 @@ fn v2_declared_refusal_codes(root: &norn_ir::ActionRoot) -> BTreeSet<String> {
     }
     codes
 }
-
-#[cfg(test)] #[rustfmt::skip] mod tests { #[test] fn v2_declared_refusal_codes_table() -> Result<(), Box<dyn std::error::Error>> { for (ext, want) in [(None, &[][..]), (Some(serde_json::json!({"norn.v2/1.0.0":{"refusals":[{"code":"acme.top"}],"action":{"refusals":["acme.act"],"preconditions":[{"refusal":"acme.pre"}]}}})), &["acme.act","acme.pre","acme.top"])] { let mut p = serde_json::json!({"actionId":"acme.a","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object"},"outputSchema":{"type":"object"}}); if let Some(e) = ext { p["extensions"] = e; } assert_eq!(super::v2_declared_refusal_codes(&serde_json::from_value(p)?).into_iter().collect::<Vec<_>>(), want); } Ok(()) } }

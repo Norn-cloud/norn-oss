@@ -3,11 +3,21 @@ tasks:
     command: "noop"
     inputs:
       - "group://rust-shared"
+      - "/.config/nextest.toml"
+      - "!/fixtures/authoring_v2/**/*.ts"
+      # The checker scans TypeScript sources for diagnostics. Keep JSON
+      # vectors shared because other Rust suites embed them.
+      - "!/tools/norn-ts/bun.lock"
+      - "!/tools/norn-ts/package.json"
+      - "!/tools/norn-ts/tsconfig.json"
+      - "!/tools/norn-ts/src/**/*.ts"
+      - "!/tools/norn-ts/test/**/*"
     options:
       cache: false
   refresh:
-    command: "bash scripts/ci/rust-refresh.sh"
+    command: "bun scripts/ci/rust-refresh.ts"
     options:
+      priority: high
       cache: false
   format:
     command: "cargo fmt --all -- --check"
@@ -49,13 +59,29 @@ tasks:
   native:
     script: |
       set -euo pipefail
-      cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+      bun scripts/ci/task-env.ts set-compiler-report native cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
       mkdir -p target/moon/native
+      # Only trim the exported CI copies. Keep Cargo's originals for diagnostics.
       install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
+      if [[ ${CI:-} == true && $(uname -s) == Linux ]]; then
+        strip --strip-unneeded target/moon/native/norn target/moon/native/norn-dev-host
+      fi
     inputs:
       - "group://rust-shared"
-      - "group://crates-cli"
       - "group://crates-native"
+      # Both binaries embed the Rust dependency graph. Keep the embedded
+      # authoring profile, but hash runtime data and scripts at their consumers.
+      - "!/fixtures/authoring_v2/**/*.ts"
+      - "!/tools/norn-ts/bun.lock"
+      - "!/tools/norn-ts/package.json"
+      - "!/tools/norn-ts/tsconfig.json"
+      - "!/tools/norn-ts/src/**/*"
+      - "!/tools/norn-ts/test/**/*"
+      - "!/tools/norn-ts/corpus/**/*"
+      - "!/tools/norn-ts/fixtures/**/*"
+      - "!/scripts/importers/erpnext-runtime.ts"
+      - "!/scripts/importers/erpnext-runtime.lock.json"
+      - "!/crates/norn-cli/cli.contract.json"
     deps:
       - "~:refresh"
     outputs:
@@ -65,7 +91,7 @@ tasks:
       mutex: native-cargo
       priority: high
   test:
-    command: "bash scripts/ci/rust-nextest.sh all"
+    command: "bun scripts/ci/rust-nextest.ts all"
     inputs:
       - "group://rust"
     deps:
@@ -74,28 +100,26 @@ tasks:
       cache: false
       runInCI: false
   tests-1:
-    command: "bash scripts/ci/rust-nextest.sh shard-1"
+    command: "bun scripts/ci/rust-nextest.ts shard-1"
     inputs:
       - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/affected.py"
+      - "/scripts/ci/rust-nextest.ts"
+      - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
-      - "scripts:interop-fixtures"
     outputs:
       - "target/nextest/ci-rest-1/junit.xml"
   tests-2:
-    command: "bash scripts/ci/rust-nextest.sh shard-2"
+    command: "bun scripts/ci/rust-nextest.ts shard-2"
     inputs:
       - "group://rust"
-      - "/scripts/ci/rust-nextest.sh"
-      - "/scripts/ci/affected.py"
+      - "/scripts/ci/rust-nextest.ts"
+      - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
       - "authoring:install"
-      - "scripts:interop-fixtures"
   doctest:
     script: |
       set -euo pipefail
@@ -109,15 +133,15 @@ tasks:
           exit 0
         fi
       fi
-      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      scope_args=$(bun scripts/ci/affected.ts cargo-args)
       mapfile -t scope <<< "$scope_args"
       cargo test --locked "${scope[@]}" --doc
     env:
       CARGO_TARGET_DIR: "target/ci-doc"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
-      - "/scripts/ci/affected.py"
+      - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_CI_BASE"
       - "$GITHUB_EVENT_NAME"
@@ -126,45 +150,52 @@ tasks:
     options:
       mutex: doc-cargo
   features:
-    command: "bash scripts/ci/features.sh"
+    command: "bun scripts/ci/features.ts"
     env:
       CARGO_TARGET_DIR: "target/ci-features"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/**/*"
+      - "/.config/nextest.toml"
       - "group://crates-features"
-      - "/scripts/ci/features.sh"
+      - "!/crates/norn-cell-wasm/tests/parity/**/*.mjs"
+      - "!/crates/norn-cell-wasm/tests/parity/demo.ts"
+      - "!/crates/norn-cell-do/tests/v2_dev_host.ts"
+      - "/scripts/ci/features.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_CI_FEATURES_MODE"
-      - "$GITHUB_EVENT_NAME"
+      - "$NORN_FEATURES_KEY"
     deps:
       - "~:refresh"
     options:
       runFromWorkspaceRoot: true
   duckdb:
-    command: "bash scripts/ci/duckdb.sh"
+    command: "bun scripts/ci/duckdb.ts"
     inputs:
       - "group://rust-shared"
+      - "/.config/nextest.toml"
       - "group://crates-duckdb"
-      - "/scripts/ci/duckdb.sh"
+      - "/scripts/ci/duckdb.ts"
     deps:
       - "~:refresh"
     options:
       runFromWorkspaceRoot: true
   clippy:
+    # Surface independent crate errors together, while retaining Cargo's failure exit.
+    options:
+      outputStyle: stream
     script: |
       set -euo pipefail
-      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      scope_args=$(bun scripts/ci/affected.ts cargo-args)
       mapfile -t scope <<< "$scope_args"
-      demoted=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
-        --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
-      cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings "${demoted[@]}"
+      bun scripts/ci/task-env.ts clippy native --locked --keep-going "${scope[@]}" --all-targets
     env:
       CARGO_TARGET_DIR: "target/ci-clippy"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
-      - "/scripts/ci/affected.py"
+      - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
@@ -179,15 +210,15 @@ tasks:
           exit 0
         fi
       fi
-      scope_args=$(python3 scripts/ci/affected.py cargo-args)
+      scope_args=$(bun scripts/ci/affected.ts cargo-args)
       mapfile -t scope <<< "$scope_args"
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
     env:
       CARGO_TARGET_DIR: "target/ci-doc"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "group://rust"
-      - "/scripts/ci/affected.py"
+      - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
       - "$NORN_CI_BASE"
       - "$GITHUB_EVENT_NAME"

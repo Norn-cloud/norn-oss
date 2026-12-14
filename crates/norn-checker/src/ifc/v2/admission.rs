@@ -9,9 +9,8 @@
 //! find no arm does, and a program whose static fuel bound exceeds its
 //! budget joins every value it reaches.
 //!
-//! A `RuleIR` v3 payload is admitted from its structured `program`; a payload
-//! carrying only a ZEN `body` is lowered from the row subset reading its
-//! parameters as `input.<name>`, and anything else fails closed. When the
+//! A `RuleIR` v3 payload is admitted from its mandatory typed `program`.
+//! Raw ZEN text cannot enter this boundary. When the
 //! inferred result range is not within the payload's declared `output`, the
 //! commit refuses `core.out_of_range` after clearance on some input, so the
 //! result's observed label joins `commit_pc` like a precondition: a marked
@@ -21,34 +20,23 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use norn_core::{Abs, AdmittedCore, CheckError, CoreEnv, Totality, admit_core};
-use norn_expr::lower_core::{Unsupported, lower_core_source};
 use norn_ir::v2::core::{CoreProgram, ReadPath, RulePayloadV3, TotalityReport, TrapSite};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::{ImplicitRead, LabelSet};
-use norn_ir::v2::ty::CoreType;
 
 use super::lattice::LabelCatalog;
 use super::summary::{DeclassifyGuard, SummaryInput, SummaryReport, WriteTarget, summarize};
 
-/// The slice alias a ZEN rule body reads its parameters through.
-pub const RULE_INPUT_ALIAS: &str = "input";
-
 /// Why a v2 program has no admitted facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionRefusal {
-    /// A `RuleIR` v3 payload with neither a structured program nor a body.
-    NoProgram,
-    /// The ZEN body is outside the lowerable fragment.
-    Lowering(Unsupported),
-    /// Core admission refused the program.
+    /// Core admission refused the typed program.
     Core(CheckError),
 }
 
 impl fmt::Display for AdmissionRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoProgram => formatter.write_str("v3 rule has neither program nor body"),
-            Self::Lowering(error) => write!(formatter, "v3 rule body: {error}"),
             Self::Core(error) => write!(formatter, "core admission: {error}"),
         }
     }
@@ -93,38 +81,22 @@ impl ProgramFacts {
             .map_err(AdmissionRefusal::Core)
     }
 
-    /// Admit a `RuleIR` v3 payload: its structured program, else its lowered
-    /// ZEN body.
+    /// Bind the program slots to their declared parameters before admission.
+    /// A result outside the declared output remains a possible trap.
     ///
     /// # Errors
     ///
-    /// [`AdmissionRefusal::NoProgram`] with neither, [`AdmissionRefusal::Lowering`]
-    /// for a body outside the fragment, or [`AdmissionRefusal::Core`].
+    /// [`AdmissionRefusal::Core`] for mismatched inputs or a refused program.
     pub fn admit_rule(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Self, AdmissionRefusal> {
-        let program = match (&payload.program, &payload.body) {
-            (Some(program), _) => program.clone(),
-            (None, Some(body)) => {
-                lower_core_source(body.as_str(), RULE_INPUT_ALIAS, &payload.params)
-                    .map_err(AdmissionRefusal::Lowering)?
-                    .program
-            }
-            (None, None) => return Err(AdmissionRefusal::NoProgram),
-        };
-        Self::admit_output(program, &payload.output, env)
-    }
-
-    /// Admit `program` as a rule whose result narrows to `output`: a result
-    /// range that does not fit `output` is an out-of-range trap at the result.
-    ///
-    /// # Errors
-    ///
-    /// [`AdmissionRefusal::Core`] when admission refuses it.
-    pub fn admit_output(
-        program: CoreProgram,
-        output: &CoreType,
-        env: &CoreEnv,
-    ) -> Result<Self, AdmissionRefusal> {
-        let mut facts = Self::admit(program, env)?;
+        payload.check_params().map_err(|error| {
+            AdmissionRefusal::Core(CheckError {
+                at: None,
+                code: norn_core::ErrorCode::UnknownParam,
+                detail: error.to_string(),
+            })
+        })?;
+        let output = &payload.output;
+        let mut facts = Self::admit(payload.program.clone(), env)?;
         facts.escapes_output =
             !Abs::of(output).is_ok_and(|out| within(facts.admitted.range(), &out));
         let at = facts.admitted.program().body.result;
@@ -235,26 +207,5 @@ fn within(range: &Abs, target: &Abs) -> bool {
                     .all(|(member, tmember)| within(member, tmember))
         }
         _ => false,
-    }
-}
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    use std::collections::BTreeMap; use norn_core::CoreEnv; use serde_json::{from_value, json};
-    use super::{ActionFlows, DeclassifyGuard, ProgramFacts}; use crate::ifc::v2::lattice::LabelCatalog;
-    #[test]
-    fn marked_sources_join_commit_pc_when_a_program_can_trap_or_leave_its_declared_output() {
-        let int = |lo: i64, hi: i64| json!({ "kind": "int", "lo": lo, "hi": hi });
-        let read = |p: &str| json!({ "kind": "read", "path": { "alias": "till", "property": p } });
-        let (sub, seven, wide) = (json!({ "kind": "bin", "fun": "sub", "lhs": 0, "rhs": 1 }), json!({ "kind": "const", "value": { "kind": "int", "value": 7 } }), int(-1_000_000, 1_000_000));
-        for (op, ty, output, escapes, spills) in [(&sub, wide.clone(), wide.clone(), false, false), (&sub, int(-9, 9), int(-9, 9), false, true), (&sub, wide.clone(), int(-100, 100), true, true),
-            (&sub, wide, json!({ "kind": "bool" }), true, true), (&seven, int(7, 7), int(0, 5), true, false), (&seven, int(7, 7), int(0, 9), false, false)] {
-            let lets = json!([{ "id": 0, "ty": int(0, 1_000_000), "op": read("counted") }, { "id": 1, "ty": int(0, 1_000_000), "op": read("expected") }, { "id": 2, "ty": ty, "op": op }]);
-            let payload = from_value(json!({ "ruleId": "till.write.variance", "ruleVersion": "3", "params": {}, "output": output, "program": { "params": [], "body": { "lets": lets, "result": 2 } } })).expect("payload");
-            let facts = ProgramFacts::admit_rule(&payload, &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
-            let schema = BTreeMap::new();
-            let flows = ActionFlows { preconditions: &[], identity: &[], writes: &[], governing: &[], declassify: DeclassifyGuard::default(), schema: &schema };
-            let pc = serde_json::to_string(&facts.summarize(&LabelCatalog::new(&[]), &flows).summary.commit_pc).expect("json");
-            assert_eq!((facts.escapes_output(), pc.contains("expected")), (escapes, spills), "{output} {pc}");
-        }
     }
 }

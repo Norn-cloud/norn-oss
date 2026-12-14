@@ -1,6 +1,10 @@
+#[cfg(test)]
+use hegel::generators as gs;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{RuntimeObject, RuntimeValue};
+use norn_kernel::governing_laws::CandidatePredicate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,6 +20,7 @@ use crate::refusal::Refusal;
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
+    deny_unknown_fields,
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
@@ -30,7 +35,8 @@ pub(super) enum Target {
         role: Option<String>,
     },
     CheckInvariant {
-        expr: String,
+        #[serde(deserialize_with = "admit_predicate")]
+        program: Box<CandidatePredicate>,
         object_type: Option<String>,
     },
     SodLoophole {
@@ -46,6 +52,15 @@ pub(super) enum Target {
         object_type: String,
         deadline_ms: Option<u64>,
     },
+}
+
+fn admit_predicate<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<CandidatePredicate>, D::Error> {
+    let program = CoreProgram::deserialize(deserializer)?;
+    CandidatePredicate::admit(&program)
+        .map(Box::new)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -89,6 +104,9 @@ impl ExploreSession {
         world_id: Option<WorldId>,
         request: &Value,
     ) -> Result<RuntimeValue, Refusal> {
+        if request.get("expr").is_some() {
+            return Err(Refusal::invalid("use a typed Core program instead of expr"));
+        }
         let start = world_id.unwrap_or(self.tip);
         self.world(start)?;
         match request.get("mode").and_then(Value::as_str) {
@@ -214,8 +232,17 @@ impl ExploreSession {
             .transpose()?
             .unwrap_or(ExportMode::Repro);
         let steps = self.history(id)?;
-        let test =
-            |candidate: &[&Step]| self.matches_predicate(preserve, original, request, candidate);
+        let predicate = if preserve == "invariant_violated" {
+            let raw = request
+                .get("program")
+                .ok_or_else(|| Refusal::invalid("invariant_violated requires program"))?;
+            Some(admit_predicate(raw).map_err(|error| Refusal::invalid(error.to_string()))?)
+        } else {
+            None
+        };
+        let test = |candidate: &[&Step]| {
+            self.matches_predicate(preserve, original, request, predicate.as_deref(), candidate)
+        };
         if !test(&steps)? {
             return Err(Refusal::invalid(
                 "the selected world does not satisfy the requested predicate",
@@ -238,7 +265,7 @@ impl ExploreSession {
         let mut result = wire(&json!({"schema":"norn/test-scenario@1",
             "exportMode":mode_label,
             "attempts":attempts,"budgetExhausted":attempts >= 512,
-            "sketch":sketch(&original.explain_allow, request.get("expr"))}))?;
+            "sketch":sketch(&original.explain_allow, request.get("program"))}))?;
         add(
             &mut result,
             "steps",
@@ -253,6 +280,7 @@ impl ExploreSession {
         preserve: &str,
         original: &StepOutcome,
         request: &Value,
+        predicate: Option<&CandidatePredicate>,
         candidate: &[&Step],
     ) -> Result<bool, Refusal> {
         if preserve == "sod_loophole" {
@@ -285,14 +313,12 @@ impl ExploreSession {
                 Ok(outcome.is_some_and(|out| out.refusal_code.as_deref() == Some(code)))
             }
             "invariant_violated" => {
-                let expr = request
-                    .get("expr")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Refusal::invalid("invariant_violated requires expr"))?;
+                let program =
+                    predicate.ok_or_else(|| Refusal::invalid("missing invariant program"))?;
                 let snapshot = cell.explore_snapshot()?;
                 Ok(violating_row(
                     &snapshot,
-                    expr,
+                    program,
                     request.get("objectType").and_then(Value::as_str),
                 )?
                 .is_some())
@@ -358,8 +384,9 @@ impl ExploreSession {
             return Ok(());
         };
         if preserve == "invariant_violated" {
-            let mut assertion =
-                wire(&json!({"op":"assert_invariant","expr":request.get("expr"),"holds":holds}))?;
+            let mut assertion = wire(
+                &json!({"op":"assert_invariant","program":request.get("program"),"holds":holds}),
+            )?;
             if let Some(kind) = request.get("objectType").and_then(Value::as_str) {
                 add(
                     &mut assertion,
@@ -374,11 +401,11 @@ impl ExploreSession {
             let (cell, _) = self.replay(steps)?;
             let snapshot = cell.explore_snapshot()?;
             if let Some((_, prop, state)) = stuck_non_terminal(&snapshot, object_type) {
-                let expr = format!("self.{prop} != '{state}'");
+                let program = outside_state(prop, state)?;
                 let assertion = wire(&json!({
                     "op": "assert_invariant",
                     "type": object_type,
-                    "expr": expr,
+                    "program": program,
                     "holds": holds
                 }))?;
                 documents.push(assertion);
@@ -447,9 +474,10 @@ impl Target {
                     .then(|| wire(&json!({"actionId":action_id})))
                     .transpose()
             }
-            Self::CheckInvariant { expr, object_type } => {
-                violating_row(&session.snapshot(id)?, expr, object_type.as_deref())
-            }
+            Self::CheckInvariant {
+                program,
+                object_type,
+            } => violating_row(&session.snapshot(id)?, program, object_type.as_deref()),
             Self::SodLoophole {
                 creator_action_id,
                 approver_action_id,
@@ -673,18 +701,62 @@ fn lifecycle_properties<'a>(snapshot: &'a Snapshot, kind: &str) -> Vec<&'a str> 
         .collect()
 }
 
+fn outside_state(property: String, state: String) -> Result<CoreProgram, Refusal> {
+    use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, ReadPath};
+    use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    use norn_ir::v2::ty::CoreType;
+
+    let [lhs, rhs, result] = [0, 1, 2].map(ValueId::from_raw);
+    let max_bytes = u32::try_from(norn_ir::ValueLimits::DEFAULT.default_string_max_bytes)
+        .map_err(|error| Refusal::invalid(error.to_string()))?;
+    let ty = CoreType::Text { max_bytes };
+    let path = ReadPath {
+        alias: "self".into(),
+        hops: Vec::new(),
+        property: norn_ir::PropertyId(property),
+    };
+    let lets = vec![
+        Let {
+            id: lhs,
+            ty: ty.clone(),
+            op: Op::Read { path },
+        },
+        Let {
+            id: rhs,
+            ty,
+            op: Op::Const {
+                value: Literal::Text(state),
+            },
+        },
+        Let {
+            id: result,
+            ty: CoreType::Bool,
+            op: Op::Bin {
+                fun: BinOp::Ne,
+                lhs,
+                rhs,
+            },
+        },
+    ];
+    let program = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block { lets, result },
+    };
+    CandidatePredicate::admit(&program).map_err(Refusal::invalid)?;
+    Ok(program)
+}
+
 pub(super) fn violating_row(
     snapshot: &Snapshot,
-    expr: &str,
+    program: &CandidatePredicate,
     object_type: Option<&str>,
 ) -> Result<Option<RuntimeValue>, Refusal> {
     for ((kind, _), row) in &snapshot.rows {
         if object_type.is_some_and(|kind_filter| kind != kind_filter) {
             continue;
         }
-        if !norn_kernel::governing_laws::evaluate_candidate_predicate(expr, &row.values)
-            .map_err(Refusal::invalid)?
-        {
+        if !program.holds(&row.values).map_err(Refusal::invalid)? {
             return wire(row).map(Some);
         }
     }
@@ -761,4 +833,42 @@ fn minimize_subsequence<T: Copy>(
         }
     }
     Ok((steps, attempts))
+}
+
+#[cfg(test)]
+#[hegel::test(crate::hegel_cases(6))]
+fn exploration_uses_admitted_programs(tc: hegel::TestCase) {
+    let state = tc.draw(gs::from_regex("[ -~]{0,12}"));
+    let others = tc.draw(gs::vecs(gs::from_regex("[ -~]{0,12}")).max_size(4));
+    let check = || -> Result<(), String> {
+        let p = outside_state("status".into(), state.clone()).map_err(|e| format!("{e:?}"))?;
+        let encoded = wire(&p).map_err(|e| format!("{e:?}"))?;
+        let replay: CoreProgram = norn_ir::runtime::decode(&encoded)?;
+        assert_eq!(p, replay);
+        let admitted = CandidatePredicate::admit(&replay)?;
+        for value in others.iter().chain([&state]) {
+            let row = [(
+                "status".to_owned(),
+                RuntimeValue::String(value.as_str().into()),
+            )]
+            .into();
+            assert_eq!(admitted.holds(&row)?, *value != state, "{value:?}");
+        }
+        assert!(admitted.holds(&RuntimeObject::new()).is_err());
+        let mut untyped = p.clone();
+        untyped.body.result = norn_ir::v2::idx::Idx::from_raw(0);
+        for (target, ok) in [
+            (json!({"kind":"check_invariant","program":p}), true),
+            (json!({"kind":"check_invariant","program":untyped}), false),
+            (json!({"kind":"check_invariant","expr":"true"}), false),
+            (
+                json!({"kind":"check_invariant","expr":"true","program":p}),
+                false,
+            ),
+        ] {
+            assert_eq!(serde_json::from_value::<Target>(target).is_ok(), ok);
+        }
+        Ok(())
+    };
+    check().expect("boundary law");
 }

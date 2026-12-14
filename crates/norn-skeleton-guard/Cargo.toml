@@ -4,13 +4,13 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-description = "Test-only guard enforcing the SKELETON.md crate boundaries (P0-SKEL-2)"
+description = "Test-only guard enforcing the boundary.toml crate boundaries (P0-SKEL-2)"
 
 [lib]
 path = "src/lib.rs"
 
 [[bin]]
-name = "norn-guard"
+name = "norn-gate"
 path = "src/bin/norn_guard.rs"
 
 [dependencies]
@@ -29,8 +29,15 @@ regex = "1"
 roxmltree = "0.20"
 wait-timeout = "0.2"
 datafox = "0.8.0"
+norn-canonical = { path = "../norn-canonical" }
+oxc_allocator = "=0.160.0"
+oxc_ast = "=0.160.0"
+oxc_ast_visit = "=0.160.0"
+oxc_parser = "=0.160.0"
+oxc_span = "=0.160.0"
 
 [dev-dependencies]
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3"
 
 [workspace]

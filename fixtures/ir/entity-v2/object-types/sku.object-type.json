@@ -2,29 +2,166 @@
   "name": "retail.Sku",
   "description": "A stock-keeping unit. Single key on the SKU code, normalized before comparison.",
   "properties": [
-    { "id": "sku_code", "type": { "kind": "ref", "name": "commerce.sku_code" } },
-    { "id": "title", "type": { "kind": "text" }, "constraints": { "minLength": 1, "maxLength": 200 } },
+    {
+      "id": "sku_code",
+      "type": {
+        "kind": "ref",
+        "name": "commerce.sku_code"
+      }
+    },
+    {
+      "id": "title",
+      "type": {
+        "kind": "text"
+      },
+      "constraints": {
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
     {
       "id": "lifecycle",
-      "type": { "kind": "enum", "values": [{ "value": "active" }, { "value": "retired" }] },
+      "type": {
+        "kind": "enum",
+        "values": [
+          {
+            "value": "active"
+          },
+          {
+            "value": "retired"
+          }
+        ]
+      },
       "default": "active"
     },
-    { "id": "is_discontinued", "type": { "kind": "ref", "name": "commerce.is_discontinued" }, "default": false },
-    { "id": "net_weight", "type": { "kind": "ref", "name": "inventory.net_weight" }, "default": "0.000" },
-    { "id": "reorder_quantity", "type": { "kind": "ref", "name": "inventory.reorder_quantity" }, "default": "10" },
+    {
+      "id": "is_discontinued",
+      "type": {
+        "kind": "ref",
+        "name": "commerce.is_discontinued"
+      },
+      "default": false
+    },
+    {
+      "id": "net_weight",
+      "type": {
+        "kind": "ref",
+        "name": "inventory.net_weight"
+      },
+      "default": "0.000"
+    },
+    {
+      "id": "reorder_quantity",
+      "type": {
+        "kind": "ref",
+        "name": "inventory.reorder_quantity"
+      },
+      "default": "10"
+    },
     {
       "id": "reorder_weight",
       "description": "Weight of one reorder; derived, so read-only.",
-      "type": { "kind": "decimal", "scale": 3, "unit": { "system": "ucum", "code": "kg" } },
-      "computed": "self.net_weight * self.reorder_quantity"
+      "type": {
+        "kind": "decimal",
+        "scale": 3,
+        "unit": {
+          "system": "ucum",
+          "code": "kg"
+        }
+      },
+      "computed": {
+        "params": [],
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "ty": {
+                "kind": "quantity",
+                "amount": {
+                  "scale": 3,
+                  "lo": "0.000",
+                  "hi": "25000"
+                },
+                "unit": {
+                  "system": "ucum",
+                  "code": "kg"
+                }
+              },
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "net_weight"
+                }
+              }
+            },
+            {
+              "id": 1,
+              "ty": {
+                "kind": "int",
+                "lo": 1,
+                "hi": 100000
+              },
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "reorder_quantity"
+                }
+              }
+            },
+            {
+              "id": 2,
+              "ty": {
+                "kind": "quantity",
+                "amount": {
+                  "scale": 3,
+                  "lo": "-79228162514264337593543950.335",
+                  "hi": "79228162514264337593543950.335"
+                },
+                "unit": {
+                  "system": "ucum",
+                  "code": "kg"
+                }
+              },
+              "op": {
+                "kind": "bin",
+                "fun": "mul",
+                "lhs": 0,
+                "rhs": 1
+              }
+            }
+          ],
+          "result": 2
+        }
+      }
     },
-    { "id": "channel_metadata", "type": { "kind": "ref", "name": "commerce.channel_metadata" }, "default": {} }
+    {
+      "id": "channel_metadata",
+      "type": {
+        "kind": "ref",
+        "name": "commerce.channel_metadata"
+      },
+      "default": {}
+    }
   ],
   "identity": [
     {
       "name": "primary",
-      "properties": ["sku_code"],
-      "rule": { "normalize": [{ "property": "sku_code", "steps": ["trim", "uppercase"] }] }
+      "properties": [
+        "sku_code"
+      ],
+      "rule": {
+        "normalize": [
+          {
+            "property": "sku_code",
+            "steps": [
+              "trim",
+              "uppercase"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

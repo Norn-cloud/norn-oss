@@ -1,67 +1,34 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PropertyTypeDef",
-  "description": "A reusable, named property type: the unit of reuse across object types\n(Foundry \"shared property type\", LinkML `type`).",
-  "type": "object",
-  "properties": {
-    "constraints": {
-      "description": "Constraints on values of this type. Omitted when empty.",
-      "$ref": "#/$defs/PropertyConstraints"
-    },
-    "description": {
-      "type": "string"
-    },
-    "markings": {
-      "description": "Classification markings applied to every property using this type.\nOmitted when empty.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MarkingId"
-      }
-    },
-    "name": {
-      "description": "Unique name within the artifact set (and against registry names).",
-      "$ref": "#/$defs/PropertyTypeName"
-    },
-    "type": {
-      "description": "The value kind.",
-      "$ref": "#/$defs/PropertyType"
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "name",
-    "type"
-  ],
   "$defs": {
     "DecimalLiteral": {
       "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
-      "type": "string",
-      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "type": "string"
     },
     "DimensionPath": {
+      "additionalProperties": false,
       "description": "A property reached by zero or more declared directional link roles.",
-      "type": "object",
       "properties": {
         "links": {
           "description": "Forward or inverse roles, in traversal order; empty means the root object.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/LinkId"
-          }
+          },
+          "type": "array"
         },
         "property": {
-          "description": "The terminal property.",
-          "$ref": "#/$defs/PropertyId"
+          "$ref": "#/$defs/PropertyId",
+          "description": "The terminal property."
         }
       },
-      "additionalProperties": false,
       "required": [
         "property"
-      ]
+      ],
+      "type": "object"
     },
     "EnumValue": {
+      "additionalProperties": false,
       "description": "One declared value of an `enum` property.",
-      "type": "object",
       "properties": {
         "description": {
           "type": "string"
@@ -71,10 +38,10 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "JsonValue": {
       "anyOf": [
@@ -85,140 +52,140 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
     "LinkId": {
       "description": "A role name of a link: the link id on the source type, or the inverse\non the target type. Same grammar as a property id\n([`MEMBER_ID_PATTERN`]); properties, links, and inverse roles share one\nmember name space per object type.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
     },
     "MarkingId": {
       "description": "Stable identity of a data marking.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "type": "string"
     },
     "PropertyAdditivity": {
       "description": "METRIC-ADDITIVITY-1: aggregation semantics belong to the numeric type.\nMissing declarations permit point reads but never authorize aggregation.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "No aggregation contract has been declared.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "undeclared"
+              "const": "undeclared",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Summable across entities and time.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "additive"
+              "const": "additive",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Summable across entities at a single instant, never across time.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "semi_additive"
+              "const": "semi_additive",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Requires a separately declared weighting calculation.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "non_additive"
+              "const": "non_additive",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Recompute from the sums of these operands, never average stored ratios.",
-          "type": "object",
           "properties": {
             "denominator": {
-              "description": "Denominator property at the same object grain.",
-              "$ref": "#/$defs/PropertyId"
+              "$ref": "#/$defs/PropertyId",
+              "description": "Denominator property at the same object grain."
             },
             "kind": {
-              "type": "string",
-              "const": "ratio"
+              "const": "ratio",
+              "type": "string"
             },
             "numerator": {
-              "description": "Numerator property at the same object grain.",
-              "$ref": "#/$defs/PropertyId"
+              "$ref": "#/$defs/PropertyId",
+              "description": "Numerator property at the same object grain."
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "numerator",
             "denominator"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "PropertyConstraints": {
+      "additionalProperties": false,
       "description": "Constraints on the values of a property type.\n\nApplicability (checked by `norn-checker`): `min`/`max` apply to `integer`\nand `decimal`; `minLength`/`maxLength`/`pattern` apply to `text`;\n`nullable` applies to every kind. Through a `ref` they apply to the\nreferenced type's kind.",
-      "type": "object",
       "properties": {
         "max": {
-          "description": "Inclusive upper bound.",
-          "$ref": "#/$defs/DecimalLiteral"
+          "$ref": "#/$defs/DecimalLiteral",
+          "description": "Inclusive upper bound."
         },
         "maxLength": {
-          "description": "Maximum length in Unicode scalar values.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Maximum length in Unicode scalar values."
         },
         "min": {
-          "description": "Inclusive lower bound.",
-          "$ref": "#/$defs/DecimalLiteral"
+          "$ref": "#/$defs/DecimalLiteral",
+          "description": "Inclusive lower bound."
         },
         "minLength": {
-          "description": "Minimum length in Unicode scalar values.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Minimum length in Unicode scalar values."
         },
         "nullable": {
           "description": "Whether a value may be absent (`null`). Defaults to `false`; the\ncanonical form omits `false`.",
@@ -229,327 +196,327 @@
           "type": "string"
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "PropertyId": {
       "description": "Id of a property within its object type (`sku_code`), unique there.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "type": "string"
     },
     "PropertyType": {
       "description": "The value kind of a property, tagged by `kind`.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A Unicode string, optionally in a well-known [`TextFormat`].",
-          "type": "object",
           "properties": {
             "format": {
               "$ref": "#/$defs/TextFormat"
             },
             "kind": {
-              "type": "string",
-              "const": "text"
+              "const": "text",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A signed 64-bit integer.",
-          "type": "object",
           "properties": {
             "additivity": {
-              "description": "Explicit aggregation contract; a missing declaration fails closed.",
-              "$ref": "#/$defs/PropertyAdditivity"
+              "$ref": "#/$defs/PropertyAdditivity",
+              "description": "Explicit aggregation contract; a missing declaration fails closed."
             },
             "kind": {
-              "type": "string",
-              "const": "integer"
+              "const": "integer",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An exact decimal with a fixed number of fraction digits, optionally a\nquantity in a declared unit.",
-          "type": "object",
           "properties": {
             "additivity": {
-              "description": "Explicit aggregation contract; units do not imply additivity.",
-              "$ref": "#/$defs/PropertyAdditivity"
+              "$ref": "#/$defs/PropertyAdditivity",
+              "description": "Explicit aggregation contract; units do not imply additivity."
             },
             "currencySource": {
-              "description": "Authoritative currency path relative to the object holding this amount.\nMonetary decimals declare this instead of a quantity unit. Metrics\nmust verify this source; descriptions and names carry no semantics.",
-              "$ref": "#/$defs/DimensionPath"
+              "$ref": "#/$defs/DimensionPath",
+              "description": "Authoritative currency path relative to the object holding this amount.\nMonetary decimals declare this instead of a quantity unit. Metrics\nmust verify this source; descriptions and names carry no semantics."
             },
             "kind": {
-              "type": "string",
-              "const": "decimal"
+              "const": "decimal",
+              "type": "string"
             },
             "perUnit": {
-              "description": "VAL-RATE: currency per this unit, distinct from a quantity's `unit`.",
-              "$ref": "#/$defs/UnitRef"
+              "$ref": "#/$defs/UnitRef",
+              "description": "VAL-RATE: currency per this unit, distinct from a quantity's `unit`."
             },
             "rounding": {
-              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse.",
-              "$ref": "#/$defs/Rounding"
+              "$ref": "#/$defs/Rounding",
+              "description": "VAL-ROUND: explicit store/rescale mode; omission means exact/refuse."
             },
             "scale": {
-              "description": "Fraction digits every value is held at (`2` for cents). At most 28,\nthe exact range of ZEN Expression's decimal (checked by\n`norn-checker`).",
-              "$ref": "#/$defs/WholeNumber"
+              "$ref": "#/$defs/WholeNumber",
+              "description": "Fraction digits every value is held at (`2` for cents). At most 28,\nthe exact range of ZEN Expression's decimal (checked by\n`norn-checker`)."
             },
             "unit": {
               "$ref": "#/$defs/UnitRef"
             },
             "unitSource": {
               "description": "METRIC-UNIT-PARTITION-1: the sibling properties whose values\ntogether are this quantity's unit, when it has no static `unit`.\nAggregating questions must group by or fix each of them.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/PropertyId"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "scale"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "VAL-DECIMAL-BIND-1: interface-only exact Decimal: this group shares the implementor's explicit unit and scale.",
-          "type": "object",
           "properties": {
             "group": {
               "description": "Same-name members in one interface bind identically.",
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "decimal-binding"
+              "const": "decimal-binding",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "group"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "`true` or `false`.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "boolean"
+              "const": "boolean",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An instant in time with an explicit timezone policy.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "timestamp"
+              "const": "timestamp",
+              "type": "string"
             },
             "timezone": {
-              "description": "How the offset is held. Required: there is no ambient timezone.",
-              "$ref": "#/$defs/TimezonePolicy"
+              "$ref": "#/$defs/TimezonePolicy",
+              "description": "How the offset is held. Required: there is no ambient timezone."
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "timezone"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An ISO 8601 calendar date (`YYYY-MM-DD`) with no time and no zone.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "date"
+              "const": "date",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An exact elapsed duration (fixed-length units only; calendar periods\nsuch as months are not durations).",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "duration"
+              "const": "duration",
+              "type": "string"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "One of a closed set of string values.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "enum"
+              "const": "enum",
+              "type": "string"
             },
             "values": {
               "description": "Declared values, in presentation order; unique and non-empty.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/EnumValue"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "values"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A closed structured value. Every member is present; nullability of\nthe containing property applies to the whole record.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "record"
+              "const": "record",
+              "type": "string"
             },
             "members": {
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/RecordMember"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "members"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Opaque JSON (an extension payload), optionally described by a JSON\nSchema document the checker does not interpret.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "json-ext"
+              "const": "json-ext",
+              "type": "string"
             },
             "schema": {
-              "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/JsonValue"
-              }
+              },
+              "type": "object"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The shared property type (local or registry) with this name.",
-          "type": "object",
           "properties": {
             "additivity": {
-              "description": "METRIC-ADDITIVITY-REF-1: the aggregation contract at this use\nsite. It may only refine a referenced type that declares none, and\napplies only when the ref resolves to an integer or decimal.",
-              "$ref": "#/$defs/PropertyAdditivity"
+              "$ref": "#/$defs/PropertyAdditivity",
+              "description": "METRIC-ADDITIVITY-REF-1: the aggregation contract at this use\nsite. It may only refine a referenced type that declares none, and\napplies only when the ref resolves to an integer or decimal."
             },
             "kind": {
-              "type": "string",
-              "const": "ref"
+              "const": "ref",
+              "type": "string"
             },
             "name": {
-              "description": "The referenced [`PropertyTypeDef`] name.",
-              "$ref": "#/$defs/PropertyTypeName"
+              "$ref": "#/$defs/PropertyTypeName",
+              "description": "The referenced [`PropertyTypeDef`] name."
             },
             "unitSource": {
               "description": "METRIC-UNIT-PARTITION-1: the unit source at this use site, for a\nref that resolves to a decimal declaring none of its own.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/PropertyId"
-              }
+              },
+              "type": "array"
             }
           },
-          "additionalProperties": false,
           "required": [
             "kind",
             "name"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "PropertyTypeName": {
       "description": "Dotted, lower-case name of a shared property type, for example\n`commerce.sku_code` or the registry value type `iso4217.currency_code`.\n\nGrammar (checked by `norn-checker`): one or more `.`-separated segments,\neach `[a-z][a-z0-9_]*`.",
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "type": "string"
     },
     "RecordMember": {
+      "additionalProperties": false,
       "description": "One required member of a closed record. A nullable member must still be\npresent, with an explicit null when it has no value.",
-      "type": "object",
       "properties": {
         "constraints": {
-          "description": "Constraints on this required member, including its nullability.",
-          "$ref": "#/$defs/PropertyConstraints"
+          "$ref": "#/$defs/PropertyConstraints",
+          "description": "Constraints on this required member, including its nullability."
         },
         "id": {
-          "description": "Unique member name, using the property id grammar.",
-          "$ref": "#/$defs/PropertyId"
+          "$ref": "#/$defs/PropertyId",
+          "description": "Unique member name, using the property id grammar."
         },
         "type": {
-          "description": "Inline member kind or a reference to a shared property type.",
-          "$ref": "#/$defs/PropertyType"
+          "$ref": "#/$defs/PropertyType",
+          "description": "Inline member kind or a reference to a shared property type."
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "type"
-      ]
+      ],
+      "type": "object"
     },
     "Rounding": {
       "description": "FOLD-ARITHMETIC / VAL-ROUND: a rounding site declares its mode explicitly.",
-      "type": "string",
       "enum": [
         "refuse",
         "toward_zero",
         "half_even",
         "half_away_from_zero",
         "floor"
-      ]
+      ],
+      "type": "string"
     },
     "TextFormat": {
       "description": "Well-known string formats of a `text` property.",
       "oneOf": [
         {
+          "const": "email",
           "description": "An RFC 5322 address (`addr-spec`).",
-          "type": "string",
-          "const": "email"
+          "type": "string"
         },
         {
+          "const": "uri",
           "description": "An RFC 3986 URI.",
-          "type": "string",
-          "const": "uri"
+          "type": "string"
         },
         {
+          "const": "uuid",
           "description": "An RFC 9562 UUID in its hyphenated text form.",
-          "type": "string",
-          "const": "uuid"
+          "type": "string"
         }
       ]
     },
@@ -557,20 +524,20 @@
       "description": "A timestamp's declared source-offset policy. Both policies require an\nRFC 3339 date-time with an explicit offset; neither admits a local\ndate-time. Runtime storage canonicalizes both to UTC; raw source\nobservations retain the original offset as source evidence.",
       "oneOf": [
         {
+          "const": "utc",
           "description": "An instant normalized to UTC (`Z`); the source offset is not kept.",
-          "type": "string",
-          "const": "utc"
+          "type": "string"
         },
         {
+          "const": "offset",
           "description": "Source data supplies an offset. The runtime stores the instant in UTC;\nthe original source representation belongs to raw observations.",
-          "type": "string",
-          "const": "offset"
+          "type": "string"
         }
       ]
     },
     "UnitRef": {
+      "additionalProperties": false,
       "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
-      "type": "object",
       "properties": {
         "code": {
           "description": "The unit's code in `system` (UCUM `kg`, `m/s`; QUDT `unit:KiloGM`).",
@@ -580,33 +547,66 @@
           "$ref": "#/$defs/UnitSystem"
         }
       },
-      "additionalProperties": false,
       "required": [
         "system",
         "code"
-      ]
+      ],
+      "type": "object"
     },
     "UnitSystem": {
       "description": "A standard unit vocabulary.",
       "oneOf": [
         {
+          "const": "ucum",
           "description": "The Unified Code for Units of Measure (case-sensitive codes).",
-          "type": "string",
-          "const": "ucum"
+          "type": "string"
         },
         {
+          "const": "qudt",
           "description": "A QUDT unit (`unit:` local name).",
-          "type": "string",
-          "const": "qudt"
+          "type": "string"
         }
       ]
     },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A reusable, named property type: the unit of reuse across object types\n(Foundry \"shared property type\", LinkML `type`).",
+  "properties": {
+    "constraints": {
+      "$ref": "#/$defs/PropertyConstraints",
+      "description": "Constraints on values of this type. Omitted when empty."
+    },
+    "description": {
+      "type": "string"
+    },
+    "markings": {
+      "description": "Classification markings applied to every property using this type.\nOmitted when empty.",
+      "items": {
+        "$ref": "#/$defs/MarkingId"
+      },
+      "type": "array"
+    },
+    "name": {
+      "$ref": "#/$defs/PropertyTypeName",
+      "description": "Unique name within the artifact set (and against registry names)."
+    },
+    "type": {
+      "$ref": "#/$defs/PropertyType",
+      "description": "The value kind."
+    }
+  },
+  "required": [
+    "name",
+    "type"
+  ],
+  "title": "PropertyTypeDef",
+  "type": "object"
 }

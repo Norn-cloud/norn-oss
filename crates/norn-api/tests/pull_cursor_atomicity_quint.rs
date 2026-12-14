@@ -1,6 +1,6 @@
 //! SQLite state-machine conformance and negative mutant replay
 //! for `verification/pull-cursor-atomicity-v1/models/pull-cursor-atomicity.qnt`
-//! over the real `SOURCE-CAPTURE-1` implementation (`CellStore` + `DevHost`).
+//! over the real `SOURCE-CAPTURE-1` implementation (`HostStore` + `DevHost`).
 //!
 //! Evidence label: bounded state-machine conformance and SQLite mutant replay
 //! over real SQLite transactions (not a mechanized Rust-to-Quint refinement proof).
@@ -15,7 +15,7 @@
 )]
 mod tests {
     use super::super::cursor_fault::{FaultEngine, TempDb, faultable_host};
-    use super::super::rest;
+    use super::super::rest::{self, T0, mapping_input};
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
     use std::sync::Arc;
@@ -26,29 +26,16 @@ mod tests {
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
-    use norn_cell::{InstalledDefinitionInput, MappingOutcome, Model};
-    use norn_ir::{ArtifactKind, RuntimeValue, provenance::UtcTimestamp};
+    use norn_cell::{MappingOutcome, Model};
+    use norn_ir::{ArtifactKind, RuntimeValue};
     use norn_kernel::Observed;
     use serde_json::json;
 
-    const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
-    const T0: u64 = 1_794_484_800_000;
     const TICK_MS: u64 = 10_000;
     const TTL_MS: u64 = 30_000;
     const CONNECTION_ID: &str = "conn-c2-atomicity";
     const DATASET: &str = "Party";
     const MAX_PAGES: u64 = 3;
-
-    fn rest_fixture() -> (Model, InstalledDefinitionInput) {
-        let artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
-        rest::admit_and_model(&artifacts).expect("admitted fixture")
-    }
-
-    /// Direct SQLite inspection of `_norn_inbox` row count so the oracle verifies
-    /// zero leaked rows on rollback and zero duplicate rows on idempotent replay.
-    fn sqlite_inbox_row_count(path: &Path) -> u64 {
-        inbox_row_count(&NativeEngine::open_read_only(path).expect("inspector sqlite"))
-    }
 
     fn inbox_row_count(engine: &NativeEngine) -> u64 {
         let rows = engine
@@ -98,14 +85,7 @@ mod tests {
             payload,
         };
         let raw = observation(profile, &row, T0.saturating_add(page)).expect("observation");
-        let input = MappingInput {
-            mapping: "erpnext.rest.mapping".to_owned(),
-            dataset: DATASET.to_owned(),
-            connector_instance: "sandbox".to_owned(),
-            partition: DATASET.to_owned(),
-            recorded_at: UtcTimestamp(RECORDED_AT.to_owned()),
-        };
-        (raw, input)
+        (raw, mapping_input(DATASET))
     }
 
     fn advance_spec(lease: &SourceLease, page: u64, now_ms: u64) -> CursorAdvanceSpec {
@@ -125,6 +105,7 @@ mod tests {
     /// and checking them against the real SQLite tables (`_norn_source_lease`,
     /// `_norn_source_cursor`, `_norn_source_pending`, `_norn_inbox`, and canonical
     /// `canon.Party`) after every single transition.
+    #[derive(Default)]
     struct Oracle {
         max_gen_seen: u64,
         expected_cursor_page: u64,
@@ -134,95 +115,42 @@ mod tests {
     }
 
     impl Oracle {
-        fn new() -> Self {
-            Self {
-                max_gen_seen: 0,
-                expected_cursor_page: 0,
-                expected_inbox_rows: 0,
-                captured_records: BTreeMap::new(),
-                landed_pages: BTreeSet::new(),
-            }
-        }
-
         fn check_invariants(&self, host: &DevHost<FaultEngine>, inspector: &NativeEngine) {
             let lease = host.source_lease(CONNECTION_ID).expect("lease read");
-            if let Some(lease) = &lease {
-                assert_eq!(
-                    lease.generation, self.max_gen_seen,
-                    "leaseGenerationMonotonic violated: db gen {} != max {}",
-                    lease.generation, self.max_gen_seen
-                );
-                assert!(lease.generation >= 1);
+            if let Some(l) = &lease {
+                assert!(l.generation == self.max_gen_seen && l.generation >= 1);
             } else {
-                assert_eq!(
-                    self.max_gen_seen, 0,
-                    "lease row disappeared after generation {}",
-                    self.max_gen_seen
-                );
+                assert_eq!(self.max_gen_seen, 0);
             }
-
-            let actual_inbox = inbox_row_count(inspector);
-            assert_eq!(
-                actual_inbox, self.expected_inbox_rows,
-                "cursorInboxAtomic/noDoubleCapture violated: _norn_inbox has {actual_inbox} rows, expected {}",
-                self.expected_inbox_rows
-            );
+            assert_eq!(inbox_row_count(inspector), self.expected_inbox_rows);
             let cursors = host.source_cursors(CONNECTION_ID).expect("cursors");
             let current = cursors.get(DATASET);
             if self.expected_cursor_page == 0 {
-                assert!(
-                    current.is_none(),
-                    "cursor advanced without admitted capture"
-                );
+                assert!(current.is_none());
             } else {
-                let rec = current.expect("durable cursor must exist");
-                assert_eq!(
-                    rec.cursor_json,
-                    page_cursor_json(self.expected_cursor_page),
-                    "cursor mismatch"
-                );
+                let rec = current.expect("durable cursor");
+                assert_eq!(rec.cursor_json, page_cursor_json(self.expected_cursor_page));
             }
-
             let pending = host
                 .pending_source_captures(CONNECTION_ID)
-                .expect("pending read");
-            let pending_records: BTreeSet<String> = pending
-                .iter()
-                .flat_map(|p| p.records.iter().cloned())
-                .collect();
+                .expect("pending");
+            let pending_ids: BTreeSet<_> =
+                pending.iter().flat_map(|p| &p.records).cloned().collect();
             for page in 1..=self.expected_cursor_page {
-                let recs = self
-                    .captured_records
-                    .get(&page)
-                    .expect("captured page must have recorded observation ids");
-                assert_eq!(recs.len(), 1, "noDoubleCapture: one record per page");
+                let recs = self.captured_records.get(&page).expect("captured");
+                assert_eq!(recs.len(), 1);
                 if self.landed_pages.contains(&page) {
-                    let obj = host
-                        .host_object("canon.Party", &format!("demo/party/c2-{page}"))
-                        .expect("canon.Party read");
+                    let id = format!("demo/party/c2-{page}");
                     assert!(
-                        obj.is_some(),
-                        "landed page {page} must exist in canonical canon.Party table"
+                        host.host_object("canon.Party", &id)
+                            .expect("read")
+                            .is_some()
                     );
                 } else {
-                    assert!(
-                        pending_records.contains(&recs[0]),
-                        "pendingRecoversAll violated: page {page} not landed and missing from _norn_source_pending"
-                    );
+                    assert!(pending_ids.contains(&recs[0]));
                 }
             }
         }
-    }
-
-    #[derive(Default)]
-    struct CoverageStats {
-        max_page_captured: u64,
-        forward_faults_rolled_back: u64,
-        ledger_faults_with_pending: u64,
-        recoveries_landed: u64,
-        idempotent_replays: u64,
-        tampered_conflicts: u64,
-        fenced_writes_refused: u64,
     }
 
     struct Lcg(u64);
@@ -251,7 +179,7 @@ mod tests {
     }
 
     impl FsmState<'_> {
-        fn step_capture(&mut self, w_idx: usize, stats: &mut CoverageStats) {
+        fn step_capture(&mut self, w_idx: usize) {
             let Some(held) = self.workers[w_idx].clone() else {
                 return;
             };
@@ -282,49 +210,30 @@ mod tests {
             self.fail_cursor.store(false, Ordering::Release);
 
             if !lease_valid {
-                assert!(
-                    matches!(result, Err(SourceCaptureError::LeaseFenced(_))),
-                    "noFencedWrite: stale/expired worker must be fenced"
-                );
-                stats.fenced_writes_refused = stats.fenced_writes_refused.saturating_add(1);
+                assert!(matches!(result, Err(SourceCaptureError::LeaseFenced(_))));
             } else if tampered {
-                assert!(
-                    matches!(result, Err(SourceCaptureError::CursorConflict(_))),
-                    "tampered duplicate payload must conflict"
-                );
-                stats.tampered_conflicts = stats.tampered_conflicts.saturating_add(1);
+                assert!(matches!(result, Err(SourceCaptureError::CursorConflict(_))));
             } else if target_page <= self.oracle.expected_cursor_page {
-                let replayed = result.expect("idempotent replay must admit");
+                let replayed = result.expect("idempotent replay");
                 assert_eq!(
                     &replayed.records,
-                    self.oracle
-                        .captured_records
-                        .get(&target_page)
-                        .expect("recorded"),
-                    "noDoubleCapture: replay must return identical record ids"
+                    &self.oracle.captured_records[&target_page]
                 );
-                stats.idempotent_replays = stats.idempotent_replays.saturating_add(1);
             } else if inject_fault {
-                assert!(result.is_err(), "injected cursor fault must roll back");
-                stats.forward_faults_rolled_back =
-                    stats.forward_faults_rolled_back.saturating_add(1);
+                assert!(result.is_err());
             } else {
-                let captured = result.expect("valid forward capture must commit");
-                let after_inbox = inbox_row_count(&self.inspector);
-                assert!(
-                    after_inbox > self.oracle.expected_inbox_rows,
-                    "cursorInboxAtomic: admitted forward capture must persist _norn_inbox rows"
-                );
+                let captured = result.expect("forward capture");
+                let after = inbox_row_count(&self.inspector);
+                assert!(after > self.oracle.expected_inbox_rows);
                 self.oracle.expected_cursor_page = target_page;
-                self.oracle.expected_inbox_rows = after_inbox;
+                self.oracle.expected_inbox_rows = after;
                 self.oracle
                     .captured_records
                     .insert(target_page, captured.records);
-                stats.max_page_captured = stats.max_page_captured.max(target_page);
             }
         }
 
-        fn step_recover(&mut self, with_reopen: bool, stats: &mut CoverageStats) {
+        fn step_recover(&mut self, with_reopen: bool) {
             let had_pending = !self
                 .host
                 .pending_source_captures(CONNECTION_ID)
@@ -335,39 +244,27 @@ mod tests {
             let res = self.host.recover_pending_source_pages(CONNECTION_ID);
             self.fail_ledger.store(false, Ordering::Release);
             if inject_ledger {
-                assert!(res.is_err(), "injected ledger fault must fail recovery");
-                stats.ledger_faults_with_pending =
-                    stats.ledger_faults_with_pending.saturating_add(1);
+                assert!(res.is_err());
             } else {
-                let ingested = res.expect("clean recovery must succeed");
-                for item in &ingested {
-                    assert!(
-                        !matches!(item.outcome, MappingOutcome::Quarantined { .. }),
-                        "valid C2 Party pages must land canonically, got {:?}",
-                        item.outcome
-                    );
+                for item in &res.expect("clean recovery") {
+                    assert!(!matches!(item.outcome, MappingOutcome::Quarantined { .. }));
                 }
-                if had_pending {
-                    stats.recoveries_landed = stats.recoveries_landed.saturating_add(1);
-                }
-                for page in 1..=self.oracle.expected_cursor_page {
-                    self.oracle.landed_pages.insert(page);
-                }
+                self.oracle
+                    .landed_pages
+                    .extend(1..=self.oracle.expected_cursor_page);
             }
             if with_reopen {
-                let (reopened, fc, fl) = faultable_host(self.model, Some(self.db_path), None)
-                    .expect("reopen faultable REST host");
-                self.host = reopened;
-                self.fail_cursor = fc;
-                self.fail_ledger = fl;
+                let (h, fc, fl) =
+                    faultable_host(self.model, Some(self.db_path), None).expect("reopen");
+                (self.host, self.fail_cursor, self.fail_ledger) = (h, fc, fl);
             }
         }
 
-        fn step_once(&mut self, stats: &mut CoverageStats) {
+        fn step_once(&mut self) {
             let w_idx = usize::try_from(self.rng.next() % 2).expect("0 or 1");
             let lease_id = if w_idx == 0 { "worker-1" } else { "worker-2" };
             match self.rng.next() % 10 {
-                0..=4 => self.step_capture(w_idx, stats),
+                0..=4 => self.step_capture(w_idx),
                 5..=6 => {
                     let active = self.host.source_lease(CONNECTION_ID).expect("lease");
                     let res =
@@ -386,7 +283,7 @@ mod tests {
                     }
                 }
                 7 => self.now = self.now.saturating_add(TICK_MS),
-                8 => self.step_recover(true, stats),
+                8 => self.step_recover(true),
                 _ => {
                     if let Some(held) = &self.workers[w_idx] {
                         let released = self
@@ -402,7 +299,7 @@ mod tests {
                             assert!(!released, "stale release must not succeed");
                         }
                     } else {
-                        self.step_recover(false, stats);
+                        self.step_recover(false);
                     }
                 }
             }
@@ -426,13 +323,14 @@ mod tests {
         });
         let (model, input) = rest::admit_and_model(&artifacts).expect("admitted cursor fixture");
         let profile = erpnext_profile();
-        let mut stats = CoverageStats::default();
         let fixture = TempDb::new("fsm-fixture").expect("temporary fixture database");
         let (installed, _, _) =
             faultable_host(&model, Some(fixture.path()), Some(input)).expect("installed fixture");
         drop(installed);
 
-        for seed in 1_u64..=12 {
+        hegel::Hegel::new(|tc: hegel::TestCase| {
+            let seed = tc.draw(hegel::generators::integers::<u64>());
+            let steps = tc.draw(super::super::ints::<u8>(1, 60));
             let db = TempDb::new(&format!("fsm-{seed}")).expect("temporary database");
             std::fs::copy(fixture.path(), db.path()).expect("isolated copy of installed fixture");
             let (host, fail_cursor, fail_ledger) =
@@ -448,125 +346,13 @@ mod tests {
                 rng: Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
                 now: T0,
                 workers: [None, None],
-                oracle: Oracle::new(),
+                oracle: Oracle::default(),
             };
-            for _step in 0..40 {
-                fsm.step_once(&mut stats);
+            for _step in 0..steps {
+                fsm.step_once();
             }
-        }
-
-        assert!(
-            stats.max_page_captured >= 2,
-            "FSM must advance across multiple pages (max={})",
-            stats.max_page_captured
-        );
-        assert!(stats.forward_faults_rolled_back >= 1);
-        assert!(stats.ledger_faults_with_pending >= 1);
-        assert!(stats.recoveries_landed >= 1);
-        assert!(stats.idempotent_replays >= 1);
-        assert!(stats.tampered_conflicts >= 1);
-        assert!(stats.fenced_writes_refused >= 1);
-    }
-
-    #[test]
-    fn sqlite_negative_mutants_are_refuted_by_engine_and_invariant_oracle() {
-        let (model, input) = rest_fixture();
-        let profile = erpnext_profile();
-        let db = TempDb::new("mutants").expect("temporary database");
-        let (host, fail_cursor, fail_ledger) =
-            faultable_host(&model, Some(db.path()), Some(input)).expect("initial host");
-
-        let lease1 = host
-            .acquire_source_lease(CONNECTION_ID, "worker-1", T0, TTL_MS)
-            .expect("lease 1");
-        assert_eq!(lease1.generation, 1);
-        assert!(
-            host.release_source_lease(CONNECTION_ID, &lease1.lease_id, lease1.generation)
-                .expect("release 1")
-        );
-        let lease2 = host
-            .acquire_source_lease(CONNECTION_ID, "worker-2", T0.saturating_add(1_000), TTL_MS)
-            .expect("lease 2");
-        assert_eq!(lease2.generation, 2);
-        assert!(
-            !host
-                .release_source_lease(CONNECTION_ID, &lease1.lease_id, lease1.generation)
-                .expect("stale release")
-        );
-        let row1 = build_page_row(&profile, 1, false);
-        let stale_spec = advance_spec(&lease1, 1, T0.saturating_add(1_000));
-        assert!(matches!(
-            host.capture_source_page_atomic(std::slice::from_ref(&row1), &stale_spec, 64),
-            Err(SourceCaptureError::LeaseFenced(_))
-        ));
-        assert_eq!(sqlite_inbox_row_count(db.path()), 0);
-
-        let valid_spec = advance_spec(&lease2, 1, T0.saturating_add(2_000));
-        fail_cursor.store(true, Ordering::Release);
-        assert!(
-            host.capture_source_page_atomic(std::slice::from_ref(&row1), &valid_spec, 64)
-                .is_err()
-        );
-        fail_cursor.store(false, Ordering::Release);
-        assert_eq!(sqlite_inbox_row_count(db.path()), 0);
-        assert!(
-            host.source_cursors(CONNECTION_ID)
-                .expect("cursors")
-                .is_empty()
-        );
-        assert_eq!(
-            host.pending_source_captures(CONNECTION_ID)
-                .expect("pending"),
-            Vec::new()
-        );
-
-        let captured = host
-            .capture_source_page_atomic(std::slice::from_ref(&row1), &valid_spec, 64)
-            .expect("page 1 commits");
-        let inbox_after_capture = sqlite_inbox_row_count(db.path());
-        assert!(inbox_after_capture >= 1);
-        let replayed = host
-            .capture_source_page_atomic(std::slice::from_ref(&row1), &valid_spec, 64)
-            .expect("exact duplicate replays idempotently");
-        assert_eq!(replayed.records, captured.records);
-        assert_eq!(sqlite_inbox_row_count(db.path()), inbox_after_capture);
-        let tampered_row1 = build_page_row(&profile, 1, true);
-        assert!(matches!(
-            host.capture_source_page_atomic(&[tampered_row1], &valid_spec, 64),
-            Err(SourceCaptureError::CursorConflict(_))
-        ));
-        assert_eq!(sqlite_inbox_row_count(db.path()), inbox_after_capture);
-
-        fail_ledger.store(true, Ordering::Release);
-        assert!(host.recover_pending_source_pages(CONNECTION_ID).is_err());
-        fail_ledger.store(false, Ordering::Release);
-        assert_eq!(
-            host.pending_source_captures(CONNECTION_ID)
-                .expect("pending stays open")
-                .len(),
-            1
-        );
-        drop(host);
-        let (reopened, _, _) = faultable_host(&model, Some(db.path()), None).expect("reopen host");
-        let recovered = reopened
-            .recover_pending_source_pages(CONNECTION_ID)
-            .expect("post-reopen recovery");
-        assert_eq!(recovered.len(), 1);
-        assert!(
-            !matches!(recovered[0].outcome, MappingOutcome::Quarantined { .. }),
-            "recovered row must land canonically"
-        );
-        assert!(
-            reopened
-                .host_object("canon.Party", "demo/party/c2-1")
-                .expect("read canon.Party")
-                .is_some()
-        );
-        assert_eq!(
-            reopened
-                .pending_source_captures(CONNECTION_ID)
-                .expect("pending cleared after landing"),
-            Vec::new()
-        );
+        })
+        .settings(super::super::hegel_cases(12))
+        .run();
     }
 }

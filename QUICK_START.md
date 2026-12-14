@@ -28,7 +28,7 @@ git clone https://github.com/Norn-cloud/norn-oss && cd norn
 (cd tools/norn-ts && bun install --frozen-lockfile && bun src/cli.ts setup)
 ```
 
-You can also run `scripts/dev/fetch-local-runtime.sh` from the repository root.
+Or run `bun scripts/dev/fetch-local-runtime.ts` from the repo root.
 When `NORN_CHECKER_WASM_PKG` and `NORN_DEV_HOST_BIN` are unset, the TypeScript
 CLI uses that cache automatically.
 
@@ -47,7 +47,7 @@ rustup target add wasm32-unknown-unknown
 cargo install --locked wasm-bindgen-cli --version 0.2.129
 
 # the checker as WASM, which the TypeScript tools load
-crates/norn-checker-wasm/scripts/build-pkg.sh
+bun crates/norn-checker-wasm/scripts/build-pkg.ts
 # an absolute path, even when CARGO_TARGET_DIR is relative
 TARGET="$(cd "${CARGO_TARGET_DIR:-target}" && pwd)"
 export NORN_CHECKER_WASM_PKG="$TARGET/norn-checker-wasm/pkg"
@@ -106,7 +106,7 @@ artifacts with diagnostics. The report includes a canonical receipt and its SHA-
 For execution, embed `norn-cell::SqliteCell` through the `norn-kernel::CellHost`
 interface. Its [cell host tests](crates/norn-cell/tests/cell_host.rs) exercise
 transactional commit, idempotent delivery and recovery against the real SQLite host.
-Run the retained core gates with `bash scripts/ci/core.sh`.
+Run core checks with `moon run scripts:core`.
 
 # Run the product packs locally
 
@@ -115,7 +115,7 @@ template gives it the product packs (canon, ERPNext, Shopify, Odoo, sources,
 Arabic locale) exactly as a hosted tenant provisions them, plus their synthetic
 exports. Prerequisites, from this checkout: Rust 1.100.0, Bun 1.4.5 and
 `bun install --frozen-lockfile` in `tools/norn-ts`; Studio also needs the
-checker WASM (`wasm-bindgen-cli` 0.2.129, as above; `build-pkg.sh` runs
+checker WASM (`wasm-bindgen-cli` 0.2.129, as above; `build-pkg.ts` runs
 binaryen 132.0.0's `wasm-opt` through `npx`, so it needs the network once, or
 `NORN_WASM_OPT=0` to skip it).
 
@@ -134,19 +134,13 @@ mapping quarantines, stops `norn dev` with exit 3 and the reason. While it
 runs, `POST /v1/observations:load` takes further slices of an export (at most
 100 rows and 8 page commits each) through the same path.
 
-Studio over the running cell, with live updates:
-
-```sh
-cd apps/studio && bun install --frozen-lockfile && bun run checker && bun run build
-bun run local --project /tmp/packs                       # http://127.0.0.1:5180
-bun run local --project /tmp/packs --as reviewer --port 5181
-```
-
 `norn dev` serves two local principals with every grant: the manifest's actor
 (`.norn/dev.token`) and its reviewer (`.norn/dev.reviewer.token`). An approval
 admits against the hosted roles (`viewer`, `member`, `admin`, `owner`); a call
-it gates waits until someone other than its requester decides it, so ask in one
-Studio and decide in the reviewer's. Holding every role is not holding every action: an action whose `access` names a
-policy is decided by that policy for both principals, as on a hosted cell. See
-[the checked TypeScript recipes](docs/authoring/agent-handbook.md) for examples
-with approval actions, laws, and access policies.
+it gates waits until someone other than its requester decides it—use the
+reviewer token against the local HTTP API (Studio lives in a separate
+repository, with shared fixtures under `apps/studio/test/fixtures/`). Holding
+every role is not holding every action: an action whose `access` names a
+policy is decided by that policy for both principals, as on a hosted cell.
+See [the checked TypeScript recipes](docs/authoring/agent-handbook.md) for
+examples with approval actions, laws, and access policies.

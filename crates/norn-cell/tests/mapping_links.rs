@@ -8,6 +8,7 @@
     reason = "synthetic mapped-link correspondence"
 )]
 
+use crate::hegel_support::{Gen, TestCase, VecOf, assert_hegel, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -15,7 +16,7 @@ use std::sync::OnceLock;
 
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{CellError, CellStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
+use norn_cell::{CellError, HostStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
 use norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
 use norn_ir::{ArtifactEnvelope, FactRef, ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{LogicalTime, ObservationEvent, ObservationId, Observed, Provenance};
@@ -35,7 +36,7 @@ const CUSTOMER: &str = "demo/party/customer";
 
 const SCOPE: &str = "org_demo/dev";
 const OWNER: &str = "demo/party/owner";
-fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
+fn setup_store(open: impl FnOnce() -> HostStore) -> Cell {
     let cell = SqliteCell::new(open(), SCOPE, |_| BTreeMap::new()).expect("cell");
     norn_cell::check_link_plans_against_wide_scope(true);
     cell
@@ -88,6 +89,37 @@ fn named_entry<'a>(array: &'a mut [Value], field: &str, name: &str) -> &'a mut V
 }
 
 fn many_holding(arts: &mut [ArtifactEnvelope]) {
+    use norn_ir::v2::{
+        core::{BinOp, Block, Literal, Op},
+        ty::CoreType,
+    };
+    let key = norn_testkit::core_program::Program::build(|p| {
+        let text = crate::core_builders::text_ty();
+        let owner = p.read(text.clone(), "input", &[], "owner_ref");
+        let clear = p.text("clear");
+        let cond = p.binary(CoreType::Bool, BinOp::Eq, owner, clear);
+        let nullable = CoreType::Option {
+            inner: Box::new(text),
+        };
+        let none = p.bind(
+            nullable.clone(),
+            Op::Const {
+                value: Literal::None,
+            },
+        );
+        let result = |result| Block {
+            lets: Vec::new(),
+            result,
+        };
+        p.bind(
+            nullable,
+            Op::If {
+                cond,
+                then: result(none),
+                otherwise: result(owner),
+            },
+        )
+    });
     edit_artifact(arts, "canon.Holding.entity", |a| {
         entries(&mut a["payload"]["objectType"], "links").push(
             json!({"id":"peers","target":"canon.Party","cardinality":{"to":"many","from":"many"}}),
@@ -98,7 +130,7 @@ fn many_holding(arts: &mut [ArtifactEnvelope]) {
             let map = named_entry(entries(&mut a["payload"], "maps"), "id", "holding");
             let l = named_entry(entries(map, "links"), "link", "owner");
             l["link"] = json!("peers");
-            l["key"] = json!("input.owner_ref == 'clear' ? null : input.owner_ref");
+            l["key"] = json!(key);
         });
     }
 }
@@ -161,7 +193,6 @@ fn observed_row(
     (raw, input)
 }
 
-/// Source versions order lexicographically and the snapshot precedes numbered events.
 pub(crate) fn retain_in(
     cell: &mut Cell,
     system: &str,
@@ -170,7 +201,7 @@ pub(crate) fn retain_in(
     partition: &str,
 ) -> String {
     let delivery = cell
-        .store()
+        .owner()
         .export_commit_count()
         .expect("delivery sequence");
     let (raw, input) = observed_row(system, row, event, partition, Some(delivery));
@@ -188,18 +219,18 @@ fn raw_of(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
 }
 
 fn claims(cell: &Cell) -> Vec<norn_ir::mapping::ObservedLinkClaim> {
-    cell.store()
+    cell.owner()
         .read()
         .observed_link_claims()
         .expect("link claims")
 }
 
 fn commit_count(cell: &Cell) -> u64 {
-    cell.store().export_commit_count().expect("commit count")
+    cell.owner().export_commit_count().expect("commit count")
 }
 
 fn graph(cell: &Cell) -> BTreeSet<Edge> {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let mut g = BTreeSet::new();
     for c in rd.observed_link_claims().expect("claims") {
         for l in rd
@@ -213,7 +244,7 @@ fn graph(cell: &Cell) -> BTreeSet<Edge> {
 }
 
 fn count_snapshot(cell: &Cell) -> (usize, usize) {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     [
         "canon.Item",
         "canon.Party",
@@ -234,11 +265,11 @@ fn count_snapshot(cell: &Cell) -> (usize, usize) {
 }
 
 fn ledger(cell: &Cell) -> Vec<LedgerEntry> {
-    cell.store().read().ledger(0).expect("ledger")
+    cell.owner().read().ledger(0).expect("ledger")
 }
 
 fn end_state(cell: &Cell, entries: &[LedgerEntry]) -> Vec<String> {
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let mut st = Vec::new();
     let lim = ReactiveLimits {
         max_scan: 10_000,
@@ -438,14 +469,27 @@ fn deliver(single: &mut Cell, by_page: &mut Cell, many: bool, batches: &[Vec<Ste
     }
 }
 
-#[tokio::test]
-async fn obs_page_commits_export_and_restore_with_their_members() {
+#[test]
+fn mapping_page_restore_preserves_generated_events() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(4, |tc| {
+        let event = draw(&tc, "[1-9][0-9]{0,5}");
+        runtime.block_on(obs_page_commits_export_and_restore_with_their_members(
+            &event,
+        ));
+    });
+}
+
+async fn obs_page_commits_export_and_restore_with_their_members(event: &str) {
     let dir = tempfile::tempdir().expect("dir");
     let mut cell = setup(&dir.path().join("paged.sqlite"));
     let rows = snapshot_rows();
     let mut pages: Vec<(MappingInput, Vec<Observed<RuntimeValue>>)> = Vec::new();
     for r in rows.iter().rev() {
-        let (raw, inp) = raw_of(r, "1");
+        let (raw, inp) = raw_of(r, event);
         match pages.last_mut() {
             Some((cur, ms)) if cur.dataset == inp.dataset => ms.push(raw),
             _ => pages.push((inp, vec![raw])),
@@ -458,14 +502,14 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
     }
     let mut exp = norn_cell::export::Exporter::local(&dir.path().join("export")).expect("exp");
     for seq in 1..=commit_count(&cell) {
-        exp.append(&cell.store().export_record(seq).expect("j").expect("r"))
+        exp.append(&cell.owner().export_record(seq).expect("j").expect("r"))
             .await
             .expect("a");
     }
     let manifest = exp.verify().await.expect("v");
     let target = dir.path().join("restored.sqlite");
-    let model = cell.store().model().clone();
-    CellStore::restore_from(
+    let model = cell.owner().model().clone();
+    HostStore::restore_from(
         &mut exp,
         &target,
         model.clone(),
@@ -476,7 +520,7 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
     .await
     .expect("res");
     let restored = SqliteCell::new(
-        CellStore::open(&target, model, StoreOptions::default()).expect("o"),
+        HostStore::open(&target, model, StoreOptions::default()).expect("o"),
         SCOPE,
         |_| BTreeMap::new(),
     )
@@ -486,13 +530,14 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
         end_state(&cell, &ledger(&cell))
     );
     assert_eq!(
-        restored.store().read().dump().expect("d"),
-        cell.store().read().dump().expect("d")
+        restored.owner().read().dump().expect("d"),
+        cell.owner().read().dump().expect("d")
     );
 }
 
-#[test]
-fn obs_page_members_trace_under_the_default_budget() {
+#[hegel::test(cases(5))]
+fn obs_page_members_trace_under_the_default_budget(tc: TestCase) {
+    let selected = draw(&tc, 1u32..=500);
     let dir = tempfile::tempdir().expect("dir");
     let mut cell = setup(&dir.path().join("traced.sqlite"));
     let rows = snapshot_rows();
@@ -519,9 +564,13 @@ fn obs_page_members_trace_under_the_default_budget() {
     {
         cell.process_mapping_page(&id).expect("p");
     }
-    let rd = cell.store().read();
+    let rd = cell.owner().read();
     let obj = rd
-        .object(MAIN_WORLD, "canon.OrderLine", "demo/order/00042/line/1")
+        .object(
+            MAIN_WORLD,
+            "canon.OrderLine",
+            &format!("demo/order/{selected:05}/line/1"),
+        )
         .expect("r")
         .expect("l");
     let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
@@ -536,24 +585,40 @@ fn obs_page_members_trace_under_the_default_budget() {
         )
         .expect("t")
         .expect("s");
-    assert!(format!("{traced:?}").contains("SYN-ERPNEXT-order-00042"));
+    assert!(format!("{traced:?}").contains(&format!("SYN-ERPNEXT-order-{selected:05}")));
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    #[test]
-    fn obs_link_pending_order_and_redelivery_independence(priorities in proptest::collection::vec(0u8..=255, 7), repeat in 1usize..4) {
-        let dir = tempfile::tempdir().expect("dir");
-        let mut cell = setup(&dir.path().join("gen.sqlite"));
-        let rows = snapshot_rows();
-        let mut order: Vec<_> = (0..7).collect();
-        order.sort_by_key(|i| (priorities[*i], *i));
-        for i in order { for _ in 0..repeat { capture(&mut cell, "erpnext", &rows[i], "snapshot"); } }
-        proptest::prop_assert_eq!(count_snapshot(&cell), (10, 0));
-        let exp: BTreeSet<_> = claims(&cell).into_iter().filter_map(|c| c.target.map(|t| (c.source_type.0, c.source_key, c.role.0, t.object_type.0, t.key))).collect();
-        proptest::prop_assert_eq!(graph(&cell), exp);
-        proptest::prop_assert_eq!(claims(&cell).len(), 12);
+#[hegel::test(cases(12))]
+fn obs_link_pending_order_and_redelivery_independence(tc: TestCase) {
+    let priorities = draw(&tc, VecOf(0u8..=255, 7usize..=7));
+    let repeat = draw(&tc, 1usize..4);
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("gen.sqlite"));
+    let rows = snapshot_rows();
+    let mut order: Vec<_> = (0..7).collect();
+    order.sort_by_key(|i| (priorities[*i], *i));
+    for i in order {
+        for _ in 0..repeat {
+            capture(&mut cell, "erpnext", &rows[i], "snapshot");
+        }
     }
+    assert_eq!(count_snapshot(&cell), (10, 0));
+    let exp: BTreeSet<_> = claims(&cell)
+        .into_iter()
+        .filter_map(|c| {
+            c.target.map(|t| {
+                (
+                    c.source_type.0,
+                    c.source_key,
+                    c.role.0,
+                    t.object_type.0,
+                    t.key,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(graph(&cell), exp);
+    assert_eq!(claims(&cell).len(), 12);
 }
 
 fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
@@ -587,10 +652,15 @@ fn check_link_plans(many: bool, steps: &[Step]) -> Vec<&'static str> {
     outcomes
 }
 
-#[test]
-fn obs_link_dispute_does_not_end_plan_checks() {
+#[hegel::test(cases(5))]
+fn obs_link_dispute_does_not_end_plan_checks(tc: TestCase) {
+    let event = draw(&tc, 1u8..200);
     for (many, row) in [(false, 6), (true, 4)] {
-        let steps = [(row, 1, 3), (row, 2, 3), (0, 0, 4)];
+        let steps = [
+            (row, 1, event),
+            (row, 2, event),
+            (0, 0, event.saturating_add(1)),
+        ];
         assert_eq!(
             check_link_plans(many, &steps),
             ["compared", "quarantined", "compared"]
@@ -598,29 +668,28 @@ fn obs_link_dispute_does_not_end_plan_checks() {
     }
 }
 
-proptest::proptest! {
-    #![proptest_config({
-        let cases = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24);
-        assert!(cases > 0, "mapped link checks require at least one case");
-        proptest::test_runner::Config::with_cases(cases)
-    })]
-    #[test]
-    fn obs_link_narrowed_plans_equal_wide_plans(
-        many in proptest::bool::ANY,
-        steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
-    ) {
-        assert_eq!(check_link_plans(many, &steps).len(), steps.len());
-    }
+#[hegel::test(cases(256))]
+fn obs_link_narrowed_plans_equal_wide_plans(tc: TestCase) {
+    let many = draw(&tc, Gen(gs::booleans()));
+    let steps = draw(&tc, VecOf((0u8..7, 0u8..4, 1u8..6), 1..18));
+    assert_eq!(check_link_plans(many, &steps).len(), steps.len());
+}
 
-    #[test]
-    fn obs_page_equiv_pages_equal_one_by_one(
-        many in proptest::bool::ANY,
-        batches in proptest::collection::vec(proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..9), 1..4),
-    ) {
-        let dir = tempfile::tempdir().expect("dir");
-        let (mut single, mut paged) = equiv_cells(dir.path(), many);
-        deliver(&mut single, &mut paged, many, &batches);
-        let same = same_end_state(&single, &paged);
-        proptest::prop_assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
-    }
+#[hegel::test(cases(256))]
+fn obs_page_equiv_pages_equal_one_by_one(tc: TestCase) {
+    let many = draw(&tc, Gen(gs::booleans()));
+    let batches = if tc.draw(gs::weighted_booleans(0.1)) {
+        vec![
+            vec![(5, 2, 1), (5, 0, 4)],
+            vec![(0, 0, 1), (2, 0, 1), (5, 1, 4)],
+            vec![(4, 0, 1), (5, 0, 1)],
+        ]
+    } else {
+        draw(&tc, VecOf(VecOf((0u8..7, 0u8..4, 1u8..6), 1..9), 1..4))
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let (mut single, mut paged) = equiv_cells(dir.path(), many);
+    deliver(&mut single, &mut paged, many, &batches);
+    let same = same_end_state(&single, &paged);
+    assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
 }

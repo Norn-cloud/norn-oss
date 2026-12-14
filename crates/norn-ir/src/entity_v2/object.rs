@@ -1,44 +1,35 @@
-//! Object types, their properties, identity, defaults, and computed
-//! properties (as extended by
-//! with single inheritance, implemented interfaces, and
-//! resource status.
+//! Object types declare properties, identity, defaults, computed properties,
+//! single inheritance, implemented interfaces, and resource status.
 //!
-//! An [`ObjectTypeDef`] declares [`Property`]s and its `identity`: zero or
-//! more [`KeySpec`]s, each an ordered list of property ids (one id for a
-//! single key, several for a composite key) with an optional declared
-//! [`IdentityRule`] (per-component [`Normalization`] and a reference to an
-//! entity-resolution policy, resolved by ). A property may declare a
-//! literal [`DefaultValue`] or be `computed` from a ZEN Expression, which makes
-//! it read-only.
+//! An [`ObjectTypeDef`] declares [`Property`]s and an `identity` made from
+//! [`KeySpec`]s. Each key is an ordered list of property ids and may declare an
+//! [`IdentityRule`] with per-component [`Normalization`] and an optional
+//! entity-resolution policy. A property may have a literal [`DefaultValue`] or
+//! be `computed` from a typed Core program, which makes it read-only.
 //!
 //! Rules that shape the wire:
 //!
-//! - **Keys are the object's own business identity.** The identity of a record
-//!   in an external system (`ERPNext.Employee/EMP182`) is provenance carried
-//!   per source system on ingested facts (), not a
-//!   key property: several source identities may resolve to one object, and
-//!   flattening them into one key is forbidden.
-//! - **Key order is significant.** A key value is the ordered tuple of its
-//!   components; `[company, number]` and `[number, company]` encode different
-//!   tuples (and enforce the same uniqueness, so declaring both is redundant).
+//! - **Keys are the object's own business identity.** An identity in an
+//!   external system (`ERPNext.Employee/EMP182`) is provenance on ingested
+//!   facts, not a key property: several source identities may resolve to one
+//!   object, so flattening them into one key is forbidden.
+//! - **Key order is significant.** `[company, number]` and `[number, company]`
+//!   are different ordered tuples; declaring both is redundant.
 //! - **Defaults are literals.** A default is a JSON literal of the property's
-//!   type, never an expression: a clock- or context-dependent initial value is
-//!   an action input. Integer and decimal defaults are exact decimal strings
-//!   (`"0.00"`), never JSON numbers (OPEN-DECISIONS ).
-//! - **Omitted vs `null`** follows optional members may be omitted, and
-//!   an explicit `null` is rejected, including `"default": null` (an absent
-//!   default already means "no value").
-//!
+//!   type, never an expression. A clock- or context-dependent initial value is
+//!   an action input. Integer and decimal defaults use exact decimal strings
+//!   (for example, `"0.00"`), never JSON numbers.
+//! - Optional members may be omitted, but an explicit `null` is rejected. An
+//!   absent default means that the property has no default value.
 //! - **The name's namespace is the domain namespace.** `retail.Sku` is in the
 //!   `retail` domain; there is no separate `domain` member to disagree with
-//!   it. A tenant's types are named in its extension namespace
+//!   it. A tenant's types use its extension namespace
 //!   (`acme.WholesaleCustomer`).
 //! - **Inheritance only narrows.** A subtype inherits every property, link,
 //!   key, invariant, and implemented interface of its single supertype;
 //!   redeclaring an inherited property or link id may only narrow it.
-//! - **Links** ([`super::link`]) and **invariants** ([`super::invariant`])
-//!   arrived with; declared **lifecycles**
-//!   ([`super::lifecycle`]) with.
+//! - Links ([`super::link`]), invariants ([`super::invariant`]), and lifecycles
+//!   ([`super::lifecycle`]) are declared on the object type.
 //!
 //! Every consistency rule (names, key components, admissible key kinds,
 //! nullability, normalization applicability, default type checks) is a
@@ -56,7 +47,8 @@ use super::property::{PROPERTY_TYPE_NAME_PATTERN, PropertyConstraints, PropertyT
 use super::status::ResourceStatus;
 use crate::members::{WholeNumber, present_non_null};
 use crate::posting::AccountingLegDeclaration;
-use crate::{JsonValue, MarkingId, ZenExpression};
+use crate::v2::core::CoreProgram;
+use crate::{JsonValue, MarkingId};
 
 /// Grammar of an [`ObjectTypeName`] (published as the schema `pattern`;
 /// `norn-checker` enforces it).
@@ -376,17 +368,15 @@ pub struct Property {
     /// by the checker and cannot be removed by narrowing. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
-    /// A ZEN Expression over the object's other properties. A computed
-    /// property is derived and read-only: no action writes it, and it has no
-    /// default. It reads the object through `self` (`self.quantity`); the
-    /// checker parses it and types it.
+    /// A total Core program over direct properties of the current snapshot.
+    /// Its result must fit the declared type. Actions cannot write it.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenExpression")]
-    pub computed: Option<ZenExpression>,
+    #[schemars(with = "CoreProgram")]
+    pub computed: Option<CoreProgram>,
     /// Optional sibling property name carrying the ISO 4217 currency code for
     /// this monetary amount property.
     #[serde(

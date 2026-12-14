@@ -1,0 +1,1287 @@
+import { appendFileSync, fstatSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, resolve } from "node:path"
+import {
+  type AppError,
+  Effect,
+  type EnvMap,
+  ScriptError,
+  closeSync,
+  constants,
+  currentEnv,
+  currentProcess,
+  existsSync,
+  isRegularFile,
+  lstatSync,
+  openSync,
+  readFileBytes,
+  readFileText,
+  readdirSync,
+  repoRootFromScript,
+  runCapture,
+  runCaptureBytes,
+  runChecked,
+  runMain,
+  writeLine,
+} from "./lib/runtime.ts"
+
+export const REPO = repoRootFromScript(import.meta.dir, 2)
+export const GROUPS = ["native-1", "native-2", "checks"] as const
+export const CHECKS_LINT = new Set(["rust:clippy", "guard:clippy", "wasm:target", "norn-ref:check"])
+export const CHECKS_CELL = new Set(["wasm:demo", "wasm:compare-cell"])
+
+export const ARCHIVE_SUBSETS: Readonly<Record<"lint" | "cell", ReadonlySet<string>>> = {
+  lint: CHECKS_LINT,
+  cell: new Set([...CHECKS_CELL, "wasm:cell", "wasm:cell-conformance", "wasm:cell-oracle", "wasm:demo-build"]),
+}
+
+export const EXPLICIT_GROUPS = ["duckdb", "docs"] as const
+export const ALWAYS: Readonly<Record<string, readonly string[]>> = {
+  core: ["scripts:secrets", "scripts:guards"],
+}
+export const CORE_GROUP = "scripts:core-checks"
+export const SHARED = "rust:shared"
+export const CRATE_TAG = "rust-crate"
+export const CRATE_SCOPED = new Set([
+  "rust:tests-1",
+  "rust:tests-2",
+  "rust:doctest",
+  "rust:clippy",
+  "rust:doc",
+])
+export const SHARD_1_CRATES = new Set(["norn-cell", "norn-checker", "norn-ir"])
+export const DOCS_ONLY_EXCLUDED_PREFIXES = [
+  "crates/norn-skeleton-guard/",
+  "scripts/",
+  ".github/",
+  ".moon/",
+] as const
+
+export const STALE_PROOF_SUITE = "norn-checker"
+export const STALE_PROOF_TEST = "obligations::quint::driver::tests::recorded_guarantees_match_bound_results"
+export const STALE_PROOF_ARTIFACTS = new Set([
+  "constitution.Melt.entity",
+  "constitution.fine_mass.law",
+  "constitution.melt.convert.action",
+  "core.units",
+  "core.Process.interface",
+  "core.Conversion.interface",
+])
+export const STALE_PROOF_README = "crates/norn-checker/README.md"
+export const STALE_PROOF_ANCHOR = "fresh-bounded-capture"
+export const MAX_JUNIT_BYTES = 16 * 1024 * 1024
+
+const STALE_PROOF_RE =
+  /\b(?:original|mutant) goal \d+: stale artifacts \{([^{}\r\n]{1,512})\}, rerun the bounded backend and bind fresh evidence\b/g
+
+export interface MoonTaskDep {
+  readonly target: string
+}
+
+export interface MoonTask {
+  readonly deps?: readonly MoonTaskDep[]
+  readonly inputFiles?: unknown
+  readonly inputGlobs?: unknown
+  readonly inputEnv?: readonly string[]
+  readonly options?: { readonly runInCI?: boolean }
+  readonly target?: string
+}
+
+export type MoonTasksMap = Readonly<Record<string, Readonly<Record<string, MoonTask>>>>
+
+export interface MoonProject {
+  readonly id: string
+  readonly source: string
+  readonly config: {
+    readonly tags?: readonly string[] | null
+    readonly project?: { readonly metadata?: { readonly devDependsOn?: readonly string[] } | null } | null
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function hasNonEmptyCollection(value: unknown): boolean {
+  if (!value) return false
+  if (Array.isArray(value)) return value.length > 0
+  if (isRecord(value)) return Object.keys(value).length > 0
+  return Boolean(value)
+}
+
+export function splitCell(targets: readonly string[]): boolean {
+  if (targets.includes("authoring:dev-host")) return false
+  const demo = targets.includes("wasm:demo") && targets.some(t => t === "authoring:suite" || t === "scripts:clients")
+  const oracles = targets.includes("wasm:compare-checker") && targets.some(t => CHECKS_CELL.has(t))
+  return demo || oracles
+}
+
+export function shardPackages(
+  active: ReadonlySet<string>,
+  shard: string,
+  shard1Crates: ReadonlySet<string> = SHARD_1_CRATES,
+): Effect.Effect<Set<string>, ScriptError> {
+  if (shard === "shard-1") {
+    return Effect.succeed(new Set([...active].filter(p => shard1Crates.has(p))))
+  }
+  if (shard === "shard-2") {
+    return Effect.succeed(new Set([...active].filter(p => !shard1Crates.has(p))))
+  }
+  if (shard === "all") {
+    return Effect.succeed(new Set(active))
+  }
+  return Effect.fail(new ScriptError({ message: `unknown cargo-args shard ${JSON.stringify(shard)}`, exitCode: 1 }))
+}
+
+export class Plan {
+  readonly root: string
+  readonly tasks: MoonTasksMap
+  readonly projects: ReadonlyMap<string, MoonProject>
+  readonly affectedTasks: Set<string> | null
+  readonly affectedProjects: ReadonlySet<string> | null
+  readonly testOwner: string | null
+  readonly shard1Crates: ReadonlySet<string>
+  private cachedCrateProjects: ReadonlyMap<string, string> | undefined
+
+  constructor(
+    tasks: MoonTasksMap,
+    projects: readonly MoonProject[],
+    affectedTasks: ReadonlySet<string> | null,
+    affectedProjects: ReadonlySet<string> | null,
+    opts?: {
+      readonly root?: string
+      readonly testOwner?: string | null
+      readonly shard1Crates?: ReadonlySet<string>
+    },
+  ) {
+    this.root = opts?.root ?? REPO
+    this.tasks = tasks
+    this.projects = new Map(projects.map(p => [p.id, p]))
+    this.affectedTasks = affectedTasks ? new Set(affectedTasks) : null
+    this.affectedProjects = affectedProjects ? new Set(affectedProjects) : null
+    this.testOwner = opts?.testOwner ?? null
+    this.shard1Crates = opts?.shard1Crates ?? SHARD_1_CRATES
+  }
+
+  get full(): boolean {
+    return this.affectedTasks === null
+  }
+
+  deps(target: string): string[] {
+    const sep = target.indexOf(":")
+    const project = target.slice(0, sep)
+    const task = target.slice(sep + 1)
+    const entry = this.tasks[project]?.[task]
+    return (entry?.deps ?? []).map(d => d.target)
+  }
+
+  crateProjects(): Effect.Effect<ReadonlyMap<string, string>, AppError> {
+    const { projects, root } = this
+    const setCached = (map: ReadonlyMap<string, string>) => {
+      this.cachedCrateProjects = map
+    }
+    const existing = this.cachedCrateProjects
+    return Effect.gen(function* () {
+      if (existing) return existing
+      const map = new Map<string, string>()
+      for (const [projectId, project] of projects.entries()) {
+        const tags = project.config.tags ?? []
+        if (!tags.includes(CRATE_TAG)) continue
+        const manifestPath = join(root, project.source, "Cargo.toml")
+        const raw = yield* readFileText(manifestPath)
+        const parsed = yield* Effect.try({
+          try: () => Bun.TOML.parse(raw),
+          catch: cause => new ScriptError({ message: `${manifestPath}: ${String(cause)}`, exitCode: 1 }),
+        })
+        const pkg = isRecord(parsed) && isRecord(parsed.package) ? parsed.package : undefined
+        if (typeof pkg?.name !== "string") {
+          return yield* Effect.fail(new ScriptError({ message: `${manifestPath}: missing package.name`, exitCode: 1 }))
+        }
+        map.set(projectId, pkg.name)
+      }
+      setCached(map)
+      return map
+    })
+  }
+
+  crates(): Effect.Effect<readonly string[] | null, AppError> {
+    const { full, affectedTasks, affectedProjects, tasks, testOwner, projects } = this
+    const getCrateProjects = () => this.crateProjects()
+    return Effect.gen(function* () {
+      if (full) return null
+      const tasksSet = affectedTasks!
+      const projectsSet = affectedProjects!
+      const [sharedProj, sharedTask] = SHARED.split(":") as [string, string]
+      const runInCi = tasks[sharedProj]?.[sharedTask]?.options?.runInCI ?? true
+      if (!runInCi) {
+        return yield* Effect.fail(
+          new ScriptError({ message: `${SHARED} must be runInCI, or a shared change could select no crate`, exitCode: 1 }),
+        )
+      }
+      if (tasksSet.has(SHARED)) return null
+      const crateMap = yield* getCrateProjects()
+      const reached = new Set<string>()
+      for (const p of projectsSet) {
+        if (crateMap.has(p)) reached.add(p)
+      }
+      const tested = new Set<string>(reached)
+      for (const projectId of crateMap.keys()) {
+        if (tasksSet.has(`${projectId}:fixture-inputs`)) tested.add(projectId)
+      }
+      if (testOwner !== null) tested.add(testOwner)
+      for (const projectId of crateMap.keys()) {
+        const devDeps = projects.get(projectId)?.config.project?.metadata?.devDependsOn ?? []
+        if (devDeps.some(dep => reached.has(dep))) tested.add(projectId)
+      }
+      return [...tested].map(p => crateMap.get(p)!).sort()
+    })
+  }
+
+  hasFileInputs(target: string): boolean {
+    const sep = target.indexOf(":")
+    const project = target.slice(0, sep)
+    const task = target.slice(sep + 1)
+    const entry = this.tasks[project]?.[task]
+    return hasNonEmptyCollection(entry?.inputFiles) || hasNonEmptyCollection(entry?.inputGlobs)
+  }
+
+  targets(
+    group: string,
+    opts?: { readonly expandChecks?: boolean; readonly cratesOverride?: readonly string[] | null },
+  ): Effect.Effect<readonly string[], AppError> {
+    const { full, affectedTasks, shard1Crates } = this
+    const getTargets = (g: string) => this.targets(g, opts)
+    const getDeps = (t: string) => this.deps(t)
+    const getCrates = () => this.crates()
+    const checkHasFileInputs = (t: string) => this.hasFileInputs(t)
+    return Effect.gen(function* () {
+      const expandChecks = opts?.expandChecks ?? false
+      if (
+        group === "native-tests" ||
+        group === "native-aux" ||
+        group === "checks-lint" ||
+        group === "checks-runtime" ||
+        group === "checks-cell"
+      ) {
+        if (full) {
+          return yield* Effect.fail(new ScriptError({ message: "PR shards require affected scope", exitCode: 1 }))
+        }
+        let shard: string[]
+        if (group.startsWith("native-")) {
+          const primary = group === "native-tests"
+          const native2 = yield* getTargets("native-2")
+          shard = native2.filter(target => (target === "rust:tests-2") === primary)
+        } else {
+          const checks = yield* getTargets("checks")
+          const cell = splitCell(checks)
+          shard = checks.filter(target => {
+            const bucket = CHECKS_LINT.has(target)
+              ? "checks-lint"
+              : cell && CHECKS_CELL.has(target)
+                ? "checks-cell"
+                : "checks-runtime"
+            return group === bucket
+          })
+        }
+        if (shard.length === 0) {
+          return yield* Effect.fail(new ScriptError({ message: `planned shard ${group} has no selected targets`, exitCode: 1 }))
+        }
+        return shard
+      }
+
+      let members: string[]
+      if (group === "core") {
+        members = getDeps(CORE_GROUP)
+      } else if ((GROUPS as readonly string[]).includes(group) || (EXPLICIT_GROUPS as readonly string[]).includes(group)) {
+        members = getDeps(`scripts:${group}`)
+      } else {
+        return yield* Effect.fail(new ScriptError({ message: `unknown task group ${JSON.stringify(group)}`, exitCode: 1 }))
+      }
+
+      if (full) {
+        if (expandChecks && group === "checks") {
+          if (members.length === 0) {
+            return yield* Effect.fail(new ScriptError({ message: "scripts:checks must have dependencies", exitCode: 1 }))
+          }
+          return members
+        }
+        return [`scripts:${group}`]
+      }
+
+      const tasksSet = affectedTasks!
+      const fixed = [...(ALWAYS[group] ?? [])]
+      const fixedSet = new Set(fixed)
+      const selectedCrates = opts && "cratesOverride" in opts ? opts.cratesOverride ?? null : yield* getCrates()
+      const emptyShards = new Set<string>()
+      if (selectedCrates !== null) {
+        const crateSet = new Set(selectedCrates)
+        for (const index of [1, 2] as const) {
+          const pkgSet = yield* shardPackages(crateSet, `shard-${index}`, shard1Crates)
+          if (pkgSet.size === 0) emptyShards.add(`rust:tests-${index}`)
+        }
+      }
+      const chosen = members.filter(
+        target =>
+          !fixedSet.has(target) &&
+          !emptyShards.has(target) &&
+          (tasksSet.has(target) || !checkHasFileInputs(target)) &&
+          !(CRATE_SCOPED.has(target) && selectedCrates !== null && selectedCrates.length === 0),
+      )
+      return [...fixed, ...chosen]
+    })
+  }
+
+  pruneEmptyFeatures(
+    opts?: {
+      readonly env?: EnvMap
+      readonly cratesOverride?: readonly string[] | null
+      readonly planRunner?: (selection: string) => Effect.Effect<string, AppError>
+    },
+  ): Effect.Effect<void, AppError> {
+    const { affectedTasks, root } = this
+    const getCrates = () => this.crates()
+    return Effect.gen(function* () {
+      if (affectedTasks === null || !affectedTasks.has("rust:features")) return
+      const selectedCrates = opts && "cratesOverride" in opts ? opts.cratesOverride ?? null : yield* getCrates()
+      const selection = selectedCrates === null ? "" : selectedCrates.join(" ") || "none"
+      const decision = opts?.planRunner
+        ? (yield* opts.planRunner(selection)).trim()
+        : (yield* runChecked(["bun", "scripts/ci/features.ts", "--plan"], {
+            cwd: root,
+            env: { ...(opts?.env ?? currentEnv()), NORN_CI_CRATES: selection },
+          })).stdout.trim()
+      if (decision === "skip") {
+        affectedTasks.delete("rust:features")
+      } else if (decision !== "run") {
+        return yield* Effect.fail(new ScriptError({ message: "invalid feature plan", exitCode: 1 }))
+      }
+    })
+  }
+
+  groups(opts?: { readonly splitChecks?: boolean }): Effect.Effect<readonly string[], AppError> {
+    const { full } = this
+    const getTargets = (g: string) => this.targets(g)
+    return Effect.gen(function* () {
+      const splitChecks = opts?.splitChecks ?? false
+      const groups: string[] = []
+      for (const group of GROUPS) {
+        const t = yield* getTargets(group)
+        if (t.length > 0) groups.push(group)
+      }
+      if (splitChecks && !full && groups.includes("native-2")) {
+        const native2 = new Set(yield* getTargets("native-2"))
+        if (native2.has("rust:tests-2") && native2.has("rivet-rust:check") && native2.has("rust:features")) {
+          const idx = groups.indexOf("native-2")
+          groups.splice(idx, 1, "native-tests", "native-aux")
+        }
+      }
+      if (splitChecks && !full && groups.includes("checks")) {
+        const targets = yield* getTargets("checks")
+        const allLint = targets.every(t => CHECKS_LINT.has(t))
+        if (allLint) {
+          groups[groups.indexOf("checks")] = "checks-lint"
+        } else if (splitCell(targets)) {
+          groups.splice(groups.indexOf("checks"), 1)
+          groups.push("checks-runtime", "checks-cell")
+          if (targets.some(t => CHECKS_LINT.has(t))) {
+            groups.push("checks-lint")
+          }
+        } else if (
+          targets.includes("wasm:target") &&
+          targets.some(
+            t =>
+              t === "wasm:demo" ||
+              t === "wasm:compare-checker" ||
+              t === "wasm:compare-cell" ||
+              t === "authoring:suite" ||
+              t === "authoring:dev-host",
+          )
+        ) {
+          groups.splice(groups.indexOf("checks"), 1)
+          groups.push("checks-runtime", "checks-lint")
+        }
+      }
+      return groups
+    })
+  }
+}
+
+export type MoonQueryFn = (args: readonly string[], env: EnvMap) => Effect.Effect<unknown, AppError>
+
+export const defaultMoonQuery: MoonQueryFn = (args, env) =>
+  Effect.gen(function* () {
+    const res = yield* runChecked(["moon", "query", ...args], { cwd: REPO, env })
+    return yield* Effect.try({
+      try: () => JSON.parse(res.stdout) as unknown,
+      catch: cause => new ScriptError({ message: `moon query ${args.join(" ")}: ${String(cause)}`, exitCode: 1 }),
+    })
+  })
+
+export function affectedQueryEnv(environ: EnvMap, tasks: MoonTasksMap): Record<string, string> {
+  const inputs = new Set<string>()
+  for (const entries of Object.values(tasks)) {
+    for (const entry of Object.values(entries)) {
+      for (const name of entry.inputEnv ?? []) {
+        inputs.add(name)
+      }
+    }
+  }
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(environ)) {
+    if (value !== undefined && !inputs.has(key)) out[key] = value
+  }
+  return out
+}
+
+export function privateSuiteOwner(
+  base: string,
+  projects: readonly MoonProject[],
+  root: string = REPO,
+): Effect.Effect<string | null, AppError> {
+  return Effect.gen(function* () {
+    const diffRes = yield* runCaptureBytes(["git", "diff", "--raw", "--no-renames", "-z", base, "HEAD"], { cwd: root })
+    if (diffRes.exitCode !== 0) {
+      return yield* Effect.fail(new ScriptError({ message: `git diff failed: ${new TextDecoder().decode(diffRes.stderr)}`, exitCode: 1 }))
+    }
+    const diffStr = new TextDecoder("latin1").decode(diffRes.stdout)
+    const m = /^:100644 100644 [0-9a-f]+ [0-9a-f]+ M\0(crates\/[\w-]+)\/tests\/(\w+)\.rs\0$/.exec(diffStr)
+    if (!m) return null
+    const directory = m[1]!
+    const moduleName = m[2]!
+    const owner = projects.find(p => p.source === directory && (p.config.tags ?? []).includes(CRATE_TAG))
+    if (!owner || moduleName === "suites") return null
+    const suitePath = join(root, directory, "tests/suites.rs")
+    if (!isRegularFile(suitePath)) return null
+    const suiteText = yield* readFileText(suitePath)
+    if (!suiteText.split(/\r?\n/).includes(`mod ${moduleName};`)) return null
+    const manifestText = yield* readFileText(join(root, directory, "Cargo.toml"))
+    const manifest = yield* Effect.try({
+      try: () => Bun.TOML.parse(manifestText),
+      catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+    })
+    const tests = isRecord(manifest) && Array.isArray(manifest.test) ? manifest.test : []
+    if (!tests.some(t => isRecord(t) && t.path === "tests/suites.rs")) return null
+    const grepRes = yield* runCapture(
+      [
+        "git",
+        "grep",
+        "-q",
+        "-F",
+        "-e",
+        `${moduleName}.rs`,
+        "-e",
+        `${basename(directory)}/tests/suites.rs`,
+        "HEAD",
+        "--",
+        "*.rs",
+        "*Cargo.toml",
+        `:!${directory}/tests/suites.rs`,
+      ],
+      { cwd: root },
+    )
+    return grepRes.exitCode === 1 ? owner.id : null
+  })
+}
+
+export function loadPlan(opts?: {
+  readonly env?: EnvMap
+  readonly root?: string
+  readonly moonQuery?: MoonQueryFn
+}): Effect.Effect<Plan, AppError> {
+  return Effect.gen(function* () {
+    const env = opts?.env ?? currentEnv()
+    const root = opts?.root ?? REPO
+    const query = opts?.moonQuery ?? defaultMoonQuery
+    const scope = env.NORN_CI_SCOPE ?? "full"
+    if (scope !== "full" && scope !== "affected") {
+      return yield* Effect.fail(new ScriptError({ message: `NORN_CI_SCOPE must be full or affected, not ${JSON.stringify(scope)}`, exitCode: 1 }))
+    }
+    const tasksDoc = (yield* query(["tasks"], env)) as { readonly tasks: MoonTasksMap }
+    const tasks = tasksDoc.tasks
+    if (scope === "full") {
+      return new Plan(tasks, [], null, null, { root })
+    }
+    const base = env.NORN_CI_BASE ?? ""
+    if (!base) {
+      return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must name the pull request's base commit", exitCode: 1 }))
+    }
+    const mergeBase = (yield* runChecked(["git", "merge-base", base, "HEAD"], { cwd: root })).stdout.trim()
+    const queryEnv: Record<string, string> = {
+      ...affectedQueryEnv(env, tasks),
+      MOON_BASE: mergeBase,
+      MOON_HEAD: "HEAD",
+    }
+    const affectedTasksDoc = (yield* query(["tasks", "--affected", "--downstream", "deep"], queryEnv)) as {
+      readonly tasks: MoonTasksMap
+    }
+    const affectedTasks = new Set<string>()
+    for (const entries of Object.values(affectedTasksDoc.tasks)) {
+      for (const entry of Object.values(entries)) {
+        if (entry.target) affectedTasks.add(entry.target)
+      }
+    }
+    if (affectedTasks.has(SHARED)) {
+      return new Plan(tasks, [], affectedTasks, new Set(), { root })
+    }
+    const projectsDoc = (yield* query(["projects"], queryEnv)) as { readonly projects: readonly MoonProject[] }
+    const projects = projectsDoc.projects
+    const owner = yield* privateSuiteOwner(mergeBase, projects, root)
+    if (owner) {
+      return new Plan(tasks, projects, affectedTasks, new Set(), { root, testOwner: owner })
+    }
+    const affectedProjectsDoc = (yield* query(["projects", "--affected", "--downstream", "deep"], queryEnv)) as {
+      readonly projects: readonly MoonProject[]
+    }
+    const affectedProjects = new Set(affectedProjectsDoc.projects.map(p => p.id))
+    return new Plan(tasks, projects, affectedTasks, affectedProjects, { root })
+  })
+}
+
+export function isDocsOnly(paths: Iterable<string>): boolean {
+  const cleaned: string[] = []
+  for (const path of paths) {
+    const trimmed = path.trim()
+    if (trimmed) cleaned.push(trimmed)
+  }
+  if (cleaned.length === 0) return false
+  for (const path of cleaned) {
+    let normalized = path.replaceAll("\\", "/")
+    while (normalized.startsWith("./")) normalized = normalized.slice(2)
+    if (!normalized.endsWith(".md")) return false
+    if (DOCS_ONLY_EXCLUDED_PREFIXES.some(prefix => normalized.startsWith(prefix))) return false
+  }
+  return true
+}
+
+export function docsOnly(root: string = REPO, env: EnvMap = currentEnv()): Effect.Effect<boolean, AppError> {
+  return Effect.gen(function* () {
+    const scope = env.NORN_CI_SCOPE ?? "full"
+    if (scope !== "full" && scope !== "affected") {
+      return yield* Effect.fail(new ScriptError({ message: `NORN_CI_SCOPE must be full or affected, not ${JSON.stringify(scope)}`, exitCode: 1 }))
+    }
+    if (scope !== "affected") return false
+    const base = env.NORN_CI_BASE ?? ""
+    if (!base) {
+      return yield* Effect.fail(new ScriptError({ message: "NORN_CI_BASE must name the pull request's base commit", exitCode: 1 }))
+    }
+    const mergeBase = (yield* runChecked(["git", "merge-base", base, "HEAD"], { cwd: root })).stdout.trim()
+    const diff = (yield* runChecked(["git", "diff", "--name-only", "--no-renames", mergeBase, "HEAD"], { cwd: root })).stdout
+    return isDocsOnly(diff.split(/\r?\n/))
+  })
+}
+
+export function workspacePackages(root: string = REPO): Effect.Effect<readonly string[], AppError> {
+  return Effect.gen(function* () {
+    const rootText = yield* readFileText(join(root, "Cargo.toml"))
+    const rootToml = yield* Effect.try({
+      try: () => Bun.TOML.parse(rootText),
+      catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+    })
+    const members = isRecord(rootToml) && isRecord(rootToml.workspace) && Array.isArray(rootToml.workspace.members)
+      ? rootToml.workspace.members.map(String)
+      : []
+    const names: string[] = []
+    for (const member of members) {
+      const mText = yield* readFileText(join(root, member, "Cargo.toml"))
+      const mToml = yield* Effect.try({
+        try: () => Bun.TOML.parse(mText),
+        catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+      })
+      const pkg = isRecord(mToml) && isRecord(mToml.package) ? mToml.package : undefined
+      if (typeof pkg?.name === "string") names.push(pkg.name)
+    }
+    return names.sort()
+  })
+}
+
+export function cargoArgs(
+  selected: string,
+  root: string = REPO,
+  shard: string = "all",
+): Effect.Effect<readonly string[], AppError> {
+  return Effect.gen(function* () {
+    const chosen = selected.trim() ? selected.trim().split(/\s+/) : []
+    const packages = yield* workspacePackages(root)
+    const pkgSet = new Set(packages)
+    const unknown = [...new Set(chosen.filter(c => !pkgSet.has(c)))].sort()
+    if (unknown.length > 0) {
+      return yield* Effect.fail(
+        new ScriptError({
+          message: `NORN_CI_CRATES names packages outside the workspace: ${unknown.join(" ")}`,
+          exitCode: 1,
+        }),
+      )
+    }
+    const active = yield* shardPackages(new Set(chosen.length > 0 ? chosen : packages), shard)
+    if (active.size === 0) return []
+    const args = ["--workspace"]
+    for (const pkg of packages) {
+      if (!active.has(pkg)) args.push("--exclude", pkg)
+    }
+    return args
+  })
+}
+
+export function formatPlanReport(
+  plan: Plan,
+  opts?: { readonly splitChecks?: boolean },
+): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const selectedCrates = yield* plan.crates()
+    const lines = ["| group | targets |", "|---|---|"]
+    const groups = opts?.splitChecks ? yield* plan.groups({ splitChecks: true }) : GROUPS
+    for (const group of ["core", ...groups]) {
+      const targets = yield* plan.targets(group)
+      const rendered = targets.length > 0 ? targets.map(t => `\`${t}\``).join(" ") : "(skipped)"
+      lines.push(`| ${group} | ${rendered} |`)
+    }
+    lines.push("")
+    lines.push(`Crates: ${selectedCrates === null ? "all" : selectedCrates.join(" ") || "none"}`)
+    return lines.join("\n")
+  })
+}
+
+export function workerPlan(
+  plan: Plan,
+  groups: readonly string[],
+  env: EnvMap = currentEnv(),
+): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const selectedCrates = yield* plan.crates()
+    const targets: Record<string, readonly string[]> = {}
+    for (const group of ["core", ...groups]) {
+      targets[group] = yield* plan.targets(group)
+    }
+    const head = env.GITHUB_SHA
+    const base = env.NORN_CI_BASE
+    if (head === undefined || base === undefined) {
+      return yield* Effect.fail(new ScriptError({ message: "GITHUB_SHA and NORN_CI_BASE must be set", exitCode: 1 }))
+    }
+    return JSON.stringify({
+      head,
+      base,
+      crates: selectedCrates === null ? "" : selectedCrates.join(" ") || "none",
+      targets,
+    })
+  })
+}
+
+export function plannedSelection(
+  group: string,
+  opts?: { readonly env?: EnvMap; readonly root?: string },
+): Effect.Effect<readonly string[] | null, AppError> {
+  return Effect.gen(function* () {
+    const env = opts?.env ?? currentEnv()
+    const root = opts?.root ?? REPO
+    const raw = env.NORN_CI_SELECTION
+    if (!raw || env.NORN_CI_SCOPE !== "affected") return null
+    const data = yield* Effect.try({
+      try: () => JSON.parse(raw) as unknown,
+      catch: cause => new ScriptError({ message: `invalid CI selection JSON: ${String(cause)}`, exitCode: 1 }),
+    })
+    if (!isRecord(data) || !isRecord(data.targets)) {
+      return yield* Effect.fail(new ScriptError({ message: "invalid CI selection", exitCode: 1 }))
+    }
+    const head = (yield* runChecked(["git", "rev-parse", "HEAD"], { cwd: root })).stdout.trim()
+    if (data.head !== head || data.base !== env.NORN_CI_BASE) {
+      return yield* Effect.fail(new ScriptError({ message: "CI plan does not match this checkout", exitCode: 1 }))
+    }
+    const targets = data.targets[group]
+    const cratesVal = data.crates
+    const alwaysList = ALWAYS[group] ?? []
+    if (
+      !Array.isArray(targets) ||
+      targets.length === 0 ||
+      targets.some(t => typeof t !== "string" || !/^\w[\w.-]*:\w[\w.-]*$/.test(t)) ||
+      typeof cratesVal !== "string" ||
+      !/^[\w -]*$/.test(cratesVal) ||
+      !alwaysList.every(req => targets.includes(req))
+    ) {
+      return yield* Effect.fail(new ScriptError({ message: "invalid CI selection", exitCode: 1 }))
+    }
+    return [cratesVal, ...(targets as string[])]
+  })
+}
+
+export function taskArchives(cache: string, subset?: "lint" | "cell"): string[] {
+  const statesDir = join(cache, "states")
+  if (!existsSync(statesDir)) return []
+  const archives = new Set<string>()
+  for (const project of readdirSync(statesDir)) {
+    const projDir = join(statesDir, project)
+    if (!lstatSync(projDir, { throwIfNoEntry: false })?.isDirectory()) continue
+    for (const task of readdirSync(projDir)) {
+      const taskDir = join(projDir, task)
+      if (!lstatSync(taskDir, { throwIfNoEntry: false })?.isDirectory()) continue
+      const target = `${project}:${task}`
+      const statePath = join(taskDir, "lastRun.json")
+      if (subset && !ARCHIVE_SUBSETS[subset].has(target)) continue
+      if (!isRegularFile(statePath)) continue
+      const parsed = Effect.runSync(
+        Effect.result(
+          Effect.flatMap(readFileText(statePath), text =>
+            Effect.try({
+              try: () => JSON.parse(text) as unknown,
+              catch: () => "invalid-json",
+            }),
+          ),
+        ),
+      )
+      if (parsed._tag !== "Success" || !isRecord(parsed.success)) {
+        if (subset) continue
+        return []
+      }
+      const result = parsed.success
+      const digest = result.hash
+      if (result.exitCode !== 0 || result.target !== target) continue
+      if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) continue
+      const archivePath = join(cache, "outputs", `${digest}.tar.gz`)
+      if (isRegularFile(archivePath)) {
+        archives.add(`${digest}.tar.gz`)
+      }
+    }
+  }
+  return [...archives].sort()
+}
+
+const COMPILER_FILE_RE =
+  /^(lint|checker|cell|demo|native|shard-[12]|rivet-(?:clippy|doc|test)|datafusion-(?:check|test)|wasm-(?:target|checker|cell|cell-conformance))\.\d+\.json$/
+
+const COMPILER_KEYS = [
+  "session_duration_ns",
+  "hits",
+  "misses",
+  "unconsulted",
+  "prefetched_actions",
+  "downloaded_bytes",
+  "uploaded_bytes",
+  "predictions_loaded",
+  "remote_manifest_lookups",
+  "remote_failures",
+  "remote_skipped",
+] as const
+
+const SHARED_STATE_KEYS = [
+  "restored_compilations",
+  "fetched_bytes",
+  "fetch_duration_ns",
+  "unpack_duration_ns",
+  "packed_units",
+  "packed_bytes",
+  "pack_duration_ns",
+] as const
+
+function isU64Int(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 2 ** 64
+}
+
+export function compilerSessions(directory: string): string[] {
+  if (!existsSync(directory) || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return []
+  const rows: string[] = []
+  let incremental: string[] = []
+  for (const name of readdirSync(directory).sort()) {
+    const match = COMPILER_FILE_RE.exec(name)
+    if (!match) continue
+    const filePath = join(directory, name)
+    if (!isRegularFile(filePath)) continue
+    const parsed = Effect.runSync(
+      Effect.result(
+        Effect.flatMap(readFileText(filePath), text =>
+          Effect.try({
+            try: () => JSON.parse(text) as unknown,
+            catch: () => "invalid-json",
+          }),
+        ),
+      ),
+    )
+    if (parsed._tag !== "Success" || !isRecord(parsed.success)) continue
+    const stats = parsed.success
+    if (stats.version !== 6) continue
+    const nums: number[] = []
+    let valid = true
+    for (const k of COMPILER_KEYS) {
+      const v = stats[k]
+      if (!isU64Int(v)) {
+        valid = false
+        break
+      }
+      nums.push(v)
+    }
+    if (!valid) continue
+    const [ns, hits, misses, unknown, fetched, size, sent, predictions, manifests, errors, skipped] = nums as [
+      number, number, number, number, number, number, number, number, number, number, number,
+    ]
+    rows.push(
+      `| ${match[1]!} | ${(ns / 1e9).toFixed(1)} | ${hits} | ${misses} | ${unknown} | ${fetched} | ${(size / 2 ** 20).toFixed(1)} | ` +
+        `${(sent / 2 ** 20).toFixed(1)} | ${predictions} | ${manifests} | ${errors} | ${skipped} |`,
+    )
+    const stateVals = SHARED_STATE_KEYS.map(k => stats[`shared_state_${k}`])
+    if (stateVals.every(isU64Int)) {
+      const [restored, fetchedBytes, fetchNs, unpackNs, packed, packedBytes, packNs] = stateVals as [
+        number, number, number, number, number, number, number,
+      ]
+      incremental.push(
+        `| ${match[1]!} | ${restored} | ${(fetchedBytes / 2 ** 20).toFixed(1)} | ${(fetchNs / 1e9).toFixed(2)} | ` +
+          `${(unpackNs / 1e9).toFixed(2)} | ${packed} | ${(packedBytes / 2 ** 20).toFixed(1)} | ${(packNs / 1e9).toFixed(2)} |`,
+      )
+    }
+  }
+  if (rows.length === 0) return []
+  if (incremental.length > 0) {
+    incremental = [
+      "",
+      "Incremental state (cumulative seconds, operations may overlap)",
+      "",
+      "| Session | Seeded compilations | Fetch MiB | Fetch s | Unpack s | Packed units | Pack MiB | Pack s |",
+      `|---|${"---:|".repeat(7)}`,
+      ...incremental,
+    ]
+  }
+  return [
+    "",
+    "| Compiler session | Seconds | Hits | Misses | No lookup | Prefetched | Download MiB | Upload MiB | Predictions | Manifest lookups | Remote errors | Remote skipped |",
+    `|---|${"---:|".repeat(11)}`,
+    ...rows,
+    ...incremental,
+  ]
+}
+
+interface XmlNode {
+  readonly tag: string
+  readonly attrs: Readonly<Record<string, string>>
+  readonly children: readonly (XmlNode | string)[]
+}
+
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(quot|apos|lt|gt|amp|#\d+|#x[0-9a-fA-F]+);/g, (_m, ent: string) => {
+    switch (ent) {
+      case "quot": return '"'
+      case "apos": return "'"
+      case "lt": return "<"
+      case "gt": return ">"
+      case "amp": return "&"
+      default: {
+        if (ent.startsWith("#x")) return String.fromCodePoint(Number.parseInt(ent.slice(2), 16))
+        if (ent.startsWith("#")) return String.fromCodePoint(Number.parseInt(ent.slice(1), 10))
+        return `&${ent};`
+      }
+    }
+  })
+}
+
+function parseSimpleXml(xml: string): XmlNode | null {
+  let pos = 0
+  const len = xml.length
+
+  const skipWs = () => {
+    while (pos < len && /\s/.test(xml[pos]!)) pos += 1
+  }
+
+  const skipProlog = () => {
+    while (pos < len) {
+      skipWs()
+      if (xml.startsWith("<?", pos)) {
+        const end = xml.indexOf("?>", pos + 2)
+        if (end === -1) return false
+        pos = end + 2
+      } else if (xml.startsWith("<!--", pos)) {
+        const end = xml.indexOf("-->", pos + 4)
+        if (end === -1) return false
+        pos = end + 3
+      } else {
+        break
+      }
+    }
+    return true
+  }
+
+  const parseElement = (): XmlNode | null => {
+    skipWs()
+    if (xml[pos] !== "<") return null
+    pos += 1
+    const tagStart = pos
+    while (pos < len && /[\w.:-]/.test(xml[pos]!)) pos += 1
+    const tag = xml.slice(tagStart, pos)
+    if (!tag) return null
+    const attrs: Record<string, string> = {}
+    while (pos < len) {
+      skipWs()
+      if (xml.startsWith("/>", pos)) {
+        pos += 2
+        return { tag, attrs, children: [] }
+      }
+      if (xml[pos] === ">") {
+        pos += 1
+        break
+      }
+      const attrStart = pos
+      while (pos < len && /[\w.:-]/.test(xml[pos]!)) pos += 1
+      const attrName = xml.slice(attrStart, pos)
+      if (!attrName) return null
+      skipWs()
+      if (xml[pos] !== "=") return null
+      pos += 1
+      skipWs()
+      const quote = xml[pos]
+      if (quote !== '"' && quote !== "'") return null
+      pos += 1
+      const valStart = pos
+      const valEnd = xml.indexOf(quote, pos)
+      if (valEnd === -1) return null
+      attrs[attrName] = decodeXmlEntities(xml.slice(valStart, valEnd))
+      pos = valEnd + 1
+    }
+    const children: (XmlNode | string)[] = []
+    while (pos < len) {
+      if (xml.startsWith("</", pos)) {
+        pos += 2
+        const closeEnd = xml.indexOf(">", pos)
+        if (closeEnd === -1) return null
+        const closeTag = xml.slice(pos, closeEnd).trim()
+        if (closeTag !== tag) return null
+        pos = closeEnd + 1
+        return { tag, attrs, children }
+      }
+      if (xml.startsWith("<![CDATA[", pos)) {
+        const end = xml.indexOf("]]>", pos + 9)
+        if (end === -1) return null
+        children.push(xml.slice(pos + 9, end))
+        pos = end + 3
+      } else if (xml.startsWith("<!--", pos)) {
+        const end = xml.indexOf("-->", pos + 4)
+        if (end === -1) return null
+        pos = end + 3
+      } else if (xml[pos] === "<") {
+        const child = parseElement()
+        if (!child) return null
+        children.push(child)
+      } else {
+        const nextTag = xml.indexOf("<", pos)
+        if (nextTag === -1) return null
+        children.push(decodeXmlEntities(xml.slice(pos, nextTag)))
+        pos = nextTag
+      }
+    }
+    return null
+  }
+
+  if (!skipProlog()) return null
+  const root = parseElement()
+  if (!root) return null
+  if (!skipProlog()) return null
+  skipWs()
+  return pos === len ? root : null
+}
+
+function xmlIterText(node: XmlNode): string {
+  let out = ""
+  for (const child of node.children) {
+    out += typeof child === "string" ? child : xmlIterText(child)
+  }
+  return out
+}
+
+function readBoundedJunit(path: string, maxBytes: number): Uint8Array | null {
+  const lst = lstatSync(path, { throwIfNoEntry: false })
+  if (!lst || lst.isSymbolicLink() || !lst.isFile()) return null
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const opened = Effect.runSync(
+    Effect.result(
+      Effect.try({
+        try: () => openSync(path, flags),
+        catch: () => "open-failed",
+      }),
+    ),
+  )
+  if (opened._tag !== "Success") return null
+  const fd = opened.success
+  return Effect.runSync(
+    Effect.ensuring(
+      Effect.sync(() => {
+        const st = fstatSync(fd)
+        if (!st.isFile() || st.size > maxBytes) return null
+        const res = Effect.runSync(Effect.result(readFileBytes(path)))
+        if (res._tag !== "Success" || res.success.length > maxBytes) return null
+        return res.success
+      }),
+      Effect.sync(() => {
+        closeSync(fd)
+      }),
+    ),
+  )
+}
+
+export function staleProofArtifacts(junitPath: string, maxBytes: number = MAX_JUNIT_BYTES): string[] {
+  const raw = readBoundedJunit(junitPath, maxBytes)
+  if (!raw || raw.includes(0)) return []
+  const text = new TextDecoder().decode(raw)
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(text)) return []
+  const root = parseSimpleXml(text)
+  if (!root || root.tag !== "testsuites" || "xmlns" in root.attrs) return []
+  const found = new Set<string>()
+  for (const suite of root.children) {
+    if (typeof suite === "string" || suite.tag !== "testsuite" || suite.attrs.name !== STALE_PROOF_SUITE) continue
+    for (const tc of suite.children) {
+      if (typeof tc === "string" || tc.tag !== "testcase" || tc.attrs.name !== STALE_PROOF_TEST) continue
+      const outcomes = tc.children.filter(
+        (c): c is XmlNode => typeof c !== "string" && (c.tag === "failure" || c.tag === "error"),
+      )
+      if (outcomes.length === 0) continue
+      const chunks: string[] = []
+      for (const child of outcomes) {
+        if (child.attrs.message) chunks.push(child.attrs.message)
+      }
+      for (const child of tc.children) {
+        if (
+          typeof child !== "string" &&
+          (child.tag === "failure" || child.tag === "error" || child.tag === "system-out" || child.tag === "system-err")
+        ) {
+          const t = xmlIterText(child)
+          if (t) chunks.push(t)
+        }
+      }
+      const joined = chunks.join("\n")
+      STALE_PROOF_RE.lastIndex = 0
+      for (let m = STALE_PROOF_RE.exec(joined); m !== null; m = STALE_PROOF_RE.exec(joined)) {
+        const inner = m[1]!.trim()
+        if (/^"[^"\r\n]+"(?:,\s*"[^"\r\n]+")*$/.test(inner)) {
+          const tokenRe = /"([^"\r\n]+)"/g
+          for (let tm = tokenRe.exec(inner); tm !== null; tm = tokenRe.exec(inner)) {
+            const token = tm[1]!
+            if (STALE_PROOF_ARTIFACTS.has(token)) found.add(token)
+          }
+        }
+      }
+    }
+  }
+  return [...found].sort()
+}
+
+function ciRest1Junit(reportPath: string, env: EnvMap): string {
+  const parent1 = dirname(reportPath)
+  const parent2 = dirname(parent1)
+  const root = basename(parent1) === "cache" && basename(parent2) === ".moon" ? dirname(parent2) : REPO
+  const target = (env.CARGO_TARGET_DIR ?? "").trim()
+  let base = target ? target : join(root, "target")
+  if (!isAbsolute(base)) base = join(root, base)
+  return join(base, "nextest/ci-rest-1/junit.xml")
+}
+
+function staleProofGuideLink(env: EnvMap): string {
+  const server = (env.GITHUB_SERVER_URL ?? "").replace(/\/+$/, "")
+  const repo = env.GITHUB_REPOSITORY ?? ""
+  const sha = env.GITHUB_SHA ?? ""
+  const url =
+    /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(server) &&
+    /^[\w.-]+\/[\w.-]+$/.test(repo) &&
+    /^[0-9a-f]{40}$/.test(sha)
+      ? `${server}/${repo}/blob/${sha}/${STALE_PROOF_README}#${STALE_PROOF_ANCHOR}`
+      : `${STALE_PROOF_README}#${STALE_PROOF_ANCHOR}`
+  return `[\`${STALE_PROOF_README}\` (Fresh bounded capture)](${url})`
+}
+
+export function taskTimes(
+  reportPath: string,
+  opts?: { readonly junit?: string; readonly env?: EnvMap; readonly maxJunitBytes?: number },
+): Effect.Effect<string, AppError> {
+  return Effect.gen(function* () {
+    const env = opts?.env ?? currentEnv()
+    const raw = yield* readFileText(reportPath)
+    const data = yield* Effect.try({
+      try: () => JSON.parse(raw) as unknown,
+      catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+    })
+    if (!isRecord(data) || !Array.isArray(data.actions) || !isRecord(data.duration)) {
+      return yield* Effect.fail(new ScriptError({ message: `${reportPath}: malformed runReport`, exitCode: 1 }))
+    }
+    const rows: (readonly [number, string, string])[] = []
+    let tests1Failed = false
+    for (const action of data.actions) {
+      if (!isRecord(action) || !isRecord(action.node)) continue
+      const node = action.node
+      if (node.action !== "run-task") continue
+      const params = isRecord(node.params) ? node.params : undefined
+      const name = typeof params?.target === "string" ? params.target : ""
+      const status = typeof action.status === "string" ? action.status : ""
+      if (name === "rust:tests-1" && (status === "failed" || status === "failed-and-abort")) {
+        tests1Failed = true
+      }
+      if (!isRecord(action.duration) || typeof action.duration.secs !== "number") continue
+      if (/^[\w.-]+:[\w.-]+$/.test(name) && /^[\w-]+$/.test(status)) {
+        rows.push([action.duration.secs, name, status])
+      }
+    }
+    const cached = rows.filter(([, , status]) => status.startsWith("cached")).length
+    const totalSecs = Number(data.duration.secs)
+    const lines: string[] = [
+      `Moon pass took ${totalSecs}s. ${cached}/${rows.length} tasks cached.`,
+      "",
+      "| Slowest tasks | Seconds | Result |",
+      "|---|---:|---|",
+    ]
+    const slowest = [...rows]
+      .sort((a, b) => (b[0] !== a[0] ? b[0] - a[0] : b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0))
+      .slice(0, 5)
+    for (const [secs, name, status] of slowest) {
+      lines.push(`| \`${name}\` | ${secs} | ${status} |`)
+    }
+    if (env.NORN_CI_MBX_REPORTS) {
+      lines.push(...compilerSessions(env.NORN_CI_MBX_REPORTS))
+    }
+    if (tests1Failed) {
+      const junit = opts?.junit ?? ciRest1Junit(reportPath, env)
+      const stale = staleProofArtifacts(junit, opts?.maxJunitBytes ?? MAX_JUNIT_BYTES)
+      if (stale.length > 0) {
+        const items = stale.map(a => `\`${a}\``).join(", ")
+        lines.push(
+          "",
+          `Stale constitution proof artifacts (\`${STALE_PROOF_TEST}\`): ${items}. See ${staleProofGuideLink(env)}.`,
+        )
+      }
+    }
+    return `${lines.join("\n")}\n`
+  })
+}
+
+export function runAffected(
+  argv: readonly string[],
+  opts?: { readonly root?: string; readonly env?: EnvMap },
+): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const root = opts?.root ?? REPO
+    const env = opts?.env ?? currentEnv()
+    const [cmd, ...rest] = argv
+    if (!cmd) {
+      return yield* Effect.fail(new ScriptError({ message: "usage: affected.ts <groups|docs-only|targets|selection|crates|cargo-args|report|task-archives|task-times>", exitCode: 2 }))
+    }
+
+    if (cmd === "cargo-args") {
+      let shard = "all"
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i] === "--shard") {
+          const val = rest[i + 1]
+          if (val !== "all" && val !== "shard-1" && val !== "shard-2") {
+            return yield* Effect.fail(new ScriptError({ message: `invalid --shard: ${val ?? ""}`, exitCode: 2 }))
+          }
+          shard = val
+          i += 1
+        }
+      }
+      const out = yield* cargoArgs(env.NORN_CI_CRATES ?? "", root, shard)
+      if (out.length > 0) yield* writeLine(out.join("\n"))
+      return 0
+    }
+
+    if (cmd === "docs-only") {
+      const result = yield* docsOnly(root, env)
+      yield* writeLine(result ? "true" : "false")
+      return 0
+    }
+
+    if (cmd === "task-archives") {
+      let subset: "lint" | "cell" | undefined
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i] === "--subset") {
+          const val = rest[i + 1]
+          if (val !== "lint" && val !== "cell") {
+            return yield* Effect.fail(new ScriptError({ message: `invalid --subset: ${val ?? ""}`, exitCode: 2 }))
+          }
+          subset = val
+          i += 1
+        }
+      }
+      for (const archive of taskArchives(join(root, ".moon/cache"), subset)) {
+        yield* writeLine(subset ? archive : `.moon/cache/outputs/${archive}`)
+      }
+      return 0
+    }
+
+    if (cmd === "task-times") {
+      const report = yield* taskTimes(join(root, ".moon/cache/runReport.json"), { env })
+      yield* writeLine(report)
+      return 0
+    }
+
+    if (cmd === "selection") {
+      let group = ""
+      let expandChecks = false
+      for (const arg of rest) {
+        if (arg === "--expand-checks") expandChecks = true
+        else if (!group) group = arg
+      }
+      const preplanned = yield* plannedSelection(group, { env, root })
+      if (preplanned !== null) {
+        yield* writeLine(preplanned.join("\n"))
+        return 0
+      }
+      const plan = yield* loadPlan({ env, root })
+      const selectedCrates = yield* plan.crates()
+      const targets = yield* plan.targets(group, { expandChecks })
+      yield* writeLine(selectedCrates === null ? "" : selectedCrates.join(" ") || "none")
+      yield* writeLine(targets.join("\n"))
+      return 0
+    }
+
+    const plan = yield* loadPlan({ env, root })
+    if (cmd === "groups") {
+      let summaryPath: string | undefined
+      let outputPath: string | undefined
+      let splitChecks = false
+      for (let i = 0; i < rest.length; i += 1) {
+        const arg = rest[i]!
+        if (arg === "--summary") {
+          summaryPath = resolve(rest[i + 1] ?? "")
+          i += 1
+        } else if (arg === "--output") {
+          outputPath = resolve(rest[i + 1] ?? "")
+          i += 1
+        } else if (arg === "--split-checks") {
+          splitChecks = true
+        }
+      }
+      if (env.NORN_CI_FEATURES_MODE === "pr") {
+        yield* plan.pruneEmptyFeatures({ env })
+      }
+      const selectedGroups = yield* plan.groups({ splitChecks })
+      yield* writeLine(JSON.stringify(selectedGroups))
+      if (outputPath && !plan.full) {
+        const line = `selection=${yield* workerPlan(plan, selectedGroups, env)}\n`
+        yield* Effect.try({
+          try: () => appendFileSync(outputPath!, line, "utf8"),
+          catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+        })
+      }
+      if (summaryPath) {
+        const md = `${yield* formatPlanReport(plan, { splitChecks })}\n`
+        yield* Effect.try({
+          try: () => appendFileSync(summaryPath!, md, "utf8"),
+          catch: cause => new ScriptError({ message: String(cause), exitCode: 1 }),
+        })
+      }
+      return 0
+    }
+
+    if (cmd === "targets") {
+      const group = rest[0] ?? ""
+      const targets = yield* plan.targets(group)
+      yield* writeLine(targets.join("\n"))
+      return 0
+    }
+
+    if (cmd === "crates") {
+      const selectedCrates = yield* plan.crates()
+      yield* writeLine(selectedCrates === null ? "" : selectedCrates.join(" ") || "none")
+      return 0
+    }
+
+    if (cmd === "report") {
+      yield* writeLine(yield* formatPlanReport(plan))
+      return 0
+    }
+
+    return yield* Effect.fail(new ScriptError({ message: `unknown command: ${cmd}`, exitCode: 2 }))
+  })
+}
+
+if (import.meta.main) {
+  await Effect.runPromise(runMain(runAffected(currentProcess().argv.slice(2))))
+}

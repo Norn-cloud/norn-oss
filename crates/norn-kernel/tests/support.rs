@@ -1,4 +1,3 @@
-//! Shared in-memory `CellHost` and `ActionAuthorizer` test harnesses for `norn-kernel` suites.
 use norn_ir::mapping::ObservedLifecycleSnapshot;
 use norn_ir::provenance::InstanceProvenance;
 use norn_kernel::cell_host::{BoundedFact, JsonObject, JsonValue};
@@ -11,6 +10,7 @@ use norn_kernel::{
     NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::cell::{Cell as Counter, Ref, RefCell};
@@ -26,10 +26,45 @@ pub(crate) fn j<T: DeserializeOwned>(raw: &str) -> T {
 pub(crate) fn jv<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("fixture value")
 }
+pub(crate) fn assert_hegel(test: impl FnMut(TestCase)) {
+    let settings = Settings::new().test_cases(16).database(None);
+    Hegel::new(test).settings(settings).run();
+}
+pub(crate) fn pick<T: Clone + Send + Sync + std::fmt::Debug>(
+    tc: &TestCase,
+    rows: &[T],
+    fresh: impl FnOnce() -> T,
+) -> T {
+    let row = tc.draw(gs::sampled_from(rows));
+    if tc.draw(gs::booleans()) {
+        row
+    } else {
+        fresh()
+    }
+}
+pub(crate) fn key(tc: &TestCase) -> String {
+    let rows = ["a", "actor-42", "tenant:other", "é"].map(String::from);
+    pick(tc, &rows, || {
+        tc.draw(gs::from_regex("[a-z][a-z0-9:-]{0,11}"))
+    })
+}
 pub(crate) fn rec(value: Value) -> JsonObject {
     jv(value)
 }
 pub(crate) type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
+pub(crate) fn grant(
+    c: &Cell,
+    cat: &norn_kernel::TypeCatalog<'_>,
+    req: &mut norn_kernel::ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+) -> Vec<FactWrite> {
+    use norn_kernel::{Prepared, prepare_action_intent};
+    let Ok(Prepared::Commit(i)) = prepare_action_intent(c, cat, req, auth) else {
+        unreachable!("expected prepared commit")
+    };
+    req.approved_intent = Some(i.digest);
+    i.writes
+}
 pub(crate) fn new_cell() -> Cell {
     MemoryCell::new(|command: &Command<JsonObject>| command.payload.clone())
 }
@@ -154,14 +189,12 @@ pub(crate) fn commit_writes_and_links<E, C, I>(
         ..CellCommit::empty()
     }
 }
-/// Authorizes every action call while keeping default fail-closed read and naming-series inspection.
 pub(crate) struct AllowAction;
 impl ActionAuthorizer for AllowAction {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
 }
-/// Authorizes every action call plus slice/type reads.
 pub(crate) struct AllowAll;
 impl ActionAuthorizer for AllowAll {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -174,7 +207,6 @@ impl ActionAuthorizer for AllowAll {
         Ok(())
     }
 }
-/// Authorizes every action call and permits naming-series inspection.
 pub(crate) struct AllowWithNamingSeries;
 impl ActionAuthorizer for AllowWithNamingSeries {
     fn can_inspect_naming_series(&self, _: &NamingSeriesInspectionRequest<'_>) -> bool {
@@ -184,7 +216,6 @@ impl ActionAuthorizer for AllowWithNamingSeries {
         Ok(())
     }
 }
-/// Always denies with the configured [`ActionDenial`].
 pub(crate) struct DenyAction(pub(crate) ActionDenial);
 impl ActionAuthorizer for DenyAction {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -197,8 +228,6 @@ type CommitHook = Box<
         &CellCommit<FactEvent, JsonObject, JsonObject>,
     ) -> Result<(), CommitError<Infallible>>,
 >;
-/// Delegating [`CellHost`] wrapper around [`Cell`] that supports commit counting,
-/// pre-commit race injection hooks, and simulated unsupported predicate scans.
 pub(crate) struct HookCell {
     cell: RefCell<Cell>,
     on_commit: Option<CommitHook>,
@@ -357,3 +386,22 @@ pub(crate) fn vis(c: &Cell, ks: &[FactKey]) -> (Vec<FactState>, usize, usize, us
     let fs = ks.iter().map(|k| c.load(k).unwrap()).collect();
     (fs, c.ledger().len(), c.outbox().len(), c.timers().len())
 }
+#[rustfmt::skip]
+mod core_helpers {
+    use serde_json::{Value, json};
+    pub(crate) fn core_int_ty() -> Value { json!({"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"}) }
+    pub(crate) fn core_text_ty() -> Value { json!({"kind":"text","maxBytes":65536}) }
+    pub(crate) fn core_dec_ty(scale: u8) -> Value { let f = "9".repeat(usize::from(scale)); let (lo, hi) = if scale == 0 { ("-999999999999".to_owned(), "999999999999".to_owned()) } else { (format!("-999999999999.{f}"), format!("999999999999.{f}")) }; json!({"kind":"decimal","scale":scale,"lo":lo,"hi":hi}) }
+    pub(crate) fn core_path(alias: &str, hops: &[&str], prop: &str) -> Value { if hops.is_empty() { json!({"alias":alias,"property":prop}) } else { json!({"alias":alias,"hops":hops,"property":prop}) } }
+    pub(crate) fn core_prog(lets: Vec<Value>, result: u32) -> Value { Value::Object(serde_json::Map::from_iter([("params".into(), Value::Array(Vec::new())), ("body".into(), Value::Object(serde_json::Map::from_iter([("lets".into(), Value::Array(lets)), ("result".into(), Value::from(result))])))])) }
+    pub(crate) fn core_read(alias: &str, hops: &[&str], prop: &str, ty: Value) -> Value { core_prog(vec![Value::Object(serde_json::Map::from_iter([("id".into(), Value::from(0)), ("ty".into(), ty), ("op".into(), json!({"kind":"read","path":core_path(alias, hops, prop)}))]))], 0) }
+    pub(crate) fn core_actor_stamp() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"record","members":{"subjectId":core_text_ty()}},"op":{"kind":"read","path":{"alias":"self","property":"actor"}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"field","record":0,"field":"subjectId"}})], 1) }
+    pub(crate) fn core_clock_iso_stamp() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"record","members":{"nowIso":core_text_ty()}},"op":{"kind":"read","path":{"alias":"self","property":"clock"}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"field","record":0,"field":"nowIso"}})], 1) }
+    pub(crate) fn core_trim_input(field: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"read","path":{"alias":"input","property":field}}}), json!({"id":1,"ty":core_text_ty(),"op":{"kind":"un","fun":"trim","arg":0}})], 1) }
+    pub(crate) fn core_len_gt_zero(alias: &str, prop: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"read","path":core_path(alias, &[], prop)}}), json!({"id":1,"ty":{"kind":"int","lo":0,"hi":65536},"op":{"kind":"un","fun":"len","arg":0}}), json!({"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}}), json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":1,"rhs":2}})], 3) }
+    pub(crate) fn core_cmp_int(alias: &str, hops: &[&str], prop: &str, op: &str, rhs: i64) -> Value { core_prog(vec![json!({"id":0,"ty":core_int_ty(),"op":{"kind":"read","path":core_path(alias, hops, prop)}}), json!({"id":1,"ty":{"kind":"int","lo":rhs,"hi":rhs},"op":{"kind":"const","value":{"kind":"int","value":rhs}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}})], 2) }
+    pub(crate) fn core_cmp_dec(alias: &str, hops: &[&str], prop: &str, scale: u8, op: &str, rhs: &str) -> Value { let dt = core_dec_ty(scale); core_prog(vec![json!({"id":0,"ty":dt,"op":{"kind":"read","path":core_path(alias, hops, prop)}}), json!({"id":1,"ty":dt,"op":{"kind":"const","value":{"kind":"decimal","value":rhs}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":op,"lhs":0,"rhs":1}})], 2) }
+    pub(crate) fn core_const_text(text: &str) -> Value { core_prog(vec![json!({"id":0,"ty":core_text_ty(),"op":{"kind":"const","value":{"kind":"text","value":text}}})], 0) }
+    pub(crate) fn core_empty_list() -> Value { core_prog(vec![json!({"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{}},"maxLen":0},"op":{"kind":"list","items":[]}})], 0) }
+}
+pub(crate) use core_helpers::*;

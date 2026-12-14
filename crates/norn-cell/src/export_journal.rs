@@ -23,8 +23,8 @@ pub(crate) use crate::export_evidence::{
     restore_late_source_evidence_with_events, restore_observation_input,
 };
 use crate::model::Model;
-use crate::read::{LedgerEntry, StoreReader, to_i64, to_u64};
-use crate::store::{CellStore, CommitBatch, Consumption, DefinitionInstallRecord, Receipt};
+use crate::read::{HostReader, LedgerEntry, to_i64, to_u64};
+use crate::store::{CommitBatch, Consumption, DefinitionInstallRecord, HostStore, Receipt};
 use crate::system::{GENESIS_HASH, META};
 
 pub(crate) const JOURNAL_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_export_journal" (
@@ -70,7 +70,7 @@ pub(crate) fn read_record(
 /// Capture the exact input being consumed for a commit batch, automatically
 /// including superseded conflict members for v13+ dispute resolutions.
 pub(crate) fn consumed_input_for_commit<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     legacy_dispute_resolution: bool,
 ) -> Result<Option<Value>, CellError> {
@@ -88,7 +88,7 @@ pub(crate) fn consumed_input_for_commit<E: SqlEngine>(
 
 /// Capture the exact input being consumed before the commit marks it consumed.
 pub(crate) fn consumed_input<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     consumed: Option<&Consumption>,
     include_conflict_members: bool,
 ) -> Result<Option<Value>, CellError> {
@@ -352,7 +352,7 @@ pub(crate) fn record<E: SqlEngine>(
         });
     }
     let receipts = std::cell::RefCell::default();
-    let reader = StoreReader::new(engine, model).with_transaction_verified_receipts(&receipts);
+    let reader = HostReader::new(engine, model).with_transaction_verified_receipts(&receipts);
     for entry in entries {
         reader.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)?;
     }
@@ -412,7 +412,7 @@ pub(crate) fn record<E: SqlEngine>(
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Return the current commit head without rechecking the complete ledger.
     ///
     /// # Errors
@@ -694,7 +694,7 @@ fn conflict_export_candidates<E: SqlEngine>(
 /// pre-export cell).
 pub(crate) fn authenticated_claim_observed<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     commit_seq: u64,
     claim_id: Option<&str>,
     observation_id: &str,
@@ -768,7 +768,7 @@ pub(crate) fn authenticated_claim_observed<E: SqlEngine>(
 
 fn authenticated_legacy_claim_observed<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     observation_id: &str,
     corrupt: &dyn Fn(&str) -> CellError,
 ) -> Result<Option<Value>, CellError> {

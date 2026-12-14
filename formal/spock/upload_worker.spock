@@ -95,7 +95,7 @@ impl State {
         require all i in {0, 1} { match self.jobs[i].lease {
             Orphaned(a) => a < LEASE_TTL, Held(_) => true, Free => true,
         } };
-        require any i in {0, 1} { match self.jobs[i].lease {
+        require exists i in {0, 1} { match self.jobs[i].lease {
             Orphaned(_) => true, Held(_) => false, Free => false,
         } };
         let a = self.jobs[0];
@@ -159,7 +159,7 @@ impl State {
     }
 
     fn orphan_released() -> Temporal {
-        all i: Slot { leads_to(|s: State| s.orphaned(i), |s: State| !s.orphaned(i)) }
+        all i: Slot { leads_to(fn(s: State) { s.orphaned(i) }, fn(s: State) { !s.orphaned(i) }) }
     }
 
     fn generation_monotonic(self, next: State) -> Bool {
@@ -188,7 +188,7 @@ model stale_receipt_accepted {
 model orphan_release {
     ..worker;
     properties = [State::orphan_released];
-    fairness = [all i: Slot { weakly_fair(|s: State| s.expire(i)) }];
+    fairness = [all i: Slot { weakly_fair(fn(s: State) { s.expire(i) }) }];
 }
 
 model orphan_unfair {

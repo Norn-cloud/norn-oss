@@ -1,274 +1,271 @@
-//! Object literals in a ZEN expression, read from its parsed AST.
+//! Object/record constructions in a typed [`CoreProgram`].
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use zen_expression::parser::Node;
+use norn_ir::v2::core::{Block, CoreProgram, Literal, Op};
+use norn_ir::v2::idx::ValueId;
 
-use crate::ExprError;
-
-/// The value of one object-literal field, as far as the expression fixes it.
+/// The value of one constructed record field, as far as the Core program fixes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldValue {
-    /// A string literal.
+    /// A constant string or enum literal.
     String(String),
-    /// Anything else: computed, a number, a nested value.
+    /// Anything else: computed, numeric, boolean, or nested value.
     Other,
 }
 
-/// Structural key determinism of an object literal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ObjectKeyShape {
-    /// Every key is a distinct literal name.
-    #[default]
-    Fixed,
-    /// Some key is computed (`[k]`), so fields beyond `fields` may exist.
-    Computed,
-    /// A literal key appears more than once, so checker and VM could disagree.
-    Duplicate,
-    /// Both computed keys and duplicate literal keys appear.
-    ComputedAndDuplicate,
-}
-
-impl ObjectKeyShape {
-    /// Whether all keys are unique literals.
-    #[must_use]
-    pub const fn is_fixed(self) -> bool {
-        matches!(self, Self::Fixed)
-    }
-
-    const fn mark_computed(&mut self) {
-        *self = match *self {
-            Self::Fixed | Self::Computed => Self::Computed,
-            Self::Duplicate | Self::ComputedAndDuplicate => Self::ComputedAndDuplicate,
-        };
-    }
-
-    const fn mark_duplicate(&mut self) {
-        *self = match *self {
-            Self::Fixed | Self::Duplicate => Self::Duplicate,
-            Self::Computed | Self::ComputedAndDuplicate => Self::ComputedAndDuplicate,
-        };
-    }
-}
-
-/// One object literal: its literal-keyed fields, and whether any key is
-/// computed or duplicated (so the record is not fixed).
+/// One constructed record literal in a [`CoreProgram`]: every key in Core IR is
+/// statically unique and literal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ObjectLiteral {
-    /// Fields whose key is a literal name.
+    /// Fields of the constructed record.
     pub fields: BTreeMap<String, FieldValue>,
-    /// Whether all keys are unique literals, computed, duplicated, or both.
-    pub keys: ObjectKeyShape,
 }
 
-/// Every object literal anywhere in `source`, including those nested in
-/// conditionals, arrays, calls, closures and other objects, in AST order.
-///
-/// # Errors
-/// [`ExprError::Compile`] when the source is malformed or exceeds the checked
-/// expression source bounds.
-pub fn object_literals(source: &str) -> Result<Vec<ObjectLiteral>, ExprError> {
-    crate::reads::with_validated_ast(source, false, |ast| {
-        let found = RefCell::new(Vec::new());
-        ast.walk(|node| {
-            if let Node::Object(entries) = node {
-                found.borrow_mut().push(literal(entries));
+/// Every `Op::Record` construction anywhere in `program`, including those nested
+/// in conditionals, folds, and match-table arms, in block order.
+#[must_use]
+pub fn object_literals(program: &CoreProgram) -> Vec<ObjectLiteral> {
+    fn visit(
+        block: &Block,
+        strings: &mut BTreeMap<ValueId, String>,
+        found: &mut Vec<ObjectLiteral>,
+    ) {
+        for binding in &block.lets {
+            match &binding.op {
+                Op::Const {
+                    value: Literal::Text(text) | Literal::Enum(text),
+                } => {
+                    strings.insert(binding.id, text.clone());
+                }
+                Op::Record { fields } => {
+                    found.push(record_literal(fields, strings));
+                }
+                Op::If {
+                    then, otherwise, ..
+                } => {
+                    let mut then_strings = strings.clone();
+                    visit(then, &mut then_strings, found);
+                    let mut else_strings = strings.clone();
+                    visit(otherwise, &mut else_strings, found);
+                }
+                Op::Fold { step, .. } => {
+                    let mut step_strings = strings.clone();
+                    visit(step, &mut step_strings, found);
+                }
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Read { .. }
+                | Op::Exists { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::Tally { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::List { .. }
+                | Op::ListConcat { .. }
+                | Op::ScaledBinary { .. }
+                | Op::Field { .. }
+                | Op::Declassify { .. }
+                | Op::Endorse { .. }
+                | Op::ReadSetting { .. } => {}
             }
-        });
-        found.into_inner()
-    })
-}
-
-/// The records a command-producing expression yields, when its shape fixes
-/// them: an array literal of plain object literals with literal keys, or a
-/// conditional (or parenthesized expression) whose every branch has that
-/// shape. Anything that could construct a record any other way (a variable,
-/// a call such as `merge`, a member read, a computed key) is `None`.
-///
-/// # Errors
-/// [`ExprError::Compile`] when the source is malformed or over its bounds.
-pub fn command_records(source: &str) -> Result<Option<Vec<ObjectLiteral>>, ExprError> {
-    crate::reads::with_validated_ast(source, false, |ast| {
-        let mut records = Vec::new();
-        records_of(ast, &mut records).then_some(records)
-    })
-}
-
-/// Whether `node` has the fixed record shape, collecting its records.
-fn records_of(node: &Node<'_>, records: &mut Vec<ObjectLiteral>) -> bool {
-    match node {
-        Node::Parenthesized(inner) => records_of(inner, records),
-        Node::Conditional {
-            on_true, on_false, ..
-        } => records_of(on_true, records) && records_of(on_false, records),
-        Node::Array(items) => items.iter().all(|item| match item {
-            Node::Object(entries) => {
-                let record = literal(entries);
-                let fixed = record.keys.is_fixed()
-                    && matches!(record.fields.get("kind"), Some(FieldValue::String(_)));
-                records.push(record);
-                fixed
-            }
-            Node::Null
-            | Node::Bool(_)
-            | Node::Number(_)
-            | Node::String(_)
-            | Node::TemplateString(_)
-            | Node::Pointer
-            | Node::Array(_)
-            | Node::Assignments { .. }
-            | Node::Closure { .. }
-            | Node::Root
-            | Node::Identifier(_)
-            | Node::Parenthesized(_)
-            | Node::Member { .. }
-            | Node::Slice { .. }
-            | Node::Interval { .. }
-            | Node::Conditional { .. }
-            | Node::Unary { .. }
-            | Node::Binary { .. }
-            | Node::FunctionCall { .. }
-            | Node::MethodCall { .. }
-            | Node::Error { .. } => false,
-        }),
-        Node::Null
-        | Node::Bool(_)
-        | Node::Number(_)
-        | Node::String(_)
-        | Node::TemplateString(_)
-        | Node::Pointer
-        | Node::Object(_)
-        | Node::Assignments { .. }
-        | Node::Closure { .. }
-        | Node::Root
-        | Node::Identifier(_)
-        | Node::Member { .. }
-        | Node::Slice { .. }
-        | Node::Interval { .. }
-        | Node::Unary { .. }
-        | Node::Binary { .. }
-        | Node::FunctionCall { .. }
-        | Node::MethodCall { .. }
-        | Node::Error { .. } => false,
-    }
-}
-
-fn literal(entries: &[(&Node<'_>, &Node<'_>)]) -> ObjectLiteral {
-    let mut object = ObjectLiteral::default();
-    for (key, value) in entries {
-        let name = match key {
-            Node::String(name) => (*name).to_owned(),
-            Node::Identifier(_)
-            | Node::Null
-            | Node::Bool(_)
-            | Node::Number(_)
-            | Node::TemplateString(_)
-            | Node::Pointer
-            | Node::Array(_)
-            | Node::Object(_)
-            | Node::Assignments { .. }
-            | Node::Closure { .. }
-            | Node::Root
-            | Node::Parenthesized(_)
-            | Node::Member { .. }
-            | Node::Slice { .. }
-            | Node::Interval { .. }
-            | Node::Conditional { .. }
-            | Node::Unary { .. }
-            | Node::Binary { .. }
-            | Node::FunctionCall { .. }
-            | Node::MethodCall { .. }
-            | Node::Error { .. } => {
-                object.keys.mark_computed();
-                continue;
-            }
-        };
-        let value = match value {
-            Node::String(text) => FieldValue::String((*text).to_owned()),
-            Node::Identifier(_)
-            | Node::Null
-            | Node::Bool(_)
-            | Node::Number(_)
-            | Node::TemplateString(_)
-            | Node::Pointer
-            | Node::Array(_)
-            | Node::Object(_)
-            | Node::Assignments { .. }
-            | Node::Closure { .. }
-            | Node::Root
-            | Node::Parenthesized(_)
-            | Node::Member { .. }
-            | Node::Slice { .. }
-            | Node::Interval { .. }
-            | Node::Conditional { .. }
-            | Node::Unary { .. }
-            | Node::Binary { .. }
-            | Node::FunctionCall { .. }
-            | Node::MethodCall { .. }
-            | Node::Error { .. } => FieldValue::Other,
-        };
-        if object.fields.insert(name, value).is_some() {
-            object.keys.mark_duplicate();
         }
     }
-    object
+
+    let mut found = Vec::new();
+    let mut strings = BTreeMap::new();
+    visit(&program.body, &mut strings, &mut found);
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                let mut guard_strings = BTreeMap::new();
+                visit(guard, &mut guard_strings, &mut found);
+            }
+            let mut body_strings = BTreeMap::new();
+            visit(&arm.body, &mut body_strings, &mut found);
+        }
+    }
+    found
+}
+
+/// The command records a command-producing [`CoreProgram`] yields, when its
+/// structure fixes them: a list construction (`Op::List`) of record
+/// constructions (`Op::Record`) whose `kind` field is a literal string, or a
+/// conditional (`Op::If`) whose every branch has that shape.
+///
+/// Anything that could construct a record list another way (a parameter, read,
+/// fold, match table, or dynamic `kind`) returns `None`.
+#[must_use]
+pub fn command_records(program: &CoreProgram) -> Option<Vec<ObjectLiteral>> {
+    let mut env = ShapeEnv::default();
+    let mut records = Vec::new();
+    collect_command_block(&program.body, &mut env, &mut records).then_some(records)
+}
+
+#[derive(Clone, Default)]
+struct ShapeEnv {
+    strings: BTreeMap<ValueId, String>,
+    records: BTreeMap<ValueId, ObjectLiteral>,
+    lists: BTreeMap<ValueId, Vec<ObjectLiteral>>,
+}
+
+fn collect_command_block(block: &Block, env: &mut ShapeEnv, out: &mut Vec<ObjectLiteral>) -> bool {
+    for binding in &block.lets {
+        match &binding.op {
+            Op::Const {
+                value: Literal::Text(text) | Literal::Enum(text),
+            } => {
+                env.strings.insert(binding.id, text.clone());
+            }
+            Op::Record { fields } => {
+                let record = record_literal(fields, &env.strings);
+                if matches!(record.fields.get("kind"), Some(FieldValue::String(_))) {
+                    env.records.insert(binding.id, record);
+                }
+            }
+            Op::List { items } => {
+                let mut list = Vec::with_capacity(items.len());
+                let mut fixed = true;
+                for item in items {
+                    if let Some(record) = env.records.get(item) {
+                        list.push(record.clone());
+                    } else {
+                        fixed = false;
+                        break;
+                    }
+                }
+                if fixed {
+                    env.lists.insert(binding.id, list);
+                }
+            }
+            Op::ListConcat { lhs, rhs } => {
+                if let (Some(left), Some(right)) = (env.lists.get(lhs), env.lists.get(rhs)) {
+                    let mut combined = Vec::with_capacity(left.len().saturating_add(right.len()));
+                    combined.extend(left.iter().cloned());
+                    combined.extend(right.iter().cloned());
+                    env.lists.insert(binding.id, combined);
+                }
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                let mut then_env = env.clone();
+                let mut then_records = Vec::new();
+                let mut else_env = env.clone();
+                let mut else_records = Vec::new();
+                if collect_command_block(then, &mut then_env, &mut then_records)
+                    && collect_command_block(otherwise, &mut else_env, &mut else_records)
+                {
+                    then_records.extend(else_records);
+                    env.lists.insert(binding.id, then_records);
+                }
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::Tally { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => {}
+        }
+    }
+    let Some(records) = env.lists.get(&block.result) else {
+        return false;
+    };
+    out.extend(records.iter().cloned());
+    true
+}
+
+fn record_literal(
+    fields: &BTreeMap<String, ValueId>,
+    strings: &BTreeMap<ValueId, String>,
+) -> ObjectLiteral {
+    let fields = fields
+        .iter()
+        .map(|(name, value)| {
+            let field = strings
+                .get(value)
+                .map_or(FieldValue::Other, |text| FieldValue::String(text.clone()));
+            (name.clone(), field)
+        })
+        .collect();
+    ObjectLiteral { fields }
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "fixed expressions"
-)]
 mod tests {
-    use super::*;
+    use super::{FieldValue, command_records, object_literals};
+    use crate::fixtures::{bind, id, program, read};
+    use norn_ir::v2::core::{Literal, Op};
+    use norn_ir::v2::ty::CoreType;
+    use std::collections::BTreeMap;
 
     #[test]
-    fn finds_nested_objects_and_tells_literals_from_computed() {
-        let found = object_literals(
-            "x > 1 ? [{kind: 'perform', function: 'a.b', functionVersion: '1'}] : [{kind: 'perform', function: input.name, functionVersion: '2'}]",
-        )
-        .unwrap();
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            found[0].fields["function"],
-            FieldValue::String("a.b".into())
-        );
-        assert_eq!(found[1].fields["function"], FieldValue::Other);
-        assert_eq!(
-            found[1].fields["functionVersion"],
-            FieldValue::String("2".into())
-        );
-        assert!(object_literals("{").is_err());
-    }
+    fn extracts_record_literals_and_fixed_command_shapes() {
+        let text_ty = CoreType::Text { max_bytes: 32 };
+        let rec_ty = CoreType::Record {
+            members: BTreeMap::from([
+                ("kind".to_owned(), text_ty.clone()),
+                ("function".to_owned(), text_ty.clone()),
+            ]),
+        };
+        let list_ty = CoreType::List {
+            elem: Box::new(rec_ty.clone()),
+            max_len: 4,
+        };
+        let value = Literal::Text("perform".into());
+        let kind = bind(0, text_ty.clone(), Op::Const { value });
+        let function = bind(1, text_ty, read("input", None, "name"));
+        let fields = BTreeMap::from([("kind".into(), id(0)), ("function".into(), id(1))]);
+        let record = bind(2, rec_ty, Op::Record { fields });
+        let list = bind(3, list_ty, Op::List { items: vec![id(2)] });
+        let program = program(vec![kind, function, record, list], 3);
 
-    #[test]
-    fn only_fixed_shapes_yield_command_records() {
-        let fixed = command_records(
-            "x ? [{kind: 'perform', function: 'a', functionVersion: '1', input: {n: merge([{}])}}] : []",
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(fixed.len(), 1);
-        assert_eq!(command_records("[]").unwrap(), Some(vec![]));
-        assert!(matches!(
-            command_records("[{['kind']: 'perform', function: 'a', functionVersion: '1'}]"),
-            Ok(Some(records)) if records.len() == 1
-        ));
-        for constructed in [
-            "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
-            "merge([{kind: 'perform'}], [])",
-            "[event.command]",
-            "event.commands",
-            "[{kind: input.kind, function: 'a', functionVersion: '1'}]",
-            "map([1], {kind: 'perform', function: 'a', functionVersion: '1'})",
-            "x ? [{kind: 'perform', function: 'a', functionVersion: '1'}] : event.more",
-        ] {
-            assert!(
-                !matches!(command_records(constructed), Ok(Some(_))),
-                "{constructed}"
-            );
-        }
+        let found = object_literals(&program);
+        assert_eq!(found.len(), 1);
+        crate::check_property(
+            [
+                ("kind", FieldValue::String("perform".to_owned())),
+                ("function", FieldValue::Other),
+            ],
+            |(field, expected)| {
+                assert_eq!(
+                    found.first().and_then(|rec| rec.fields.get(field)),
+                    Some(&expected)
+                );
+            },
+        );
+        assert_eq!(command_records(&program), Some(found));
     }
 }

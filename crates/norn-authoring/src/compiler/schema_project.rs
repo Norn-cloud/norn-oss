@@ -16,10 +16,12 @@ use super::canonical::{escaped_json_string_len, is_snake_ident};
 
 use super::schema::{
     ExpandedCost, MAX_SCHEMA_DEPTH, NullableMode, ProjectedProperty, PropertyProjection,
-    SchemaNode, SchemaNodeKind, SchemaProjection, flatten_union, projection_err,
+    SchemaNode, SchemaNodeKind, SchemaProjection, TemporalWire, flatten_union, projection_err,
 };
 use super::types::CompileError;
-use super::value_schema::{BudgetExceeded, ExpansionBudget, ObjectSchema, ValueSchema};
+use super::value_schema::{
+    BudgetExceeded, ExpansionBudget, ObjectSchema, TemporalSchema, ValueSchema,
+};
 use super::value_types::{
     DecimalType, PropertyAdditivity, PropertyType, Rounding, TimezonePolicy, UnitRef,
     registry_value_type,
@@ -621,28 +623,28 @@ impl SchemaProjection<'_> {
         &mut self,
         schema: &SchemaNode,
         nullable: NullableMode,
-        temporal_wire: bool,
+        temporal: TemporalWire,
         expansion: &mut ExpansionBudget,
     ) -> Result<ValueSchema, CompileError> {
         self.bounded(schema, expansion)?;
-        self.closed_at(schema, nullable, temporal_wire)
+        self.closed_at(schema, nullable, temporal)
     }
 
-    /// Wire types for syntax-only expressions (`Norn.expression`).
+    /// Wire types for typed expressions (`Norn.expression`).
     pub(crate) fn expression_input(
         &mut self,
         schema: &SchemaNode,
         expansion: &mut ExpansionBudget,
     ) -> Result<ValueSchema, CompileError> {
         self.bounded(schema, expansion)?;
-        self.closed_at(schema, NullableMode::Any, true)
+        self.closed_at(schema, NullableMode::Any, TemporalWire::Typed)
     }
 
     fn closed_at(
         &self,
         schema: &SchemaNode,
         nullable: NullableMode,
-        temporal_wire: bool,
+        temporal: TemporalWire,
     ) -> Result<ValueSchema, CompileError> {
         self.guard(schema.node)?;
         match &schema.kind {
@@ -653,11 +655,9 @@ impl SchemaProjection<'_> {
             SchemaNodeKind::Null => Ok(ValueSchema::null_value()),
             SchemaNodeKind::JsonValue => Ok(ValueSchema::json_value()),
             SchemaNodeKind::Literals(vals) => Ok(ValueSchema::text_enum(vals.clone())),
-            SchemaNodeKind::Array(items) => Ok(ValueSchema::array(self.closed_at(
-                items,
-                nullable,
-                temporal_wire,
-            )?)),
+            SchemaNodeKind::Array(items) => Ok(ValueSchema::array(
+                self.closed_at(items, nullable, temporal)?,
+            )),
             SchemaNodeKind::Struct(fields) => {
                 let mut seen = BTreeSet::new();
                 let mut ordered = Vec::with_capacity(fields.len());
@@ -669,7 +669,7 @@ impl SchemaProjection<'_> {
                             f.node,
                         ));
                     }
-                    let member = self.closed_at(&f.schema, nullable, temporal_wire)?;
+                    let member = self.closed_at(&f.schema, nullable, temporal)?;
                     ordered.push((f.name.clone(), member));
                     if f.optional {
                         optional.push(f.name.clone());
@@ -679,9 +679,9 @@ impl SchemaProjection<'_> {
                     ordered, &optional,
                 )))
             }
-            SchemaNodeKind::Union(_) => self.closed_union(schema, nullable, temporal_wire),
+            SchemaNodeKind::Union(_) => self.closed_union(schema, nullable, temporal),
             SchemaNodeKind::ValueType(declared) => {
-                Self::closed_value_type(schema.node, declared, temporal_wire)
+                Self::closed_value_type(schema.node, declared, temporal)
             }
         }
     }
@@ -690,7 +690,7 @@ impl SchemaProjection<'_> {
         &self,
         schema: &SchemaNode,
         nullable: NullableMode,
-        temporal_wire: bool,
+        temporal: TemporalWire,
     ) -> Result<ValueSchema, CompileError> {
         let members = flatten_union(schema);
         if nullable != NullableMode::None
@@ -710,7 +710,7 @@ impl SchemaProjection<'_> {
                 | SchemaNodeKind::Literals(_) => true,
                 SchemaNodeKind::ValueType(vt) => {
                     matches!(vt, PropertyType::Decimal(_) | PropertyType::Ref { .. })
-                        || (temporal_wire
+                        || (temporal != TemporalWire::Refuse
                             && matches!(vt, PropertyType::Timestamp { .. } | PropertyType::Date))
                 }
                 SchemaNodeKind::Null
@@ -725,7 +725,7 @@ impl SchemaProjection<'_> {
                     schema.node,
                 ));
             }
-            let inner = self.closed_at(non_null, nullable, temporal_wire)?;
+            let inner = self.closed_at(non_null, nullable, temporal)?;
             return Ok(inner.into_nullable());
         }
         if members
@@ -754,7 +754,7 @@ impl SchemaProjection<'_> {
     pub(super) fn closed_value_type(
         node: P<Node>,
         declared: &PropertyType,
-        temporal_wire: bool,
+        temporal: TemporalWire,
     ) -> Result<ValueSchema, CompileError> {
         let resolved = match declared {
             PropertyType::Ref { name, .. } => {
@@ -786,8 +786,14 @@ impl SchemaProjection<'_> {
             PropertyType::Text { .. } if matches!(declared, PropertyType::Ref { .. }) => {
                 Ok(ValueSchema::text())
             }
-            PropertyType::Timestamp { .. } | PropertyType::Date if temporal_wire => {
-                Ok(ValueSchema::text())
+            PropertyType::Enum { values } if matches!(declared, PropertyType::Ref { .. }) => Ok(
+                ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect()),
+            ),
+            PropertyType::Timestamp { .. } if temporal == TemporalWire::Typed => {
+                Ok(ValueSchema::temporal(TemporalSchema::Timestamp))
+            }
+            PropertyType::Date if temporal == TemporalWire::Typed => {
+                Ok(ValueSchema::temporal(TemporalSchema::Date))
             }
             other @ (PropertyType::Text { .. }
             | PropertyType::DecimalBinding { .. }

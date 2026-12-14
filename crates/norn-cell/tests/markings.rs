@@ -6,8 +6,7 @@
     reason = "integration-test assertions"
 )]
 
-//! Durable classification snapshots, mapping lineage, and declassification.
-
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -17,14 +16,13 @@ use norn_cell::test_door::{
     with_batch_budgets_charged,
 };
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, FactWriteRow, InstalledDefinitionInput,
+    CellError, CommitBatch, CommitOutcome, FactWriteRow, HostStore, InstalledDefinitionInput,
     LedgerHead, MAIN_WORLD, MarkingDeclassification, MarkingReveal, Model, ObjectRecord, Receipt,
     StoreOptions,
 };
 use norn_ir::{FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, RuntimeValue as Value};
 use norn_kernel::{CellHost as _, FactExpectation, FactKey, FactVersion};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
-use norn_testkit::insta;
+use norn_testkit::hegel::{Hegel, Settings};
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};
@@ -64,17 +62,17 @@ fn contact_model(field: &str, marks: &[&str]) -> Model {
 }
 
 #[track_caller]
-fn write(store: &mut CellStore, time: u64, writes: Vec<FactWriteRow>) {
+fn write(store: &mut HostStore, time: u64, writes: Vec<FactWriteRow>) {
     store.commit(&batch(time, writes)).expect("write");
 }
 #[track_caller]
-fn remove_marking(store: &mut CellStore, time: u64, changes: Vec<MarkingDeclassification>) {
+fn remove_marking(store: &mut HostStore, time: u64, changes: Vec<MarkingDeclassification>) {
     store.commit(&declassify(time, changes)).expect("declass");
 }
 fn contact(id: &str, email: &str) -> FactWriteRow {
     put(CONTACT_TYPE, id, &[("email", email)])
 }
-fn email(store: &CellStore, key: &str, version: Option<u64>) -> Vec<String> {
+fn email(store: &HostStore, key: &str, version: Option<u64>) -> Vec<String> {
     labels(store, CONTACT_TYPE, key, version, "email")
 }
 fn batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
@@ -117,20 +115,20 @@ fn pin(ty: &str, id: &str, ver: u64) -> FactExpectation {
         expected: FactVersion(ver),
     }
 }
-fn open(path: &Path, m: &Model) -> CellStore {
-    CellStore::open(path, m.clone(), StoreOptions::default()).expect("store")
+fn open(path: &Path, m: &Model) -> HostStore {
+    HostStore::open(path, m.clone(), StoreOptions::default()).expect("store")
 }
-fn dump(store: &CellStore) -> BTreeMap<String, Vec<String>> {
+fn dump(store: &HostStore) -> BTreeMap<String, Vec<String>> {
     store.read().dump().expect("store dump")
 }
-fn eff(s: &CellStore, ty: &str, k: &str, v: Option<u64>) -> BTreeMap<String, Vec<String>> {
+fn eff(s: &HostStore, ty: &str, k: &str, v: Option<u64>) -> BTreeMap<String, Vec<String>> {
     let r = s.read().effective_markings(MAIN_WORLD, ty, k, v);
     r.expect("r").expect("c")
 }
-fn labels(store: &CellStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -> Vec<String> {
+fn labels(store: &HostStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -> Vec<String> {
     eff(store, ty, id, ver)[prop].clone()
 }
-fn occ(s: &CellStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
+fn occ(s: &HostStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
     let r = s
         .read()
         .fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver));
@@ -163,14 +161,14 @@ fn mapped(time: u64, ty: &str, key: &str, fields: &[(&str, &str)], prov: &Json) 
     }
 }
 
-fn assert_union(s: &CellStore, ty: &str, id: &str, exp: &[&str], vers: &[u64]) {
+fn assert_union(s: &HostStore, ty: &str, id: &str, exp: &[&str], vers: &[u64]) {
     for v in std::iter::once(None).chain(vers.iter().copied().map(Some)) {
         let map = eff(s, ty, id, v);
         assert!(map.values().all(|l| l == exp), "{ty}/{id}/{v:?}: {map:?}");
     }
 }
 
-fn assert_refusal(s: &mut CellStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
+fn assert_refusal(s: &mut HostStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
     let before = dump(s);
     let err = s.commit(req).expect_err("refuse");
     let msg = format!("{err:?}");
@@ -193,12 +191,12 @@ fn install_input(label: &str, at: u64, model: &Model) -> DefIn {
     super::builders::install_input(cs, format!("receipt-{label}"), diff, at)
 }
 
-fn install(s: &mut CellStore, m: &Model, input: DefIn, prev: u64) {
+fn install(s: &mut HostStore, m: &Model, input: DefIn, prev: u64) {
     s.install_definitions(m.clone(), input, Some(prev), SCOPE)
         .expect("install");
 }
 
-fn assert_install_refusal(s: &mut CellStore, m: &Model, cand: DefIn, exp: u64, msg: &str) {
+fn assert_install_refusal(s: &mut HostStore, m: &Model, cand: DefIn, exp: u64, msg: &str) {
     let before = dump(s);
     let r1 = s
         .check_definitions_in_scope(m, &cand, Some(exp), SCOPE)
@@ -214,7 +212,7 @@ fn assert_install_refusal(s: &mut CellStore, m: &Model, cand: DefIn, exp: u64, m
     assert_eq!(dump(s), before);
 }
 
-async fn restore(store: &CellStore, dir: &Path, m: &Model) -> CellStore {
+async fn restore(store: &HostStore, dir: &Path, m: &Model) -> HostStore {
     let mut exp = norn_cell::export::Exporter::local(&dir.join("export")).expect("exp");
     for seq in 1..=store.export_commit_count().expect("n") {
         let rec = store.export_record(seq).expect("j").expect("r");
@@ -249,8 +247,9 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
 
 const SUB_SEED: &str = r"DROP INDEX _norn_marking_current_nonempty; INSERT INTO _norn_marking_subject (subject, world, object_type, id) VALUES (1, 'main', 'marking.Contact', 'row');";
 
-#[test]
-fn malformed_marking_slots_refuse_without_rewriting_storage() {
+#[hegel::test(cases(3))]
+fn malformed_marking_slots_refuse_without_rewriting_storage(tc: TestCase) {
+    let malformed = draw(&tc, "bad[a-z]{0,64}");
     let m = contact_model("value", &[CONTACT]);
     let defects = [
         "nullable_world",
@@ -302,7 +301,7 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                         SqlValue::Integer(1)
                     };
                     let lbl = if fault == "invalid_markings" {
-                        "["
+                        malformed.as_str()
                     } else {
                         r#"["pii.contact"]"#
                     };
@@ -323,7 +322,7 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                 if defect == "nullable_world" {
                     assert_eq!(before[table][0][1], SqlValue::Null);
                 }
-                assert!(CellStore::open(&path, m.clone(), StoreOptions::default()).is_err());
+                assert!(HostStore::open(&path, m.clone(), StoreOptions::default()).is_err());
                 assert_eq!(raw_db_state(&eng), before);
             }
         }
@@ -341,7 +340,7 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
             object("marking.One", &[text("value", &[CONTACT])]),
             object("marking.Two", &[text("value", &[HEALTH])]),
         ]);
-        let mut s = CellStore::open_in_memory(m).expect("s");
+        let mut s = HostStore::open_in_memory(m).expect("s");
         let key = "é".repeat(tc.draw(gs::integers::<usize>().min_value(1).max_value(2_000)));
         let nbr = format!("{key}x");
         let subs = [
@@ -380,13 +379,28 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
 
 const OPERAND_MODELS: &str = r#"[{"name":"marking.Source","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"constraints":{"maxLength":400000},"markings":["pii.contact"]},{"id":"amount","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":[]},{"name":"marking.PrivateReference","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":["pii.health"]},{"name":"marking.PrivateIdentity","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["contact"]}],"markings":[]},{"name":"marking.Keyless","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}]},{"name":"marking.Output","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]}]"#;
 
-#[tokio::test]
-async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
+#[test]
+fn restored_marking_lineage_preserves_large_values_and_reused_keys() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(4, |tc| {
+        let width = draw(&tc, 24_000usize..=25_000);
+        runtime
+            .block_on(exact_property_and_reference_operands_keep_their_lineage_on_restore(width));
+        runtime.block_on(
+            hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width),
+        );
+    });
+}
+
+async fn exact_property_and_reference_operands_keep_their_lineage_on_restore(width: usize) {
     let m = model(&from_v::<Vec<Json>>(j(OPERAND_MODELS)));
     let dir = tempfile::tempdir().expect("dir");
     let mut s = open(&dir.path().join("cell.sqlite"), &m);
     s.bind("scope", SCOPE).expect("bind");
-    let priv_str = "private contact ".repeat(24_000);
+    let priv_str = "private contact ".repeat(width);
     let src_row = |amt| {
         let fs = [
             ("id", "source"),
@@ -426,9 +440,8 @@ async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
     assert_eq!(ident.state.values.expect("live").len(), 0);
 }
 
-fn assert_operand_history(s: &mut CellStore) {
+fn assert_operand_history(s: &mut HostStore) {
     let src = |v| pin(SOURCE, "source", v);
-    let mut actual = Vec::new();
     for (time, (case, source, fields, full)) in (3_u64..).step_by(2).zip([
         ("historical", src(1), Some(&["amount"][..]), false),
         ("current", src(2), Some(&["amount"][..]), false),
@@ -454,7 +467,7 @@ fn assert_operand_history(s: &mut CellStore) {
             req.marking_reference_reads.push(source.clone());
         }
         if full {
-            req.marking_reads.push(source);
+            req.marking_reads.push(source.clone());
         }
         s.commit(&req).expect("derived");
         let lbls = labels(s, OUTPUT, case, Some(1), "value");
@@ -476,44 +489,50 @@ fn assert_operand_history(s: &mut CellStore) {
         tb.marking_events.push(ev.seq);
         s.commit(&tb).expect("trig");
         assert_eq!(labels(s, OUTPUT, &trig, Some(1), "value"), lbls);
-        actual.push(format!("{case}: {lbls:?}"));
+        let expected: &[&str] = if full || source.expected.0 == 2 {
+            &[CONTACT, HEALTH]
+        } else if source.expected.0 == 0
+            || source.key.key == "missing"
+            || fields == Some(&["missing"][..])
+        {
+            &[UNKNOWN]
+        } else if source.key.object_type.as_str() == PRIV_ID {
+            &[CONTACT]
+        } else if source.key.object_type.as_str() == PRIV_REF || fields == Some(&["amount"][..]) {
+            &[HEALTH]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            lbls.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
     }
-    insta::assert_snapshot!(actual.join("\n"), @r#"
-        historical: ["pii.health"]
-        current: ["pii.contact", "pii.health"]
-        empty: []
-        unknown-field: ["norn.unknown-lineage"]
-        unknown-version: ["norn.unknown-lineage"]
-        full-precedence: ["pii.contact", "pii.health"]
-        public-reference: []
-        marked-identity: ["pii.contact"]
-        marked-type: ["pii.health"]
-        keyless: []
-        missing-reference: ["norn.unknown-lineage"]
-        full-reference: ["pii.contact", "pii.health"]"#);
 }
 
-#[test]
-fn destination_pins_do_not_classify_unrelated_outputs() {
+#[hegel::test(cases(5))]
+fn destination_pins_do_not_classify_unrelated_outputs(tc: TestCase) {
+    let key = draw(&tc, "source-[a-z0-9]{1,28}");
     for explicit in [false, true] {
         let m = model(&[
             object(SOURCE, &[text("secret", &[CONTACT])]),
             object(OUTPUT, &[text("value", &[]), text("preserved", &[])]),
             object("norn.RuleRun", &[text("value", &[])]),
         ]);
-        let mut s = CellStore::open_in_memory(m).expect("s");
+        let mut s = HostStore::open_in_memory(m).expect("s");
         let out = |id, v| put(OUTPUT, id, &[("value", v), ("preserved", "steady")]);
         write(
             &mut s,
             1,
             vec![
-                put(SOURCE, "input", &[("secret", "classified")]),
+                put(SOURCE, key.as_str(), &[("secret", "classified")]),
                 out("derived", "before"),
                 put("norn.RuleRun", "protocol", &[("value", "opaque")]),
             ],
         );
         s.commit(&CommitBatch {
-            marking_reads: vec![pin(SOURCE, "input", 1)],
+            marking_reads: vec![pin(SOURCE, key.as_str(), 1)],
             facts: vec![
                 create(out("canonical", "first")),
                 set(OUTPUT, "canonical", "value", Value::from("second")),
@@ -571,8 +590,9 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
     }
 }
 
-#[test]
-fn retained_source_lineage_refuses_classification_edits() {
+#[hegel::test(cases(5))]
+fn retained_source_lineage_refuses_classification_edits(tc: TestCase) {
+    let key = draw(&tc, "source-[a-z0-9]{1,28}");
     let src_inst = |m: &Model, marked: bool, rename: bool| {
         let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
         let mut inp = install_input(tag, at, m);
@@ -592,16 +612,22 @@ fn retained_source_lineage_refuses_classification_edits() {
     };
     let cm = contact_model("email", &[]);
     for (marked, deleted) in [(true, false), (false, false), (false, true)] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, src_inst(&cm, marked, false), 0);
         let lbls = if marked { vec![CONTACT] } else { vec![] };
         let prov = json!({"email": {"markings": lbls}});
         for (t, v) in [(4, "first"), (5, "next")] {
-            s.commit(&mapped(t, CONTACT_TYPE, "existing", &[("email", v)], &prov))
-                .expect("m");
+            s.commit(&mapped(
+                t,
+                CONTACT_TYPE,
+                key.as_str(),
+                &[("email", v)],
+                &prov,
+            ))
+            .expect("m");
         }
         if deleted {
-            write(&mut s, 6, vec![delete_row(CONTACT_TYPE, "existing")]);
+            write(&mut s, 6, vec![delete_row(CONTACT_TYPE, key.as_str())]);
         }
         let verb = if marked { "removes" } else { "adds" };
         let msg = format!("{verb} source-derived marking");
@@ -614,21 +640,50 @@ fn retained_source_lineage_refuses_classification_edits() {
             assert_install_refusal(&mut s, &cm, c, 1, &msg);
         }
         for v in [1, 2] {
-            assert_eq!(email(&s, "existing", Some(v)), lbls);
+            assert_eq!(email(&s, key.as_str(), Some(v)), lbls);
         }
         let cur = s
             .read()
-            .object(MAIN_WORLD, CONTACT_TYPE, "existing")
+            .object(MAIN_WORLD, CONTACT_TYPE, key.as_str())
             .expect("r");
         assert_eq!(cur.is_none(), deleted);
     }
 }
 
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/migration.rs"]
+mod migration_trace;
 const REVEAL_POLICY: &str = r#"{"irVersion":"0.1","artifactId":"marking.reveal.policy","kind":"policy","namespace":"marking","name":"Reveal","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"marking.reveal","rules":[]}}"#;
 const REVEAL_RULE: &str = r#"{"ruleId":"","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[]}},{"marking":{"anyOf":["pii.contact"]}}]}"#;
 
-#[test]
-fn marking_masks_and_reveal_policies_can_only_narrow() {
+fn reveal_input(cm: &Model, roles: &[&str], extra: Option<&str>, at: u64) -> DefIn {
+    let mut inp = install_input("reveal", at, cm);
+    let mut arts = j(&inp.canonical_set);
+    let mk = |aid: &str, pid: &str, rs: &[&str]| {
+        let mut pol = j(REVEAL_POLICY);
+        (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
+        let reveal_rules = rs.iter().map(|r| {
+            let mut rule = j(REVEAL_RULE);
+            rule["ruleId"] = json!(format!("reveal_{r}"));
+            rule["allOf"][0]["role"]["anyOf"] = json!([r]);
+            rule
+        });
+        pol["payload"]["rules"] = Json::Array(reveal_rules.collect());
+        pol
+    };
+    let list = arts.as_array_mut().expect("arr");
+    list.push(mk("marking.reveal.policy", "marking.reveal", roles));
+    if let Some(ex) = extra {
+        list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
+    }
+    inp.canonical_set = canonical_set(&arts);
+    inp
+}
+
+#[hegel::test(cases(5))]
+fn marking_masks_and_reveal_policies_can_only_narrow(tc: TestCase) {
+    let revealed = draw(&tc, 3u32..=8);
+    let purpose = draw(&tc, "review [a-z]{3,18}");
     let cm = contact_model("email", &[CONTACT]);
     let with_mask = |mask: Json, at: u64| {
         let mut inp = install_input("mask", at, &cm);
@@ -641,7 +696,7 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
     let m = |k| json!({"kind": k});
     let (pseudo, last4) = (
         json!({"kind": "pseudonym", "subject": "Customer"}),
-        json!({"kind": "last-n", "count": 4}),
+        json!({"kind": "last-n", "count": revealed}),
     );
     for (init, cand, ok) in [
         (m("redacted"), last4.clone(), false),
@@ -654,7 +709,7 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         (pseudo.clone(), m("refuse"), true),
         (last4, pseudo, true),
     ] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, with_mask(init, 1), 0);
         write(&mut s, 2, vec![contact("alice", "private")]);
         let inp = with_mask(cand, 3);
@@ -665,36 +720,15 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         }
         assert_eq!(email(&s, "alice", Some(1)), [CONTACT]);
     }
-    let with_rev = |roles: &[&str], extra: Option<&str>, at: u64| {
-        let mut inp = install_input("reveal", at, &cm);
-        let mut arts = j(&inp.canonical_set);
-        let mk = |aid: &str, pid: &str, rs: &[&str]| {
-            let mut pol = j(REVEAL_POLICY);
-            (pol["artifactId"], pol["payload"]["policyId"]) = (json!(aid), json!(pid));
-            let rules = rs.iter().map(|r| {
-                let mut rule = j(REVEAL_RULE);
-                rule["ruleId"] = json!(format!("reveal_{r}"));
-                rule["allOf"][0]["role"]["anyOf"] = json!([r]);
-                rule
-            });
-            pol["payload"]["rules"] = Json::Array(rules.collect());
-            pol
-        };
-        let list = arts.as_array_mut().expect("arr");
-        list.push(mk("marking.reveal.policy", "marking.reveal", roles));
-        if let Some(ex) = extra {
-            list.push(mk("marking.app.reveal.policy", "marking.app.reveal", &[ex]));
-        }
-        inp.canonical_set = canonical_set(&arts);
-        inp
-    };
+    let with_rev =
+        |roles: &[&str], extra: Option<&str>, at: u64| reveal_input(&cm, roles, extra, at);
     for (seed, roles, extra, ok) in [
         (false, &["auditor", "member"][..], None, false),
         (false, &[][..], None, true),
         (false, &["auditor"][..], Some("payroll"), true),
         (true, &["auditor"][..], Some("payroll"), false),
     ] {
-        let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
+        let mut s = HostStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, with_rev(&["auditor"], None, 1), 0);
         if seed {
             write(&mut s, 2, vec![contact("alice", "private")]);
@@ -707,16 +741,19 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
         }
     }
     let rev_spec = r#"{"objectType":"marking.Contact","key":"alice","property":"email","version":1,"markings":["pii.contact"],"actor":"auditor","purpose":"approved review"}"#;
-    let ev = from_v::<MarkingReveal>(j(rev_spec))
+    let mut spec = j(rev_spec);
+    spec["purpose"] = json!(purpose);
+    let ev = from_v::<MarkingReveal>(spec.clone())
         .ledger_event()
         .expect("ev");
-    insta::assert_snapshot!(serde_json::to_string(&ev).expect("j"), @r#"{"actor":"auditor","key":"alice","markings":["pii.contact"],"objectType":"marking.Contact","property":"email","purpose":"approved review","type":"marking.revealed","version":1}"#);
+    spec["type"] = json!("marking.revealed");
+    assert_eq!(serde_json::to_value(&ev).expect("json"), spec);
 }
 
 const HIER_MODELS: &str = r#"[{"name":"marking.Base","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]},{"name":"marking.First","extends":"marking.Base"},{"name":"marking.PrivateFirst","extends":"marking.Base","properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]},{"name":"marking.Second","extends":"marking.Base","properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#;
 
-#[tokio::test]
-async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore() {
+async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(width: usize) {
+    let dynamic = format!("dynamic-{width}");
     let (base, first) = ("marking.Base", "marking.First");
     let (priv_first, sec) = ("marking.PrivateFirst", "marking.Second");
     let mdl = model(&from_v::<Vec<Json>>(j(HIER_MODELS)));
@@ -726,7 +763,7 @@ async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(
     for (time, (key, f_ty, late, exp)) in (1_u64..).zip([
         ("public", first, false, vec![]),
         ("private", priv_first, false, vec![CONTACT]),
-        ("dynamic", first, true, vec![CONTACT]),
+        (dynamic.as_str(), first, true, vec![CONTACT]),
     ]) {
         let mut req = batch(
             time,
@@ -777,6 +814,51 @@ enum Step {
     Declassify,
     Retry,
     Reopen,
+}
+
+fn snapshot_invariants_hold(
+    store: &HostStore,
+    path: &std::path::Path,
+    (rt, marked): (bool, bool),
+    vers: &[(String, u64)],
+    audits: &[(CommitBatch, Receipt)],
+) {
+    let rd = store.read();
+    let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
+    assert_eq!(email(store, "alice", None), exp);
+    assert_eq!(labels(store, CONTACT_TYPE, "alice", None, "name"), UNMARKED);
+    let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
+    assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
+    let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
+    assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
+    let rec = rd
+        .object(MAIN_WORLD, CONTACT_TYPE, "alice")
+        .expect("r")
+        .expect("a");
+    assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
+    let last_mail = vers.last().map(|(e, _)| e.as_str());
+    assert_eq!(rec.values["email"].as_str(), last_mail);
+    for (v, (_, seq)) in (1_u64..).zip(vers) {
+        let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
+        assert_eq!(got_v.expect("v"), v);
+        assert_eq!(email(store, "alice", Some(v)), [CONTACT]);
+    }
+    let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
+    assert_eq!(evs.len(), audits.len());
+    for (e, (b, rc)) in evs.iter().zip(audits) {
+        assert_eq!(e.commit_seq, rc.body.commit_seq);
+        assert_eq!(b.events.as_slice(), std::slice::from_ref(&e.event));
+    }
+    let raw = rusqlite::Connection::open(path).expect("raw");
+    for (tbl, cnt) in [
+        ("_norn_marking_current", usize::from(marked)),
+        ("_norn_marking_version", vers.len()),
+    ] {
+        let got: i64 = raw
+            .query_row(&format!("SELECT count(*) FROM {tbl}"), [], |r| r.get(0))
+            .expect("c");
+        assert_eq!(got, i64::try_from(cnt).expect("c"));
+    }
 }
 
 #[test]
@@ -858,45 +940,7 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                         assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                 }
-                let rd = store.read();
-                let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
-                assert_eq!(email(&store, "alice", None), exp);
-                assert_eq!(
-                    labels(&store, CONTACT_TYPE, "alice", None, "name"),
-                    UNMARKED
-                );
-                let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
-                assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
-                let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
-                assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
-                let rec = rd
-                    .object(MAIN_WORLD, CONTACT_TYPE, "alice")
-                    .expect("r")
-                    .expect("a");
-                assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
-                let last_mail = vers.last().map(|(e, _)| e.as_str());
-                assert_eq!(rec.values["email"].as_str(), last_mail);
-                for (v, (_, seq)) in (1_u64..).zip(&vers) {
-                    let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
-                    assert_eq!(got_v.expect("v"), v);
-                    assert_eq!(email(&store, "alice", Some(v)), [CONTACT]);
-                }
-                let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
-                assert_eq!(evs.len(), audits.len());
-                for (e, (b, rc)) in evs.iter().zip(&audits) {
-                    assert_eq!(e.commit_seq, rc.body.commit_seq);
-                    assert_eq!(b.events.as_slice(), std::slice::from_ref(&e.event));
-                }
-                let raw = rusqlite::Connection::open(&path).expect("raw");
-                for (tbl, cnt) in [
-                    ("_norn_marking_current", usize::from(marked)),
-                    ("_norn_marking_version", vers.len()),
-                ] {
-                    let got: i64 = raw
-                        .query_row(&format!("SELECT count(*) FROM {tbl}"), [], |r| r.get(0))
-                        .expect("c");
-                    assert_eq!(got, i64::try_from(cnt).expect("c"));
-                }
+                snapshot_invariants_hold(&store, &path, (rt, marked), &vers, &audits);
             }
         }
     })
@@ -921,7 +965,7 @@ fn seed_marking_slots() -> (Model, Vec<FactWriteRow>) {
     )
 }
 
-fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
+fn list_marking_rows(store: &HostStore) -> Vec<ObjectRecord> {
     let rd = store.read();
     let mut rows = rd.list(MAIN_WORLD, CONTACT_TYPE, 2).expect("marked");
     rows.extend(rd.list(MAIN_WORLD, "marking.Public", 1).expect("public"));
@@ -932,7 +976,7 @@ type BatchMarkings = Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellErro
 type BatchRes = (BatchMarkings, BatchFallbacks, BatchStatements);
 
 fn read_marking_batch(
-    rd: &norn_cell::StoreReader<'_>,
+    rd: &norn_cell::HostReader<'_>,
     rows: &[&ObjectRecord],
     evidence_bytes: Option<usize>,
 ) -> BatchRes {
@@ -943,13 +987,14 @@ fn read_marking_batch(
     with_batch_budgets_charged(bud, || rd.effective_markings_batch(MAIN_WORLD, rows))
 }
 
-#[test]
-fn marking_batches_match_point_reads_under_exact_byte_budgets() {
+#[hegel::test(cases(5))]
+fn marking_batches_match_point_reads_under_exact_byte_budgets(tc: TestCase) {
+    let rows_per_batch = draw(&tc, 257usize..516);
     let (mdl, rows_init) = seed_marking_slots();
-    let mut store = CellStore::open_in_memory(mdl).expect("s");
+    let mut store = HostStore::open_in_memory(mdl).expect("s");
     write(&mut store, 1, rows_init);
     let (rd, listed) = (store.read(), list_marking_rows(&store));
-    let rows: Vec<_> = listed.iter().cycle().take(258).collect();
+    let rows: Vec<_> = listed.iter().cycle().take(rows_per_batch).collect();
     let run_b = |rs: &[&ObjectRecord], bud| {
         let (act, fb, st) = read_marking_batch(&rd, rs, bud);
         let pt: Vec<_> = rs
@@ -997,8 +1042,9 @@ const DMG_CUR: &str = "UPDATE _norn_marking_current SET version = ?1 WHERE subje
 const RST_CUR: &str = "UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
 const DMG_INC: &str = "DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');";
 
-#[test]
-fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
+#[hegel::test(cases(5))]
+fn point_and_batch_reads_fail_closed_for_damaged_marking_slots(tc: TestCase) {
+    let padding = draw(&tc, 4096usize..32_768);
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("bad.sqlite");
     let (mdl, rows_init) = seed_marking_slots();
@@ -1010,7 +1056,7 @@ fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
     let meas = |bytes| read_marking_batch(&rd, &refs, bytes);
     let (_, _, intact) = meas(None);
     let raw = rusqlite::Connection::open(&path).expect("raw");
-    let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(4096));
+    let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(padding));
     for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
         assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
         let pt = rd

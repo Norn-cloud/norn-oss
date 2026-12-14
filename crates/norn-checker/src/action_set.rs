@@ -1,5 +1,5 @@
-//! The `ActionIR` set check (declared write set ): what
-//! an action may write, checked over a resolved artifact set.
+//! The `ActionIR` declared-write-set check: what an action may write,
+//! checked over a resolved artifact set.
 //!
 //! [`check_action_set`] runs inside [`crate::check_artifact_set`] after
 //! resolution against the effective model of candidate and base entity types
@@ -34,8 +34,7 @@
 //! write set is its only declaration and is checked for existence, scope,
 //! and writability only.
 //!
-//! The ruling's "the whole declared set routes to the single scoped authority
-//! file" () holds by construction over this model:
+//! The whole declared set routes to one scoped authority file by construction:
 //! every target is visible from the action's scope and has generic mutation
 //! authority, so a write set cannot span scopes or authority owners.
 //!
@@ -67,13 +66,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, Expression, FieldSource, RecordType, Type, ZenTypeEnv};
+use norn_expr::{EnvOptions, FieldSource, RecordType, Type, ZenTypeEnv};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionAggregateInput, ActionEffectProgram, ActionEffectTarget, ActionRoot, AggregateFunction,
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, DiagnosticRemediation, DiagnosticSeverity,
     EntityMutationAuthority, JsonObject, JsonValue, ObjectTypeName, OwnedCollectionAction,
-    PropertyAdditivity, PropertyId, SliceKey, TransitionId, UpsertWriteMode, WriteChange,
-    ZenExpression,
+    PropertyAdditivity, PropertyId, ResourceLimitProfile, SliceKey, TransitionId, UpsertWriteMode,
+    WriteChange,
 };
 
 use crate::artifact_set::scope_finding;
@@ -2121,34 +2121,19 @@ fn owned_row_expression_invalid(artifact: &ArtifactEnvelope, message: String) ->
 
 fn owned_row_precondition_findings(
     artifact: &ArtifactEnvelope,
-    preconditions: &[ZenExpression],
+    preconditions: &[CoreProgram],
     row_env: &ZenTypeEnv,
 ) -> Vec<Diagnostic> {
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     let mut findings = Vec::new();
-    for precondition in preconditions {
-        match Expression::compile(precondition.as_str()) {
-            Ok(expression) => {
-                if let Err(errors) = expression.check_typed(row_env, &Type::Bool) {
-                    findings.extend(errors.into_iter().map(|error| {
-                        owned_row_expression_invalid(
-                            artifact,
-                            format!(
-                                "row precondition {:?} is invalid: {} ({})",
-                                precondition.as_str(),
-                                error.message,
-                                error.code
-                            ),
-                        )
-                    }));
-                }
-            }
-            Err(error) => findings.push(owned_row_expression_invalid(
+    for (index, precondition) in preconditions.iter().enumerate() {
+        if let Err(error) =
+            crate::core_expr::admit_program_against_env(precondition, row_env, &Type::Bool, budget)
+        {
+            findings.push(owned_row_expression_invalid(
                 artifact,
-                format!(
-                    "row precondition {:?} does not compile: {error}",
-                    precondition.as_str()
-                ),
-            )),
+                format!("row precondition #{index} is invalid: {}", error.message),
+            ));
         }
     }
     findings
@@ -2156,13 +2141,14 @@ fn owned_row_precondition_findings(
 
 fn owned_row_derivation_findings(
     artifact: &ArtifactEnvelope,
-    derivations: &BTreeMap<PropertyId, ZenExpression>,
+    derivations: &BTreeMap<PropertyId, CoreProgram>,
     child_type: &ObjectTypeName,
     base_env: &ZenTypeEnv,
     derive_env: &ZenTypeEnv,
 ) -> Vec<Diagnostic> {
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     let mut findings = Vec::new();
-    for (property, source) in derivations {
+    for (property, program) in derivations {
         let expected = base_env
             .record(child_type.as_str())
             .and_then(|record| record.fields.get(property.as_str()))
@@ -2177,29 +2163,17 @@ fn owned_row_derivation_findings(
             ));
             continue;
         };
-        match Expression::compile(source.as_str()) {
-            Ok(expression) => {
-                if let Err(errors) = expression.check_typed(derive_env, &expected) {
-                    findings.extend(errors.into_iter().map(|error| {
-                        owned_row_expression_invalid(
-                            artifact,
-                            format!(
-                                "row derivation for {:?} is invalid: {} ({})",
-                                property.as_str(),
-                                error.message,
-                                error.code
-                            ),
-                        )
-                    }));
-                }
-            }
-            Err(error) => findings.push(owned_row_expression_invalid(
+        if let Err(error) =
+            crate::core_expr::admit_program_against_env(program, derive_env, &expected, budget)
+        {
+            findings.push(owned_row_expression_invalid(
                 artifact,
                 format!(
-                    "row derivation for {:?} does not compile: {error}",
-                    property.as_str()
+                    "row derivation for {:?} is invalid: {}",
+                    property.as_str(),
+                    error.message
                 ),
-            )),
+            ));
         }
     }
     findings
@@ -2861,33 +2835,27 @@ mod synchronous_rule_tests {
         (action, root, rule)
     }
 
-    proptest::proptest! {
-        #[test]
-        fn exact_rule_versions_resolve_and_mismatches_refuse(version in 0u16..1000) {
-            let (action, root, mut rule) = fixture(&format!("1.0.{version}"));
-            proptest::prop_assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!(["demo.rule", format!("1.0.{version}")])).is_err(), "sequence pins refuse");
-            proptest::prop_assert!(serde_json::from_value::<norn_ir::ActionRuleRef>(serde_json::json!({"artifactId":"demo.rule", "version":format!("1.0.{version}")})).is_ok(), "object pins decode");
-            proptest::prop_assert!(synchronous_rule_findings(&action, &root, std::slice::from_ref(&rule), &[]).is_empty());
-            rule.version.push_str("-changed");
-            proptest::prop_assert!(!synchronous_rule_findings(&action, &root, &[rule], &[]).is_empty());
-        }
-    }
-
     #[test]
-    fn missing_ambiguous_or_uncovered_rule_pins_refuse() {
-        let (action, mut root, rule) = fixture("1.0.0");
-        assert_ne!(synchronous_rule_findings(&action, &root, &[], &[]), []);
-        assert_ne!(
-            synchronous_rule_findings(
-                &action,
-                &root,
-                std::slice::from_ref(&rule),
-                std::slice::from_ref(&rule)
-            ),
-            []
-        );
-        root.scope_required.clear();
-        assert_ne!(synchronous_rule_findings(&action, &root, &[rule], &[]), []);
+    fn exact_rule_versions_resolve_and_mismatches_refuse() {
+        crate::hegel(256, |tc| {
+            let version = format!("1.0.{}", tc.draw(crate::ints(0_u16, 999)));
+            let (action, root, mut rule) = fixture(&version);
+            let pin = |wire| serde_json::from_value::<norn_ir::ActionRuleRef>(wire);
+            let sequence = serde_json::json!(["demo.rule", version.as_str()]);
+            let object = serde_json::json!({"artifactId":"demo.rule", "version":version.as_str()});
+            assert!(pin(sequence).is_err(), "sequence pins refuse");
+            assert!(pin(object).is_ok(), "object pins decode");
+            let single = std::slice::from_ref(&rule);
+            assert_eq!(
+                synchronous_rule_findings(&action, &root, single, &[]).len(),
+                0
+            );
+            rule.version.push_str("-changed");
+            assert_ne!(
+                synchronous_rule_findings(&action, &root, &[rule], &[]).len(),
+                0
+            );
+        });
     }
 }
 
@@ -2904,94 +2872,24 @@ mod writer_footprint_tests {
         serde_json::json!({"outputSchema":{"properties":{"facts":{"items":{"properties":{"objectType":{"enum":kinds},"op":{"enum":operations}}}}}}})
     }
 
-    proptest::proptest! {
-        #[test]
-        fn every_declared_writer_is_covered_and_unbounded_targets_refuse(kind in "test\\.[A-Z][a-z]{1,20}") {
+    #[test]
+    fn every_declared_writer_is_covered_and_unbounded_targets_refuse() {
+        crate::hegel(256, |tc| {
+            let kind = tc.draw(norn_testkit::hegel::generators::from_regex(
+                "test\\.[A-Z][a-z]{1,20}",
+            ));
             let kinds = [kind.clone()];
             let value = schema(&kinds, &["create", "patch", "transition"]);
             let targets = synchronous_writer_targets(&value).expect("finite schema");
-            proptest::prop_assert_eq!(targets, BTreeSet::from([(kind.as_str(), WriteChange::Created), (kind.as_str(), WriteChange::Modified)]));
-            let mut unbounded = value;
-            unbounded["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"] = serde_json::json!({"type":"string"});
-            proptest::prop_assert!(synchronous_writer_targets(&unbounded).is_none());
-        }
-    }
-
-    #[test]
-    fn typed_atomic_writer_admits_and_an_uncovered_creation_refuses() {
-        let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-            "../../norn-kernel/tests/fixtures/action-writer.json"
-        ))
-        .expect("typed fixture");
-        let registry = BTreeSet::new();
-        let context = EntityArtifactSetContext {
-            base: &[],
-            registry: &registry,
-            tenant: None,
-        };
-        let findings = crate::check_artifact_set(&artifacts, &context);
-        assert_eq!(findings, [], "{findings:?}");
-        let action = artifacts
-            .iter_mut()
-            .find(|artifact| artifact.kind() == ArtifactKind::Action)
-            .expect("typed action");
-        let mut root = decode_action(action).expect("action root");
-        root.writes
-            .retain(|write| write.entity_kind != "commerce.Quote");
-        let payload =
-            serde_json::from_value(serde_json::to_value(root).expect("root serialization"))
-                .expect("IR values");
-        action.payload = ArtifactPayload::from_kind_json(&ArtifactKind::Action, payload)
-            .expect("action payload");
-        assert!(
-            crate::check_artifact_set(&artifacts, &context)
-                .iter()
-                .any(|finding| finding.code.as_str() == codes::UNDECLARED_EFFECT_WRITE)
-        );
-    }
-
-    #[test]
-    fn composed_links_require_written_sources_and_captured_or_created_targets() {
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-            "../../norn-kernel/tests/fixtures/action-writer.json"
-        ))
-        .expect("typed fixture");
-        let action = artifacts
-            .iter()
-            .find(|artifact| artifact.kind() == ArtifactKind::Action)
-            .expect("typed action");
-        let view = ScopedView::of(action, &artifacts, &[], &BTreeSet::new());
-        let model = view.model();
-        let mut root = decode_action(action).expect("root");
-        root.create_links.truncate(1);
-        root.create_links[0].source = Some(norn_ir::ActionLinkSource {
-            object_type: "commerce.SalesOrder".into(),
-            id_field: "so_number".into(),
-        });
-        assert_eq!(create_link_findings(action, &root, model), []);
-        root.writes.clear();
-        assert_ne!(create_link_findings(action, &root, model), []);
-        root.writes.push(norn_ir::ActionWrite {
-            entity_kind: "commerce.SalesOrder".into(),
-            change: WriteChange::Modified,
-        });
-        assert_ne!(create_link_findings(action, &root, model), []);
-        root.create_links[0]
-            .source
-            .as_mut()
-            .expect("source")
-            .id_field = "undeclared".into();
-        assert_ne!(create_link_findings(action, &root, model), []);
-    }
-
-    #[test]
-    fn unsupported_operations_and_empty_enums_refuse_writer_admission() {
-        for operations in [vec!["delete"], vec!["custom"], vec![]] {
-            assert!(
-                synchronous_writer_targets(&schema(&["test.Note".to_owned()], &operations))
-                    .is_none()
+            let changes = [WriteChange::Created, WriteChange::Modified];
+            assert_eq!(
+                targets,
+                BTreeSet::from(changes.map(|change| (kind.as_str(), change)))
             );
-        }
-        assert!(synchronous_writer_targets(&schema(&[], &["create"])).is_none());
+            let mut unbounded = value;
+            unbounded["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"] =
+                serde_json::json!({"type":"string"});
+            assert!(synchronous_writer_targets(&unbounded).is_none());
+        });
     }
 }

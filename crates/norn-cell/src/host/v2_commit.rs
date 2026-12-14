@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 use super::{SqliteCell, version_of};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S>
 where
@@ -34,7 +34,7 @@ where
     I: Serialize + DeserializeOwned,
 {
     pub fn lifecycle_events(&self, writes: &[FactWrite]) -> Result<Vec<FactEvent>, CellError> {
-        let model = self.store().model();
+        let model = self.owner().model();
         let mut events = Vec::new();
         for write in writes {
             let FactMutation::Put { values } = &write.mutation else {
@@ -102,7 +102,7 @@ fn step<'a>(lifecycle: &'a Lifecycle, from: &str, to: &str) -> Option<&'a Transi
 /// [`CommitError::Conflict`] naming the first fenced key whose committed
 /// version or own write differs from its fence, or a store read failure.
 pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
     fences: &[ClaimFence],
 ) -> Result<(), CommitError<CellError>> {

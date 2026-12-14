@@ -107,6 +107,8 @@ use crate::graph::{cycle_groups, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
 mod admission;
+mod bindings;
+pub use pack_instances::{BindingReview, review_pack_bindings};
 mod pack_instances;
 pub(crate) mod parallel;
 mod timing;
@@ -294,6 +296,27 @@ pub fn resolve_artifact_set<'a>(
             .collect(),
         base_dependencies,
     })
+}
+
+/// Expand protected roots through dependencies, members, instance releases
+/// and referenced declarations. Pass the complete admitted set including its base.
+/// Missing roots are omitted so a removal can be reviewed. Present optional
+/// dependencies are included, even when newly introduced by an upgrade.
+///
+/// # Errors
+/// Returns findings for ambiguous or inconsistent sets and malformed instance declarations.
+pub fn protected_closure<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    roots: &BTreeSet<String>,
+) -> Result<Vec<&'a ArtifactEnvelope>, Vec<Diagnostic>> {
+    let resolved = resolve_artifact_set(artifacts, &[])?;
+    let mut protected = pack_instances::sealed_ids(&resolved.artifacts, roots)?;
+    Ok(resolved
+        .artifacts
+        .into_iter()
+        .rev()
+        .filter(|artifact| protected.remove(&artifact.artifact_id))
+        .collect())
 }
 
 /// Resolve `artifacts` against `context.base` and run the per-kind set

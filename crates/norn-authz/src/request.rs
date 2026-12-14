@@ -10,7 +10,7 @@ use norn_ir::entitlement::Entitlement;
 #[cfg(feature = "cedar")]
 use crate::scope_core::{ScopeDimension, ScopeDimensions, ScopeNamespace, collect_dimensions};
 
-/// The closed set of actor kinds ().
+/// The closed set of actor kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActorKind {
     /// A human user.
@@ -199,7 +199,7 @@ impl CommitBinding {
 }
 
 /// One scoped capability grant: the capability conjunct of the AND rule.
-/// Semantics match `norn-engine`'s `authz_decision` exactly (subject, actor
+/// Grants require exact matches (subject, actor
 /// kind, agent session, all five scope dimensions, optional commit binding,
 /// capability membership; `None` is never a wildcard).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,8 +550,7 @@ impl AccessRequest {
     }
 }
 
-/// One exact value: not empty after trimming and not the `*` wildcard (the
-/// rule `norn-engine`'s validators apply).
+/// One exact value, neither empty after trimming nor the `*` wildcard.
 #[cfg(feature = "cedar")]
 pub(crate) fn is_exact_value(value: &str) -> bool {
     let trimmed = value.trim();

@@ -1,5 +1,5 @@
 //! TRANSLATION-PRESERVES-1: what a translation protects and what is known about it.
-use crate::ZenExpression;
+use crate::v2::core::CoreProgram;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 pub struct TranslationObservation {
     /// Stable observation identity.
     pub id: String,
-    /// ZEN over the source record.
-    pub source: ZenExpression,
-    /// ZEN over the translated target record.
-    pub target: ZenExpression,
+    /// Total Core program over the source snapshot.
+    pub source: CoreProgram,
+    /// Total Core program over the target snapshot.
+    pub target: CoreProgram,
 }
 
 /// The state of one goal. Only a checked solver answer can leave `Unsupported`.

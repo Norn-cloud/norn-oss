@@ -57,9 +57,6 @@ pub enum PostCreateMutability {
 /// Effective-property dependencies read by a computed property's expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputedInputs {
-    /// The expression reads or passes through the whole object root, so
-    /// runtime metadata must union every property input.
-    AllObjectProperties,
     /// Direct effective-property dependencies read by the computed expression.
     Named(Vec<PropertyId>),
 }

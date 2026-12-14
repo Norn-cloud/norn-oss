@@ -32,26 +32,17 @@ struct NativeSpoolFiles {
 impl RecordSpool {
     /// Create a spool expecting `total` commits pushed in reverse sequence
     /// order (`total` down to `1`).
-    pub(crate) fn new(total: u64) -> Result<Self, ExportError> {
-        #[cfg(feature = "native")]
-        let files = if total == 0 {
-            None
-        } else {
-            Some(NativeSpoolFiles {
-                data: tempfile::tempfile()?,
-                index: tempfile::tempfile()?,
-            })
-        };
-        Ok(Self {
+    pub(crate) const fn new(total: u64) -> Self {
+        Self {
             total,
             written: 0,
             #[cfg(feature = "native")]
-            files,
+            files: None,
             #[cfg(feature = "native")]
             data_bytes: 0,
             #[cfg(not(feature = "native"))]
             records: Vec::new(),
-        })
+        }
     }
 
     /// Stage one verified commit's canonical bytes at its 1-based sequence.
@@ -68,6 +59,12 @@ impl RecordSpool {
         #[cfg(feature = "native")]
         {
             use std::io::Write as _;
+            if self.files.is_none() {
+                self.files = Some(NativeSpoolFiles {
+                    data: tempfile::tempfile()?,
+                    index: tempfile::tempfile()?,
+                });
+            }
             let files = self
                 .files
                 .as_mut()
@@ -157,13 +154,14 @@ impl RecordSpool {
 #[cfg(all(test, feature = "native"))]
 #[allow(clippy::expect_used, reason = "spool unit regression test")]
 mod tests {
+    use crate::hegel_support::{assert_hegel, draw};
     use std::collections::BTreeMap;
     use std::future::{Future, ready};
     use std::sync::{Arc, Mutex};
 
     use super::super::{ExportStorage, MANIFEST_PATH, StorageExporter};
     use crate::test_door::TestCommit as _;
-    use crate::{CellStore, CommitBatch, Model};
+    use crate::{CommitBatch, HostStore, Model};
 
     #[derive(Clone, Default)]
     struct CountingStorage {
@@ -194,18 +192,31 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit() {
+    #[test]
+    fn verified_spool_tracks_each_generated_commit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        assert_hegel(4, |tc| {
+            let (commits, width) = draw(&tc, (32u64..96, 1800usize..3000));
+            runtime.block_on(verify_spools_prefix_to_disk_with_one_fetch_per_commit(
+                commits, width,
+            ));
+        });
+    }
+
+    async fn verify_spools_prefix_to_disk_with_one_fetch_per_commit(commits: u64, width: usize) {
         let def: norn_ir::ObjectTypeDef = serde_json::from_value(
             serde_json::json!({"name": "spool.Item", "properties": [{"id": "note", "type": {"kind": "text"}}]}),
         )
         .expect("def");
-        let mut store = CellStore::open_in_memory(Model::from_definitions(&[def], &[]).expect("m"))
+        let mut store = HostStore::open_in_memory(Model::from_definitions(&[def], &[]).expect("m"))
             .expect("store");
-        let payload = "x".repeat(2_048);
+        let payload = "x".repeat(width);
         let storage = CountingStorage::default();
         let mut pub_exp = StorageExporter::from_storage(storage.clone());
-        let commits = 64_u64;
+
         for seq in 1..=commits {
             store
                 .commit(&CommitBatch {
@@ -223,7 +234,9 @@ mod tests {
         let mut verifier = StorageExporter::from_storage(storage.clone());
         let (manifest, mut spool) = verifier.verify_spooled().await.expect("verify");
         assert_eq!(manifest.head_commit_seq, commits);
-        assert!(spool.on_disk_bytes() >= commits.saturating_mul(2_048));
+        assert!(
+            spool.on_disk_bytes() >= commits.saturating_mul(u64::try_from(width).expect("width"))
+        );
         assert_eq!(spool.read(1).expect("first").receipt.body.commit_seq, 1);
         assert_eq!(
             spool.read(commits).expect("last").receipt.body.commit_seq,

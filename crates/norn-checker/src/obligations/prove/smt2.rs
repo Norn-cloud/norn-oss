@@ -245,7 +245,21 @@ fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
             | Op::Read { .. }
             | Op::Exists { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::Fold { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::ReadSetting { .. } => {}
         }
@@ -418,9 +432,23 @@ impl Encoder<'_> {
             }
             Op::Declassify { value, .. } | Op::Endorse { value, .. } => self.operand(*value, sort),
             Op::Div { .. } => Err(unsupported(at, "rounded division")),
+            Op::ScaledBinary { .. } => Err(unsupported(at, "scaled arithmetic")),
             Op::Read { .. } | Op::Exists { .. } => Err(unsupported(at, "snapshot read")),
-            Op::DateAddMonths { .. } => Err(unsupported(at, "date arithmetic")),
+            Op::DateAddMonths { .. } | Op::DaysBetween { .. } | Op::AddDays { .. } => {
+                Err(unsupported(at, "date arithmetic"))
+            }
+            Op::AddSeconds { .. } | Op::SecondsBetween { .. } => {
+                Err(unsupported(at, "timestamp arithmetic"))
+            }
+            Op::IntervalsOverlap { .. } => Err(unsupported(at, "interval overlap")),
+            Op::ResolveLocalTimestamp { .. } => Err(unsupported(at, "local timestamp resolution")),
+            Op::StartsWith { .. } => Err(unsupported(at, "text prefix check")),
+            Op::Take { .. } => Err(unsupported(at, "text prefix slice")),
+            Op::Tokens { .. } => Err(unsupported(at, "text tokenization")),
+            Op::ListConcat { .. } => Err(unsupported(at, "list concatenation")),
+            Op::Tally { .. } => Err(unsupported(at, "list tally")),
             Op::Fold { .. } => Err(unsupported(at, "fold")),
+            Op::Record { .. } | Op::List { .. } => Err(unsupported(at, "collection construction")),
             Op::Field { .. } => Err(unsupported(at, "record field")),
             Op::ReadSetting { .. } => Err(unsupported(at, "setting read")),
         }
@@ -442,6 +470,7 @@ impl Encoder<'_> {
             }
             UnOp::IsSome => Ok(format!("((_ is some) {})", name(arg))),
             UnOp::Len => Err(unsupported(at, "length")),
+            UnOp::Trim => Err(unsupported(at, "text trim")),
         }
     }
 
@@ -464,6 +493,9 @@ impl Encoder<'_> {
             BinOp::Sub => pair().map(|(left, right)| format!("(- {left} {right})")),
             BinOp::Min => pair().map(|(l, r)| format!("(ite (<= {l} {r}) {l} {r})")),
             BinOp::Max => pair().map(|(l, r)| format!("(ite (>= {l} {r}) {l} {r})")),
+            BinOp::TryMul | BinOp::NearestQuotients => {
+                Err(unsupported(at, "checked decimal operation"))
+            }
             BinOp::Mul => {
                 let scales = (
                     self.sort_of(lhs)?.scale(),

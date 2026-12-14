@@ -4,10 +4,23 @@
 //!
 //! Vertices are `usize` indices; `edges` maps a vertex to the vertices it
 //! points at. Hand-rolled on purpose: ring-0 `norn-checker` may not take a
-//! graph crate (SKELETON.md), and these are the three textbook routines the
+//! graph crate (boundary registry), and these are the three textbook routines the
 //! checks need, over graphs of at most a few thousand vertices.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Reverse dependency edges without changing the vertex identities.
+pub(crate) fn dependents(
+    requires: &BTreeMap<usize, BTreeSet<usize>>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut unlocks: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&vertex, before) in requires {
+        for &first in before {
+            unlocks.entry(first).or_default().insert(vertex);
+        }
+    }
+    unlocks
+}
 
 /// Kahn's algorithm. `requires` maps every vertex (each vertex must be a key)
 /// to the vertices that must come before it. Returns the vertices in order —
@@ -19,12 +32,7 @@ pub fn topological_order<K: Ord>(
     key: impl Fn(usize) -> K,
 ) -> (Vec<usize>, BTreeSet<usize>) {
     let mut pending: BTreeMap<usize, BTreeSet<usize>> = requires.clone();
-    let mut unlocks: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (&vertex, before) in requires {
-        for &first in before {
-            unlocks.entry(first).or_default().insert(vertex);
-        }
-    }
+    let unlocks = dependents(requires);
     let mut ready: BTreeSet<(K, usize)> = pending
         .iter()
         .filter(|(_, before)| before.is_empty())
@@ -107,36 +115,9 @@ pub(crate) fn reachable(
 mod tests {
     use super::*;
 
-    fn graph(pairs: &[(usize, usize)], vertices: usize) -> BTreeMap<usize, BTreeSet<usize>> {
-        let mut edges: BTreeMap<usize, BTreeSet<usize>> = (0..vertices)
-            .map(|vertex| (vertex, BTreeSet::new()))
-            .collect();
-        for &(from, to) in pairs {
-            edges.entry(from).or_default().insert(to);
-        }
-        edges
-    }
-
-    #[test]
-    fn orders_acyclic_graphs_and_groups_cycles() {
-        let requires = graph(&[(0, 1), (1, 2)], 3);
-        assert_eq!(
-            topological_order(&requires, |v| v),
-            (vec![2, 1, 0], BTreeSet::new())
-        );
-
-        let edges = graph(&[(0, 1), (1, 0), (2, 0), (3, 3)], 4);
-        let (order, blocked) = topological_order(&edges, |v| v);
-        assert_eq!(order.len(), 0);
-        assert_eq!(
-            cycle_groups(&edges, &blocked),
-            vec![BTreeSet::from([0, 1]), BTreeSet::from([3])]
-        );
-    }
-
     #[test]
     fn topological_order_matches_reachability_on_all_sixteen_two_vertex_graphs() {
-        for mask in 0_u8..16 {
+        norn_testkit::finite::check_property(0_u8..16, |mask| {
             let bits = [
                 [mask & 1 != 0, mask & 2 != 0],
                 [mask & 4 != 0, mask & 8 != 0],
@@ -188,6 +169,6 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 }

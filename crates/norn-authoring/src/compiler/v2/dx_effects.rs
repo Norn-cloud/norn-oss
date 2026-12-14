@@ -23,7 +23,7 @@ use super::dx::Registry;
 use super::dx_policy::action_ref;
 use super::lambda::Lambda;
 use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl};
-use super::syntax::{Record, Scope, is_member_id, is_zen_identifier};
+use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
 /// The prefix of every reserved runtime parameter.
@@ -333,7 +333,7 @@ pub(super) fn receipt(
         }
     };
     let reference = scope.string(spec.require("referenceField")?)?;
-    if !is_zen_identifier(reference) || reference.starts_with(RESERVED) {
+    if !is_core_identifier(reference) || reference.starts_with(RESERVED) {
         return Err(effect_error(
             node,
             "referenceField is a plain input field name",

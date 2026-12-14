@@ -6,12 +6,18 @@
 
 mod graph;
 mod paths;
+mod proposal;
 mod scorer;
 mod topology;
 
 pub use graph::{ActionFootprint, LawFootprint, PartitionGraph};
+pub use proposal::{PlacementReport, propose_placements};
 pub use scorer::{
-    EscrowWitness, LawClass, PartitionConstraints, PartitionScore, PlacementViolation, WriteRate,
-    evaluate, natural_cuts, pareto_frontier,
+    EscrowWitness, LawClass, LawVerdict, PartitionConstraints, PartitionScore, PlacementViolation,
+    WriteRate, evaluate, evaluate_reviewed, natural_cuts, pareto_frontier,
+    validate_topology_approval,
 };
-pub use topology::{AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology};
+pub use topology::{
+    AuthorityBoundary, AuthorityKind, PartitionPlacement, PartitionTopology, TopologyApproval,
+    TopologyApprovalError,
+};

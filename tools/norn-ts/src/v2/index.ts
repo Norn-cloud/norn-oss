@@ -25,6 +25,7 @@ export type {
   Actor,
   ActionDef,
   Cardinality,
+  Catalog,
   Collaborative,
   CollaborativeOptions,
   Command,
@@ -58,6 +59,19 @@ export type {
 export type { AffineAction, DerivationBound, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec, UnknownPolicy } from "./builders.ts"
 export { Agg } from "./view.ts"
 export type { AggFn, Aggregate, OrderKey, ViewColumn, ViewDef, ViewLimit } from "./view.ts"
+export type {
+  GlossaryLock,
+  GlossaryMode,
+  LabelReviewStatus,
+  LabelTarget,
+  LexiconDef,
+  LexiconEntry,
+  LexiconLayer,
+  LexiconSpec,
+  LexiconUiString,
+  LocaleText,
+  PluralForms,
+} from "./lexicon.ts"
 export type {
   ActionHookState,
   ActionMsg,

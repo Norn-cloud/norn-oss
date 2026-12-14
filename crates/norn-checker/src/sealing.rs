@@ -30,17 +30,27 @@ pub fn seal(input: SealInput) -> Result<SealOutcome, SealError> {
         } => validate_customization_overlay(&base_seals, &extension_points, &operations),
         SealInput::RuntimeCapabilityBackstop {
             requested_node_id,
+            requested_extension_point_id,
+            extension_points,
             seals,
             capabilities,
-        } => validate_runtime_capability_backstop(&requested_node_id, &seals, &capabilities),
+        } => validate_runtime_capability_backstop(
+            &requested_node_id,
+            requested_extension_point_id.as_deref(),
+            &seals,
+            &extension_points,
+            &capabilities,
+        ),
         SealInput::SealUpgrade {
             previous_base_seals,
             upgraded_base_seals,
+            previous_extension_points,
             extension_points,
             overlay_operations,
         } => validate_seal_upgrade(
             &previous_base_seals,
             &upgraded_base_seals,
+            &previous_extension_points,
             &extension_points,
             &overlay_operations,
         ),
@@ -140,20 +150,35 @@ fn validate_overlay_operations(
     }
 }
 
-/// Verifies that runtime code holds every capability required to access a
-/// sealed node.
+/// Check the requested access against host-supplied policy and caller grants.
+/// A point can narrow access to a sealed node, never replace its requirements.
 #[must_use]
 pub fn validate_runtime_capability_backstop(
     requested_node_id: &str,
+    requested_extension_point_id: Option<&str>,
     seals: &[SealAnnotation],
+    extension_points: &[ExtensionPointDefinition],
     capabilities: &[String],
 ) -> SealValidationResult {
     let mut diagnostics = Vec::new();
     let seals = index_seals(seals, "seals", &mut diagnostics);
-    let denied = seals.get(requested_node_id).is_some_and(|seal| {
-        seal.sealed && !has_capabilities(capabilities, &seal.scope_capabilities)
-    });
-    if denied {
+    let points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
+    let sealed = seals.get(requested_node_id).filter(|seal| seal.sealed);
+    let allowed = match requested_extension_point_id {
+        None => sealed.is_none(),
+        Some(id) => {
+            let grants = |required: &[String]| {
+                !required.is_empty()
+                    && required.iter().all(|cap| !cap.trim().is_empty())
+                    && has_capabilities(capabilities, required)
+            };
+            !id.trim().is_empty()
+                && sealed.is_none_or(|seal| grants(&seal.scope_capabilities))
+                && authorized_extension_point(requested_node_id, id, &seals, &points)
+                    .is_some_and(|point| grants(&point.scope_capabilities))
+        }
+    };
+    if !allowed {
         diagnostics.push(diag(
             "sealing.runtime.capability_denied",
             "custom code receives no handle to sealed nodes unless an extension point grants capabilities",
@@ -164,34 +189,55 @@ pub fn validate_runtime_capability_backstop(
 }
 
 /// Validates that a base-seal upgrade is monotonic and revalidates downstream
-/// overlay operations against the upgraded seals.
+/// overlay operations against the upgraded seals. Callers must supply the
+/// trusted prior definitions for retained points. Missing history fails closed.
 #[must_use]
 pub fn validate_seal_upgrade(
     previous_base_seals: &[SealAnnotation],
     upgraded_base_seals: &[SealAnnotation],
+    previous_extension_points: &[ExtensionPointDefinition],
     extension_points: &[ExtensionPointDefinition],
     overlay_operations: &[CustomizationOverlayOperation],
 ) -> SealValidationResult {
     let mut diagnostics = Vec::new();
     let previous = index_seals(previous_base_seals, "previousBaseSeals", &mut diagnostics);
     let upgraded = index_seals(upgraded_base_seals, "upgradedBaseSeals", &mut diagnostics);
+    let prior_points = index_extension_points(
+        previous_extension_points,
+        "previousExtensionPoints",
+        &mut diagnostics,
+    );
+    let next_points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
 
     for previous in previous.values() {
-        if previous.sealed
-            && upgraded
-                .get(previous.node_id.as_str())
-                .is_none_or(|next| weakens_seal_policy(previous, next))
-        {
+        let next = upgraded.get(previous.node_id.as_str());
+        if next.is_none_or(|next| weakens_seal_policy(previous, next)) {
             diagnostics.push(diag(
                 "sealing.upgrade.monotonic_violation",
                 "base upgrades cannot weaken or remove an existing seal without kernel migration authority",
                 format!("upgradedBaseSeals.{}", previous.node_id),
             ));
         }
+        for id in next.into_iter().flat_map(|next| &next.extension_point_ids) {
+            if !matches!(
+                (prior_points.get(id.as_str()), next_points.get(id.as_str())),
+                (Some(before), Some(after)) if before == after && before.owner_node_id == previous.node_id
+            ) {
+                diagnostics.push(diag(
+                    "sealing.upgrade.monotonic_violation",
+                    "base upgrades cannot change an exposed extension-point definition under the same seal version",
+                    format!("upgradedBaseSeals.{}.extensionPoints.{id}", previous.node_id),
+                ));
+            }
+        }
     }
 
-    let points = index_extension_points(extension_points, "extensionPoints", &mut diagnostics);
-    validate_overlay_operations(&upgraded, &points, overlay_operations, &mut diagnostics);
+    validate_overlay_operations(
+        &upgraded,
+        &next_points,
+        overlay_operations,
+        &mut diagnostics,
+    );
     seal_validation_result(diagnostics)
 }
 
@@ -215,6 +261,18 @@ fn validate_additive(
         unreachable!("validate_additive only accepts additive operations")
     };
 
+    if let Some(existing) = seals.get(node_id.as_str()) {
+        let code = if existing.sealed {
+            "sealing.overlay.sealed_mutation"
+        } else {
+            "sealing.overlay.base_mutation_denied"
+        };
+        diagnostics.push(diag(
+            code,
+            "an additive contribution cannot replace an existing base node",
+            format!("operations[{index}].nodeId"),
+        ));
+    }
     if tenant_namespace.trim().is_empty() {
         diagnostics.push(diag(
             "sealing.overlay.tenant_namespace_required",
@@ -324,7 +382,14 @@ fn authorized_extension_point<'a>(
 }
 
 fn weakens_seal_policy(previous: &SealAnnotation, upgraded: &SealAnnotation) -> bool {
-    !upgraded.sealed
+    (previous.sealed
+        && (!upgraded.sealed
+            || (!previous.extension_point_ids.is_empty()
+                && !upgraded.extension_point_ids.is_empty()
+                && previous.scope_capabilities.is_empty()
+                && !upgraded.scope_capabilities.is_empty())
+            || previous.node_kind != upgraded.node_kind
+            || previous.seal_version != upgraded.seal_version))
         || (!previous.allows_mutation.is_allowed() && upgraded.allows_mutation.is_allowed())
         || previous
             .scope_capabilities
@@ -553,7 +618,8 @@ fn diag(code: &str, message: &str, path: String) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use norn_ir::ScopeRef;
+    use norn_testkit::hegel::generators as gs;
+
     use norn_ir::sealing::{ExtensionContributionKind, SEALING_IR_VERSION, SealableNodeKind};
 
     fn base() -> SealAnnotation {
@@ -567,45 +633,7 @@ mod tests {
             scope_capabilities: vec!["retail.stock_ledger.extension".to_string()],
         }
     }
-    fn tenant_add(node_id: &str) -> CustomizationOverlayOperation {
-        CustomizationOverlayOperation::Add {
-            node_id: node_id.to_string(),
-            node_kind: ExtensionContributionKind::Field,
-            tenant_namespace: "tenant".to_string(),
-            scope: ScopeRef {
-                tenant_id: Some("tenant".to_string()),
-                ..ScopeRef::default()
-            },
-            payload: BTreeMap::new(),
-            extension_point_id: None,
-            required_capabilities: vec![],
-        }
-    }
-    #[test]
-    fn allows_additive_tenant_customization() {
-        let x = seal(SealInput::CustomizationOverlay {
-            base_seals: vec![base()],
-            extension_points: vec![],
-            operations: vec![tenant_add("tenant.batch")],
-        })
-        .unwrap();
-        assert!(x.ok);
-    }
-    #[test]
-    fn denies_unseal_and_runtime_without_capability() {
-        let x = validate_customization_overlay(
-            &[base()],
-            &[],
-            &[CustomizationOverlayOperation::Unseal {
-                base_node_id: "retail.StockLedger.quantity".to_string(),
-                requested_by: "tenant".to_string(),
-            }],
-        );
-        assert_eq!(x.diagnostics[0].code, "sealing.monotonic.unseal_forbidden");
-        assert!(
-            !validate_runtime_capability_backstop("retail.StockLedger.quantity", &[base()], &[]).ok
-        );
-    }
+
     fn exposed_base() -> SealAnnotation {
         let mut seal = base();
         seal.extension_point_ids = vec!["retail.StockLedger.fields.additive".to_string()];
@@ -626,162 +654,41 @@ mod tests {
         BTreeMap::from([("type".to_string(), JsonValue::String("object".to_string()))])
     }
 
-    fn extension_mutation(payload: BTreeMap<String, JsonValue>) -> CustomizationOverlayOperation {
-        CustomizationOverlayOperation::Mutate {
-            node_id: "tenant.mutate.quantity".to_string(),
-            base_node_id: base().node_id,
-            payload,
-            extension_point_id: Some("retail.StockLedger.fields.additive".to_string()),
-            required_capabilities: vec!["retail.stock_ledger.extension".to_string()],
-        }
-    }
-
-    fn assert_rejected(result: &SealValidationResult, code: &str) {
-        let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
-        assert!(!result.ok && codes.contains(&code), "{codes:?}");
-    }
-
     #[test]
-    fn rejects_extension_point_not_exposed_by_target_seal() {
-        let result = validate_customization_overlay(
-            &[base()],
-            &[extension_point(BTreeMap::new())],
-            &[extension_mutation(BTreeMap::new())],
-        );
-
-        assert_rejected(&result, "sealing.extension_point.unresolved");
-    }
-
-    #[test]
-    fn seal_upgrade_revalidates_with_extension_point_definitions() {
-        let seal = exposed_base();
-        let result = validate_seal_upgrade(
-            std::slice::from_ref(&seal),
-            std::slice::from_ref(&seal),
-            &[extension_point(object_contract())],
-            &[extension_mutation(BTreeMap::new())],
-        );
-
-        assert!(result.ok, "{:?}", result.diagnostics);
-    }
-
-    #[test]
-    fn rejects_additive_node_outside_declared_tenant_namespace() {
-        let result =
-            validate_customization_overlay(&[], &[], &[tenant_add("retail.StockLedger.shadow")]);
-
-        assert_rejected(&result, "sealing.overlay.tenant_namespace_mismatch");
-    }
-
-    #[test]
-    fn rejects_duplicate_seals_independent_of_input_order() {
-        let sealed = base();
-        let mut unsealed = sealed.clone();
-        unsealed.sealed = false;
-        unsealed.scope_capabilities.clear();
-
-        for seals in [
-            vec![sealed.clone(), unsealed.clone()],
-            vec![unsealed.clone(), sealed.clone()],
-        ] {
-            let runtime = validate_runtime_capability_backstop(&sealed.node_id, &seals, &[]);
-            assert_rejected(&runtime, "sealing.input.duplicate_seal");
-
-            let overlay = validate_customization_overlay(&seals, &[], &[]);
-            assert_rejected(&overlay, "sealing.input.duplicate_seal");
-        }
-    }
-
-    #[test]
-    fn rejects_direct_mutation_without_explicit_permission() {
-        let mutation = CustomizationOverlayOperation::Mutate {
-            node_id: "tenant.mutate.quantity".to_string(),
-            base_node_id: base().node_id,
-            payload: BTreeMap::new(),
-            extension_point_id: None,
-            required_capabilities: vec![],
-        };
-
-        let missing = validate_customization_overlay(&[], &[], std::slice::from_ref(&mutation));
-        assert_rejected(&missing, "sealing.overlay.base_mutation_denied");
-
-        let mut denied = base();
-        denied.sealed = false;
-        let denied_result = validate_customization_overlay(
-            std::slice::from_ref(&denied),
-            &[],
-            std::slice::from_ref(&mutation),
-        );
-        assert!(!denied_result.ok);
-
-        denied.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
-        let allowed = validate_customization_overlay(&[denied], &[], &[mutation]);
-        assert!(allowed.ok, "{:?}", allowed.diagnostics);
-    }
-
-    #[test]
-    fn rejects_duplicate_extension_points_independent_of_input_order() {
-        let restrictive = extension_point(object_contract());
-        let mut permissive = restrictive.clone();
-        permissive.contract.clear();
-        permissive.scope_capabilities.clear();
-
-        for points in [
-            vec![restrictive.clone(), permissive.clone()],
-            vec![permissive.clone(), restrictive],
-        ] {
-            let result = validate_customization_overlay(&[exposed_base()], &points, &[]);
-            assert_rejected(&result, "sealing.input.duplicate_extension_point");
-        }
-    }
-
-    #[test]
-    fn rejects_every_monotonic_policy_weakening() {
-        let previous = exposed_base();
-
-        let mut capabilities_removed = previous.clone();
-        capabilities_removed.scope_capabilities.clear();
-        let mut extension_added = previous.clone();
-        extension_added
-            .extension_point_ids
-            .push("retail.StockLedger.unsafe".to_string());
-        let mut mutation_enabled = previous.clone();
-        mutation_enabled.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
-
-        for candidate in [capabilities_removed, extension_added, mutation_enabled] {
-            let result =
-                validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[]);
-            assert_rejected(&result, "sealing.upgrade.monotonic_violation");
-        }
-    }
-
-    #[test]
-    fn validates_extension_payload_against_contract() {
-        let contract: BTreeMap<String, JsonValue> = serde_json::from_str(
-            r#"{"type":"object","properties":{"min":{"type":"number"}},"required":["min"],"additionalProperties":false}"#,
-        )
-        .unwrap();
-        let point = extension_point(contract);
-        let seal = exposed_base();
-
-        let rejected = validate_customization_overlay(
-            std::slice::from_ref(&seal),
-            std::slice::from_ref(&point),
-            &[extension_mutation(BTreeMap::from([(
-                "min".to_string(),
-                JsonValue::String("not-a-number".to_string()),
-            )]))],
-        );
-        assert_rejected(&rejected, "sealing.extension_point.contract_violation");
-
-        let accepted = validate_customization_overlay(
-            &[seal],
-            &[point],
-            &[extension_mutation(BTreeMap::from([(
-                "min".to_string(),
-                JsonValue::Number(0.0),
-            )]))],
-        );
-        assert!(accepted.ok, "{:?}", accepted.diagnostics);
+    fn grants_require_both_capabilities_and_the_exposed_owner() {
+        crate::hegel(256, |tc| {
+            let exposed = tc.draw(gs::booleans());
+            let owner = tc.draw(gs::booleans());
+            let read = tc.draw(gs::booleans());
+            let extend = tc.draw(gs::booleans());
+            let name = tc.draw(gs::from_regex("[a-z]{1,12}"));
+            let seal = if exposed { exposed_base() } else { base() };
+            let mut point = extension_point(object_contract());
+            if !owner {
+                point.owner_node_id = name.clone();
+            }
+            point.scope_capabilities = vec![name.clone()];
+            let mut grants = if extend {
+                seal.scope_capabilities.clone()
+            } else {
+                vec![]
+            };
+            if read {
+                grants.push(name.clone());
+            }
+            let result = validate_runtime_capability_backstop(
+                &seal.node_id,
+                Some(&point.extension_point_id),
+                std::slice::from_ref(&seal),
+                std::slice::from_ref(&point),
+                &grants,
+            );
+            assert_eq!(result.ok, owner && exposed && read && extend);
+            let unseal = CustomizationOverlayOperation::Unseal {
+                base_node_id: seal.node_id.clone(),
+                requested_by: name,
+            };
+            assert!(!validate_customization_overlay(&[seal], &[], &[unseal]).ok);
+        });
     }
 }

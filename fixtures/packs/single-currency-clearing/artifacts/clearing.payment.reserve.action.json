@@ -100,7 +100,57 @@
       "type": "object"
     },
     "preconditions": [
-      "input.amount_minor == slice.payment.amount_minor"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "amount_minor"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "payment"
+                  ],
+                  "property": "amount_minor"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      }
     ],
     "quantityEffect": {
       "balanceVersionsField": "balance_versions",

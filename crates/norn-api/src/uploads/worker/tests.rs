@@ -3,14 +3,15 @@ use std::io::{self, Cursor};
 use super::{Format, normalize, spool};
 use crate::uploads::{ColumnKind, MAX_OBJECT_BYTES, sha256_hex};
 
-#[test]
 #[allow(clippy::indexing_slicing, reason = "the fixture has two columns")]
-fn normalizes_large_csv_and_non_csv_with_nulls() {
+#[hegel::test(crate::hegel_cases(3))]
+fn normalizes_large_csv_and_non_csv_with_nulls(tc: hegel::TestCase) {
+    let lines = tc.draw(crate::ints::<usize>(2700, 2999));
     let mut large = b" id ,units\n\" A \",\"  \"\n".to_vec();
     let row = format!("{},12\n", "x".repeat(8192));
-    large.extend_from_slice(row.repeat(2700).as_bytes());
+    large.extend_from_slice(row.repeat(lines).as_bytes());
     let jsonl = br#"{"id":"A","units":" "}
-{"id":"B","units":12}"#;
+        {"id":"B","units":12}"#;
     let mut parquet = Vec::new();
     for (format, bytes) in [
         (Format::Csv, large.as_slice()),
@@ -35,7 +36,14 @@ fn normalizes_large_csv_and_non_csv_with_nulls() {
         );
         let large = format == Format::Csv;
         assert_eq!(size > MAX_OBJECT_BYTES, large);
-        assert_eq!(rows, if large { 2701 } else { 2 });
+        assert_eq!(
+            rows,
+            if large {
+                u64::try_from(lines.saturating_add(1)).unwrap()
+            } else {
+                2
+            }
+        );
         if format == Format::Jsonl {
             io::copy(&mut data, &mut parquet).unwrap();
         }

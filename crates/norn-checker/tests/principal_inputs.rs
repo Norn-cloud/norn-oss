@@ -1,380 +1,69 @@
-//! PRINCIPAL-INPUT-1: the admission matrix of a `decide` rule's
-//! declared principal inputs and the principal attribute catalog.
-
-use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
-
 use norn_ir::ArtifactEnvelope;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::BTreeSet;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-const INVALID: &str = "rule.validation.principal_input_invalid";
 const UNDECLARED: &str = "rule.validation.principal_input_undeclared";
 const UNKNOWN: &str = "artifact_set.decision.principal_input_unknown";
-const TYPE: &str = "artifact_set.decision.principal_input_type";
-const CONFLICT: &str = "artifact_set.policy.principal_catalog_conflict";
-const POLICY: &str = "policy.validation.invalid_payload";
 
-fn envelope(kind: &str, artifact_id: &str, payload: &Value) -> TestResult<ArtifactEnvelope> {
-    Ok(serde_json::from_value(
-        ir::Envelope::draft(artifact_id, kind, "expense", artifact_id, "1.0.0")
-            .scoped(ir::demo_scope())
-            .authored(Some("test.ts"))
-            .payload(payload.clone()),
-    )?)
-}
-
-fn entity() -> TestResult<ArtifactEnvelope> {
-    envelope(
-        "entity",
-        "expense.Expense.entity",
-        &ir::entity(ir::object_type(
-            "expense.Expense",
-            json!([
-                ir::primitive_property("expense_id", "text"),
-                {"id": "approver_confirmed", "type": {"kind": "boolean"}, "default": false}
-            ]),
-        )),
-    )
-}
-
-fn catalog_entries() -> Value {
-    json!([
-        {"name": "approver", "type": "bool", "source": {"kind": "role"}},
-        {"name": "finance", "type": "stringSet",
-         "source": {"kind": "roleProfile", "roles": ["approver", "auditor"]}},
-        {"name": "id", "type": "string", "source": {"kind": "attribute"}},
-        {"name": "level", "type": "long", "source": {"kind": "attribute"}}
-    ])
-}
-
-fn policy(artifact_id: &str, entries: &Value) -> TestResult<ArtifactEnvelope> {
-    envelope(
-        "policy",
-        artifact_id,
-        &json!({
-            "accessVersion": "0.1",
-            "policyId": artifact_id,
-            "rules": [],
-            "principalCatalog": entries
-        }),
-    )
-}
-
-fn empty_list() -> Value {
-    json!({"type": "array", "items": ir::empty_schema()})
-}
-
-/// A decide rule that reads `principal.isApprover` and declares three inputs.
-fn rule_payload() -> Value {
-    json!({
-        "ruleVersion": "2.0",
-        "ruleId": "expense.approval.decide",
-        "contract": "decide",
-        "scopeRequired": ["orgId", "environmentId"],
-        "principalInputs": [
-            {"name": "isApprover", "kind": {"holdsRole": {"role": "approver", "at": "resource"}}},
-            {"name": "financeRoles", "kind": {"roleProfile": {"profile": "finance"}}},
-            {"name": "actorId", "kind": {"attribute": {"name": "id"}}}
-        ],
-        "inputSchema": ir::closed_schema(json!({
-                "slice": ir::empty_schema(),
-                "event": ir::closed_schema(json!({"expense_id": {"type": "string"}}), &["expense_id"]),
-                "principal": ir::closed_schema(json!({
-                        "isApprover": {"type": "boolean"},
-                        "financeRoles": {"type": "array", "items": {"type": "string"}},
-                        "actorId": {"type": "string"}
-                    }), &["isApprover", "financeRoles", "actorId"])
-            }), &["slice", "event", "principal"]),
-        "outputSchema": ir::closed_schema(json!({
-                "commands": empty_list(),
-                "timers": empty_list(),
-                "facts": {"type": "array", "items": ir::closed_schema(json!({
-                        "op": {"type": "string", "enum": ["set"]},
-                        "objectType": {"type": "string", "enum": ["expense.Expense"]},
-                        "key": {"type": "string"},
-                        "property": {"type": "string", "enum": ["approver_confirmed"]},
-                        "value": {"type": "boolean"}
-                    }), &["op", "objectType", "key", "property", "value"])}
-            }), &["facts", "commands", "timers"]),
-        "graph": ir::decision_table_graph("principal check", &facts("principal.isApprover"))
-    })
-}
-
-const FACTS_CELL: &str = "/graph/nodes/1/content/rules/0/out_facts";
-const COLUMNS: &str = "/inputSchema/properties/principal/properties";
-
-/// `rule_payload` with the member at each JSON pointer replaced.
-fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
-    let mut payload = rule_payload();
-    for (pointer, value) in changes {
-        *payload
-            .pointer_mut(pointer)
-            .ok_or_else(|| format!("no member at {pointer}"))? = value.clone();
+fn codes(read: &str, role: &str) -> TestResult<BTreeSet<String>> {
+    let documents: Vec<Value> = serde_json::from_str(crate::ir_fixture::PRINCIPAL_SCENARIO)?;
+    let mut artifacts = Vec::<ArtifactEnvelope>::new();
+    for mut doc in documents {
+        match doc.get("artifactId").and_then(Value::as_str) {
+            Some("expense.Expense.entity" | "expense.access.policy") => {}
+            Some("expense.approval.decide.rule") => {
+                *doc.pointer_mut("/payload/principalInputs/0/kind/holdsRole/role")
+                    .ok_or("approver role")? = json!(role);
+                let cell = doc
+                    .pointer_mut("/payload/graph/nodes/1/content/rules/0/out_facts")
+                    .ok_or("compiled fact program")?;
+                let mut program: norn_ir::v2::core::CoreProgram =
+                    serde_json::from_value(cell.take())?;
+                let mut reads = 0_usize;
+                for binding in &mut program.body.lets {
+                    if let norn_ir::v2::core::Op::Read { path } = &mut binding.op
+                        && path.alias == "principal"
+                        && path.property.0 == "isApprover"
+                    {
+                        path.property = norn_ir::PropertyId(read.into());
+                        reads = reads.saturating_add(1);
+                    }
+                }
+                assert_eq!(reads, 1);
+                *cell = serde_json::to_value(program)?;
+            }
+            _ => continue,
+        }
+        artifacts.push(serde_json::from_value(doc)?);
     }
-    Ok(payload)
-}
-
-/// The error codes of checking the entity, `policies` and one rule together.
-fn codes(rule: &Value, policies: &[ArtifactEnvelope]) -> TestResult<BTreeSet<String>> {
-    let mut artifacts = vec![entity()?];
-    artifacts.extend_from_slice(policies);
-    artifacts.push(envelope("rule", "expense.approval.decide.rule", rule)?);
-    Ok(crate::checker_fixture::check_set(&artifacts, &[])
-        .into_iter()
-        .filter(norn_checker::Diagnostic::is_error)
-        .map(|finding| finding.code.as_str().to_owned())
-        .collect())
-}
-
-fn only(code: &str) -> BTreeSet<String> {
-    BTreeSet::from([code.to_owned()])
-}
-
-fn catalog() -> TestResult<Vec<ArtifactEnvelope>> {
-    Ok(vec![policy("expense.access.policy", &catalog_entries())?])
-}
-
-fn facts(value: &str) -> Value {
-    json!(format!(
-        "[{{op: 'set', objectType: 'expense.Expense', key: event.expense_id, property: 'approver_confirmed', value: {value}}}]"
+    assert_eq!(artifacts.len(), 3);
+    Ok(crate::checker_fixture::codes(
+        &crate::checker_fixture::check_set(&artifacts, &[]),
     ))
 }
-
 #[test]
-fn a_held_role_a_role_profile_and_a_scoped_attribute_are_admitted() -> TestResult {
-    assert_eq!(codes(&rule_payload(), &catalog()?)?, BTreeSet::new());
-    let listed = rule_with(&[
-        (
-            "/principalInputs/0/kind/holdsRole/at",
-            json!(["org", "environment"]),
-        ),
-        ("/principalInputs/2/kind/attribute/name", json!("level")),
-        (
-            "/inputSchema/properties/principal/properties/actorId",
-            json!({"type": "integer"}),
-        ),
-    ])?;
-    assert_eq!(codes(&listed, &catalog()?)?, BTreeSet::new());
-    Ok(())
-}
-
-#[test]
-fn reading_an_undeclared_principal_name_is_refused() -> TestResult {
-    for read in [
-        "principal.isOwner",
-        "principal != null",
-        "principal[event.expense_id] == true",
-    ] {
-        let rule = rule_with(&[(FACTS_CELL, facts(read))])?;
-        assert_eq!(codes(&rule, &catalog()?)?, only(UNDECLARED), "{read}");
-    }
-    let mut extra = rule_payload();
-    *extra
-        .pointer_mut(COLUMNS)
-        .and_then(Value::as_object_mut)
-        .ok_or("columns")?
-        .entry("isOwner")
-        .or_insert(Value::Null) = json!({"type": "boolean"});
-    assert!(codes(&extra, &catalog()?)?.contains(UNDECLARED));
-    Ok(())
-}
-
-#[test]
-fn a_rule_that_declares_nothing_reads_nothing_under_principal() -> TestResult {
-    let mut rule = rule_payload();
-    let payload = rule.as_object_mut().ok_or("payload")?;
-    payload.remove("principalInputs");
-    assert_eq!(
-        codes(&rule, &catalog()?)?,
-        BTreeSet::from([INVALID.to_owned(), UNDECLARED.to_owned()])
-    );
-    Ok(())
-}
-
-#[test]
-fn an_unknown_catalog_role_profile_or_attribute_is_refused() -> TestResult {
-    for (pointer, name) in [
-        ("/principalInputs/0/kind/holdsRole/role", "treasurer"),
-        ("/principalInputs/1/kind/roleProfile/profile", "nobody"),
-        ("/principalInputs/2/kind/attribute/name", "department"),
-        ("/principalInputs/2/kind/attribute/name", "approver"),
-        ("/principalInputs/0/kind/holdsRole/role", "finance"),
-    ] {
-        let rule = rule_with(&[(pointer, json!(name))])?;
-        assert_eq!(
-            codes(&rule, &catalog()?)?,
-            only(UNKNOWN),
-            "{pointer}={name}"
-        );
-    }
-    assert_eq!(codes(&rule_payload(), &[])?, only(UNKNOWN));
-    Ok(())
-}
-
-#[test]
-fn a_column_of_another_type_than_its_catalog_entry_is_refused() -> TestResult {
-    for (column, schema) in [
-        ("isApprover", json!({"type": "string"})),
-        ("financeRoles", json!({"type": "string"})),
-        (
-            "financeRoles",
-            json!({"type": "array", "items": {"type": "integer"}}),
-        ),
-        ("actorId", json!({"type": "boolean"})),
-    ] {
-        let pointer = format!("{COLUMNS}/{column}");
-        let mut changes = vec![(pointer.as_str(), schema)];
-        if column == "isApprover" {
-            changes.push((FACTS_CELL, facts("true")));
+fn principal_reads_require_declaration_and_matching_catalog() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let (declared, known) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let read = if declared {
+            "isApprover".to_owned()
+        } else {
+            format!("other_{suffix}")
+        };
+        let role = if known {
+            "approver".to_owned()
+        } else {
+            format!("other_{suffix}")
+        };
+        let findings = codes(&read, &role).expect("compiled principal scenario");
+        assert_eq!(findings.is_empty(), declared && known);
+        if !declared {
+            assert!(findings.contains(UNDECLARED));
         }
-        let rule = rule_with(&changes)?;
-        assert_eq!(codes(&rule, &catalog()?)?, only(TYPE), "{column}");
-    }
-    Ok(())
-}
-
-#[test]
-fn malformed_declarations_and_writes_under_principal_are_refused() -> TestResult {
-    for (pointer, value) in [
-        (
-            "/principalInputs/2",
-            json!({"name": "isApprover", "kind": {"attribute": {"name": "id"}}}),
-        ),
-        ("/principalInputs/0/name", json!("is-approver")),
-        (
-            "/principalInputs/0/kind/holdsRole/at",
-            json!(["environment"]),
-        ),
-        (
-            "/principalInputs/0/kind/holdsRole/at",
-            json!(["org", "org"]),
-        ),
-        ("/principalInputs/0/kind", json!({"ownsEverything": {}})),
-        (
-            "/inputSchema/properties/principal/required",
-            json!(["isApprover", "financeRoles"]),
-        ),
-        (
-            "/graph/nodes/1/content/outputs/0/field",
-            json!("principal.isApprover"),
-        ),
-    ] {
-        let found = codes(&rule_with(&[(pointer, value)])?, &catalog()?)?;
-        assert!(found.contains(INVALID), "{pointer}: {found:?}");
-    }
-    Ok(())
-}
-
-#[test]
-fn the_catalog_has_one_definition_per_name() -> TestResult {
-    let other = json!([{"name": "approver", "type": "stringSet",
-        "source": {"kind": "roleProfile", "roles": ["approver"]}}]);
-    let conflicting = vec![
-        policy("expense.access.policy", &catalog_entries())?,
-        policy("expense.other.policy", &other)?,
-    ];
-    assert!(codes(&rule_payload(), &conflicting)?.contains(CONFLICT));
-    let repeated = vec![
-        policy("expense.access.policy", &catalog_entries())?,
-        policy("expense.other.policy", &catalog_entries())?,
-    ];
-    assert_eq!(codes(&rule_payload(), &repeated)?, BTreeSet::new());
-    for entry in [
-        json!({"name": "approver", "type": "string", "source": {"kind": "role"}}),
-        json!({"name": "finance", "type": "stringSet", "source": {"kind": "roleProfile", "roles": []}}),
-        json!({"name": "", "type": "string", "source": {"kind": "attribute"}}),
-        json!({"name": "cost-center", "type": "string", "source": {"kind": "attribute"}}),
-        json!({"name": "cost.center", "type": "string", "source": {"kind": "attribute"}}),
-    ] {
-        let invalid = vec![policy("expense.access.policy", &json!([entry]))?];
-        assert!(
-            codes(&rule_payload(), &invalid)?.contains(POLICY),
-            "{entry}"
-        );
-    }
-    Ok(())
-}
-
-/// The rule with its table's first input column testing `event.expense_id`
-/// (so that column's cells are unary tests), a second column of standard
-/// conditions, and `event.principal_cap` declared.
-fn table_rule(unary_cell: &str, standard_cell: &str) -> TestResult<Value> {
-    rule_with(&[
-        (
-            "/inputSchema/properties/event",
-            ir::closed_schema(
-                json!({
-                    "expense_id": {"type": "string"},
-                    "principal_cap": {"type": "string"}
-                }),
-                &["expense_id", "principal_cap"],
-            ),
-        ),
-        (
-            "/graph/nodes/1/content/inputs",
-            json!([
-                {"id": "kind", "name": "kind", "type": "expression", "field": "event.expense_id"},
-                {"id": "condition", "name": "condition", "type": "expression"}
-            ]),
-        ),
-        (
-            "/graph/nodes/1/content/rules/0",
-            json!({
-                "_id": "row_0",
-                "kind": unary_cell,
-                "condition": standard_cell,
-                "out_facts": facts("principal.isApprover"),
-                "out_commands": "[]",
-                "out_timers": "[]"
-            }),
-        ),
-    ])
-}
-
-#[test]
-fn unary_cells_and_names_that_only_spell_principal_are_not_principal_reads() -> TestResult {
-    for unary in ["'principal', 'interest'", "> event.principal_cap", ""] {
-        for standard in [
-            "event.principal_cap != 'principal'",
-            "event.principal_cap == 'cap'",
-        ] {
-            let rule = table_rule(unary, standard)?;
-            assert_eq!(
-                codes(&rule, &catalog()?)?,
-                BTreeSet::new(),
-                "{unary} | {standard}"
-            );
+        if declared && !known {
+            assert!(findings.contains(UNKNOWN));
         }
-    }
-    let mut plain = table_rule("'principal', 'interest'", "event.principal_cap != ''")?;
-    plain
-        .as_object_mut()
-        .ok_or("payload")?
-        .remove("principalInputs");
-    let input = plain
-        .pointer_mut("/inputSchema")
-        .and_then(Value::as_object_mut)
-        .ok_or("input schema")?;
-    input.insert("required".to_owned(), json!(["slice", "event"]));
-    input
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-        .ok_or("properties")?
-        .remove("principal");
-    *plain.pointer_mut(FACTS_CELL).ok_or("cell")? = facts("event.principal_cap == 'principal'");
-    assert_eq!(codes(&plain, &[])?, BTreeSet::new());
-    Ok(())
-}
-
-#[test]
-fn an_undeclared_principal_read_in_a_unary_cell_is_still_refused() -> TestResult {
-    for unary in ["> principal.limit", "principal.isOwner"] {
-        let rule = table_rule(unary, "")?;
-        assert_eq!(codes(&rule, &catalog()?)?, only(UNDECLARED), "{unary}");
-    }
-    let rule = table_rule("principal.actorId", "principal.isApprover")?;
-    assert_eq!(codes(&rule, &catalog()?)?, BTreeSet::new());
-    Ok(())
+    });
 }

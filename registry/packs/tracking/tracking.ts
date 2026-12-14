@@ -163,6 +163,7 @@ export const AddRunLog = Norn.action({
       }),
       (ctx) =>
         ctx.slice.prev.run_id === ctx.input.run_id &&
+        ctx.input.seq > 0 &&
         ctx.slice.prev.seq === ctx.input.seq - 1 &&
         ctx.input.log_id.startsWith(ctx.input.run_id + "/"),
       { root: "context" },

@@ -53,6 +53,7 @@
 //! opaque), nullable unless the source declares it required.
 
 mod compile;
+mod entitlement_core;
 pub mod evidence;
 pub mod lens;
 mod patch;
@@ -64,16 +65,15 @@ pub mod vendor;
 use std::collections::{BTreeMap, BTreeSet};
 
 use lens::enum_text_admitted;
-use norn_expr::{
-    EnvOptions, Expression, FieldSource, RecordKind, RecordType, Type, ZenTypeEnv, check_expression,
-};
+use norn_expr::{EnvOptions, FieldSource, RecordKind, RecordType, Type, ZenTypeEnv};
 use norn_ir::mapping::{
     EntitlementConditionMap, EntitlementCoverageStatus, EntitlementFieldPath,
     EntitlementGranteeKind, EntitlementJoinMode, EntitlementMap, MappingIr, NestedPropertySource,
     ObjectMap,
 };
 use norn_ir::source_schema::{ConstraintKind, NormalizedType, Origin, SourceField, SourceSchemaIr};
-use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName, ZenExpression};
+use norn_ir::v2::core::{CoreProgram, Literal, Op};
+use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName};
 
 use compile::compile_mapping;
 pub use compile::{
@@ -344,11 +344,11 @@ fn check_mapping_with_source(
                 entitlement_at(index, &["requiredSnapshot"]),
             ));
         }
-        for (expression, location) in entitlement_expressions(map, index) {
-            if let Err(compile) = Expression::compile(expression.as_str()) {
+        for (expression, output, location) in entitlement_expressions(map, index) {
+            if let Err(compile) = entitlement_core::admit(expression, output, None) {
                 out.push(error(
                     codes::INVALID_EXPRESSION,
-                    format!("{:?} does not compile: {compile}", expression.as_str()),
+                    format!("invalid entitlement program: {compile}"),
                     location,
                 ));
             }
@@ -441,19 +441,19 @@ fn check_map_local(
             ));
         }
     }
-    for (expression, at) in expressions(map, index) {
-        if let Err(compile) = Expression::compile(expression.as_str()) {
+    for (program, at) in expressions(map, index) {
+        if let Err(failure) = crate::core_expr::admit_mapping_program(program, None) {
             out.push(error(
                 codes::INVALID_EXPRESSION,
-                format!("{:?} does not compile: {compile}", expression.as_str()),
+                format!("mapping program does not admit: {failure}"),
                 at,
             ));
         }
     }
 }
 
-/// Every expression of a map, with its location.
-fn expressions(map: &ObjectMap, index: usize) -> Vec<(&ZenExpression, Span)> {
+/// Every program of a map, with its location.
+fn expressions(map: &ObjectMap, index: usize) -> Vec<(&CoreProgram, Span)> {
     let mut out = Vec::new();
     if let Some(when) = &map.when {
         out.push((when, map_at(index, &["when"])));
@@ -1059,29 +1059,10 @@ fn check_entitlement_map(
         ));
     }
     check_entitlement_link(&map.condition, target_record, model, index, out);
-    let env = match ZenTypeEnv::input_only(fields, EnvOptions::default()) {
-        Ok(env) => env,
-        Err(reason) => {
-            out.push(error(
-                ENVIRONMENT_UNDERIVABLE,
-                format!(
-                    "entitlement map {:?} cannot bind its joined input: {reason}",
-                    map.id
-                ),
-                entitlement_at(index, &["source"]),
-            ));
-            return;
+    for (program, output, location) in entitlement_expressions(map, index) {
+        if let Err(reason) = entitlement_core::admit(program, output, Some(&fields)) {
+            out.push(error(codes::EXPRESSION_TYPE, reason, location));
         }
-    };
-    let boolean = Type::Bool;
-    for (expr_index, expression) in map.eligibility.iter().enumerate() {
-        typed(
-            expression,
-            &boolean,
-            &env,
-            &entitlement_at(index, &["eligibility", &expr_index.to_string()]),
-            out,
-        );
     }
     for (action_index, action) in map.actions.iter().enumerate() {
         if !valid_action_id(&action.action) {
@@ -1094,15 +1075,8 @@ fn check_entitlement_map(
                 entitlement_at(index, &["actions", &action_index.to_string(), "action"]),
             ));
         }
-        typed(
-            &action.when,
-            &boolean,
-            &env,
-            &entitlement_at(index, &["actions", &action_index.to_string(), "when"]),
-            out,
-        );
     }
-    for (attribute, expression) in &map.scope_attributes {
+    for attribute in map.scope_attributes.keys() {
         if !member_id(attribute) {
             out.push(error(
                 codes::INVALID_ENTITLEMENT_MAP,
@@ -1122,13 +1096,6 @@ fn check_entitlement_map(
                 entitlement_at(index, &["scopeAttributes", attribute]),
             ));
         }
-        typed(
-            expression,
-            &Type::text(),
-            &env,
-            &entitlement_at(index, &["scopeAttributes", attribute]),
-            out,
-        );
     }
 }
 
@@ -1211,25 +1178,35 @@ fn projected_string_compatible(ty: &Type) -> bool {
     }
 }
 
-fn entitlement_expressions(map: &EntitlementMap, index: usize) -> Vec<(&ZenExpression, Span)> {
+fn entitlement_expressions(
+    map: &EntitlementMap,
+    index: usize,
+) -> Vec<(
+    &norn_ir::v2::core::CoreProgram,
+    entitlement_core::Output,
+    Span,
+)> {
     map.eligibility
         .iter()
         .enumerate()
         .map(|(rule, expression)| {
             (
                 expression,
+                entitlement_core::Output::Predicate,
                 entitlement_at(index, &["eligibility", &rule.to_string()]),
             )
         })
         .chain(map.actions.iter().enumerate().map(|(rule, action)| {
             (
                 &action.when,
+                entitlement_core::Output::Predicate,
                 entitlement_at(index, &["actions", &rule.to_string(), "when"]),
             )
         }))
         .chain(map.scope_attributes.iter().map(|(attribute, expression)| {
             (
                 expression,
+                entitlement_core::Output::Scope,
                 entitlement_at(index, &["scopeAttributes", attribute]),
             )
         }))
@@ -1824,30 +1801,33 @@ fn target_record<'m>(
     Some((object_type, record))
 }
 
-/// Type-check one rule; a rule that does not compile is a local finding.
+/// Type-check one rule; a rule that fails standalone admission is a local finding.
 fn typed(
-    expression: &ZenExpression,
+    program: &CoreProgram,
     expected: &Type,
     env: &ZenTypeEnv,
     at: &Span,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Ok(compiled) = Expression::compile(expression.as_str()) else {
+    if crate::core_expr::admit_mapping_program(program, None).is_err() {
         return;
-    };
-    if let Err(findings) = check_expression(&compiled, env, expected) {
-        out.extend(findings.into_iter().map(|finding| {
-            error(
-                codes::EXPRESSION_TYPE,
-                format!(
-                    "{:?}: {} ({})",
-                    expression.as_str(),
-                    finding.message,
-                    finding.code
-                ),
-                at.clone(),
-            )
-        }));
+    }
+    if program.params.is_empty()
+        && let [binding] = program.body.lets.as_slice()
+        && binding.id == program.body.result
+        && let Op::Const { value } = &binding.op
+        && let Type::Optional(inner) = expected
+    {
+        match (value, inner.as_ref()) {
+            (Literal::None, _) => return,
+            (Literal::Text(text), Type::Enum { values }) if values.iter().any(|v| v == text) => {
+                return;
+            }
+            _ => {}
+        }
+    }
+    if let Err(failure) = crate::core_expr::admit_mapping_program(program, Some((env, expected))) {
+        out.push(error(codes::EXPRESSION_TYPE, failure.message, at.clone()));
     }
 }
 

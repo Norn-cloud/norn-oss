@@ -21,7 +21,7 @@
 //! is applied record by record, and its row is consumed (applying nothing)
 //! once no member is left pending.
 use crate::{
-    CellError, CellStore, SqliteCell, StoreReader,
+    CellError, HostReader, HostStore, SqliteCell,
     engine::SqlEngine,
     mapping_bundle::{MappingBundle, MappingInput},
     mapping_process::MappingOutcome,
@@ -120,7 +120,7 @@ pub(crate) fn is_store_failure(error: &CellError) -> bool {
     )
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     fn validate_page_framing(
         raws: &[Observed<RuntimeValue>],
         input: &MappingInput,
@@ -487,7 +487,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The bundle a `mapping-bundle:` inbox row retains, consumed or not.
     pub(crate) fn inbox_bundle(&self, id: &str) -> Result<MappingBundle, CellError> {
         let encoded: String = self
@@ -642,7 +642,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         &self,
         page_id: &str,
     ) -> Result<Option<(Observed<RuntimeValue>, Vec<(String, MappingBundle)>)>, CellError> {
-        let Some(pending) = self.store().read().pending_observation(page_id)? else {
+        let Some(pending) = self.owner().read().pending_observation(page_id)? else {
             return Ok(None);
         };
         if !page_id.starts_with(PAGE_PREFIX) {
@@ -654,7 +654,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             return Err(CellError::MappingBundleMismatch);
         }
         let members = self
-            .store()
+            .owner()
             .read()
             .pending_page_members(&pending.observed)?;
         Ok(Some((observed, members)))
@@ -682,23 +682,23 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         members: &[(String, MappingBundle)],
         source_fence: crate::source_cursor::SourceReportFence<'_>,
     ) -> Result<(), CellError> {
-        let model = self.store().model();
+        let model = self.owner().model();
         let catalog = model
             .type_catalog()
             .with_governing_laws(model.law_artifacts());
         let turn = DecisionTurn {
             id: page.id.0.clone(),
             now: self.now(),
-            world: self.store().world(),
+            world: self.owner().world(),
             consumes: Some(page.consumed()),
         };
         let mut commit = CellCommit::empty().consuming(page.consumed());
         let mut authorization = ObservationAuthorization::empty();
         let bundles: Vec<MappingBundle> = members.iter().map(|(_, b)| b.clone()).collect();
         {
-            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.store().mapping_plans);
+            let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.owner().mapping_plans);
             for bundle in &bundles {
-                self.store().read().prepare_mapping_records(
+                self.owner().read().prepare_mapping_records(
                     bundle,
                     &catalog,
                     &turn,
@@ -707,7 +707,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
                 )?;
             }
             if !bundles.is_empty() {
-                let reader = self.store().read();
+                let reader = self.owner().read();
                 reader.prepare_mapping_links(
                     &bundles,
                     &catalog,
@@ -737,7 +737,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
-    /// See [`CellStore::bind_source_mapping`].
+    /// See [`HostStore::bind_source_mapping`].
     ///
     /// # Errors
     /// Lease fencing, out-of-range timestamp, or store errors.
@@ -760,7 +760,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
-    /// See [`CellStore::reset_source_cursors`].
+    /// See [`HostStore::reset_source_cursors`].
     ///
     /// # Errors
     /// Lease fencing, pending captures conflict, out-of-range timestamp, or store errors.
@@ -777,7 +777,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Persist `connection_id -> mapping.1` in `_norn_source_binding` and
     /// optionally seed legacy `_norn_source_cursor` rows in the same SQLite
     /// transaction under the active fencing lease and connector mapping pin,
@@ -919,7 +919,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-impl<E: SqlEngine> crate::StoreReader<'_, E> {
+impl<E: SqlEngine> crate::HostReader<'_, E> {
     /// Durably bound mapping pin for `connection_id` from `_norn_source_binding`.
     ///
     /// # Errors

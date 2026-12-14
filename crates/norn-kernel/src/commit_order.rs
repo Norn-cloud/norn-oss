@@ -4,8 +4,7 @@
 //! [`run_stages`] is the only place the order lives. `check_commit` supplies
 //! the stage bodies through [`CommitStages`]; this file decides which stage
 //! runs next and that the first refusal ends admission. It depends on `core`
-//! alone, so the proof tools extract this production file itself
-//! (`scripts/verify-kernel-commit-aeneas.sh`).
+//! alone, so the proof tools can extract it independently.
 
 /// One admission stage of `check_commit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -9,9 +9,9 @@ use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::{CoreType, IntRange};
 use norn_ir::{ConsumptionMode, Lifecycle, ObjectTypeName, PropertyId, TransitionId};
 use norn_mc::{
-    ActionModel, CounterexampleTrace, FairnessMode, FieldDomain, FieldSpec, FieldValue, LawSpec,
-    LifecycleModel, McConfig, McModel, McOutcome, McProgram, ObjectTypeModel, Property, StepLabel,
-    Update, ViolationKind, Write,
+    ActionModel, FairnessMode, FieldDomain, FieldSpec, FieldValue, LawSpec, LifecycleModel,
+    McConfig, McModel, McOutcome, McProgram, ObjectTypeModel, Property, Update, ViolationKind,
+    Write,
 };
 use serde_json::json;
 
@@ -225,6 +225,18 @@ pub(crate) enum Escrow {
     DoubleConsume,
     ConsumePinned,
     Resurrection,
+}
+
+impl Escrow {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Sound,
+        Self::Disputes,
+        Self::Leak,
+        Self::Overcredit,
+        Self::DoubleConsume,
+        Self::ConsumePinned,
+        Self::Resurrection,
+    ];
 }
 
 pub(crate) fn escrow_actions(pair: &str, variant: Escrow) -> (Vec<ActionModel>, LawSpec) {
@@ -456,6 +468,18 @@ pub(crate) enum Order {
     DoubleClose,
 }
 
+impl Order {
+    pub(crate) const ALL: [Self; 3] = [Self::Sound, Self::DoublePack, Self::DoubleClose];
+}
+
+pub(crate) mod fairness {
+    pub(crate) const ALL: [super::FairnessMode; 3] = [
+        super::FairnessMode::None,
+        super::FairnessMode::WeakFairness,
+        super::FairnessMode::StrongFairness,
+    ];
+}
+
 pub(crate) fn orders(rows: &[(&str, Order)]) -> McModel {
     let machine = edges(&[
         ("place", &["draft"], "placed"),
@@ -531,17 +555,6 @@ pub(crate) fn config(fairness: FairnessMode, enable_por: bool) -> McConfig {
         enable_por,
         fairness,
     }
-}
-
-pub(crate) fn violation(outcome: &McOutcome) -> &CounterexampleTrace {
-    let McOutcome::Violation(trace) = outcome else {
-        panic!("expected a violation, got {outcome:?}");
-    };
-    trace
-}
-
-pub(crate) fn act(name: &str) -> StepLabel {
-    StepLabel::Action { name: name.into() }
 }
 
 pub(crate) fn verdict(outcome: &McOutcome) -> Option<(ViolationKind, Property)> {

@@ -37,7 +37,7 @@ use crate::analytics::{
 };
 use crate::engine::{SqlEngine, params};
 use crate::system::{LEDGER, META};
-use crate::{CellError, CellStore, Receipt, StoreReader};
+use crate::{CellError, HostReader, HostStore, Receipt};
 
 /// The ledger event type of a committed manifest.
 pub const MANIFEST_EVENT: &str = "dataset.manifest";
@@ -319,7 +319,7 @@ fn counts_reconcile(manifest: &DatasetManifest) -> bool {
         && source_total == manifest.counts.source
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// MANIFEST-PIN-1: the pin of every law and invariant that governs
     /// `object_type` under the current definitions.
     ///
@@ -548,7 +548,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Live-safe O(1) presence check for whether `object_type` in `world` has a
     /// committed dataset manifest. Checks the live `_norn_meta` marker first
     /// (without requiring completed history scrub), and falls back to the
@@ -679,13 +679,14 @@ fn decode_event(
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::BTreeMap;
 
     use super::{
         DatasetManifest, MANIFEST_EVENT, MANIFEST_VERSION, ManifestCounts, ManifestFile,
         ManifestPins, ManifestSource, counts_reconcile,
     };
-    use crate::CellStore;
+    use crate::HostStore;
     use crate::analytics::{FileFormat, RuleCount, TableSchema, dataset_cache_id};
     use crate::engine::{SqlEngine as _, params};
     use crate::system::LEDGER;
@@ -728,14 +729,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn counts_reconcile_rejects_overflow_and_u64_max_saturation() {
+    #[hegel::test(cases(5))]
+    fn counts_reconcile_rejects_overflow_and_u64_max_saturation(tc: TestCase) {
+        let overflow = draw(&tc, 1u64..=u64::MAX);
         assert!(counts_reconcile(&sample_manifest()));
 
         let mut saturation = sample_manifest();
         saturation.counts.admitted = u64::MAX;
         saturation.data.rows = u64::MAX;
-        saturation.counts.held_by_rules = 1;
+        saturation.counts.held_by_rules = overflow;
         saturation.counts.held = BTreeMap::new();
         saturation.held.rows = 0;
         saturation.counts.source = u64::MAX;
@@ -745,7 +747,7 @@ mod tests {
         held_overflow.counts.admitted = 0;
         held_overflow.data.rows = 0;
         held_overflow.counts.held =
-            BTreeMap::from([("a".to_owned(), u64::MAX), ("b".to_owned(), 1)]);
+            BTreeMap::from([("a".to_owned(), u64::MAX), ("b".to_owned(), overflow)]);
         held_overflow.held.rows = 0;
         held_overflow.counts.source = 0;
         assert!(!counts_reconcile(&held_overflow));
@@ -756,7 +758,7 @@ mod tests {
             "r1".to_owned(),
             RuleCount {
                 label: "r1".to_owned(),
-                rows: 1,
+                rows: overflow,
                 holds: true,
             },
         )]);
@@ -768,8 +770,9 @@ mod tests {
     }
 
     #[cfg(feature = "native")]
-    #[test]
-    fn dataset_manifest_uses_partial_index_and_live_meta_presence() {
+    #[hegel::test(cases(5))]
+    fn dataset_manifest_uses_partial_index_and_live_meta_presence(tc: TestCase) {
+        let digest = draw(&tc, "[0-9a-f]{64}");
         let def: norn_ir::ObjectTypeDef = serde_json::from_value(serde_json::json!({
             "name": "shop.Sale",
             "properties": [
@@ -778,7 +781,7 @@ mod tests {
         }))
         .expect("object def");
         let mut store =
-            CellStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
+            HostStore::open_in_memory(crate::Model::from_definitions(&[def], &[]).expect("model"))
                 .expect("store");
         assert!(
             !store
@@ -787,6 +790,7 @@ mod tests {
         );
 
         let mut manifest = sample_manifest();
+        manifest.data.sha256 = digest;
         manifest.table = store.analytics_table("shop.Sale").expect("table schema");
         manifest.load = dataset_cache_id(
             &manifest.table,
@@ -816,17 +820,17 @@ mod tests {
         );
 
         let rows = store
-            .conn
-            .query(
-                &format!(
-                    "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
-                     WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
-                     AND json_extract(\"event\", '$.objectType') = ?2 \
-                     ORDER BY \"seq\" DESC LIMIT 1"
-                ),
-                params![crate::MAIN_WORLD, "shop.Sale"],
-            )
-            .expect("explain query plan");
+                        .conn
+                        .query(
+                            &format!(
+                                "EXPLAIN QUERY PLAN SELECT \"event\", \"commit_seq\" FROM \"{LEDGER}\" \
+                                 WHERE \"world\" = ?1 AND json_extract(\"event\", '$.type') = '{MANIFEST_EVENT}' \
+                                 AND json_extract(\"event\", '$.objectType') = ?2 \
+                                 ORDER BY \"seq\" DESC LIMIT 1"
+                            ),
+                            params![crate::MAIN_WORLD, "shop.Sale"],
+                        )
+                        .expect("explain query plan");
         let plan_text = rows
             .into_iter()
             .filter_map(|row| {

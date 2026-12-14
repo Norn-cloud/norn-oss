@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 pub fn int() -> Value {
-    json!({"kind":"int","lo":i64::MIN,"hi":i64::MAX})
+    json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()})
 }
 
 pub fn dec(scale: u8) -> Value {

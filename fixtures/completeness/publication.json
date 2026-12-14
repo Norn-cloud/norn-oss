@@ -1,0 +1,192 @@
+{
+  "pins": {
+    "profileRevision": "publication-1",
+    "bindingRevision": "publication-map-1",
+    "definitionRevision": "publication-model-1",
+    "scopeRef": "scope-demo",
+    "runRef": "publication-run-1",
+    "windowRef": "publication-window-1",
+    "origin": "synthetic"
+  },
+  "firstCommit": 1,
+  "assertions": [
+    {
+      "requirementId": "publication",
+      "assertionId": "review",
+      "source": {"locator": "fixture/publication", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The assigned reviewer differs from the author for this revision.",
+      "analysis": "decision",
+      "trigger": "submit@1",
+      "effect": "approve@1",
+      "keys": ["document", "revision", "reviewer"],
+      "cardinality": "exactly_one",
+      "sources": ["submit@1", "approve@1"],
+      "deadlineCommit": 10,
+      "remediation": "Obtain approval from the assigned independent reviewer."
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "request",
+      "source": {"locator": "fixture/publication", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The publication request carries the submitted revision and reviewer.",
+      "analysis": "transaction_effect",
+      "trigger": "submit@1",
+      "effect": "request-publication@1",
+      "keys": ["document", "revision", "reviewer"],
+      "cardinality": "exactly_one",
+      "sources": ["submit@1", "request-publication@1"],
+      "deadlineCommit": 10,
+      "remediation": "Request publication of the reviewed revision."
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "permission",
+      "source": {"locator": "fixture/publication", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "The publisher requires an active role and an allow decision.",
+      "analysis": "decision",
+      "trigger": "request-publication@1",
+      "effect": "authorize@1",
+      "keys": ["document", "revision", "publisher", "role", "disposition"],
+      "cardinality": "exactly_one",
+      "sources": ["request-publication@1", "authorize@1"],
+      "deadlineCommit": 10,
+      "remediation": "Resolve the publication decision for this publisher and revision."
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "publication",
+      "source": {"locator": "fixture/publication", "revision": "1", "license": "Apache-2.0"},
+      "applicability": "applicable",
+      "rationale": "Publish the requested revision once.",
+      "analysis": "transaction_effect",
+      "trigger": "request-publication@1",
+      "effect": "publish@1",
+      "keys": ["document", "revision", "publisher"],
+      "cardinality": "exactly_one",
+      "sources": ["request-publication@1", "publish@1"],
+      "deadlineCommit": 10,
+      "remediation": "Publish only the requested revision and deduplicate retries."
+    }
+  ],
+  "bindings": [
+    {
+      "requirementId": "publication",
+      "assertionId": "review",
+      "implementationIds": ["submit@1", "approve@1"],
+      "missingBindings": [],
+      "pathRefs": ["review-path"],
+      "guardRefs": ["review-guard"],
+      "policyRefs": ["publication-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "request",
+      "implementationIds": ["submit@1", "request-publication@1"],
+      "missingBindings": [],
+      "pathRefs": ["request-path"],
+      "guardRefs": ["request-guard"],
+      "policyRefs": ["publication-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "permission",
+      "implementationIds": ["request-publication@1", "authorize@1"],
+      "missingBindings": [],
+      "pathRefs": ["permission-path"],
+      "guardRefs": ["permission-guard"],
+      "policyRefs": ["publication-policy"],
+      "opaqueEdges": []
+    },
+    {
+      "requirementId": "publication",
+      "assertionId": "publication",
+      "implementationIds": ["request-publication@1", "publish@1"],
+      "missingBindings": [],
+      "pathRefs": ["publication-path"],
+      "guardRefs": ["publication-guard"],
+      "policyRefs": ["publication-policy"],
+      "opaqueEdges": []
+    }
+  ],
+  "evidence": [
+    {
+      "pins": {
+        "profileRevision": "publication-1",
+        "bindingRevision": "publication-map-1",
+        "definitionRevision": "publication-model-1",
+        "scopeRef": "scope-demo",
+        "runRef": "publication-run-1",
+        "windowRef": "publication-window-1",
+        "origin": "synthetic"
+      },
+      "observations": [
+        {
+          "action": "submit@1",
+          "instanceRef": "doc-1",
+          "kind": "original",
+          "commitRef": "doc-commit-1",
+          "commitSeq": 1,
+          "versionRefs": ["submit-record-1"],
+          "keys": {"document": "guide", "revision": "r2", "author": "writer", "reviewer": "editor"},
+          "grade": "sampled"
+        },
+        {
+          "action": "approve@1",
+          "instanceRef": "doc-2",
+          "kind": "decision",
+          "commitRef": "doc-commit-2",
+          "commitSeq": 2,
+          "versionRefs": ["approve-record-1"],
+          "keys": {"document": "guide", "revision": "r2", "reviewer": "editor"},
+          "grade": "sampled",
+          "triggerRef": "doc-1"
+        },
+        {
+          "action": "request-publication@1",
+          "instanceRef": "doc-3",
+          "kind": "original",
+          "commitRef": "doc-commit-3",
+          "commitSeq": 3,
+          "versionRefs": ["request-publication-record-1"],
+          "keys": {
+            "document": "guide",
+            "revision": "r2",
+            "reviewer": "editor",
+            "publisher": "publisher-1",
+            "role": "active",
+            "disposition": "allow"
+          },
+          "grade": "sampled",
+          "triggerRef": "doc-1"
+        },
+        {
+          "action": "authorize@1",
+          "instanceRef": "doc-4",
+          "kind": "decision",
+          "commitRef": "doc-commit-4",
+          "commitSeq": 4,
+          "versionRefs": ["authorize-record-1"],
+          "keys": {"document": "guide", "revision": "r2", "publisher": "publisher-1", "role": "active", "disposition": "allow"},
+          "grade": "sampled",
+          "triggerRef": "doc-3"
+        },
+        {
+          "action": "publish@1",
+          "instanceRef": "doc-5",
+          "kind": "original",
+          "commitRef": "doc-commit-5",
+          "commitSeq": 5,
+          "versionRefs": ["publish-record-1"],
+          "keys": {"document": "guide", "revision": "r2", "publisher": "publisher-1"},
+          "grade": "sampled",
+          "triggerRef": "doc-3"
+        }
+      ]
+    }
+  ]
+}

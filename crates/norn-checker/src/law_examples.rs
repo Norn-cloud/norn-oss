@@ -7,8 +7,8 @@
 //! [`codes::MISMATCH`]. Examples are evidence about one valuation only; they prove nothing about
 //! others and grant nothing.
 
-use norn_expr::{EvaluationBudget, Expression, Value};
-use norn_ir::{LawIR, LawModality, LawResponse, RuntimeValue};
+use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
+use norn_ir::{LawIR, LawModality, LawResponse, RuntimeObject, RuntimeValue};
 
 /// Stable `law.example.*` codes.
 pub mod codes {
@@ -50,17 +50,35 @@ impl Verdict {
     }
 }
 
-fn boolean(source: &str, context: &Value) -> Result<bool, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let evaluated = expression
-        .evaluate(context, EvaluationBudget::default())
-        .map_err(|error| error.to_string())?;
-    match evaluated.value() {
-        Value::Bool(value) => Ok(*value),
-        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-            Err(format!("{source:?} is not Boolean"))
-        }
+fn lookup<'a>(row: &'a RuntimeObject, path: &ReadPath) -> Result<Option<&'a RuntimeValue>, String> {
+    if path.alias != "self" {
+        return Err("example reads must start at self".into());
     }
+    let target = match path.hops.as_slice() {
+        [] => row,
+        [link] => match row.get(link.as_str()) {
+            Some(RuntimeValue::Object(target)) => target,
+            None | Some(RuntimeValue::Null) => return Ok(None),
+            Some(_) => {
+                return Err(format!(
+                    "expected a single linked object at {}",
+                    link.as_str()
+                ));
+            }
+        },
+        _ => return Err("example reads support at most one to-one link".into()),
+    };
+    Ok(target.get(path.property.as_str()))
+}
+
+fn boolean(program: &CoreProgram, row: &RuntimeObject) -> Result<bool, String> {
+    let mut work = crate::law_core::LAW_CORE_BUDGET;
+    let env = norn_core::CoreEnv {
+        aliases: [("self".to_owned(), ReadSource::Snapshot)].into(),
+        budget: work,
+    };
+    let core = norn_core::admit_core(program.clone(), &env).map_err(|error| error.to_string())?;
+    crate::law_core::evaluate_snapshot(&core, &mut work, |path| lookup(row, path))
 }
 
 /// The checker's verdict of `law` on the subject value `subject` (bound as `self`).
@@ -94,17 +112,18 @@ pub fn evaluate_runtime(law: &LawIR, subject: &RuntimeValue) -> Result<Verdict, 
     };
     crate::law_exceptions::check_tree(&law.id, &law.exceptions)
         .map_err(|refusal| refusal.code().to_owned())?;
-    let value = Value::try_from(subject).map_err(|error| error.to_string())?;
-    let context = Value::object([("self", value)]);
+    let RuntimeValue::Object(row) = subject else {
+        return Err("subject value must be an object".into());
+    };
     if let Some(condition) = &law.condition
-        && !boolean(condition.as_str(), &context)?
+        && !boolean(condition, row)?
     {
         return Ok(Verdict::NotApplicable);
     }
     let matched = law
         .exceptions
         .iter()
-        .map(|exception| boolean(exception.condition.as_str(), &context))
+        .map(|exception| boolean(&exception.condition, row))
         .collect::<Result<Vec<_>, _>>()?;
     let (lifted, applied) = crate::law_exceptions::fold(&law.id, &law.exceptions, &matched);
     if lifted {
@@ -112,7 +131,7 @@ pub fn evaluate_runtime(law: &LawIR, subject: &RuntimeValue) -> Result<Verdict, 
             applied: applied.into_iter().map(str::to_owned).collect(),
         });
     }
-    Ok(if boolean(expression.as_str(), &context)? == expected {
+    Ok(if boolean(expression, row)? == expected {
         Verdict::Holds
     } else {
         Verdict::Violated

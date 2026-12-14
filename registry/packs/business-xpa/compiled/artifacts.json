@@ -1,1 +1,1780 @@
-[{"artifactId":"xpa.MarketObservation.entity","dependencies":[{"artifactId":"std.value_types.entity","kind":"entity","required":true,"version":"0.2.0"}],"irVersion":"0.1","kind":"entity","lifecycle":"draft","name":"Market observation","namespace":"xpa","payload":{"entityVersion":"2.0","objectType":{"identity":[{"name":"primary","properties":["id"]},{"name":"source_once","properties":["source_system","source_ref"]}],"immutable":true,"implements":["core.Observation"],"name":"xpa.MarketObservation","properties":[{"id":"id","type":{"kind":"text"}},{"id":"source_system","type":{"kind":"text"}},{"id":"source_ref","type":{"kind":"text"}},{"id":"observed_at","type":{"kind":"ref","name":"core.time.instant"}},{"id":"recorded_at","origin":"clock","type":{"kind":"ref","name":"core.time.instant"}},{"id":"metric_code","type":{"kind":"ref","name":"core.code"}},{"id":"subject_code","type":{"kind":"ref","name":"core.code"}},{"id":"numeric_value","type":{"additivity":{"kind":"additive"},"kind":"decimal","scale":6}},{"id":"unit","type":{"kind":"text"}},{"constraints":{"nullable":true},"id":"currency","type":{"kind":"ref","name":"iso4217.currency_code"}},{"id":"evidence_digest","type":{"kind":"text"}},{"id":"issuer","type":{"kind":"text"}},{"id":"source_version","type":{"kind":"text"}},{"id":"observation_id","type":{"kind":"text"}},{"id":"source_record","type":{"kind":"text"}},{"constraints":{"nullable":true},"id":"phenomenon_time","type":{"kind":"json-ext"}},{"id":"result_time","type":{"kind":"integer"}},{"id":"knowledge_frontier","type":{"kind":"integer"}},{"id":"digest","type":{"kind":"text"}},{"id":"accepted_at","origin":"clock","type":{"kind":"integer"}}]}},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"},{"artifactId":"xpa.MarketObservation.matches_source_evidence.law","dependencies":[{"artifactId":"xpa.MarketObservation.entity","kind":"entity","required":true,"version":"1.0.0"}],"irVersion":"0.1","kind":"law","lifecycle":"draft","name":"The observation retains matching source evidence and cannot be recorded before it was observed.","namespace":"xpa","payload":{"id":"xpa.MarketObservation.matches_source_evidence","lawVersion":"0.1","modality":{"kind":"always"},"owner":"xpa","provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"rationale":"The observation retains matching source evidence and cannot be recorded before it was observed.","response":{"expression":"(((((((((trim(self.source_system) != '') and (trim(self.source_ref) != '')) and (trim(self.evidence_digest) != '')) and (trim(self.issuer) != '')) and (trim(self.source_version) != '')) and (trim(self.unit) != '')) and (self.source_ref == self.source_record)) and (self.evidence_digest == self.digest)) and (self.id == self.observation_id)) and (timestamp(self.observed_at) <= timestamp(self.recorded_at))","kind":"predicate"},"scope":{"objectTypes":["xpa.MarketObservation"],"root":{"id":"xpa.MarketObservation","kind":"entity"}},"severity":"error","subject":"xpa.MarketObservation"},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"},{"artifactId":"xpa.market_observation.record.action","dependencies":[],"irVersion":"0.1","kind":"action","lifecycle":"draft","name":"Record a market observation","namespace":"xpa","payload":{"access":{"artifactId":"xpa.access.policy","version":"1.0.0"},"actionId":"xpa.market_observation.record","derive":[{"expression":"input.id","field":"observation_id","inputRequired":false},{"expression":"input.source_ref","field":"source_record","inputRequired":false},{"expression":"input.evidence_digest","field":"digest","inputRequired":false},{"expression":"seconds_between(timestamp('1970-01-01T00:00:00Z'), timestamp(input.observed_at)) * 1000","field":"result_time","inputRequired":false},{"expression":"clock.nowMillis","field":"knowledge_frontier","inputRequired":false},{"expression":"clock.nowMillis","field":"accepted_at","inputRequired":false},{"expression":"clock.nowIso","field":"recorded_at","inputRequired":false}],"effectProgram":{"entityArtifactId":"xpa.MarketObservation.entity","entityArtifactVersion":"1.0.0","kind":"upsert_input_object","objectIdField":"id","objectKind":"xpa.MarketObservation","writeMode":{"kind":"create_only"}},"idempotent":true,"inputSchema":{"additionalProperties":false,"properties":{"accepted_at":{"type":"integer"},"currency":{"type":["string","null"]},"digest":{"type":"string"},"evidence_digest":{"type":"string"},"id":{"type":"string"},"issuer":{"type":"string"},"knowledge_frontier":{"type":"integer"},"metric_code":{"type":"string"},"numeric_value":{"nornType":{"kind":"decimal","scale":6},"type":"number"},"observation_id":{"type":"string"},"observed_at":{"type":"string"},"recorded_at":{"type":"string"},"result_time":{"type":"integer"},"source_record":{"type":"string"},"source_ref":{"type":"string"},"source_system":{"type":"string"},"source_version":{"type":"string"},"subject_code":{"type":"string"},"unit":{"type":"string"}},"required":["id","source_system","source_ref","observed_at","metric_code","subject_code","numeric_value","unit","currency","evidence_digest","issuer","source_version","observation_id","source_record","result_time","knowledge_frontier","digest","accepted_at","recorded_at"],"type":"object"},"ledgered":true,"outputSchema":{"additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"],"type":"object"},"scopeRequired":["orgId","environmentId"],"title":"Record a market observation","writes":[{"change":"created","entityKind":"xpa.MarketObservation"}]},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"},{"artifactId":"xpa.access.policy","dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"draft","name":"Scoped finance and market observation access","namespace":"xpa","payload":{"accessVersion":"0.1","policyId":"xpa.access","rules":[{"actions":["norn.read"],"allOf":[{"role":{"anyOf":["owner","cfo","finance_controller","treasury_analyst","auditor"]}}],"resourceType":"xpa.MarketObservation","ruleId":"read_market","scope":{"dimensions":["org","environment"]}},{"actions":["xpa.market_observation.record"],"allOf":[{"role":{"anyOf":["finance_controller","treasury_analyst"]}}],"resourceType":"xpa.MarketObservation","ruleId":"record_market","scope":{"dimensions":["org","environment"]}},{"actions":["norn.read"],"allOf":[{"role":{"anyOf":["cfo","finance_controller"]}}],"resourceType":"work.TimeEntry","ruleId":"read_leave_time","scope":{"dimensions":["org","environment"]}},{"actions":["norn.read"],"allOf":[{"role":{"anyOf":["cfo","finance_controller"]}}],"resourceType":"work.Payslip","ruleId":"read_payroll_summary","scope":{"dimensions":["org","environment"]}}]},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"},{"artifactId":"xpa.market_observations","dependencies":[{"artifactId":"xpa.MarketObservation.entity","kind":"entity","required":true,"version":"1.0.0"}],"irVersion":"0.1","kind":"derived","lifecycle":"draft","name":"Market observations","namespace":"xpa","payload":{"calc":{"kind":"relational","nodes":{"observations":{"input":"observation","op":"scan"}},"output":"observations"},"extensions":{"norn.drill/1":"observation"},"inputs":[{"alias":"observation","artifactId":"xpa.MarketObservation.entity","kind":"entity","version":"1.0.0"}],"maintenance":"recompute_on_read","outputSchema":{},"viewId":"xpa.market_observations","viewVersion":"0.1"},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"},{"artifactId":"xpa.pack","dependencies":[],"irVersion":"0.1","kind":"business_pack","lifecycle":"draft","name":"Business xP&A","namespace":"xpa","payload":{"artifacts":[{"artifactId":"xpa.MarketObservation.entity","kind":"entity","version":"1.0.0"},{"artifactId":"xpa.MarketObservation.matches_source_evidence.law","kind":"law","version":"1.0.0"},{"artifactId":"xpa.market_observation.record.action","kind":"action","version":"1.0.0"},{"artifactId":"xpa.access.policy","kind":"policy","version":"1.0.0"},{"artifactId":"xpa.market_observations","kind":"derived","version":"1.0.0"}],"packId":"xpa.pack","packKind":"composition","packVersion":"1.0.0","provides":["xpa.market_observations"]},"provenance":{"source":"authoring_sdk","sourcePath":"registry/packs/business-xpa/src/xpa.ts"},"scope":{"environmentId":"env_test","orgId":"org_demo"},"version":"1.0.0"}]
+[
+  {
+    "artifactId": "xpa.MarketObservation.entity",
+    "dependencies": [
+      {
+        "artifactId": "std.value_types.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "0.2.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "entity",
+    "lifecycle": "draft",
+    "name": "Market observation",
+    "namespace": "xpa",
+    "payload": {
+      "entityVersion": "2.0",
+      "objectType": {
+        "identity": [
+          {
+            "name": "primary",
+            "properties": [
+              "id"
+            ]
+          },
+          {
+            "name": "source_once",
+            "properties": [
+              "source_system",
+              "source_ref"
+            ]
+          }
+        ],
+        "immutable": true,
+        "implements": [
+          "core.Observation"
+        ],
+        "name": "xpa.MarketObservation",
+        "properties": [
+          {
+            "id": "id",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "source_system",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "source_ref",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "observed_at",
+            "type": {
+              "kind": "ref",
+              "name": "core.time.instant"
+            }
+          },
+          {
+            "id": "recorded_at",
+            "origin": "clock",
+            "type": {
+              "kind": "ref",
+              "name": "core.time.instant"
+            }
+          },
+          {
+            "id": "metric_code",
+            "type": {
+              "kind": "ref",
+              "name": "core.code"
+            }
+          },
+          {
+            "id": "subject_code",
+            "type": {
+              "kind": "ref",
+              "name": "core.code"
+            }
+          },
+          {
+            "id": "numeric_value",
+            "type": {
+              "additivity": {
+                "kind": "additive"
+              },
+              "kind": "decimal",
+              "scale": 6
+            }
+          },
+          {
+            "id": "unit",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "constraints": {
+              "nullable": true
+            },
+            "id": "currency",
+            "type": {
+              "kind": "ref",
+              "name": "iso4217.currency_code"
+            }
+          },
+          {
+            "id": "evidence_digest",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "issuer",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "source_version",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "observation_id",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "source_record",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "constraints": {
+              "nullable": true
+            },
+            "id": "phenomenon_time",
+            "type": {
+              "kind": "json-ext"
+            }
+          },
+          {
+            "id": "result_time",
+            "type": {
+              "kind": "integer"
+            }
+          },
+          {
+            "id": "knowledge_frontier",
+            "type": {
+              "kind": "integer"
+            }
+          },
+          {
+            "id": "digest",
+            "type": {
+              "kind": "text"
+            }
+          },
+          {
+            "id": "accepted_at",
+            "origin": "clock",
+            "type": {
+              "kind": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "xpa.MarketObservation.matches_source_evidence.law",
+    "dependencies": [
+      {
+        "artifactId": "xpa.MarketObservation.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "law",
+    "lifecycle": "draft",
+    "name": "The observation retains matching source evidence and cannot be recorded before it was observed.",
+    "namespace": "xpa",
+    "payload": {
+      "id": "xpa.MarketObservation.matches_source_evidence",
+      "lawVersion": "0.1",
+      "modality": {
+        "kind": "always"
+      },
+      "owner": "xpa",
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+      },
+      "rationale": "The observation retains matching source evidence and cannot be recorded before it was observed.",
+      "response": {
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "source_system"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "arg": 0,
+                  "fun": "trim",
+                  "kind": "un"
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": ""
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 0
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "fun": "ne",
+                  "kind": "bin",
+                  "lhs": 1,
+                  "rhs": 2
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 9,
+                "op": {
+                  "cond": 3,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 8,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 8
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 4,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "source_ref"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "op": {
+                          "arg": 4,
+                          "fun": "trim",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 5,
+                          "rhs": 6
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 7
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 15,
+                "op": {
+                  "cond": 9,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 14,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 14
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 10,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "evidence_digest"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 11,
+                        "op": {
+                          "arg": 10,
+                          "fun": "trim",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 12,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        }
+                      },
+                      {
+                        "id": 13,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 11,
+                          "rhs": 12
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 13
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 21,
+                "op": {
+                  "cond": 15,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 20,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 20
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 16,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "issuer"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 17,
+                        "op": {
+                          "arg": 16,
+                          "fun": "trim",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 18,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        }
+                      },
+                      {
+                        "id": 19,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 17,
+                          "rhs": 18
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 19
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 27,
+                "op": {
+                  "cond": 21,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 26,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 26
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 22,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "source_version"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 23,
+                        "op": {
+                          "arg": 22,
+                          "fun": "trim",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 24,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        }
+                      },
+                      {
+                        "id": 25,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 23,
+                          "rhs": 24
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 25
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 33,
+                "op": {
+                  "cond": 27,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 32,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 32
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 28,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "unit"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 29,
+                        "op": {
+                          "arg": 28,
+                          "fun": "trim",
+                          "kind": "un"
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 30,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 0
+                        }
+                      },
+                      {
+                        "id": 31,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 29,
+                          "rhs": 30
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 31
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 38,
+                "op": {
+                  "cond": 33,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 37,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 37
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 34,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "source_ref"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 35,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "source_record"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 36,
+                        "op": {
+                          "fun": "eq",
+                          "kind": "bin",
+                          "lhs": 34,
+                          "rhs": 35
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 36
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 43,
+                "op": {
+                  "cond": 38,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 42,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 42
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 39,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "evidence_digest"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 40,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "digest"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 41,
+                        "op": {
+                          "fun": "eq",
+                          "kind": "bin",
+                          "lhs": 39,
+                          "rhs": 40
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 41
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 48,
+                "op": {
+                  "cond": 43,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 47,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 47
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 44,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "id"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 45,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "observation_id"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 46,
+                        "op": {
+                          "fun": "eq",
+                          "kind": "bin",
+                          "lhs": 44,
+                          "rhs": 45
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 46
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              },
+              {
+                "id": 53,
+                "op": {
+                  "cond": 48,
+                  "kind": "if",
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 52,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "bool",
+                            "value": false
+                          }
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 52
+                  },
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 49,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "observed_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 50,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "recorded_at"
+                          }
+                        },
+                        "ty": {
+                          "kind": "instant"
+                        }
+                      },
+                      {
+                        "id": 51,
+                        "op": {
+                          "fun": "le",
+                          "kind": "bin",
+                          "lhs": 49,
+                          "rhs": 50
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 51
+                  }
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 53
+          },
+          "params": []
+        },
+        "kind": "predicate"
+      },
+      "scope": {
+        "objectTypes": [
+          "xpa.MarketObservation"
+        ],
+        "root": {
+          "id": "xpa.MarketObservation",
+          "kind": "entity"
+        }
+      },
+      "severity": "error",
+      "subject": "xpa.MarketObservation"
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "xpa.market_observation.record.action",
+    "dependencies": [
+      {
+        "artifactId": "xpa.MarketObservation.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      },
+      {
+        "artifactId": "xpa.access.policy",
+        "kind": "policy",
+        "required": true,
+        "version": "1.0.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "action",
+    "lifecycle": "draft",
+    "name": "Record a market observation",
+    "namespace": "xpa",
+    "payload": {
+      "access": {
+        "artifactId": "xpa.access.policy",
+        "version": "1.0.0"
+      },
+      "actionId": "xpa.market_observation.record",
+      "derive": [
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "id"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "field": "observation_id",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "source_ref"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "field": "source_record",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "evidence_digest"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "field": "digest",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "text",
+                      "value": "1970-01-01T00:00:00"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 19
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "text",
+                      "value": "UTC"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 3
+                  }
+                },
+                {
+                  "id": 2,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "text",
+                      "value": "reject"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 6
+                  }
+                },
+                {
+                  "id": 3,
+                  "op": {
+                    "kind": "resolve-local-timestamp",
+                    "local": 0,
+                    "policy": 2,
+                    "zone": 1
+                  },
+                  "ty": {
+                    "kind": "instant"
+                  }
+                },
+                {
+                  "id": 4,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "observed_at"
+                    }
+                  },
+                  "ty": {
+                    "kind": "instant"
+                  }
+                },
+                {
+                  "id": 5,
+                  "op": {
+                    "from": 3,
+                    "kind": "seconds-between",
+                    "to": 4
+                  },
+                  "ty": {
+                    "hi": "79228162514264337593.543950335",
+                    "kind": "decimal",
+                    "lo": "-79228162514264337593.543950335",
+                    "scale": 9
+                  }
+                },
+                {
+                  "id": 6,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "int",
+                      "value": 1000
+                    }
+                  },
+                  "ty": {
+                    "hi": 1000,
+                    "kind": "int",
+                    "lo": 1000
+                  }
+                },
+                {
+                  "id": 7,
+                  "op": {
+                    "fun": "mul",
+                    "kind": "bin",
+                    "lhs": 5,
+                    "rhs": 6
+                  },
+                  "ty": {
+                    "hi": "79228162514264337593.543950335",
+                    "kind": "decimal",
+                    "lo": "-79228162514264337593.543950335",
+                    "scale": 9
+                  }
+                },
+                {
+                  "id": 8,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "decimal",
+                      "value": "1"
+                    }
+                  },
+                  "ty": {
+                    "hi": "1",
+                    "kind": "decimal",
+                    "lo": "1",
+                    "scale": 0
+                  }
+                },
+                {
+                  "id": 9,
+                  "op": {
+                    "den": 8,
+                    "kind": "div",
+                    "num": 7,
+                    "rounding": "floor",
+                    "scale": 0
+                  },
+                  "ty": {
+                    "hi": "9223372036854775807",
+                    "kind": "int",
+                    "lo": "-9223372036854775808"
+                  }
+                }
+              ],
+              "result": 9
+            },
+            "params": []
+          },
+          "field": "result_time",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "self",
+                      "property": "clock"
+                    }
+                  },
+                  "ty": {
+                    "kind": "record",
+                    "members": {
+                      "nowMillis": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "field": "nowMillis",
+                    "kind": "field",
+                    "record": 0
+                  },
+                  "ty": {
+                    "hi": "9223372036854775807",
+                    "kind": "int",
+                    "lo": "-9223372036854775808"
+                  }
+                }
+              ],
+              "result": 1
+            },
+            "params": []
+          },
+          "field": "knowledge_frontier",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "self",
+                      "property": "clock"
+                    }
+                  },
+                  "ty": {
+                    "kind": "record",
+                    "members": {
+                      "nowMillis": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "field": "nowMillis",
+                    "kind": "field",
+                    "record": 0
+                  },
+                  "ty": {
+                    "hi": "9223372036854775807",
+                    "kind": "int",
+                    "lo": "-9223372036854775808"
+                  }
+                }
+              ],
+              "result": 1
+            },
+            "params": []
+          },
+          "field": "accepted_at",
+          "inputRequired": false
+        },
+        {
+          "expression": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "self",
+                      "property": "clock"
+                    }
+                  },
+                  "ty": {
+                    "kind": "record",
+                    "members": {
+                      "nowIso": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": 1,
+                  "op": {
+                    "field": "nowIso",
+                    "kind": "field",
+                    "record": 0
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 1
+            },
+            "params": []
+          },
+          "field": "recorded_at",
+          "inputRequired": false
+        }
+      ],
+      "effectProgram": {
+        "entityArtifactId": "xpa.MarketObservation.entity",
+        "entityArtifactVersion": "1.0.0",
+        "kind": "upsert_input_object",
+        "objectIdField": "id",
+        "objectKind": "xpa.MarketObservation",
+        "writeMode": {
+          "kind": "create_only"
+        }
+      },
+      "idempotent": true,
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_at": {
+            "type": "integer"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "digest": {
+            "type": "string"
+          },
+          "evidence_digest": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "knowledge_frontier": {
+            "type": "integer"
+          },
+          "metric_code": {
+            "type": "string"
+          },
+          "numeric_value": {
+            "nornType": {
+              "kind": "decimal",
+              "scale": 6
+            },
+            "type": "number"
+          },
+          "observation_id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "result_time": {
+            "type": "integer"
+          },
+          "source_record": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "source_system": {
+            "type": "string"
+          },
+          "source_version": {
+            "type": "string"
+          },
+          "subject_code": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_system",
+          "source_ref",
+          "observed_at",
+          "metric_code",
+          "subject_code",
+          "numeric_value",
+          "unit",
+          "currency",
+          "evidence_digest",
+          "issuer",
+          "source_version",
+          "observation_id",
+          "source_record",
+          "result_time",
+          "knowledge_frontier",
+          "digest",
+          "accepted_at",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "ledgered": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "title": "Record a market observation",
+      "writes": [
+        {
+          "change": "created",
+          "entityKind": "xpa.MarketObservation"
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "xpa.access.policy",
+    "dependencies": [
+      {
+        "artifactId": "xpa.MarketObservation.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "policy",
+    "lifecycle": "draft",
+    "name": "Scoped finance and market observation access",
+    "namespace": "xpa",
+    "payload": {
+      "accessVersion": "0.1",
+      "policyId": "xpa.access",
+      "rules": [
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "owner",
+                  "cfo",
+                  "finance_controller",
+                  "treasury_analyst",
+                  "auditor"
+                ]
+              }
+            }
+          ],
+          "resourceType": "xpa.MarketObservation",
+          "ruleId": "read_market",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "xpa.market_observation.record"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "finance_controller",
+                  "treasury_analyst"
+                ]
+              }
+            }
+          ],
+          "resourceType": "xpa.MarketObservation",
+          "ruleId": "record_market",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "cfo",
+                  "finance_controller"
+                ]
+              }
+            }
+          ],
+          "resourceType": "work.TimeEntry",
+          "ruleId": "read_leave_time",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        },
+        {
+          "actions": [
+            "norn.read"
+          ],
+          "allOf": [
+            {
+              "role": {
+                "anyOf": [
+                  "cfo",
+                  "finance_controller"
+                ]
+              }
+            }
+          ],
+          "resourceType": "work.Payslip",
+          "ruleId": "read_payroll_summary",
+          "scope": {
+            "dimensions": [
+              "org",
+              "environment"
+            ]
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "xpa.market_observations",
+    "dependencies": [
+      {
+        "artifactId": "xpa.MarketObservation.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "1.0.0"
+      }
+    ],
+    "irVersion": "0.1",
+    "kind": "derived",
+    "lifecycle": "draft",
+    "name": "Market observations",
+    "namespace": "xpa",
+    "payload": {
+      "calc": {
+        "kind": "relational",
+        "nodes": {
+          "observations": {
+            "input": "observation",
+            "op": "scan"
+          }
+        },
+        "output": "observations"
+      },
+      "extensions": {
+        "norn.drill/1": "observation"
+      },
+      "inputs": [
+        {
+          "alias": "observation",
+          "artifactId": "xpa.MarketObservation.entity",
+          "kind": "entity",
+          "version": "1.0.0"
+        }
+      ],
+      "maintenance": "recompute_on_read",
+      "outputSchema": {},
+      "viewId": "xpa.market_observations",
+      "viewVersion": "0.1"
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  },
+  {
+    "artifactId": "xpa.pack",
+    "dependencies": [],
+    "irVersion": "0.1",
+    "kind": "business_pack",
+    "lifecycle": "draft",
+    "name": "Business xP&A",
+    "namespace": "xpa",
+    "payload": {
+      "artifacts": [
+        {
+          "artifactId": "xpa.MarketObservation.entity",
+          "kind": "entity",
+          "version": "1.0.0"
+        },
+        {
+          "artifactId": "xpa.MarketObservation.matches_source_evidence.law",
+          "kind": "law",
+          "version": "1.0.0"
+        },
+        {
+          "artifactId": "xpa.market_observation.record.action",
+          "kind": "action",
+          "version": "1.0.0"
+        },
+        {
+          "artifactId": "xpa.access.policy",
+          "kind": "policy",
+          "version": "1.0.0"
+        },
+        {
+          "artifactId": "xpa.market_observations",
+          "kind": "derived",
+          "version": "1.0.0"
+        }
+      ],
+      "packId": "xpa.pack",
+      "packKind": "composition",
+      "packVersion": "1.0.0",
+      "provides": [
+        "xpa.market_observations"
+      ]
+    },
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/business-xpa/src/xpa.ts"
+    },
+    "scope": {
+      "environmentId": "env_test",
+      "orgId": "org_demo"
+    },
+    "version": "1.0.0"
+  }
+]

@@ -1,5 +1,6 @@
+import { Data, Result } from "effect"
 /** Expand authoring-only syntax into the closed native profile. Source is never executed. */
-import ts from "typescript"
+import * as ts from "tsrs/ast"
 import type { Diagnostic } from "./native-compiler.ts"
 
 const domains = new Set(["domain", "defaults"])
@@ -21,15 +22,16 @@ const asText = (values: Members) => Array.from(values, ([name, value]) => [name,
 type Members = Map<string, ts.Expression>
 type Definition = { call: ts.CallExpression; method: string; defaults?: Members }
 type Edit = { start: number; end: number; text: string }
+export type Lowered = { text: string; spans: { start: number; end: number; original: Edit }[] }
 export interface ExpandedSource {
   readonly text: string
   originalPosition(position: { line: number; column: number }): { line: number; column: number }
 }
 
-export class AuthoringSyntaxError extends Error {
+export class AuthoringSyntaxError extends Data.TaggedError("AuthoringSyntaxError")<{ message: string }> {
   readonly diagnostic: Diagnostic
   constructor(node: ts.Node, message: string) {
-    super(message)
+    super({ message })
     const source = node.getSourceFile()
     const position = (offset: number) => {
       const { line, character } = source.getLineAndCharacterOfPosition(offset)
@@ -40,7 +42,9 @@ export class AuthoringSyntaxError extends Error {
 }
 
 function refuse(node: ts.Node, message: string): never {
-  throw new AuthoringSyntaxError(node, message)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    return yield* Result.fail(new AuthoringSyntaxError(node, message))
+  }), error => error)
 }
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -71,7 +75,8 @@ function record(node: ts.Expression): Members {
     }
     const name = key(property.name)
     if (members.has(name)) refuse(property, `Duplicate authoring property ${print(name)}`)
-    members.set(name, ts.isPropertyAssignment(property) ? property.initializer : property.name)
+    members.set(name, ts.isPropertyAssignment(property) ? property.initializer :
+      ts.isIdentifier(property.name) ? property.name : refuse(property, "Use a plain constant reference here"))
   }
   return members
 }
@@ -92,9 +97,7 @@ function render(members: Iterable<[string, string]>): string {
   return `{${Array.from(members, ([name, value]) => `${print(name)}: ${value}`).join(", ")}}`
 }
 
-export function expandAuthoring(file: string, text: string): ExpandedSource | undefined {
-  if (!/\b(?:domain|defaults|belongsTo|hasMany|hasOne|upsertAction|transitionAction|ontologyPack|sourceSchema|access|connector|metricId)\b/.test(text)) return
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+export function lowerAuthoring(source: ts.SourceFile, text: string): Lowered | undefined {
   const intrinsic = new Set<string>()
   const schema = new Set<string>()
   const constants = new Map<string, ts.VariableDeclaration>()
@@ -105,12 +108,12 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
       const imports = statement.importClause?.namedBindings
       if (imports && ts.isNamedImports(imports)) for (const binding of imports.elements) {
-        if (binding.isTypeOnly || statement.importClause?.isTypeOnly) continue
+        if (binding.isTypeOnly || statement.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword) continue
         const original = (binding.propertyName ?? binding.name).text
         if (statement.moduleSpecifier.text === "@norn/authoring" && original === "Norn") intrinsic.add(binding.name.text)
         if (statement.moduleSpecifier.text === "effect" && original === "Schema") schema.add(binding.name.text)
       }
-      if (imports && ts.isNamespaceImport(imports) && statement.moduleSpecifier.text === "effect/Schema" && !statement.importClause?.isTypeOnly) {
+      if (imports && ts.isNamespaceImport(imports) && statement.moduleSpecifier.text === "effect/Schema" && statement.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword) {
         schema.add(imports.name.text)
       }
     }
@@ -381,7 +384,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       if (method === "ontologyPack" && (!raw || !ts.isArrayLiteralExpression(raw) || !raw.elements.some((entry) => {
         const term = declaration(entry)
         return ts.isObjectLiteralExpression(term) && !term.properties.some((member) =>
-          member.name && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.name.text === "semanticAuthority")
+          !ts.isSpreadAssignment(member) && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.name.text === "semanticAuthority")
       }))) return
     }
     const meta = record(original)
@@ -538,7 +541,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
         return
       }
     }
-    ts.forEachChild(node, visitCalls)
+    node.forEachChild(visitCalls)
   }
   for (const binding of constants.values()) {
     const def = callOf(binding.initializer!)
@@ -556,8 +559,6 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     else visitCalls(binding.initializer!)
   }
   if (!edits.length) return
-  const syntax = (source as ts.SourceFile & { readonly parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics[0]
-  if (syntax) refuse(source, ts.flattenDiagnosticMessageText(syntax.messageText, "\n"))
   edits.sort((a, b) => a.start - b.start)
   let result = ""
   let cursor = 0
@@ -569,11 +570,16 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     cursor = edit.end
   }
   result += text.slice(cursor)
-  const output = ts.createSourceFile(file, result, ts.ScriptTarget.Latest)
+  return { text: result, spans }
+}
+
+export function mapExpansion(text: string, { text: result, spans }: Lowered): ExpandedSource {
+  const output = ts.computeLineStarts(result)
+  const input = ts.computeLineStarts(text)
   return {
     text: result,
     originalPosition({ line, column }) {
-      const lineStart = output.getLineStarts()[line - 1]
+      const lineStart = output[line - 1]
       if (lineStart === undefined) return { line, column }
       const generated = lineStart + column - 1
       let original = generated
@@ -582,8 +588,14 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
         if (generated < span.end) { original = span.original.start; break }
         original = generated + span.original.end - span.end
       }
-      const position = source.getLineAndCharacterOfPosition(Math.min(original, text.length))
-      return { line: position.line + 1, column: position.character + 1 }
+      original = Math.min(original, text.length)
+      let low = 0, high = input.length
+      while (low + 1 < high) {
+        const middle = (low + high) >>> 1
+        if (input[middle]! <= original) low = middle
+        else high = middle
+      }
+      return { line: low + 1, column: original - input[low]! + 1 }
     },
   }
 }

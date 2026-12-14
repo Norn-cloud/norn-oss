@@ -1,71 +1,61 @@
 # CI runners
 
-This is the design for the self-hosted runner pools. They are not provisioned
-yet: until the repository variables below are set, every job runs on
-GitHub-hosted `ubuntu-24.04`.
-
-The private repository freezes at the cutover; from then on the norn-oss copies
-of the skeleton guard and the CI scripts are the originals and change only here.
+Unset pool labels route jobs to GitHub-hosted `ubuntu-24.04`.
+`scripts/ci/moon-group.ts` selects `hosted` for GitHub-hosted jobs, `warm`
+for self-hosted jobs and baked VMs, and `local` elsewhere. Override with
+`NORN_CI_PROFILE`. Tests and cache permissions stay the same.
 
 ## Pools
 
 | Pool | Label | Repository variable | Runs | Runners |
 |---|---|---|---|---|
-| Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups of same-repository pull requests by maintainers | 2, at most 3 |
-| Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups, pushes to `main`, and `nightly` | 1, at most 2 |
+| Pull request | `norn-pr` | `NORN_PR_RUNNER` | heavy `test` groups (except `checks-lint`) of same-repo maintainer PRs | 2, at most 3 |
+| Main | `norn-main` | `NORN_MAIN_RUNNER` | heavy `test` groups of merge groups and pushes to `main` or `staging` | 1, at most 2 |
 
-The two pools never share a VM, so a pull request head never runs where
-`main`'s jobs and their artifacts run. Together they stay within 4 runners.
-`plan`, `core`, the `cache` job, the `ci` and `nightly` verdicts, `cla` and the
-name gate always run on GitHub-hosted runners, so fast checks never spin up a
-dedicated VM and required checks still report when no runner VM can start.
+Each pool uses one size. Native jobs reuse the exact tested main gate or
+rebuild it. Lint restores lint archives. Cell restores cell/demo archives
+or full main checks. Up to six PR jobs can run. Split cell for demo/CLI
+or cell/checker oracle contention only without `authoring:dev-host` so
+`wasm:cell` is never compiled twice.
 
 ### Who reaches a pool
 
-A job takes a pool label only when its pool variable is set and:
+Pool labels require a set variable and these conditions.
 
-- pull request pool: the pull request's head is in this repository, its author
-  is in `NORN_FAST_RUNNER_USERS`, and so are the actor and the triggering actor
-  of the run;
-- main pool: the event is a merge group or a push to `main`, and the actor and
-  the triggering actor are in `NORN_FAST_RUNNER_USERS` (add
-  `github-merge-queue[bot]` to the list so that pushes the queue makes use the
-  pool); `nightly` uses it for its schedule and for maintainers' manual runs.
+- PRs must originate here. Author, actor and triggering actor must all
+  be in `NORN_FAST_RUNNER_USERS`.
+- Merge groups and main pushes require both actors on that list. Include
+  `github-merge-queue[bot]` for queue pushes. Scheduled and maintainer-run
+  nightlies use the main pool.
 
 Every other event, a fork pull request above all, resolves to `ubuntu-24.04`.
-Fork pull requests never reach a self-hosted runner, and their workflows run
-only after maintainer approval ([settings](repo-settings.toml)).
+Fork pull requests never reach a self-hosted runner; their workflows run
+only after maintainer approval (`norn-gate registry repo-settings`).
 
 ### Runner lifecycle
 
-- **Image**: every runner VM starts from `norn-ci-warm` (below), so no job
-  installs a toolchain or builds a tool.
-- **Start on demand**: the runner controller starts a stopped VM of the right
-  pool when a job is queued for its label, up to the pool's maximum, and
-  registers it as an ephemeral runner (`--ephemeral`): it takes one job, then
-  deregisters.
-- **Idle stop**: a VM with no job for 7 minutes (between 5 and 10) stops, and
-  a stopped VM costs no compute.
-- **Clean checkout**: `actions/checkout` runs with `clean: true` (the default)
-  in every job, and the controller wipes the runner's work directory between
-  jobs, so no job sees another job's tree.
-- **Stale artifacts**: at job start, before checkout, the runner's job-started
-  hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`) deletes `target/`, `.moon/cache/`,
-  `node_modules/` and `$RUNNER_TEMP` left in the work directory, and any
-  build output older than the image. Moon task outputs come only from the
-  restored Actions cache.
-- **Daily recycling**: each VM is deleted and recreated from the current
-  `norn-ci-warm` once a day, after the image refresh, so no VM lives longer
-  than 24 hours or runs an older image.
-- **No secrets on the VM**: the runners hold only their registration token.
-  The workflows need no repository secret, and the runner group admits only
-  this repository.
+- Start ephemeral workers from `norn-ci-warm` when queued. Deregister after
+  one job, stop after seven idle minutes and recycle daily after image refresh.
+- Use a clean checkout and wipe the work directory between jobs. Before
+  checkout, use `ACTIONS_RUNNER_HOOK_JOB_STARTED` to remove `target/`,
+  `.moon/cache/`, `node_modules/`, `$RUNNER_TEMP` and outputs older than the
+  image. Restore Moon outputs from Actions only.
+- Restrict the runner group to this repository. Keep only the registration
+  token on the VM. Use short-lived credentials for remote cache access.
+- Hosted and warm workers serialize non-core groups internally on 1–2 CPUs.
+  On 3–4 CPUs, checks and native-2 allow two tasks. Secondary Cargo uses
+  half the CPUs when parallel (1–8 jobs). Set `MOON_CONCURRENCY` and
+  `NORN_CI_AUX_JOBS` to override.
+- Warm workers retain 24 GiB with a 4 GiB GC free-space floor. Bake with
+  `--warm-mbx` to seed `~/.local/share/norn-ci/mbx` outside the excluded
+  cache directory. In mbx 2.0, `MBX_GC_MAX_SIZE` also caps downloads per
+  session. Prefetch stops halfway to reserve restores.
 
 ## Prebuilt tools
 
 CI installs every tool from a release binary with a pinned version, and the
 scripts never build one from source. A missing or mismatched tool fails the
-task with the version it needs (`scripts/ci/task-env.sh`).
+task with the version it needs (`scripts/ci/task-env.ts`).
 
 | Tool | Version | Installed by |
 |---|---|---|
@@ -75,14 +65,14 @@ task with the version it needs (`scripts/ci/task-env.sh`).
 | wasm-bindgen | 0.2.129 | `taiki-e/install-action`, no fallback |
 | uv | 0.13.10 | `taiki-e/install-action`, no fallback |
 | mold | 3.0.0 | `taiki-e/install-action`, no fallback |
-| cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.sh`, sha256-pinned |
-| Moon | 2.6.8 | `scripts/ci/install-moon.sh`, sha256-pinned |
-| mbx | 1.32.0 | `scripts/ci/install-mbx.sh`, sha256-pinned |
-| ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.sh`, sha256-pinned |
-| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.sh`, sha256-pinned |
+| cargo-public-api | 0.52.0 | `scripts/ci/install-public-api.ts`, sha256-pinned |
+| Moon | 2.6.8 | `scripts/ci/install-moon.ts`, sha256-pinned |
+| mbx | 2.0.0 | `scripts/ci/install-mbx.ts`, sha256-pinned |
+| ruff, ty | 0.17.6, 1.0.0 | `scripts/ci/install-python-tools.ts`, sha256-pinned |
+| libduckdb | 2.0.1 | `scripts/ci/install-libduckdb.ts`, sha256-pinned |
 | Bun | 1.4.5 | `oven-sh/setup-bun` |
-| actionlint, zizmor | 1.7.12, 1.33.1 | `scripts/ci/workflow-checks.sh`, sha256-pinned |
-| gitleaks | 8.30.1 | `scripts/ci/secret-scan.sh`, sha256-pinned |
+| actionlint, shellcheck, zizmor | 1.7.12, 0.12.0, 1.33.1 | yaml-policy, sha256-pinned |
+| gitleaks | 8.30.1 | `scripts/ci/secret-scan.ts`, sha256-pinned |
 
 `taiki-e/install-action` does not ship cargo-public-api, and its
 `cargo-binstall` fallback may compile from source, so cargo-public-api comes
@@ -92,41 +82,37 @@ from its `cargo-quickinstall` release archive, checked against a pinned sha256.
 
 ### Remote Rust compiler cache (`mbx` + S3/R2 over GitHub OIDC)
 
-Heavy `test` jobs install checksum-pinned `mbx` 1.32.0 and fetch scoped S3/R2
+Heavy `test` jobs install checksum-pinned `mbx` 2.0.0 and fetch scoped S3/R2
 credentials from the configured external secret store (`NORN_OIDC_VAULT_API`)
-over GitHub OIDC (`scripts/ci/oidc-secrets.sh`):
+over GitHub OIDC (`scripts/ci/oidc-secrets.ts`):
 
-- **Writer (`main` push only):** enters the `ci-cache-writer` GitHub environment
-  (custom branch policy: `main` only), authenticates with
+- **Writer (`main` and `staging` pushes):** enters `ci-cache-writer`
+  (custom branch policy: `main`, `staging`), uses
   `NORN_CACHE_WRITER_{IDENTITY,PROJECT}_ID`, and runs `mbx` with
-  `MBX_REMOTE_MODE=read-write` against `s3://<bucket>/mbx-oss` (14-day object
-  lifecycle expiry).
-- **Reader (same-repo pull requests, merge groups, nightly):** authenticates
+  `MBX_REMOTE_MODE=read-write` on `s3://<bucket>/mbx-oss` (14-day expiry).
+- **Reader (same-repo PRs, merge groups, nightly):** authenticates
   with repository-level `NORN_CACHE_READER_{IDENTITY,PROJECT}_ID` and
   runs `mbx` with `MBX_REMOTE_MODE=read-only`.
 - **Fork pull requests or unconfigured runs:** receive no OIDC credentials and
-  skip the `mbx` shim cleanly so ephemeral builds never pay cold-store overhead.
+  use only a prewarmed local cache if present. Otherwise they skip the shim.
 
 ### Moon task cache
 
-Pull requests and merge groups restore the Moon task cache of `main` and run
-with `MOON_CACHE=read`; they never write it. A push to `main` runs with
-`MOON_CACHE=read-write`, prunes stale outputs (`moon clean --lifetime "1 day"`),
-hands its `.moon/cache` to the `cache` job as a one-day artifact, and only that
-job saves it to the Actions cache, after the test jobs and even when one fails.
-The workflow never cancels a push run, and each group's save is serialized.
+PRs and merge groups restore the Moon cache with `MOON_CACHE=read`; they never
+write it. A `main` or `staging` push runs `MOON_CACHE=read-write`, prunes stale
+outputs (`moon clean --lifetime "1 day"`), hands `.moon/cache` to `cache` as a
+7-day artifact, and saves it only on green runs; FF promotion to `main` copies
+the passing `staging` artifacts into `main`'s cache without rerunning tests.
+Push runs never cancel, and each group's save is serialized.
 
 ## Warm image
 
-`scripts/ci/bake-warm-image.sh` bakes the image the self-hosted runners start
-from, `norn-ci-warm`: the Rust toolchains with their targets and components,
-every tool above at the same version, the cargo registry for the root
-workspace, the guard and the Rivet workspace, and, given
-`--verification-tools <dir>`, the pinned Verus, Lean, Quint and Z3
-bundle from that directory's `bootstrap-verification-tools.sh`, checked by its
-`check-verification-tools.sh`. It starts one VM from `--from <snapshot>`,
-provisions it, verifies every version, saves the snapshot under `--name` and
-deletes the VM, also when a step fails.
+`scripts/ci/bake-warm-image.ts` builds `norn-ci-warm` with pinned tools,
+Rust targets and components, and Cargo registries for the root, guard and
+Rivet workspaces. `--verification-tools <dir>` runs that directory's
+`bootstrap-verification-tools.sh` and `check-verification-tools.sh` for
+Verus, Lean, Quint and Z3. It provisions one VM from `--from <snapshot>`,
+checks versions, saves `--name` and deletes the VM even on failure.
 
 `NORN_VM_CLI` names the runner provider's command-line client. The script uses
 its `new --from`, `push`, `exec`, `snapshot` and `delete --yes` commands.
@@ -146,7 +132,7 @@ Type=oneshot
 WorkingDirectory=%h/norn-oss
 Environment=NORN_VM_CLI=<provider CLI>
 ExecStartPre=/usr/bin/git pull --ff-only origin main
-ExecStart=/usr/bin/bash scripts/ci/bake-warm-image.sh --from <base snapshot> --name norn-ci-warm --verification-tools %h/norn-verification-tools
+ExecStart=bun scripts/ci/bake-warm-image.ts --from <base snapshot> --name norn-ci-warm --verification-tools %h/norn-verification-tools
 TimeoutStartSec=2h
 
 [Timer]

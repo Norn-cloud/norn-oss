@@ -232,6 +232,18 @@ export const ClearingEntry = Norn.type({
 
 // ------------------------------------------------------------------ Laws
 
+const PaymentFacts = Schema.Struct({
+  message_profile: Schema.Literals(["pacs.008.001.10"]),
+  quantity: Norn.ref("core.quantity"),
+  amount_minor: Schema.String,
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
+  status: PaymentStatus,
+  screening_digest: Schema.NullOr(Schema.String),
+  screening_decision: Schema.NullOr(Schema.Literals(["clear", "hit", "error"])),
+})
+const EntryCurrency = Schema.Struct({ currency: Schema.String })
+
 export const SingleCurrencyUsdPayment = Norn.law({
   id: "clearing.payment.single_currency_usd.law",
   title: "Every payment instruction clears strictly in USD with positive amount",
@@ -248,12 +260,12 @@ export const SingleCurrencyUsdPayment = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.PaymentInstruction" }, objectTypes: ["clearing.PaymentInstruction"] },
     subject: "clearing.PaymentInstruction",
-    condition: "true",
+    condition: Norn.expression(PaymentFacts, _self => true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "(self.currency ?? '') == 'USD' and self.unit == null and self.quantity > 0 and self.message_profile == 'pacs.008.001.10' and self.amount_minor != ''",
+      expression: Norn.expression(PaymentFacts, self =>
+        (self.currency ?? "") === "USD" && self.unit === null && self.quantity > 0 && self.message_profile === "pacs.008.001.10" && self.amount_minor !== ""),
     },
   },
   dependencies: [{ artifactId: "clearing.PaymentInstruction.entity", kind: "entity", version: "0.1.0", required: true }],
@@ -275,12 +287,12 @@ export const SettledRequiresClearScreening = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.PaymentInstruction" }, objectTypes: ["clearing.PaymentInstruction"] },
     subject: "clearing.PaymentInstruction",
-    condition: "true",
+    condition: Norn.expression(PaymentFacts, _self => true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "self.status != 'settled' or ((self.screening_decision ?? '') == 'clear' and self.screening_digest != null)",
+      expression: Norn.expression(PaymentFacts, self =>
+        self.status !== "settled" || ((self.screening_decision ?? "error") === "clear" && self.screening_digest !== null)),
     },
   },
   dependencies: [{ artifactId: "clearing.PaymentInstruction.entity", kind: "entity", version: "0.1.0", required: true }],
@@ -302,9 +314,9 @@ export const SingleCurrencyUsdEntry = Norn.law({
     },
     scope: { root: { kind: "entity", id: "clearing.ClearingEntry" }, objectTypes: ["clearing.ClearingEntry"] },
     subject: "clearing.ClearingEntry",
-    condition: "true",
+    condition: Norn.expression(EntryCurrency, _self => true),
     modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.currency == 'USD'" },
+    response: { kind: "predicate", expression: Norn.expression(EntryCurrency, self => self.currency === "USD") },
   },
   dependencies: [{ artifactId: "clearing.ClearingEntry.entity", kind: "entity", version: "0.1.0", required: true }],
 })
@@ -322,7 +334,7 @@ const InitiatePaymentInput = Schema.Struct({
   receiver_id: Schema.String,
   resource_id: Schema.String,
   action: Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"]),
-  occurred_at: Schema.String,
+  occurred_at: Norn.timestamp("utc"),
   quantity: Schema.String,
   amount_minor: Schema.String,
   unit: Schema.NullOr(Schema.String),

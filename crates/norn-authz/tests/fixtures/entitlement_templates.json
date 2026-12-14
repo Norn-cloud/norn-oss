@@ -1,0 +1,65 @@
+{
+  "none": {
+    "ruleId": "entitlement.none",
+    "target": {
+      "kind": "allAdmittedObjectTypes"
+    },
+    "actions": {
+      "kind": "allAdmittedActions"
+    },
+    "scope": {
+      "dimensions": [
+        "org"
+      ]
+    },
+    "allOf": [
+      {
+        "entitlement": {
+          "kind": "none"
+        }
+      }
+    ]
+  },
+  "ownerOnly": {
+    "ruleId": "entitlement.owner_only",
+    "target": {
+      "kind": "allAdmittedObjectTypes"
+    },
+    "actions": {
+      "kind": "allAdmittedActions"
+    },
+    "scope": {
+      "dimensions": [
+        "org"
+      ]
+    },
+    "allOf": [
+      {
+        "entitlement": {
+          "kind": "ownerOnly"
+        }
+      }
+    ]
+  },
+  "linkedRecord": {
+    "ruleId": "entitlement.linked_record",
+    "target": {
+      "kind": "allAdmittedObjectTypes"
+    },
+    "actions": {
+      "kind": "allAdmittedActions"
+    },
+    "scope": {
+      "dimensions": [
+        "org"
+      ]
+    },
+    "allOf": [
+      {
+        "entitlement": {
+          "kind": "linkedRecord"
+        }
+      }
+    ]
+  }
+}

@@ -38,7 +38,54 @@
                 "open"
               ],
               "guards": [
-                "self.summary != ''"
+                {
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 1
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "self",
+                            "property": "summary"
+                          }
+                        },
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "op": {
+                          "fun": "ne",
+                          "kind": "bin",
+                          "lhs": 1,
+                          "rhs": 0
+                        },
+                        "ty": {
+                          "kind": "bool"
+                        }
+                      }
+                    ],
+                    "result": 2
+                  },
+                  "params": []
+                }
               ],
               "id": "close",
               "to": "closed"

@@ -1,8 +1,6 @@
 //! The ring-0 action transition.
 //!
-//! Pure authority checks extracted from `norn-engine`'s action command
-//! validation and its versioned/authorized commit boundary. The engine is now
-//! the shell: it reads the relevant slice of its store, calls these functions
+//! The host reads the relevant slice of its store, calls these functions
 //! (`decide`), and applies an accepted decision to storage (`commit`).
 //!
 //! Authority order (2026-09-09 §4) as the engine has
@@ -268,7 +266,7 @@ pub enum ActionRejection {
     /// An owner version would overflow.
     ///
     /// Lowest precedence: every other check here passed. A host that runs its
-    /// own commit validation after `decide` (as `norn-engine` does) reports
+    /// own commit validation after `decide` reports
     /// that validation's failures ahead of this one.
     #[error("authority owner version overflow")]
     OwnerVersionOverflow,
@@ -404,8 +402,8 @@ pub fn evolve_versioned<O: Ord + Clone>(
 /// The versioned action transition as a [`Decider`].
 ///
 /// `decide` is [`decide_versioned`]: a replay decides no events, a commit
-/// decides one [`ActionTransitionCommitted`]. No effects: external commands
-/// are.
+/// decides one [`ActionTransitionCommitted`]. External commands are handled
+/// outside this decider.
 pub struct VersionedAction<O>(PhantomData<fn() -> O>);
 
 impl<O> VersionedAction<O> {
@@ -528,7 +526,7 @@ pub struct AuthorizedActionRequest {
 /// The checks only the shell can perform, taken at kernel-chosen points.
 ///
 /// Authorization is supplied, not evaluated, by ring 0: the policy decision
-/// point lives in the shell (today `norn-engine`'s commit authorization).
+/// point lives in the shell.
 pub trait AuthorizedActionShell {
     /// The shell's error, passed through unchanged.
     type Error;

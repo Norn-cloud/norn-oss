@@ -18,17 +18,39 @@ impl<E: SqlEngine> Tenant<E> {
         self.handle_with_web_fetch(principals, request, None)
     }
 
-    /// Handle a request with optional host-side web fetch support.
+    /// Handle web fetches when only the request's whole-second clock is available.
     pub fn handle_with_web_fetch(
         &mut self,
         principals: &dyn PrincipalResolver,
         request: &Request<'_>,
+        exchange: Option<&mut WebFetchExchange<'_>>,
+    ) -> Response {
+        self.handle_with_web_fetch_at(
+            principals,
+            request,
+            exchange,
+            request.now.saturating_mul(1_000),
+        )
+    }
+
+    /// Keep the host's millisecond clock for durable operations. The request's
+    /// whole seconds are used for credentials and can predate the store floor.
+    pub fn handle_with_web_fetch_at(
+        &mut self,
+        principals: &dyn PrincipalResolver,
+        request: &Request<'_>,
         mut exchange: Option<&mut WebFetchExchange<'_>>,
+        clock_ms: u64,
     ) -> Response {
         if let Some(web) = exchange.as_mut() {
             web.pending = None;
         }
-        let clock_ms = request.now.saturating_mul(1_000);
+
+        if request.path == crate::federation::DELIVER_PATH
+            && let Some(actor) = self.federation()
+        {
+            return actor.handle(request, clock_ms);
+        }
         match self.outside(false).admit::<E>(principals, request) {
             Ok(Admitted::Member(caller)) => {
                 self.handle_admitted(principals, request, Some(caller), clock_ms, None, exchange)
@@ -67,7 +89,7 @@ impl<E: SqlEngine> Tenant<E> {
                     .host
                     .set_pseudonym_secret(self.disclosure.pseudonym_secret.as_deref());
             }
-            if let Some(remote) = &self.remote
+            if let Some(remote) = &self.peers.remote
                 && !serving.host.has_remote_worlds()
             {
                 serving.host.set_remote_worlds(Arc::clone(remote));

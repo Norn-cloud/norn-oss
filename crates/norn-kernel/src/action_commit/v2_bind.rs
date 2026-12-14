@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
-use norn_core::{Abs, CoreEnv, Date, Value};
+use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
@@ -43,7 +43,7 @@ use super::super::v2_labels::{
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
 };
-use super::values::{core, decode, runtime};
+use super::values::{decode, runtime};
 use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, unwired};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);

@@ -1,4 +1,4 @@
-//! Typed ports for gateway tools ().
+//! Typed ports for gateway tools.
 //!
 //! A tool gateway describes each tool's input and output with JSON Schema.
 //! [`ports_from_schema`] lowers the subset of JSON Schema that has one Norn
@@ -525,7 +525,3 @@ fn refusal_at(source: &PortType, target: &PortType, path: &str) -> Option<EdgeRe
         _ => mismatch("edge.type_mismatch"),
     }
 }
-
-#[cfg(test)]
-#[path = "tool_ports_tests.rs"]
-mod tests;

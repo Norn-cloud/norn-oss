@@ -1,3 +1,4 @@
+import { Record as Dict } from "effect"
 /**
  * Typed v2 authoring builders. Every call returns inert data with no callback, so the native
  * compiler (`crates/norn-authoring/src/compiler/v2`) lowers the same source to `RulePayloadV3`
@@ -18,6 +19,7 @@ import {
 } from "./brand.ts"
 import { Define, collaborative, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
+import { lexicon } from "./lexicon.ts"
 import { view } from "./view.ts"
 
 declare const valueType: unique symbol
@@ -86,6 +88,10 @@ export const E = {
   param: <V = unknown>(name: string): Expr<V> => expr("param", name),
   read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Expr<V> => expr("read", alias, ...path),
   exists: (alias: string, ...path: readonly [string, ...string[]]): Expr<boolean> => expr("exists", alias, ...path),
+  record: <V extends Readonly<Record<string, unknown>>>(ty: TypeSpec<V>, fields: { readonly [K in keyof V]: Operand<V[K]> }): Expr<V> =>
+    expr("record", ty, fields),
+  list: <V>(ty: TypeSpec<ReadonlyArray<V>>, items: ReadonlyArray<Operand<V>>): Expr<ReadonlyArray<V>> =>
+    expr("list", ty, items),
   bool: (value: boolean): Expr<boolean> => expr("bool", value),
   int: (value: number): Expr<number> => expr("int", value),
   dec: (value: DecimalString): Expr<Decimal> => expr("dec", value),
@@ -117,6 +123,9 @@ export const E = {
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),
+  /** Half-open `[aStart, aEnd)` and `[bStart, bEnd)` overlap over four `T.instant()` operands (`Op::IntervalsOverlap`). */
+  intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Expr<boolean> =>
+    expr("intervalsOverlap", aStart, aEnd, bStart, bEnd),
   /** Folds a bounded list (`Op::Fold`): `step` is a pure `(acc, elem) => expression`; record elements read as `elem.member`. */
   fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Expr<A> =>
     expr("fold", list, init, step),
@@ -175,7 +184,7 @@ export interface AffineAction<Id extends QualifiedId, C extends Bindings, Pr ext
 }
 
 const handles = <B extends Bindings, M extends BindingMode>(bindings: B | undefined, mode: M): Handles<B, M> =>
-  mint<Handles<B, M>>(Object.fromEntries(Object.entries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
+  mint<Handles<B, M>>(Object.fromEntries(Dict.toEntries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
 
 /** `Norn.law(spec)`: a boolean `RuleIR` v3 rule; `Norn.law(domain, spec)`: a universal law over every row of one object. */
 function law<const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P>
@@ -229,6 +238,7 @@ export const Norn = {
   access: Define.access,
   noOverlap: Define.noOverlap,
   view,
+  lexicon,
   refuseIf: Define.refuseIf,
   match: Define.match,
 } as const

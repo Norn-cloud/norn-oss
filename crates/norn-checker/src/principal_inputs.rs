@@ -222,136 +222,49 @@ fn check_record(
     }
 }
 
-/// One string below a node's `content`: the member that holds it and the
-/// member that holds that one (`field` of `outputs`, a cell of `rules`).
-struct Site<'v> {
-    holder: &'v str,
-    parent: &'v str,
-    text: &'v str,
-}
-
-fn strings<'v>(value: &'v JsonValue, holder: &'v str, parent: &'v str, out: &mut Vec<Site<'v>>) {
-    match value {
-        JsonValue::String(text) => out.push(Site {
-            holder,
-            parent,
-            text,
-        }),
-        JsonValue::Array(items) => {
-            for item in items {
-                strings(item, holder, parent, out);
-            }
-        }
-        JsonValue::Object(members) => {
-            for (name, item) in members {
-                strings(item, name, holder, out);
-            }
-        }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
-    }
-}
-
-impl Site<'_> {
-    /// A path the node writes: an expression's `key`, a table output's
-    /// `field`, an `outputPath`.
-    fn is_written_path(&self) -> bool {
-        matches!(
-            (self.parent, self.holder),
-            ("expressions", "key") | ("outputs", "field") | (_, "outputPath")
-        )
-    }
-
-    /// Identity and display members, and a sub-decision's artifact `key`:
-    /// never evaluated. A decision-table row is keyed by column id, so only
-    /// its `_id` and `_description` are metadata.
-    fn is_metadata(&self) -> bool {
-        if self.parent == "rules" {
-            return matches!(self.holder, "_id" | "_description");
-        }
-        matches!(
-            self.holder,
-            "id" | "name" | "type" | "key" | "hitPolicy" | "executionMode"
-        )
-    }
-}
-
-/// The ids of a decision table's input columns that declare a `field`: their
-/// row cells are unary tests of that field, not standard expressions.
-fn unary_columns(content: &JsonValue) -> BTreeSet<&str> {
-    member(Some(content), "inputs")
-        .and_then(JsonValue::as_array)
-        .unwrap_or_default()
-        .iter()
-        .filter(|column| {
-            member(Some(column), "field")
-                .and_then(JsonValue::as_string)
-                .is_some_and(|field| !field.trim().is_empty())
-        })
-        .filter_map(|column| member(Some(column), "id")?.as_string())
-        .collect()
-}
-
-/// No node writes under `principal`, and every `principal.<name>` an
-/// expression reads is declared. Only text that names `principal` is parsed,
-/// each site in its own mode: a unary test or a standard expression.
-fn check_graph(payload: &BTreeMap<String, JsonValue>, names: &BTreeSet<&str>, sink: &mut Sink<'_>) {
-    let nodes = member(payload.get("graph"), "nodes")
-        .and_then(JsonValue::as_array)
-        .unwrap_or_default();
-    let reserved = format!("{DECIDE_PRINCIPAL_MEMBER}.");
-    for (index, node) in nodes.iter().enumerate() {
-        let path = format!("payload.graph.nodes[{index}].content");
-        let Some(content) = member(Some(node), "content") else {
-            continue;
-        };
-        let unary = unary_columns(content);
-        let mut found = Vec::new();
-        strings(content, "content", "node", &mut found);
-        for site in found {
-            if !site.text.contains(DECIDE_PRINCIPAL_MEMBER) {
-                continue;
-            }
-            if site.is_written_path() {
-                if site.text == DECIDE_PRINCIPAL_MEMBER || site.text.starts_with(&reserved) {
-                    sink.invalid(
-                        format!(
-                            "{:?} writes into the reserved `principal` namespace",
-                            site.text
-                        ),
-                        path.clone(),
-                    );
-                }
-            } else if !site.is_metadata() {
-                let unary_test = site.parent == "rules" && unary.contains(site.holder);
-                check_read(site.text, unary_test, names, &path, sink);
-            }
-        }
-    }
-}
-
-/// The `principal` names `source` reads, in its own mode. Text that does not
-/// parse in that mode reads nothing here: it is the JDM profile's finding.
-fn check_read(
-    source: &str,
-    unary_test: bool,
+fn check_path_principal_read(
+    path_text: &str,
     names: &BTreeSet<&str>,
     path: &str,
     sink: &mut Sink<'_>,
 ) {
-    let reads = if unary_test {
-        norn_expr::unary_test_reads(source, DECIDE_PRINCIPAL_MEMBER)
-    } else {
-        norn_expr::expression_reads(source, DECIDE_PRINCIPAL_MEMBER)
-    };
-    let Ok(reads) = reads else {
-        return;
-    };
-    if reads.whole_root {
+    let trimmed = path_text.trim();
+    if trimmed == DECIDE_PRINCIPAL_MEMBER {
         sink.push(
             codes::PRINCIPAL_INPUT_UNDECLARED,
             format!(
-                "{source:?} reads the `principal` record as a whole or by a computed name; read each declared input by its name"
+                "{trimmed:?} reads the `principal` record as a whole; read each declared input by its name"
             ),
+            path.to_owned(),
+        );
+        return;
+    }
+    if let Some(rest) = trimmed.strip_prefix(&format!("{DECIDE_PRINCIPAL_MEMBER}."))
+        && let Some(field) = rest.split('.').next()
+        && !names.contains(field)
+    {
+        sink.push(
+            codes::PRINCIPAL_INPUT_UNDECLARED,
+            format!(
+                "the decision reads principal.{field}, which it does not declare in principalInputs"
+            ),
+            path.to_owned(),
+        );
+    }
+}
+
+fn check_core_principal_reads(
+    program: &norn_ir::v2::core::CoreProgram,
+    names: &BTreeSet<&str>,
+    path: &str,
+    sink: &mut Sink<'_>,
+) {
+    let reads = norn_expr::program_reads(program, DECIDE_PRINCIPAL_MEMBER);
+    if reads.whole_root {
+        sink.push(
+            codes::PRINCIPAL_INPUT_UNDECLARED,
+            "decision Core program reads the `principal` record as a whole; read each declared input by its name"
+                .to_owned(),
             path.to_owned(),
         );
     }
@@ -367,6 +280,84 @@ fn check_read(
             ),
             path.to_owned(),
         );
+    }
+}
+
+/// No node writes under `principal`, and every `principal.<name>` a Core
+/// program or path selector reads is declared.
+fn check_graph(payload: &BTreeMap<String, JsonValue>, names: &BTreeSet<&str>, sink: &mut Sink<'_>) {
+    let Some(graph) = payload
+        .get("graph")
+        .and_then(|value| decode!(norn_ir::jdm::JdmGraph, value))
+    else {
+        return;
+    };
+    let reserved = format!("{DECIDE_PRINCIPAL_MEMBER}.");
+    let check_write = |written: &str, path: &str, sink: &mut Sink<'_>| {
+        if written == DECIDE_PRINCIPAL_MEMBER || written.starts_with(&reserved) {
+            sink.invalid(
+                format!("{written:?} writes into the reserved `principal` namespace"),
+                path,
+            );
+        }
+    };
+    for (index, node) in graph.nodes.iter().enumerate() {
+        let path = format!("payload.graph.nodes[{index}].content");
+        match node {
+            norn_ir::JdmNode::ExpressionNode { content, .. } => {
+                if let Some(output_path) = &content.output_path {
+                    check_write(output_path, &path, sink);
+                }
+                if let Some(input_field) = &content.input_field {
+                    check_path_principal_read(input_field, names, &path, sink);
+                }
+                for expression in &content.expressions {
+                    check_write(&expression.key, &path, sink);
+                    check_core_principal_reads(&expression.value, names, &path, sink);
+                }
+            }
+            norn_ir::JdmNode::DecisionTableNode { content, .. } => {
+                if let Some(output_path) = &content.output_path {
+                    check_write(output_path, &path, sink);
+                }
+                if let Some(input_field) = &content.input_field {
+                    check_path_principal_read(input_field, names, &path, sink);
+                }
+                for input in &content.inputs {
+                    if let Some(field) = &input.field {
+                        check_path_principal_read(field, names, &path, sink);
+                    }
+                }
+                for output in &content.outputs {
+                    check_write(&output.field, &path, sink);
+                }
+                for row in &content.rules {
+                    for cell in row.cells.values() {
+                        check_core_principal_reads(cell, names, &path, sink);
+                    }
+                }
+            }
+            norn_ir::JdmNode::SwitchNode { content, .. } => {
+                for statement in &content.statements {
+                    check_core_principal_reads(&statement.condition, names, &path, sink);
+                }
+            }
+            norn_ir::JdmNode::DecisionNode { content, .. } => {
+                if let Some(output_path) = &content.output_path {
+                    check_write(output_path, &path, sink);
+                }
+                if let Some(input_field) = &content.input_field {
+                    check_path_principal_read(input_field, names, &path, sink);
+                }
+                if let Some(fold) = &content.ordered_fold {
+                    check_core_principal_reads(&fold.initial, names, &path, sink);
+                }
+            }
+            norn_ir::JdmNode::InputNode { .. }
+            | norn_ir::JdmNode::OutputNode { .. }
+            | norn_ir::JdmNode::FunctionNode { .. }
+            | norn_ir::JdmNode::CustomNode { .. } => {}
+        }
     }
 }
 

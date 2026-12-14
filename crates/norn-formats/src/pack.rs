@@ -16,6 +16,8 @@
 //! another selected dataset, so a nested map can read the child collection.
 //! Everything else stays in the reader's full output and its loss report.
 
+#[cfg(test)]
+use hegel::generators as gs;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::source_schema::{NormalizedType, SourceSchemaIr};
@@ -516,18 +518,14 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "tests")]
-mod tests {
-    use super::{identifier, local, unique};
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn names_are_identifier_safe_and_unique() {
-        assert_eq!(local("{urn:x}Line@doc.xsd#4"), "Line");
-        assert_eq!(identifier("cac:Party-Name"), "cac_Party_Name");
-        assert_eq!(identifier("9lives"), "_9lives");
-        let mut taken = BTreeSet::new();
-        assert_eq!(unique("ID", &mut taken), "ID");
-        assert_eq!(unique("ID", &mut taken), "ID_2");
+#[hegel::test(crate::hegel_cases(256))]
+fn identifiers_remain_unique(tc: hegel::TestCase) {
+    let names = tc.draw(gs::vecs(gs::from_regex(".{0,8}")).min_size(1).max_size(29));
+    let mut taken = std::collections::BTreeSet::new();
+    for name in names.iter().chain(&names) {
+        let id = unique(&identifier(local(name)), &mut taken);
+        assert!(!id.is_empty() && !id.starts_with(|c: char| c.is_ascii_digit()));
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     }
+    assert_eq!(taken.len(), names.len().saturating_mul(2));
 }

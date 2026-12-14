@@ -1,10 +1,10 @@
 import { canonicalJson } from "../canonical.ts"
-import { nonNull, type ValueSchema } from "./schema.ts"
+import { nonNull, typeName, type ValueSchema } from "./schema.ts"
 
 /** Undefined exactly when every value described by from is admitted by to. */
 export function assignable(from: ValueSchema, to: ValueSchema, path = "$"): string | undefined {
   if (Array.isArray(to.type) && to.type.length > 2) return undefined
-  const mismatch = () => `${path} is ${from.type}, expected ${to.type}`
+  const mismatch = () => `${path} is ${typeName(from)}, expected ${typeName(to)}`
   if (from.type === "null") return to.type === "null" || Array.isArray(to.type) ? undefined : mismatch()
   if (Array.isArray(from.type)) {
     if (from.type.length !== 2 || !Array.isArray(to.type)) return mismatch()

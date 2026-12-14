@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv, Totality, admit_core};
-use norn_expr::RowExpr;
-use norn_ir::v2::core::ReadSource;
+use norn_ir::v2::core::{Block, CoreProgram, Literal, Op, ReadSource};
+use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ActionEffectProgram, ActionRoot, DecimalLiteral, JsonValue, PropertyConstraints, PropertyType,
@@ -27,8 +27,6 @@ use norn_ir::{
 
 use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 
-const ALIAS: &str = "r";
-const SEP: &str = "__";
 const BUDGET: u64 = 1_000_000_000;
 const DEFAULT_TEXT_BYTES: u32 = 65_536;
 
@@ -46,102 +44,60 @@ enum Origin {
     Input(String),
 }
 
-struct Aliased {
-    expr: RowExpr,
-    columns: BTreeMap<String, Origin>,
-}
-
-/// The offset from `from` of the first byte `stop` accepts.
-fn run(bytes: &[u8], from: usize, stop: impl Fn(u8) -> bool) -> Option<usize> {
-    bytes.get(from..)?.iter().position(|next| stop(*next))
-}
-
-const fn word_end(next: u8) -> bool {
-    !(next.is_ascii_alphanumeric() || matches!(next, b'.' | b'_'))
-}
-
-/// Rewrite `slice.<entry>.<property>` and `input.<field>` reads to columns
-/// of one alias and project the result onto the row subset. `None` for
-/// anything else: other roots, escapes, templates or constructs outside the
-/// subset.
-fn aliased(source: &str) -> Option<Aliased> {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut columns: BTreeMap<String, Origin> = BTreeMap::new();
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        match byte {
-            b'\\' | b'`' | b'.' => return None,
-            b'\'' | b'"' => {
-                let end = run(bytes, index.checked_add(1)?, |next| {
-                    next == byte || next == b'\\'
-                })?;
-                let close = index.checked_add(1)?.checked_add(end)?;
-                if bytes.get(close) != Some(&byte) {
-                    return None;
-                }
-                out.push_str(source.get(index..=close)?);
-                index = close.checked_add(1)?;
-            }
-            b'0'..=b'9' => {
-                let len = run(bytes, index, word_end)
-                    .unwrap_or_else(|| bytes.len().saturating_sub(index));
-                let end = index.checked_add(len)?;
-                out.push_str(source.get(index..end)?);
-                index = end;
-            }
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                if index > 0 && bytes.get(index.saturating_sub(1)) == Some(&b'.') {
-                    return None;
-                }
-                let len = run(bytes, index, word_end)
-                    .unwrap_or_else(|| bytes.len().saturating_sub(index));
-                let end = index.checked_add(len)?;
-                let chain = source.get(index..end)?;
-                let segments: Vec<&str> = chain.split('.').collect();
-                let column = match segments.as_slice() {
-                    ["null" | "true" | "false" | "and" | "or" | "not"] => None,
-                    ["slice", entry, property] => Some((
-                        format!("s{SEP}{entry}{SEP}{property}"),
-                        Origin::Slice {
-                            entry: (*entry).to_owned(),
-                            property: (*property).to_owned(),
-                        },
-                    )),
-                    ["input", field] => {
-                        Some((format!("i{SEP}{field}"), Origin::Input((*field).to_owned())))
-                    }
-                    _ => return None,
+fn rewrite_derive_block(block: &mut Block, action: &ActionRoot, types: &dyn DeriveTypes) -> bool {
+    for binding in &mut block.lets {
+        match &mut binding.op {
+            Op::Read { path } => {
+                let origin = match (path.alias.as_str(), path.hops.as_slice()) {
+                    ("slice", [entry]) => Origin::Slice {
+                        entry: entry.as_str().to_owned(),
+                        property: path.property.0.clone(),
+                    },
+                    ("input", []) => Origin::Input(path.property.0.clone()),
+                    _ => return false,
                 };
-                match column {
-                    None => out.push_str(chain),
-                    Some((name, origin)) => {
-                        if chain.split('.').any(str::is_empty) {
-                            return None;
-                        }
-                        if columns
-                            .insert(name.clone(), origin.clone())
-                            .is_some_and(|previous| previous != origin)
-                        {
-                            return None;
-                        }
-                        out.push_str(ALIAS);
-                        out.push('.');
-                        out.push_str(&name);
-                    }
+                let Some(ty) = column_type(action, &origin, types) else {
+                    return false;
+                };
+                binding.ty = ty;
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                if !rewrite_derive_block(then, action, types)
+                    || !rewrite_derive_block(otherwise, action, types)
+                {
+                    return false;
                 }
-                index = end;
             }
-            _ => {
-                let width = source.get(index..)?.chars().next()?.len_utf8();
-                let end = index.checked_add(width)?;
-                out.push_str(source.get(index..end)?);
-                index = end;
-            }
+            Op::Const { .. } | Op::Un { .. } | Op::Bin { .. } | Op::Unwrap { .. } => {}
+            Op::Param { .. }
+            | Op::Exists { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => return false,
         }
     }
-    let expr = norn_expr::row_expression(&out, ALIAS).ok()??;
-    Some(Aliased { expr, columns })
+    true
 }
 
 /// The indices of `action.derive` that cannot refuse.
@@ -159,9 +115,7 @@ pub fn total_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<u
         .derive
         .iter()
         .enumerate()
-        .filter(|(_, step)| {
-            derive_is_total(action, step.field.as_str(), step.expression.as_str(), types)
-        })
+        .filter(|(_, step)| derive_is_total(action, step.field.as_str(), &step.expression, types))
         .map(|(index, _)| index)
         .collect()
 }
@@ -174,21 +128,20 @@ pub fn total_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<u
 pub fn pc_free_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<usize> {
     let total = total_derives(action, types);
     let all: BTreeSet<usize> = (0..action.derive.len()).collect();
-    let mut pending: Vec<&str> = action
+    let mut pending: Vec<&CoreProgram> = action
         .preconditions
         .iter()
-        .map(norn_ir::ZenExpression::as_str)
         .chain(
             all.difference(&total)
                 .filter_map(|index| action.derive.get(*index))
-                .map(|step| step.expression.as_str()),
+                .map(|step| &step.expression),
         )
         .collect();
     let mut consumed = BTreeSet::new();
     while let Some(expression) = pending.pop() {
         for (index, step) in action.derive.iter().enumerate() {
             if reads_field(expression, &step.field) && consumed.insert(index) {
-                pending.push(step.expression.as_str());
+                pending.push(&step.expression);
             }
         }
     }
@@ -196,40 +149,35 @@ pub fn pc_free_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet
 }
 
 /// Whether `expression` may read input `field`, as `input.<field>`, as the
-/// bare `<field>` or through a whole-input read; `true` when unparsed.
-fn reads_field(expression: &str, field: &str) -> bool {
-    norn_expr::expression_read_paths(expression, "input").map_or(true, |paths| {
-        paths
-            .iter()
-            .any(|path| path.first().is_none_or(|first| first == field))
-    }) || norn_expr::expression_read_paths(expression, field)
-        .map_or(true, |paths| !paths.is_empty())
+/// bare `<field>` or through a whole-input read.
+fn reads_field(expression: &CoreProgram, field: &str) -> bool {
+    norn_expr::program_read_paths(expression, "input")
+        .iter()
+        .any(|path| path.first().is_none_or(|first| first == field))
+        || !norn_expr::program_read_paths(expression, field).is_empty()
 }
 
 fn derive_is_total(
     action: &ActionRoot,
     field: &str,
-    expression: &str,
+    expression: &CoreProgram,
     types: &dyn DeriveTypes,
 ) -> bool {
-    let Some(aliased) = aliased(expression) else {
+    if !expression.params.is_empty() || !expression.tables.is_empty() {
         return false;
-    };
-    let mut columns = BTreeMap::new();
-    for (name, origin) in &aliased.columns {
-        let Some(ty) = column_type(action, origin, types) else {
-            return false;
-        };
-        columns.insert(name.clone(), ty);
     }
-    let Ok(lowered) = norn_expr::lower_core::lower_core(&aliased.expr, ALIAS, &columns) else {
+    let mut program = expression.clone();
+    if !rewrite_derive_block(&mut program.body, action, types) {
         return false;
-    };
+    }
     let env = CoreEnv {
-        aliases: BTreeMap::from([(ALIAS.to_owned(), ReadSource::Snapshot)]),
+        aliases: BTreeMap::from([
+            ("slice".to_owned(), ReadSource::Snapshot),
+            ("input".to_owned(), ReadSource::Snapshot),
+        ]),
         budget: BUDGET,
     };
-    let Ok(admitted) = admit_core(lowered.program, &env) else {
+    let Ok(admitted) = admit_core(program, &env) else {
         return false;
     };
     if admitted.totality() != Totality::Total {
@@ -239,14 +187,14 @@ fn derive_is_total(
     let Some(validated) = input_type(action, field, true) else {
         return false;
     };
-    fits(range, &aliased.expr, &validated) && writes_fit(action, field, range, &aliased.expr, types)
+    fits(range, expression, &validated) && writes_fit(action, field, range, expression, types)
 }
 
 fn writes_fit(
     action: &ActionRoot,
     field: &str,
     range: &Abs,
-    expr: &RowExpr,
+    expr: &CoreProgram,
     types: &dyn DeriveTypes,
 ) -> bool {
     let Some(effect) = &action.effect_program else {
@@ -327,7 +275,6 @@ fn feeds_computed(object: &EffectiveObjectType, property: &str) -> bool {
         candidate
             .computed_inputs()
             .is_some_and(|inputs| match inputs {
-                crate::entity_instance::ComputedInputs::AllObjectProperties => true,
                 crate::entity_instance::ComputedInputs::Named(names) => {
                     names.iter().any(|name| name.as_str() == property)
                 }
@@ -604,7 +551,7 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
 }
 
 /// Whether every value in `range` (computed by `expr`) satisfies `target`.
-fn fits(range: &Abs, expr: &RowExpr, target: &CoreType) -> bool {
+fn fits(range: &Abs, expr: &CoreProgram, target: &CoreType) -> bool {
     match (range, target) {
         (Abs::Opt { inner, .. }, CoreType::Option { inner: target }) => fits(inner, expr, target),
         (
@@ -661,64 +608,67 @@ fn within(lo: i128, hi: i128, scale: u8, bound: &DecimalTy) -> bool {
 
 /// Collect the text literals `expr` can return; `false` when a result
 /// position is anything but a text literal.
-fn literal_leaves(expr: &RowExpr, leaves: &mut BTreeSet<String>) -> bool {
-    match expr {
-        RowExpr::Text(text) => {
-            leaves.insert(text.clone());
-            true
-        }
-        RowExpr::Conditional(_, then, otherwise) => {
-            literal_leaves(then, leaves) && literal_leaves(otherwise, leaves)
-        }
-        RowExpr::Null
-        | RowExpr::Bool(_)
-        | RowExpr::Number(_)
-        | RowExpr::Column(_)
-        | RowExpr::Not(_)
-        | RowExpr::Negate(_)
-        | RowExpr::Arithmetic(..)
-        | RowExpr::Compare(..)
-        | RowExpr::And(..)
-        | RowExpr::Or(..)
-        | RowExpr::Coalesce(..) => false,
-    }
+fn literal_leaves(expr: &CoreProgram, leaves: &mut BTreeSet<String>) -> bool {
+    let Some(found) = block_literal_leaves(&expr.body, &BTreeMap::new()) else {
+        return false;
+    };
+    leaves.extend(found);
+    true
 }
 
-#[cfg(test)]
-mod tests {
-    struct Untyped;
-    impl super::DeriveTypes for Untyped {
-        fn variants(&self, _: &str) -> Vec<&crate::EffectiveObjectType> {
-            Vec::new()
-        }
-        fn governed(&self, _: &crate::EffectiveObjectType) -> bool {
-            true
+fn block_literal_leaves(
+    block: &Block,
+    outer: &BTreeMap<ValueId, BTreeSet<String>>,
+) -> Option<BTreeSet<String>> {
+    let mut env = outer.clone();
+    for binding in &block.lets {
+        match &binding.op {
+            Op::Const {
+                value: Literal::Text(text) | Literal::Enum(text),
+            } => {
+                env.insert(binding.id, BTreeSet::from([text.clone()]));
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                if let (Some(mut left), Some(right)) = (
+                    block_literal_leaves(then, &env),
+                    block_literal_leaves(otherwise, &env),
+                ) {
+                    left.extend(right);
+                    env.insert(binding.id, left);
+                }
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. } => {}
         }
     }
-
-    #[test]
-    fn total_derives_leave_the_pc_only_while_no_counter_read_consumes_them() {
-        let d = |field: &str, expr: &str| format!(r#"{{"field":"{field}","expression":"{expr}"}}"#);
-        let (f, g) = (d("f", "input.a > 0"), d("g", "input.f"));
-        for (derive, precondition, free) in [
-            (vec![f.clone()], "input.a > 1", "0"),
-            (vec![f.clone()], "f", ""),
-            (vec![f.clone()], "input.f", ""),
-            (vec![f.clone(), g.clone()], "input.a > 1", "0 1"),
-            (vec![f, g], "g", ""),
-            (vec![d("g", "input.c")], "true", ""),
-            (vec![d("n", "input.c")], "true", "0"),
-            (vec![d("t", "input.t")], "true", ""),
-        ] {
-            let derive = derive.join(",");
-            let action: norn_ir::ActionRoot = serde_json::from_str(&format!(
-                r#"{{"actionId":"t.a","scopeRequired":[],"idempotent":true,"ledgered":true,"outputSchema":{{}},"derive":[{derive}],"preconditions":["{precondition}"],"inputSchema":{{"type":"object","required":["a","f"],"properties":{{"a":{{"type":"integer"}},"c":{{"type":"boolean"}},"f":{{"type":"boolean"}},"g":{{"type":"boolean"}},"n":{{"type":["boolean","null"]}},"t":{{"type":"string"}}}}}}}}"#
-            ))
-            .expect("action");
-            let found = super::pc_free_derives(&action, &Untyped);
-            let found: Vec<String> = found.iter().map(ToString::to_string).collect();
-            assert_eq!(found.join(" "), free, "{derive} {precondition}");
-        }
-        assert_eq!(super::parse_at("-1.5", 2), Some(-150));
-    }
+    env.remove(&block.result)
 }

@@ -1,43 +1,62 @@
 //! JDM fixture coverage and Lean hit-policy cases against the real evaluator.
-use std::path::Path;
-use super::decision_support::{self as support, check_fixture};
+use super::decision_support::{admit_fixture, check_suite, eva, read_json, repo_root, run};
+use super::decision_support::{typed, value};
+use norn_core::Value as CoreValue;
+use norn_expr::{EvaluationBudget as Eb, Value};
+use serde_json::json;
 
 #[test]
 fn admitted_node_and_lean_l1_hit_policy_corpus() {
-    for suite in ["admitted_node_corpus", "lean_l1_hit_policy"] {
+    let dir = repo_root().join("crates/norn-expr/tests/fixtures/decision/corpus");
+    crate::check_property(["admitted_node_corpus", "lean_l1_hit_policy"], |suite| {
         if suite == "admitted_node_corpus" {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decision/corpus");
-            let mut paths: Vec<_> = std::fs::read_dir(&dir).expect("corpus dir").map(|entry| entry.expect("entry").path()).filter(|path| path.extension().is_some_and(|ext| ext == "json")).collect();
+            let entries = std::fs::read_dir(&dir).expect("corpus dir");
+            let mut paths: Vec<_> = entries.map(|e| e.expect("entry").path()).collect();
+            paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
             paths.sort();
             assert!(paths.len() >= 12, "corpus shrank: {paths:?}");
             let (mut failures, mut checked) = (Vec::new(), 0);
-            for path in &paths { checked += check_fixture(path, &mut failures); }
-            assert_eq!(failures.len(), 0, "{} corpus failures:\n{}", failures.len(), failures.join("\n"));
+            for path in &paths {
+                checked += check_suite(path.to_str().unwrap(), &read_json(path), &mut failures);
+            }
+            let failed = failures.join("\n");
+            assert!(failures.is_empty(), "corpus failures:\n{failed}");
             assert!(checked >= 24, "only {checked} corpus checks ran");
         } else {
             let corpus = include_str!("../../../../verification/kernel-l1/corpus.tsv");
-            let original: serde_json::Value = serde_json::from_str(include_str!("../fixtures/decision/corpus/strict_table_deny_row.json")).unwrap();
+            let original = read_json(&dir.join("strict_table_deny_row.json"));
             let mut count = 0;
             for line in corpus.lines().filter(|line| line.starts_with("table\t")) {
                 let fields: Vec<_> = line.split('\t').collect();
                 assert_eq!(fields.len(), 4);
                 let amount: i64 = fields[2].parse().unwrap();
                 let mut fixture = original.clone();
-                let nodes = fixture["rule"]["graph"]["nodes"].as_array_mut().unwrap();
+                let nodes = &mut fixture["rule"]["graph"]["nodes"];
                 let table = &mut nodes[1]["content"];
-                (table["hitPolicy"], table["outputPath"], table["inputs"][0]["field"]) = (serde_json::json!(fields[1]), serde_json::json!("hit"), serde_json::json!("slice.amount"));
-                table["rules"] = serde_json::json!([{"_id":"negative","c_over":"<= 0","o_decision":"'-1'"},{"_id":"always","c_over":"","o_decision":"'1'"},{"_id":"positive","c_over":"> 0","o_decision":"'2'"}]);
-                nodes[2]["content"]["expressions"][1]["value"] = serde_json::json!(if fields[1] == "first" { "[{actionId: hit.decision}]" } else { "map(hit, {actionId: #.decision})" });
-                let decision = support::admit_fixture(&fixture).unwrap();
-                let evaluated = support::run(&decision, support::value(&serde_json::json!({"amount":amount,"limit":0})), support::value(&serde_json::json!({"kind":"test"})), norn_expr::EvaluationBudget::default()).unwrap();
+                (table["hitPolicy"], table["outputPath"]) = (json!(fields[1]), json!("hit"));
+                table["inputs"][0]["field"] = json!("slice.amount");
+                table["rules"] = typed("/programs/lean_rules");
+                let hit = typed(&format!("/programs/lean_{}", fields[1]));
+                nodes[2]["content"]["expressions"][1]["value"] = hit;
+                let decision = admit_fixture(&fixture).unwrap();
+                let slice = value(&json!({"amount": amount, "limit": 0}));
+                let event = value(&json!({"kind": "test"}));
+                let evaluated = run(&decision, slice, event, Eb::default()).unwrap();
                 let actual = serde_json::to_value(evaluated.output).unwrap();
-                let includes = |s| norn_expr::UnaryTest::compile(s).unwrap().evaluate(&norn_expr::Value::Null, &amount.into(), norn_expr::EvaluationBudget::default()).unwrap();
-                assert_eq!((includes("<= 0"), includes("> 0")), (amount <= 0, amount > 0));
-                let expected: Vec<_> = fields[3].split(',').map(|v| serde_json::json!({"actionId":v})).collect();
-                assert_eq!((&actual["commands"], &actual["facts"], &actual["timers"]), (&serde_json::json!(expected), &serde_json::json!([]), &serde_json::json!([])), "{line}");
+                let includes = |row: usize| {
+                    let cell = typed(&format!("/programs/lean_rules/{row}/c_over"));
+                    let subject = vec![CoreValue::Int(amount)];
+                    let hit = eva(&cell, subject, &[], Eb::default()).unwrap().result;
+                    hit.unwrap().into_value() == Value::Bool(true)
+                };
+                assert_eq!((includes(0), includes(2)), (amount <= 0, amount > 0));
+                let action = |v| json!({"actionId": v});
+                let expected: Vec<_> = fields[3].split(',').map(action).collect();
+                let lists = (&actual["commands"], &actual["facts"], &actual["timers"]);
+                assert_eq!(lists, (&json!(expected), &json!([]), &json!([])), "{line}");
                 count += 1;
             }
             assert_eq!(count, 10);
         }
-    }
+    });
 }

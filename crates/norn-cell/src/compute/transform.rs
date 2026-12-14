@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Engine, refused};
 use crate::reactive::{BudgetedLinksRead, BudgetedRead, DecodeBudget, ReactiveLimits};
-use crate::{CellError, CellStore, LedgerHead, ObjectRecord, engine::SqlEngine};
+use crate::{CellError, HostStore, LedgerHead, ObjectRecord, engine::SqlEngine};
 
 /// What the reader may do with one input row (HOST-READ-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +139,7 @@ pub const fn eval_refusal(error: &EvalError) -> &'static str {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// VIEW-ROWS-1 / VIEW-ENGINE-1: evaluate an admitted transform over the
     /// current world, reading each input row under `access`.
     ///

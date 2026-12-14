@@ -5,15 +5,15 @@
     missing_docs,
     reason = "native linked-time conformance"
 )]
-//! METRIC-GRAIN-LINK-1 on the real cell: linked-time bucketing, row gates, and role checks.
 
+use crate::hegel_support::{TestCase, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::builders::{add_link, put_row};
 use norn_cell::compute::{QueryContext, RowVisibilityRole, ivm::IncrementalQuestion};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange, Model,
+    CellError, CommitBatch, FactWriteRow, HostStore, KnowledgeCutoff, LinkChange, Model,
 };
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::QuestionPlan;
@@ -55,7 +55,7 @@ fn query_ctx(pin: &str) -> QueryContext {
         watermarks: BTreeMap::new(),
     }
 }
-fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, QuestionPlan) {
+fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (HostStore, QuestionPlan) {
     let defs: [ObjectTypeDef; 2] = serde_json::from_str(defs_raw).expect("defs");
     let envs = [envelope(&defs[0]), envelope(&defs[1])];
     let space = derive_metric_space(
@@ -91,9 +91,9 @@ fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, Quest
         .admit(&question, 100)
         .expect("admitted linked question");
     let model = Model::from_definitions(&defs, &[]).expect("model");
-    (CellStore::open_in_memory(model).expect("cell"), plan)
+    (HostStore::open_in_memory(model).expect("cell"), plan)
 }
-fn fixture() -> (CellStore, QuestionPlan) {
+fn fixture() -> (HostStore, QuestionPlan) {
     let (store, plan) = derive_linked(BASE_TYPES, None);
     assert!(plan.time_link().is_some());
     (store, plan)
@@ -121,7 +121,7 @@ fn entry(key: &str, amount: i64) -> FactWriteRow {
 fn link(entry: &str, event: &str) -> LinkChange {
     add_link("demo.Entry", "event", entry, event)
 }
-fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
+fn commit(store: &mut HostStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
     let batch = CommitBatch {
         world: WORLD.into(),
         scope: "synthetic".into(),
@@ -132,7 +132,7 @@ fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Ve
     };
     store.commit(&batch).expect("commit");
 }
-fn answer(store: &CellStore, plan: &QuestionPlan) -> (BTreeMap<String, String>, u64) {
+fn answer(store: &HostStore, plan: &QuestionPlan) -> (BTreeMap<String, String>, u64) {
     let res = store
         .evaluate_question(plan, query_ctx("all-entries"), |_| Ok(true))
         .expect("ans");
@@ -169,14 +169,15 @@ fn simple_metric(name: &str, model: &str, link_name: &str) -> MetricDefinition {
     .expect("metric")
 }
 
-#[test]
-fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_bucketed() {
+#[hegel::test(cases(5))]
+fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_bucketed(tc: TestCase) {
+    let event_id = draw(&tc, "id-[a-z0-9]{1,20}");
     let (mut store, plan) = fixture();
     commit(
         &mut store,
         1,
         vec![
-            event("e1", "2026-07-07T10:00:00Z"),
+            event(event_id.as_str(), "2026-07-07T10:00:00Z"),
             event("e2", "2026-07-15T09:00:00Z"),
             event("e3", "2026-07-22T00:00:00Z"),
             entry("x1", 10),
@@ -186,8 +187,8 @@ fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_buck
             entry("x5", 3),
         ],
         vec![
-            link("x1", "e1"),
-            link("x2", "e1"),
+            link("x1", event_id.as_str()),
+            link("x2", event_id.as_str()),
             link("x3", "e2"),
             link("x5", "e3"),
         ],
@@ -216,8 +217,9 @@ fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_buck
     );
 }
 
-#[test]
-fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
+#[hegel::test(cases(5))]
+fn a_linked_time_question_at_a_knowledge_cutoff_is_refused(tc: TestCase) {
+    let event_id = draw(&tc, "id-[a-z0-9]{1,20}");
     let (mut store, plan) = fixture();
     let cut0 = KnowledgeCutoff {
         frontier: 0,
@@ -233,8 +235,11 @@ fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
     commit(
         &mut store,
         1,
-        vec![event("e1", "2026-07-07T10:00:00Z"), entry("x1", 10)],
-        vec![link("x1", "e1")],
+        vec![
+            event(event_id.as_str(), "2026-07-07T10:00:00Z"),
+            entry("x1", 10),
+        ],
+        vec![link("x1", event_id.as_str())],
     );
     let cut1 = KnowledgeCutoff {
         frontier: 1,
@@ -249,23 +254,24 @@ fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
     ));
 }
 
-#[test]
-fn a_linked_time_target_denied_by_row_gate_is_never_bucketed() {
+#[hegel::test(cases(5))]
+fn a_linked_time_target_denied_by_row_gate_is_never_bucketed(tc: TestCase) {
+    let event_id = draw(&tc, "id-[a-z0-9]{1,20}");
     let (mut store, plan) = fixture();
     commit(
         &mut store,
         1,
         vec![
             event("e-allowed", "2026-07-07T10:00:00Z"),
-            event("e-denied", "2026-07-14T10:00:00Z"),
+            event(event_id.as_str(), "2026-07-14T10:00:00Z"),
             entry("x1", 10),
             entry("x2", 20),
         ],
-        vec![link("x1", "e-allowed"), link("x2", "e-denied")],
+        vec![link("x1", "e-allowed"), link("x2", event_id.as_str())],
     );
     let result = store
         .evaluate_question(&plan, query_ctx("linked-row-gate"), |row| {
-            Ok(!(row.object_type == "demo.Event" && row.id == "e-denied"))
+            Ok(!(row.object_type == "demo.Event" && row.id == event_id.as_str()))
         })
         .expect("evaluate");
     assert_eq!((result.rows.len(), result.unlinked), (1, 1));
@@ -275,8 +281,9 @@ fn a_linked_time_target_denied_by_row_gate_is_never_bucketed() {
     assert!(only.members.contains_key("x1") && !only.members.contains_key("x2"));
 }
 
-#[test]
-fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
+#[hegel::test(cases(5))]
+fn answer_source_disagreements_live_linked_time_passes_linked_target_role(tc: TestCase) {
+    let event_id = draw(&tc, "id-[a-z0-9]{1,20}");
     let (mut store, plan) = derive_linked(PART_TYPES, Some("unit"));
     let part_entry = |key: &str, amount: &str, unit: &str| {
         let vals = BTreeMap::from([
@@ -289,10 +296,10 @@ fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
         &mut store,
         1,
         vec![
-            event("e-live", "2026-07-07T10:00:00Z"),
+            event(event_id.as_str(), "2026-07-07T10:00:00Z"),
             part_entry("x1", "10", "g"),
         ],
-        vec![link("x1", "e-live")],
+        vec![link("x1", event_id.as_str())],
     );
     commit(&mut store, 2, vec![part_entry("x1", "10", "kg")], vec![]);
     let ctx = query_ctx("linked-disagree");
@@ -304,7 +311,10 @@ fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
         })
         .expect("disagreements");
     assert!(counts.is_none());
-    assert!(disagree_roles.contains(&("e-live".to_owned(), RowVisibilityRole::LinkedTarget)));
+    assert!(disagree_roles.contains(&(
+        event_id.as_str().to_owned(),
+        RowVisibilityRole::LinkedTarget
+    )));
     let mut eval_roles = Vec::new();
     let res = store
         .evaluate_question_with_role(&plan, ctx, |row, role| {
@@ -314,10 +324,13 @@ fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
         .expect("evaluate");
     assert_eq!(res.rows.len(), 1);
     assert!(eval_roles.contains(&("x1".to_owned(), RowVisibilityRole::Grain)));
-    assert!(eval_roles.contains(&("e-live".to_owned(), RowVisibilityRole::LinkedTarget)));
+    assert!(eval_roles.contains(&(
+        event_id.as_str().to_owned(),
+        RowVisibilityRole::LinkedTarget
+    )));
 }
 
-fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
+fn self_linked_order_fixture(parent: &str) -> (HostStore, QuestionPlan) {
     let order_def: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order type");
     let catalog = ScopedView::uniform(&[envelope(&order_def)], &BTreeSet::new()).into_catalog();
     let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
@@ -325,7 +338,7 @@ fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
     let plan =
         norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
     let model = Model::from_definitions(&[order_def], &[]).expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     let row = |key: &str, at: &str, amt: &str| {
         let vals = BTreeMap::from([
             ("occurred_at".into(), V::from(at)),
@@ -338,19 +351,20 @@ fn self_linked_order_fixture() -> (CellStore, QuestionPlan) {
         &mut store,
         1,
         vec![
-            row("parent-1", "2026-07-07T10:00:00Z", "1"),
+            row(parent, "2026-07-07T10:00:00Z", "1"),
             row("parent-2", "2026-07-14T10:00:00Z", "2"),
             row("child-1", "2026-07-07T10:00:00Z", "10"),
             row("child-2", "2026-07-14T10:00:00Z", "20"),
         ],
-        vec![pl("child-1", "parent-1"), pl("child-2", "parent-2")],
+        vec![pl("child-1", parent), pl("child-2", "parent-2")],
     );
     (store, plan)
 }
 
-#[test]
-fn same_type_linked_targets_pass_explicit_linked_target_role() {
-    let (mut store, plan) = self_linked_order_fixture();
+#[hegel::test(cases(5))]
+fn same_type_linked_targets_pass_explicit_linked_target_role(tc: TestCase) {
+    let parent = draw(&tc, "parent-1[a-z]{1,20}");
+    let (mut store, plan) = self_linked_order_fixture(&parent);
     let ctx = query_ctx("explicit-roles");
     let tag = |id: &str, role| (id.to_owned(), "demo.Order".to_owned(), role);
     let mut exact_roles = Vec::new();
@@ -358,13 +372,13 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
         .evaluate_question_with_role(&plan, ctx.clone(), |row, role| {
             exact_roles.push((row.id.clone(), row.object_type.clone(), role));
             let hidden = role == RowVisibilityRole::LinkedTarget
-                && (row.id == "parent-1" || row.id == "parent-2");
+                && (row.id == parent.as_str() || row.id == "parent-2");
             Ok(!hidden)
         })
         .expect("exact eval");
     assert!(exact.rows.is_empty() && exact.unlinked == 4);
     assert!(exact_roles.contains(&tag("child-1", RowVisibilityRole::Grain)));
-    assert!(exact_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
+    assert!(exact_roles.contains(&tag(parent.as_str(), RowVisibilityRole::LinkedTarget)));
     assert!(exact_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
     let mut ivm_roles = Vec::new();
     let mut ivm =
@@ -374,7 +388,7 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
         })
         .expect("ivm rebuild");
     assert_eq!(ivm.result().rows.len(), 2);
-    assert!(ivm_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
+    assert!(ivm_roles.contains(&tag(parent.as_str(), RowVisibilityRole::LinkedTarget)));
     assert!(ivm_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
     let upd = BTreeMap::from([
         ("occurred_at".into(), V::from("2026-07-21T10:00:00Z")),
@@ -395,11 +409,12 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
     assert!(adv_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
 }
 
-#[test]
-fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine() {
+#[hegel::test(cases(5))]
+fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine(tc: TestCase) {
+    let subtype = draw(&tc, "demo[.]Priority[A-Za-z]{1,15}");
     let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
-    let priority: ObjectTypeDef = serde_json::from_str(
-        r#"{"name":"demo.PriorityOrder","extends":"demo.Order","properties":[]}"#,
+    let priority: ObjectTypeDef = serde_json::from_value(
+        serde_json::json!({"name":subtype,"extends":"demo.Order","properties":[]}),
     )
     .expect("priority");
     let envs = [envelope(&base), envelope(&priority)];
@@ -414,8 +429,9 @@ fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine() {
     assert!(has_code, "{findings:?}");
 }
 
-#[test]
-fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
+#[hegel::test(cases(5))]
+fn grain_filter_excludes_row_before_linked_target_visibility_gate(tc: TestCase) {
+    let event_id = draw(&tc, "id-[a-z0-9]{1,20}");
     let defs: [ObjectTypeDef; 2] = serde_json::from_str(FILT_TYPES).expect("defs");
     let envs = [envelope(&defs[0]), envelope(&defs[1])];
     let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
@@ -424,7 +440,7 @@ fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
     let plan =
         norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100).expect("plan");
     let model = Model::from_definitions(&defs, &[]).expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("cell");
+    let mut store = HostStore::open_in_memory(model).expect("cell");
     let filt = |key: &str, status: &str, amt: &str| {
         let vals = BTreeMap::from([
             ("status".into(), V::from(status)),
@@ -437,13 +453,13 @@ fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
         1,
         vec![
             event("e-allowed", "2026-07-07T10:00:00Z"),
-            event("e-denied", "2026-07-08T10:00:00Z"),
+            event(event_id.as_str(), "2026-07-08T10:00:00Z"),
             filt("x-active", "active", "15"),
             filt("x-excluded", "archived", "99"),
         ],
         vec![
             link("x-active", "e-allowed"),
-            link("x-excluded", "e-denied"),
+            link("x-excluded", event_id.as_str()),
         ],
     );
     let mut target_ids = Vec::new();
@@ -451,7 +467,7 @@ fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
         .evaluate_question_with_role(&plan, query_ctx("grain-filter-before-link"), |row, role| {
             if role == RowVisibilityRole::LinkedTarget {
                 target_ids.push(row.id.clone());
-                if row.id == "e-denied" {
+                if row.id == event_id.as_str() {
                     return Ok(false);
                 }
             }

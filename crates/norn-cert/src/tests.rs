@@ -1,340 +1,306 @@
+use hegel::generators as gs;
 use std::collections::BTreeMap;
-
-use proptest::prelude::*;
 
 use crate::proof_log::{ManifestFinding, ProofManifestEntry, TrustedBaseLog, source_sha256};
 use crate::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, LinearInequality, Obligation,
-    verify,
+    count, verify,
 };
 
 const DEFINITIONS: [u8; 32] = [7; 32];
 const FRAME: [u8; 32] = [3; 32];
+const MULTIPLIER: &str = r"[-+]?([0-9]{1,3}|[1-9][0-9]{17,19})(/[-+]?[0-9]{0,3}){0,2}|[x. ]{0,2}";
 
-fn row(coefficients: &[i64], constant: i64) -> LinearInequality {
-    LinearInequality {
-        coefficients: coefficients.to_vec(),
+fn dot<'a>(left: impl IntoIterator<Item = i128>, right: impl IntoIterator<Item = &'a i64>) -> i128 {
+    let terms = left.into_iter().zip(right);
+    terms.map(|(a, b)| a.saturating_mul(i128::from(*b))).sum()
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    a.checked_rem(b).map_or(a, |rest| gcd(b, rest))
+}
+
+fn ratio(numerator: i128, denominator: i128) -> String {
+    let divisor = gcd(numerator.checked_abs().unwrap(), denominator);
+    let numerator = numerator.checked_div(divisor).unwrap();
+    match denominator.checked_div(divisor).unwrap() {
+        1 => numerator.to_string(),
+        reduced => format!("{numerator}/{reduced}"),
+    }
+}
+
+fn canonical(text: &str) -> Option<(i128, i128)> {
+    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
+    let numerator = i128::from(numerator.parse::<i64>().ok().filter(|n| *n != i64::MIN)?);
+    let denominator = i128::from(denominator.parse::<i64>().ok().filter(|d| *d > 0)?);
+    (ratio(numerator, denominator) == text).then_some((numerator, denominator))
+}
+
+fn combination(multipliers: &[String], rows: &[LinearInequality]) -> Result<(), CertError> {
+    let parsed = multipliers
+        .iter()
+        .enumerate()
+        .map(|(index, text)| canonical(text).ok_or(CertError::MalformedRational { index }))
+        .collect::<Result<Vec<_>, _>>()?;
+    let product: i128 = parsed.iter().map(|(_, d)| d).product();
+    let scaled = |(n, d): &(i128, i128)| product.checked_div(*d)?.checked_mul(*n);
+    let weights = parsed.iter().map(|pair| scaled(pair).unwrap());
+    if let Some(index) = weights.clone().position(|w| w < 0) {
+        return Err(CertError::NegativeMultiplier { index });
+    }
+    let column = |j: usize| dot(weights.clone(), rows.iter().map(|r| &r.coefficients[j]));
+    if let Some(variable) = (0..rows[0].coefficients.len()).find(|j| column(*j) != 0) {
+        return Err(CertError::VariableNotCancelled { variable });
+    }
+    let constant = dot(weights, rows.iter().map(|line| &line.constant));
+    (constant < 0)
+        .then_some(())
+        .ok_or(CertError::NonNegativeConstant)
+}
+
+fn pointwise(domain: &[Vec<i64>], rows: &[LinearInequality]) -> Option<CertError> {
+    domain.iter().enumerate().find_map(|(case_index, point)| {
+        if domain[..case_index].contains(point) {
+            return Some(CertError::DuplicateDomainPoint { case_index });
+        }
+        let values = || point.iter().copied().map(i128::from).chain([1]);
+        let holds = |line: &LinearInequality| {
+            dot(values(), line.coefficients.iter().chain([&line.constant])) >= 0
+        };
+        rows.iter()
+            .all(holds)
+            .then_some(CertError::CounterexampleFound { case_index })
+    })
+}
+
+fn rows(tc: &hegel::TestCase, width: usize, size: (usize, usize)) -> Vec<LinearInequality> {
+    let coefficients = gs::vecs(ints(-4_i64, 4)).min_size(width).max_size(width);
+    let rows = gs::vecs(hegel::tuples!(coefficients, ints(-4_i64, 4)))
+        .min_size(size.0)
+        .max_size(size.1);
+    let rows = tc.draw(rows).into_iter();
+    rows.map(|(coefficients, constant)| LinearInequality {
+        coefficients,
         constant,
+    })
+    .collect()
+}
+
+fn system(tc: &hegel::TestCase, width: usize) -> (Vec<LinearInequality>, Vec<i128>, bool) {
+    let base = tc.draw(ints(1_usize, 3));
+    let mut rows = rows(tc, width, (base, base));
+    let weights = tc.draw(gs::vecs(ints(0_i64, 3)).min_size(base).max_size(base));
+    let weights: Vec<i128> = weights.into_iter().map(i128::from).collect();
+    let closing = |pick: &dyn Fn(&LinearInequality) -> &i64| {
+        i64::try_from(dot(weights.iter().copied(), rows.iter().map(pick)))
+            .unwrap()
+            .saturating_neg()
+    };
+    let constant = closing(&|line| &line.constant).saturating_sub(tc.draw(ints(-1_i64, 3)));
+    let coefficients = (0..width)
+        .map(|j| closing(&|line| &line.coefficients[j]))
+        .collect();
+    rows.push(LinearInequality {
+        coefficients,
+        constant,
+    });
+    let feasible = tc.draw(gs::booleans());
+    let point = tc.draw(gs::vecs(ints(-3_i64, 3)).min_size(width).max_size(width));
+    for line in rows.iter_mut().filter(|_| feasible) {
+        let value = i64::try_from(dot(
+            point.iter().copied().map(i128::from),
+            &line.coefficients,
+        ));
+        line.constant = tc.draw(ints(0_i64, 3)).saturating_sub(value.unwrap());
+    }
+    (rows, weights, feasible)
+}
+
+fn budget(tc: &hegel::TestCase) -> CertBudget {
+    if !tc.draw(gs::booleans()) {
+        return CertBudget::default();
+    }
+    CertBudget {
+        hypotheses: tc.draw(ints(0_u64, 5)),
+        variables: tc.draw(ints(0_u64, 4)),
+        multiplier_bytes: tc.draw(ints(0_u64, 24)),
+        steps: tc.draw(ints(0_u64, 20)),
+        ..CertBudget::default()
     }
 }
 
-/// `2x + y >= 3`, `x <= 0`, `y <= 1`: refuted by `1/2, 1, 1/2`.
-fn linear_goal(scale: u32) -> CertGoal {
-    let inequalities = vec![row(&[2, 1], -3), row(&[-1, 0], 0), row(&[0, -1], 1)];
+#[hegel::test(hegel_cases(256))]
+fn farkas_verdict_matches_exact_rational_reference(tc: hegel::TestCase) {
+    let width = tc.draw(ints(1_usize, 3));
+    let (rows, weights, feasible) = system(&tc, width);
+    let scale = i128::from(tc.draw(ints(1_i64, 4)));
+    let mut multipliers: Vec<String> = weights
+        .iter()
+        .chain(&[1])
+        .map(|w| ratio(*w, scale))
+        .collect();
+    let mode = tc.draw(ints(0_u8, 5));
+    let overflow = mode == 3 && multipliers.len() >= 3;
+    match mode {
+        1 => {
+            multipliers[tc.draw(ints(0_usize, weights.len()))] =
+                tc.draw(gs::from_regex(MULTIPLIER));
+        }
+        2 if tc.draw(gs::booleans()) => drop(multipliers.pop()),
+        2 => multipliers.push("1".to_owned()),
+        _ if overflow => {
+            for (offset, text) in (0_i64..).zip(&mut multipliers).take(3) {
+                *text = format!("1/{}", i64::MAX.saturating_sub(offset));
+            }
+        }
+        _ => {}
+    }
+    let budget = budget(&tc);
     let obligation = Obligation::LinearInfeasible {
-        variables: 2,
-        inequalities,
+        variables: u32::try_from(width).unwrap(),
+        inequalities: rows.clone(),
     };
-    CertGoal::new(DEFINITIONS, FRAME, 1, scale, obligation)
+    let goal = CertGoal::new(DEFINITIONS, FRAME, 1, 2, obligation);
+    let mut binding = goal.binding();
+    match tc.draw(ints(0_u8, 9)) {
+        1 => binding.goal_hash[tc.draw(ints(0_usize, 31))] ^= tc.draw(ints(1_u8, 255)),
+        2 => binding.definition_digest[tc.draw(ints(0_usize, 31))] ^= tc.draw(ints(1_u8, 255)),
+        3 => binding.frame_assumptions_digest[tc.draw(ints(0_usize, 31))] ^= 1,
+        4 => binding.semantics_version ^= tc.draw(ints(1_u32, u32::MAX)),
+        5 => binding.arithmetic_scale ^= 1,
+        _ => {}
+    }
+    let longest = count(multipliers.iter().map(String::len).max().unwrap_or(0));
+    let steps = count(rows.len()).saturating_mul(count(width).saturating_add(1));
+    let expected = match mode {
+        _ if binding != goal.binding() => Err(CertError::BindingMismatch),
+        4 => Err(CertError::UnsupportedExternalKernel),
+        5 => Err(CertError::ObligationMismatch),
+        _ if count(rows.len().max(multipliers.len())) > budget.hypotheses
+            || count(width) > budget.variables
+            || longest > budget.multiplier_bytes =>
+        {
+            Err(CertError::Oversized)
+        }
+        _ if multipliers.len() != rows.len() => Err(CertError::MalformedShape),
+        _ if steps > budget.steps => Err(CertError::StepBudgetExceeded),
+        _ if overflow => Err(CertError::ArithmeticOverflow),
+        _ => combination(&multipliers, &rows),
+    };
+    let certificate = match mode {
+        4 => Certificate::ExternalKernel {
+            kernel: tc.draw(gs::from_regex("[a-z]{1,8}")),
+            digest: String::new(),
+        },
+        5 => Certificate::FiniteEnumeration { cases: steps },
+        _ => Certificate::FarkasLra { multipliers },
+    };
+    let bound = BoundCertificate {
+        binding,
+        certificate,
+    };
+    let verdict = verify(&goal, &bound, &budget).map(|sealed| sealed.binding());
+    assert_eq!(verdict, expected.map(|()| goal.binding()));
+    assert!(!feasible || verdict.is_err());
 }
 
-/// Over `{0, 1}`, negated law `x >= 2` is refuted at every point.
-fn finite_goal(domain: Vec<Vec<i64>>, inequalities: Vec<LinearInequality>) -> CertGoal {
+#[hegel::test(hegel_cases(128))]
+fn finite_enumeration_matches_pointwise_reference(tc: hegel::TestCase) {
+    let width = tc.draw(ints(1_usize, 2));
+    let point = gs::vecs(ints(-2_i64, 2)).min_size(width).max_size(width);
+    let domain = tc.draw(gs::vecs(point).max_size(5));
+    let rows = rows(&tc, width, (0, 2));
+    let size = count(domain.len());
+    let cases = size
+        .saturating_add(tc.draw(ints(0_u64, 2)))
+        .saturating_sub(1);
+    let budget = CertBudget {
+        cases: tc.draw(ints(0_u64, 6)),
+        steps: tc.draw(ints(0_u64, 40)),
+        ..CertBudget::default()
+    };
+    let per_case = count(rows.len()).saturating_mul(count(width).saturating_add(1));
+    let expected = if cases > budget.cases || size > budget.cases {
+        Some(CertError::Oversized)
+    } else if cases != size {
+        Some(CertError::IncompleteEnumeration {
+            cases,
+            domain: size,
+        })
+    } else if size == 0 || rows.is_empty() {
+        Some(CertError::MalformedShape)
+    } else if size.saturating_mul(per_case) > budget.steps {
+        Some(CertError::StepBudgetExceeded)
+    } else {
+        pointwise(&domain, &rows)
+    };
     let obligation = Obligation::FiniteDomain {
-        variables: 1,
-        domain_size: crate::count(domain.len()),
+        variables: u32::try_from(width).unwrap(),
+        domain_size: size,
         domain,
-        inequalities,
+        inequalities: rows,
     };
-    CertGoal::new(DEFINITIONS, FRAME, 1, 0, obligation)
-}
-
-fn farkas(goal: &CertGoal, multipliers: &[&str]) -> BoundCertificate {
-    BoundCertificate {
+    let goal = CertGoal::new(DEFINITIONS, FRAME, 1, 0, obligation);
+    let certificate = Certificate::FiniteEnumeration { cases };
+    let bound = BoundCertificate {
         binding: goal.binding(),
-        certificate: Certificate::FarkasLra {
-            multipliers: multipliers.iter().map(ToString::to_string).collect(),
-        },
-    }
-}
-
-fn check(goal: &CertGoal, multipliers: &[&str]) -> Result<(), CertError> {
-    verify(goal, &farkas(goal, multipliers), &CertBudget::default()).map(|_| ())
-}
-
-#[test]
-fn valid_certificates_pass_and_seal_their_goal() {
-    let goal = linear_goal(2);
-    let finite_a = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -2)]);
-    let finite_b = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -3)]);
-    assert_ne!(
-        finite_a.canonical_goal_hash(),
-        finite_b.canonical_goal_hash()
-    );
-    let mut refs = Vec::new();
-    for (target, bound) in [
-        (&goal, farkas(&goal, &["1/2", "1", "1/2"])),
-        (&goal, farkas(&goal, &["1", "2", "1"])),
-        (
-            &finite_a,
-            BoundCertificate {
-                binding: finite_a.binding(),
-                certificate: Certificate::FiniteEnumeration { cases: 2 },
-            },
-        ),
-    ] {
-        let verified = verify(target, &bound, &CertBudget::default()).unwrap();
-        assert_eq!(verified.binding(), target.binding());
-        assert_eq!(verified.goal_hash(), target.canonical_goal_hash());
-        refs.push(verified.certificate_ref());
-    }
-    assert_ne!(refs[0], refs[1]);
-}
-
-#[test]
-fn substituted_certificates_are_rejected() {
-    let issued = linear_goal(2);
-    let bound = farkas(&issued, &["1/2", "1", "1/2"]);
-    let other_goal = CertGoal::new(
-        DEFINITIONS,
-        FRAME,
-        1,
-        2,
-        Obligation::LinearInfeasible {
-            variables: 2,
-            inequalities: vec![row(&[2, 1], -3), row(&[-1, 0], 0), row(&[0, -1], 2)],
-        },
-    );
-    let other_definitions = CertGoal::new([8; 32], FRAME, 1, 2, issued.obligation.clone());
-    let other_frame = CertGoal::new(DEFINITIONS, [9; 32], 1, 2, issued.obligation.clone());
-    let other_semantics = CertGoal::new(DEFINITIONS, FRAME, 2, 2, issued.obligation.clone());
-    for target in [
-        other_goal,
-        linear_goal(3),
-        other_definitions,
-        other_frame,
-        other_semantics,
-    ] {
-        assert_ne!(target.binding(), issued.binding());
-        let result = verify(&target, &bound, &CertBudget::default());
-        assert_eq!(result, Err(CertError::BindingMismatch));
-    }
-}
-
-#[test]
-fn adversarial_farkas_certificates_fail_closed() {
-    let goal = linear_goal(2);
-    let cases: [(&[&str], CertError); 6] = [
-        (
-            &["-1/2", "1", "1/2"],
-            CertError::NegativeMultiplier { index: 0 },
-        ),
-        (
-            &["1", "1", "1/2"],
-            CertError::VariableNotCancelled { variable: 0 },
-        ),
-        (&["0", "0", "0"], CertError::NonNegativeConstant),
-        (&["1/2", "1"], CertError::MalformedShape),
-        (&["1/2", "1", "1/2", "1"], CertError::MalformedShape),
-        (
-            &[
-                "1/9223372036854775807",
-                "1/9223372036854775806",
-                "1/9223372036854775805",
-            ],
-            CertError::ArithmeticOverflow,
-        ),
-    ];
-    for (multipliers, expected) in cases {
-        assert_eq!(check(&goal, multipliers), Err(expected), "{multipliers:?}");
-    }
-    for malformed in [
-        "2/4",
-        "1/0",
-        "01",
-        "-0",
-        "0/3",
-        "1/1",
-        "+1",
-        "1.5",
-        "",
-        "-",
-        "1/-2",
-        "1/2/3",
-        "x",
-        "9223372036854775808",
-    ] {
-        let result = check(&goal, &[malformed, "1", "1/2"]);
-        assert_eq!(
-            result,
-            Err(CertError::MalformedRational { index: 0 }),
-            "{malformed}"
-        );
-    }
-}
-
-#[test]
-fn budgets_and_kinds_fail_closed() {
-    let goal = linear_goal(2);
-    let bound = farkas(&goal, &["1/2", "1", "1/2"]);
-    let base = CertBudget::default();
-    let finite = finite_goal(vec![vec![0], vec![1]], vec![row(&[1], -2)]);
-    let falsified = finite_goal(vec![vec![0], vec![2]], vec![row(&[1], -2)]);
-    let duped = finite_goal(vec![vec![0], vec![0]], vec![row(&[1], -2)]);
-    let empty = finite_goal(Vec::new(), vec![row(&[1], -2)]);
-    let fin = |g: &CertGoal, cases: u64| BoundCertificate {
-        binding: g.binding(),
-        certificate: Certificate::FiniteEnumeration { cases },
+        certificate,
     };
-    let ext = BoundCertificate {
-        binding: goal.binding(),
-        certificate: Certificate::ExternalKernel {
-            kernel: "lean".to_owned(),
-            digest: "00".to_owned(),
-        },
-    };
-    let wrong_kind = BoundCertificate {
-        binding: finite.binding(),
-        ..bound.clone()
-    };
-    let cases = [
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                hypotheses: 2,
-                ..base
-            },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                variables: 1,
-                ..base
-            },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound.clone(),
-            CertBudget {
-                multiplier_bytes: 2,
-                ..base
-            },
-            CertError::Oversized,
-        ),
-        (
-            &goal,
-            bound,
-            CertBudget { steps: 8, ..base },
-            CertError::StepBudgetExceeded,
-        ),
-        (
-            &finite,
-            fin(&finite, 1),
-            base,
-            CertError::IncompleteEnumeration {
-                cases: 1,
-                domain: 2,
-            },
-        ),
-        (
-            &finite,
-            fin(&finite, 2),
-            CertBudget { cases: 1, ..base },
-            CertError::Oversized,
-        ),
-        (
-            &finite,
-            fin(&finite, 2),
-            CertBudget { steps: 3, ..base },
-            CertError::StepBudgetExceeded,
-        ),
-        (
-            &falsified,
-            fin(&falsified, 2),
-            base,
-            CertError::CounterexampleFound { case_index: 1 },
-        ),
-        (
-            &duped,
-            fin(&duped, 2),
-            base,
-            CertError::DuplicateDomainPoint { case_index: 1 },
-        ),
-        (&empty, fin(&empty, 0), base, CertError::MalformedShape),
-        (&finite, wrong_kind, base, CertError::ObligationMismatch),
-        (&goal, ext, base, CertError::UnsupportedExternalKernel),
-    ];
-    for (target, cert, budget, expected) in cases {
-        assert_eq!(verify(target, &cert, &budget), Err(expected));
-    }
-}
-
-proptest! {
-    #[test]
-    fn mutated_multiplier_is_rejected(index in 0_usize..3, numerator in 0_u32..50, denominator in 1_u32..50) {
-        let mut multipliers = ["1/2".to_owned(), "1".to_owned(), "1/2".to_owned()];
-        let text = if denominator == 1 { numerator.to_string() } else { format!("{numerator}/{denominator}") };
-        prop_assume!(text != multipliers[index]);
-        multipliers[index] = text;
-        let refs: Vec<&str> = multipliers.iter().map(String::as_str).collect();
-        prop_assert!(check(&linear_goal(2), &refs).is_err());
-    }
+    let verdict = verify(&goal, &bound, &budget).map(|sealed| sealed.binding());
+    assert_eq!(verdict, expected.map_or_else(|| Ok(goal.binding()), Err));
 }
 
 #[test]
 fn trusted_base_log_audits_source_drift_and_taint() {
-    let entry = |module: &str, source: &[u8], flags: &[&str]| ProofManifestEntry {
-        module: module.to_owned(),
+    let sources = [("a.rs", b"a"), ("b.rs", b"b"), ("c.rs", b"c")];
+    let m = |module: &str| module.to_owned();
+    let entry = |module: &str, source: &[u8]| ProofManifestEntry {
+        module: m(module),
         source_sha256: source_sha256(source),
-        tool: "verus".to_owned(),
-        tool_version: "0.2026.11.22".to_owned(),
+        tool: m("verus"),
+        tool_version: m("0.2026.11.22"),
         axioms: Vec::new(),
-        unstable_flags: flags.iter().map(ToString::to_string).collect(),
+        unstable_flags: Vec::new(),
     };
-    let current: BTreeMap<String, String> = [("a.rs", b"a"), ("b.rs", b"b"), ("c.rs", b"c")]
-        .into_iter()
-        .map(|(module, source)| (module.to_owned(), source_sha256(source)))
+    let current: BTreeMap<String, String> = sources
+        .iter()
+        .map(|(module, source)| (m(module), source_sha256(*source)))
         .collect();
-    let mut malformed = entry("c.rs", b"c", &[]);
-    malformed.source_sha256 = "ABC".to_owned();
-    let module = |name: &str| name.to_owned();
-    let cases = [
-        (
-            vec![
-                entry("a.rs", b"a", &[]),
-                entry("b.rs", b"b", &[]),
-                entry("c.rs", b"c", &[]),
-            ],
-            Vec::new(),
-        ),
-        (
-            vec![
-                entry("b.rs", b"old", &["--no-lifetime"]),
-                entry("a.rs", b"a", &[]),
-                malformed,
-            ],
-            vec![
-                ManifestFinding::StaleSource {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Tainted {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Unsorted {
-                    module: module("a.rs"),
-                },
-                ManifestFinding::MalformedHash {
-                    module: module("c.rs"),
-                },
-            ],
-        ),
-        (
-            vec![entry("a.rs", b"a", &[])],
-            vec![
-                ManifestFinding::Unrecorded {
-                    module: module("b.rs"),
-                },
-                ManifestFinding::Unrecorded {
-                    module: module("c.rs"),
-                },
-            ],
-        ),
-    ];
-    for (entries, expected) in cases {
+    crate::check_property(0..32_u8, |mask| {
+        let mut entries: Vec<_> = sources
+            .iter()
+            .map(|(module, source)| entry(module, *source))
+            .collect();
+        let mut expected = Vec::new();
+        if mask & 1 != 0 {
+            entries[1].source_sha256 = source_sha256(b"old");
+            expected.push(ManifestFinding::StaleSource { module: m("b.rs") });
+        }
+        if mask & 2 != 0 {
+            entries[1].unstable_flags.push(m("--no-lifetime"));
+            expected.push(ManifestFinding::Tainted { module: m("b.rs") });
+        }
+        if mask & 4 != 0 {
+            entries.swap(0, 1);
+            expected.push(ManifestFinding::Unsorted { module: m("a.rs") });
+        }
+        if mask & 8 != 0 {
+            entries.pop();
+            expected.push(ManifestFinding::Unrecorded { module: m("c.rs") });
+        } else if mask & 16 != 0 {
+            entries[2].source_sha256 = m("ABC");
+            expected.push(ManifestFinding::MalformedHash { module: m("c.rs") });
+        }
         assert_eq!(TrustedBaseLog { entries }.audit(&current), expected);
-    }
+    });
+}
+
+fn ints<T: hegel::generators::Integer>(lo: T, hi: T) -> hegel::generators::IntegerGenerator<T> {
+    gs::integers().min_value(lo).max_value(hi)
+}
+
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
 }

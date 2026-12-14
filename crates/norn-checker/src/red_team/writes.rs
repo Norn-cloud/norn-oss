@@ -50,20 +50,6 @@ fn collect_v2_rule_governed_fields(
             }
         }
     }
-    if let Some(body) = v2_json_str(rule, "body") {
-        if let Ok(reads) = norn_expr::expression_reads(body, "self") {
-            out.extend(reads.fields);
-        }
-        if let Ok(paths) = norn_expr::expression_read_paths(body, "slice") {
-            for path in paths {
-                if let [alias, prop] = path.as_slice()
-                    && (aliases.is_empty() || BTreeSet::contains(&aliases, alias.as_str()))
-                {
-                    out.insert(prop.clone());
-                }
-            }
-        }
-    }
 }
 
 pub(super) fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String> {
@@ -103,20 +89,25 @@ pub(super) fn v2_rule_used_params(rule: &norn_ir::JsonValue) -> BTreeSet<String>
 
 fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<String>> {
     let mut by_subject = BTreeMap::<String, BTreeSet<String>>::new();
-    for (type_name, ty) in &set.object_types {
-        let entry = by_subject.entry(type_name.clone()).or_default();
-        for inv in &ty.invariants {
-            if let Ok(reads) = norn_expr::expression_reads(inv.expression.as_str(), "self") {
-                entry.extend(reads.fields);
-            }
-        }
-    }
-    for (iface_name, iface) in &set.interfaces {
-        let entry = by_subject.entry(iface_name.clone()).or_default();
-        for inv in &iface.invariants {
-            if let Ok(reads) = norn_expr::expression_reads(inv.expression.as_str(), "self") {
-                entry.extend(reads.fields);
-            }
+    let objects = set
+        .object_types
+        .iter()
+        .map(|(name, def)| (name, &def.invariants));
+    let interfaces = set
+        .interfaces
+        .iter()
+        .map(|(name, def)| (name, &def.invariants));
+    for (name, invariants) in objects.chain(interfaces) {
+        let entry = by_subject.entry(name.clone()).or_default();
+        for inv in invariants {
+            entry.extend(
+                inv.rule
+                    .program
+                    .read_paths()
+                    .into_iter()
+                    .filter(|path| path.alias == "self" && path.hops.is_empty())
+                    .map(|path| path.property.0),
+            );
         }
     }
     for (artifact_id, law) in &set.laws {
@@ -124,15 +115,11 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
             continue;
         }
         let entry = by_subject.entry(law.subject.clone()).or_default();
-        if let Some(cond) = &law.condition
-            && let Ok(reads) = norn_expr::expression_reads(cond.as_str(), "self")
-        {
-            entry.extend(reads.fields);
+        if let Some(cond) = &law.condition {
+            entry.extend(crate::law_core::direct_self_fields(cond));
         }
-        if let LawResponse::Predicate { expression } = &law.response
-            && let Ok(reads) = norn_expr::expression_reads(expression.as_str(), "self")
-        {
-            entry.extend(reads.fields);
+        if let LawResponse::Predicate { expression } = &law.response {
+            entry.extend(crate::law_core::direct_self_fields(expression));
         }
     }
     for (type_name, ext) in &set.entity_v2_extensions {
@@ -278,17 +265,13 @@ fn collect_v2_unconstrained_writes(
 ) {
     let mut checked_params = BTreeSet::new();
     for pre in &action.preconditions {
-        if let Ok(reads) = norn_expr::expression_reads(pre.as_str(), "input") {
-            checked_params.extend(reads.fields);
-        }
+        checked_params.extend(norn_expr::program_reads(pre, "input").fields);
     }
     for guard in v2_json_array(v2_action, "preconditions") {
         if let Some(rule) = v2_json_get(guard, "rule") {
             checked_params.extend(v2_rule_used_params(rule));
-        } else if let Some(expr) = guard.as_string()
-            && let Ok(reads) = norn_expr::expression_reads(expr, "input")
-        {
-            checked_params.extend(reads.fields);
+        } else if let Some(program) = crate::core_expr::decode_core_program(guard) {
+            checked_params.extend(norn_expr::program_reads(&program, "input").fields);
         }
     }
     let top_props = action
@@ -443,9 +426,8 @@ pub(super) fn collect_unconstrained_writes(set: &ExtractedSet) -> Vec<Unconstrai
         let derived: BTreeSet<&str> = action.derive.iter().map(|d| d.field.as_str()).collect();
         let mut checked_inputs = BTreeSet::new();
         for pre in &action.preconditions {
-            if let Ok(reads) = norn_expr::expression_reads(pre.as_str(), "input") {
-                checked_inputs.extend(reads.fields);
-            }
+            let reads = crate::core_expr::program_reads(pre, "input");
+            checked_inputs.extend(reads.fields);
         }
         let effective_props = effective_object_properties(set, ty);
         let key_props = effective_object_key_props(set, ty);

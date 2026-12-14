@@ -85,7 +85,7 @@ use crate::effect::{
 };
 use crate::observations::LogicalTime;
 
-/// The only world that performs ().
+/// Only the main world performs external commands.
 pub const MAIN_WORLD: &str = "main";
 
 /// The pins a cell commits with a Function command at dispatch.

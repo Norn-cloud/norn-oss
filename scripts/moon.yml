@@ -1,38 +1,34 @@
 tasks:
   secrets:
-    command: "bash scripts/ci/secret-scan.sh"
+    command: "bun scripts/ci/secret-scan.ts"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   python:
-    command: "bash scripts/ci/python-checks.sh"
-    inputs: []
-    options:
-      cache: false
-      runFromWorkspaceRoot: true
-  workflow:
-    command: "bash scripts/ci/workflow-checks.sh"
+    command: "bun scripts/ci/python-checks.ts"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   guard-suite:
-    command: "bash scripts/ci/guard-suite.sh"
+    command: "bun scripts/ci/guard-suite.ts"
     inputs: []
     deps:
       - "rust:refresh"
     options:
+      priority: high
       cache: false
       runFromWorkspaceRoot: true
+      outputStyle: stream
   interop-fixtures:
-    command: "bash scripts/ci/fixtures.sh --interop-only"
+    command: "bun scripts/ci/fixtures.ts --interop-only"
     inputs: []
     options:
       cache: false
       runFromWorkspaceRoot: true
   fixtures:
-    command: "bash scripts/ci/fixtures.sh"
+    command: "bun scripts/ci/fixtures.ts --core-only"
     inputs: []
     deps:
       - "~:interop-fixtures"
@@ -42,13 +38,17 @@ tasks:
       cache: false
       runFromWorkspaceRoot: true
   clients:
-    command: "bash scripts/ci/clients.sh"
+    command: "bun scripts/ci/clients.ts"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/**/*"
+      - "!/fixtures/authoring_v2/**/*.ts"
       - "group://crates-native"
       - "/sdks/python/**/*"
+      - "/sdks/openapi/norn-ir.schemas.json"
+      - "/crates/norn-ir/schema/artifact_envelope.schema.json"
       - "/packages/norn-sdk/src/generated/**/*"
-      - "/scripts/ci/clients.sh"
+      - "/scripts/ci/clients.ts"
     deps:
       - "rust:native"
       - "sdk:install"
@@ -60,16 +60,23 @@ tasks:
     command: "noop"
     deps:
       - "~:secrets"
+      - "~:core-parallel"
+    options:
+      cache: false
+      runDepsInParallel: false
+  # Match PR scheduling after the checkout-wide scan on full runs.
+  core-parallel:
+    command: "noop"
+    deps:
       - "~:guards"
       - "~:core-checks"
     options:
       cache: false
-      runDepsInParallel: false
+      runDepsInParallel: true
   guards:
     command: "noop"
     deps:
       - "~:python"
-      - "~:workflow"
       - "~:guard-suite"
     options:
       cache: false
@@ -78,20 +85,30 @@ tasks:
     deps:
       - "rust:format"
       - "guard:format"
-      - "lint-ts:oxlint"
       - "lint-ts:anti-slop-corpus"
-      - "authoring:typecheck"
-      - "sdk:typecheck"
-      - "sdk:lint-effect"
       - "sdk:test"
     options:
       cache: false
+  prepare-gate:
+    # Only the compiler runs early. The gate consumes the finished JUnit report.
+    command: "bun scripts/ci/task-env.ts gate --help"
+    env:
+      CARGO_BUILD_JOBS: "2"
+    deps: ["rust:refresh"]
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   runnable-status:
-    command: "cargo run --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-guard -- runnable-status --junit target/nextest/ci-rest-1/junit.xml"
+    command: "bun scripts/ci/task-env.ts gate runnable-status --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
       - "group://rust-shared"
+      - "!/tools/norn-ts/test/**/*"
+      - "!/fixtures/authoring_v2/**/*.ts"
+      - "/.config/nextest.toml"
+      # The checker scans TS diagnostics in code_registry, outside the
+      # documented release rows. Keep its fixture-inputs selection intact.
+      - "!/tools/norn-ts/src/**/*.ts"
       - "group://crates-runnable-status"
-      - "/docs/authoring/runnable/status.md"
       - "/crates/norn-skeleton-guard/src/**/*"
       - "/crates/norn-skeleton-guard/Cargo.toml"
       - "/crates/norn-skeleton-guard/Cargo.lock"
@@ -134,8 +151,11 @@ tasks:
   checks:
     command: "noop"
     deps:
-      - "authoring:test"
-      - "wasm:parity"
+      - "authoring:suite"
+      - "authoring:dev-host"
+      - "wasm:demo"
+      - "wasm:compare-checker"
+      - "wasm:compare-cell"
       - "~:clients"
       - "rust:clippy"
       - "guard:clippy"

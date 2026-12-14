@@ -18,7 +18,7 @@
 //! The action transition lives in [`action`]: scope fail-closed
 //! command admission, the authorization stage (the verdict is supplied by the
 //! host), and [`action::VersionedAction`], the owner-version CAS +
-//! idempotency decider. `norn-engine` is its shell.
+//! idempotency decider.
 //!
 //! Resource limits live in [`limits`]: the versioned
 //! [`ResourceLimitProfile`] (shipped default `norn.limits/1`), whose per-
@@ -38,8 +38,8 @@
 //! The decision-result commit path lives in [`decision_commit`]:
 //! [`prepare_decision`] resolves a `norn_ir::DecisionOutput` (fact changes,
 //! command records, timer records) against the slice the decision read —
-//! verifying lifecycle `from` states and evaluating effective guards with
-//! `norn-expr` — into one [`CellCommit`], and [`commit_decision`] commits it
+//! verifying lifecycle `from` states and evaluating effective guards as
+//! admitted typed Core programs — into one [`CellCommit`], and [`commit_decision`] commits it
 //! through a [`CellHost`] or returns a typed [`DecisionRefusal`] with nothing
 //! committed.
 
@@ -126,21 +126,27 @@ pub mod pack_mbt_support {
     pub use norn_checker::law_examples::{
         Verdict as LawExampleVerdict, evaluate_runtime as evaluate_law_example_runtime,
     };
-    pub use norn_expr::{EvaluationBudget, Expression, Value as ExprValue, expression_read_paths};
+    pub use norn_checker::lifecycle_guard;
+    pub use norn_expr::{EvaluationBudget, program_read_paths};
+    pub use norn_ir::LinkId;
     pub use norn_ir::UpsertWriteMode;
     pub use norn_ir::access::{
         AccessCondition, AccessIr, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp,
         ResourceCondition, ResourceOperand, ScopeDimension,
     };
     pub use norn_ir::mapping::MappingIr;
+    pub use norn_ir::v2::core::TallyMeasure;
+    pub use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
+    pub use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+    pub use norn_ir::v2::row::RowComparison;
+    pub use norn_ir::v2::ty::{CoreType, IntRange};
     pub use norn_ir::{
         ActionEffectProgram, ActionRoot, ActionUiEffect, AggregateFunction, ArtifactEnvelope,
         ArtifactPayload, ConsumptionMode, DataQualityOutcome, DataQualityRuleRef, Decimal,
         DecisionOutput, EntityRoot, FactChange, InterfaceDef, JsonValue as IrJsonValue, LawIR,
         LawModality, LawResponse, Lifecycle, ObjectTypeDef, ObjectTypeName, Property,
         PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef, RecordMember,
-        ResourceStatus, SliceKey, Transition, TransitionId, WriteChange, ZenExpression,
-        lifecycle_codes,
+        ResourceStatus, SliceKey, Transition, TransitionId, WriteChange, lifecycle_codes,
     };
 
     /// ACTION-ACTOR-1 / ACTION-CLOCK-1 / ORIGIN-DATAFLOW-1: every input field
@@ -151,7 +157,9 @@ pub mod pack_mbt_support {
     pub fn server_derived_input_fields(action: &ActionRoot) -> std::collections::BTreeSet<String> {
         let mut fields = crate::action_commit::actor_derived_fields(action);
         fields.extend(crate::action_commit::clock_derived_fields(action));
-        fields.extend(norn_expr::schema::trusted_server_derived_fields(action));
+        fields.extend(crate::action_commit::work::trusted_server_derived_fields(
+            action,
+        ));
         fields
     }
 

@@ -14,12 +14,13 @@
 //! decision's next generation) starts afresh, because the record names the
 //! incarnation it was made for.
 
+use norn_kernel::timer_schedule::{deadline, double_backoff, earliest, retry_attempt};
 use std::collections::BTreeMap;
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::{PendingTimer, StoreReader, to_i64, to_u64};
-use crate::store::{CellStore, TimerEntry};
+use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
+use crate::store::{HostStore, TimerEntry};
 
 pub(crate) const DUE_RETRY: &str = "_norn_due_retry";
 
@@ -72,10 +73,14 @@ pub struct DueRetry {
 /// failure, at most `cap_ms`.
 #[must_use]
 pub fn backoff(attempts: u32, base_ms: u64, cap_ms: u64) -> u64 {
-    let doublings = attempts.saturating_sub(1).min(32);
-    base_ms
-        .saturating_mul(1_u64.checked_shl(doublings).unwrap_or(u64::MAX))
-        .min(cap_ms)
+    let mut delay = base_ms.min(cap_ms);
+    for _ in 0..attempts.saturating_sub(1).min(u64::BITS) {
+        if delay == cap_ms || delay == 0 {
+            break;
+        }
+        delay = double_backoff(delay, cap_ms);
+    }
+    delay
 }
 
 const TIMER_JOIN: &str = r#"LEFT JOIN "_norn_due_retry" AS r ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#;
@@ -84,7 +89,7 @@ const QUANTITY: &str =
 const ORDINARY: &str =
     r#"(t."timer_id"<'norn.quantity.expiry/' OR t."timer_id">='norn.quantity.expiry0')"#;
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// TIMER-RETRY-1: up to `limit` timers due at `now` and eligible to be
     /// tried (no retry record for their incarnation, or one whose backoff has
     /// passed), earliest first, ties by id: host-owned quantity expiries when
@@ -156,11 +161,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             Some(value) => Some(to_u64(value, "timer retry")?),
             None => None,
         };
-        Ok(match (fresh, retried) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (left, None) => left,
-            (None, right) => right,
-        })
+        Ok(earliest(fresh, retried))
     }
 
     /// TIMER-RETRY-1: the retry records whose item key starts with `prefix`
@@ -193,7 +194,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// TIMER-RETRY-1: record that `item` at `incarnation` was due at `now`
     /// and could not be handled. It may be tried again after the backoff of
     /// its failures at this incarnation ([`backoff`] over `base_ms` and
@@ -220,16 +221,17 @@ impl<E: SqlEngine> CellStore<E> {
                 |row| Ok((row.get::<i64>(0)?, row.get::<i64>(1)?)),
             )?;
             let incarnation_sql = to_i64(incarnation, "retry incarnation")?;
-            let attempts = match previous {
-                Some((seen, attempts)) if seen == incarnation_sql => {
-                    u32::try_from(attempts).unwrap_or(u32::MAX).saturating_add(1)
-                }
-                Some(_) | None => 1,
-            };
+            let attempts = retry_attempt(
+                incarnation,
+                previous.and_then(|(seen, count)| {
+                    Some((u64::try_from(seen).ok()?, u32::try_from(count).unwrap_or(u32::MAX)))
+                }),
+            );
             let retry = DueRetry {
                 incarnation,
                 attempts,
-                eligible_at: now.saturating_add(backoff(attempts, base_ms, cap_ms)),
+                eligible_at: deadline(now, 0, backoff(attempts, base_ms, cap_ms))
+                    .ok_or(CellError::OutOfRange("retry eligibility"))?,
             };
             self.conn.execute(
                 &format!(

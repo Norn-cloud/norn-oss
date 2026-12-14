@@ -25,12 +25,13 @@ mod anf;
 mod base;
 mod client;
 mod core_ty;
-mod core_zen;
 mod defs;
 mod dx;
 mod dx_abac;
 mod dx_action;
+mod dx_catalog;
 mod dx_effects;
+mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
 mod dx_rows;
@@ -40,6 +41,7 @@ mod envelope_ext;
 mod expr;
 mod graph;
 mod guard;
+mod invariant;
 mod lambda;
 mod model;
 mod pattern;
@@ -64,10 +66,10 @@ pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes, envelopes_with_base};
 pub use self::model::{
     AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CollaborativeDecl, CommandDecl, CompiledV2Rule,
-    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl,
-    MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl, OwnedRowsDecl,
-    OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl,
-    TransferDecl, WriteDecl,
+    DistinctFromDecl, DomainDecl, GuardDecl, LedgerDecl, LexiconDecl, LexiconLayer, LifecycleDecl,
+    LinkDecl, LinkWriteDecl, MakerCheckerDecl, NamingSeriesDecl, NoOverlapDecl, ObjectDecl,
+    OwnedRowsDecl, OwnedRowsWriteDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl,
+    TimerDecl, TransferDecl, WriteDecl,
 };
 use self::syntax::{Builder, Exports, Scope};
 
@@ -124,6 +126,8 @@ pub enum DefinitionKind {
     NoOverlap,
     /// `Norn.view`: a Tier-2 relational view over one object type.
     View,
+    /// `Norn.lexicon`: a layered localized label catalog (`LEXICON-1`).
+    Lexicon,
 }
 
 /// The canonical payload one definition lowers to.
@@ -152,6 +156,8 @@ pub enum Payload {
     NoOverlap(NoOverlapDecl),
     /// A Tier-2 relational view (`Norn.view`).
     View(Box<norn_ir::v2::view::ViewIrV2>),
+    /// A layered localized label catalog (`Norn.lexicon`).
+    Lexicon(Box<LexiconDecl>),
 }
 
 /// One lowered top-level v2 definition.
@@ -174,7 +180,7 @@ pub struct Output {
     pub definitions: Vec<Definition>,
     /// Source spans keyed by `<file>#<binding>[.<member>]`, never hashed.
     pub origins: OriginMap,
-    /// The structured core program of every lambda-derived rule, by rule id.
+    /// The structured core program of every compiled rule, by rule id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub core_programs: BTreeMap<String, CoreProgram>,
     /// The file of a module graph that declared each definition, by id;
@@ -201,7 +207,8 @@ impl Output {
                 | Payload::Refusal(_)
                 | Payload::Setting(_)
                 | Payload::Access(_)
-                | Payload::NoOverlap(_) => {}
+                | Payload::NoOverlap(_)
+                | Payload::Lexicon(_) => {}
             }
         }
         rules
@@ -336,7 +343,7 @@ pub fn compile_program_graph(
             program.source_file(file)?,
         );
     }
-    let order = match graph::order(&sources) {
+    let order = match graph::order(&sources, &options.tool_root) {
         Ok(order) => order,
         Err(diagnostics) => return Ok(Outcome::Err { diagnostics }),
     };
@@ -418,14 +425,33 @@ impl Session {
                     &mut self.output.origins,
                 )
             } else {
-                defs::lower(scope, builder, &binding, call, &mut self.output.origins).map(
-                    |(kind, id, payload)| dx::Declared {
-                        kind,
-                        id,
-                        payload,
-                        cores: Vec::new(),
-                    },
+                defs::lower(
+                    scope,
+                    &self.registry,
+                    builder,
+                    &binding,
+                    call,
+                    &mut self.output.origins,
                 )
+                .map(|(kind, id, payload)| dx::Declared {
+                    kind,
+                    id,
+                    cores: match &payload {
+                        Payload::Rule(rule) => vec![(rule.rule_id.clone(), rule.program.clone())],
+                        Payload::Action(_)
+                        | Payload::Domain(_)
+                        | Payload::Object(_)
+                        | Payload::Refusal(_)
+                        | Payload::ActionDecl(_)
+                        | Payload::Setting(_)
+                        | Payload::Ledger(_)
+                        | Payload::Access(_)
+                        | Payload::NoOverlap(_)
+                        | Payload::View(_)
+                        | Payload::Lexicon(_) => Vec::new(),
+                    },
+                    payload,
+                })
             };
             let declared = match lowered {
                 Ok(declared) => declared,
@@ -532,7 +558,7 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Access
         | Builder::NoOverlap
         | Builder::View => true,
-        Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
+        Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }
 }
@@ -618,26 +644,90 @@ fn statement_error(node: P<Node>) -> ProfileDiagnostic {
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators::from_regex;
+    use norn_testkit::hegel::{Database, Hegel, Settings};
     use serde_json::Value;
 
-    /// Each `probes.json` case compiles one module (or a `files` module graph) and matches a golden file or JSON-pointer
-    /// probes (`null` probes an absent value; `/envelopes/…` probes the lowered envelopes).
     #[test]
-    #[rustfmt::skip]
-    fn fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
+    fn fixtures_lower_to_golden_payloads_and_probes_under_any_tool_root() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
-        for manifest_file in ["probes.json"] {
-            for case in serde_json::from_str::<Vec<Value>>(&std::fs::read_to_string(dir.join(manifest_file)).unwrap()).unwrap() {
-                let files: Vec<&str> = case["files"].as_array().map_or_else(|| case["file"].as_str().into_iter().collect(), |files| files.iter().filter_map(Value::as_str).collect());
-                let name = files.first().unwrap().rsplit('/').next().unwrap();
-                let texts: Vec<(String, String)> = files.iter().map(|file| (if files.len() == 1 { format!("/{name}") } else { format!("/{}", file.rsplit("../").next().unwrap()) }, std::fs::read_to_string(dir.join(file)).unwrap())).collect();
-                let opts = super::Options { base_objects: super::base_objects_from_envelopes(&case["baseFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|f| serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap()).collect::<Vec<_>>()), ..super::Options::default() }; let out = if let [(path, text)] = texts.as_slice() { super::compile_source(path, text, &opts) } else { super::compile_module_graph(&texts.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>(), &opts) }.unwrap();
-                let envelopes = if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        Hegel::new(|tc| {
+            let root = format!("/{}", tc.draw(from_regex("[a-z]{1,8}").fullmatch(true)));
+            for case in serde_json::from_str::<Vec<Value>>(&read("probes.json")).unwrap() {
+                let files: Vec<&str> = case["files"].as_array().map_or_else(
+                    || case["file"].as_str().into_iter().collect(),
+                    |files| files.iter().filter_map(Value::as_str).collect(),
+                );
+                let name = files[0].rsplit('/').next().unwrap();
+                let texts: Vec<(String, String)> = files
+                    .iter()
+                    .map(|file| {
+                        (
+                            format!(
+                                "{root}/{}",
+                                if files.len() == 1 {
+                                    name
+                                } else {
+                                    file.rsplit("../").next().unwrap()
+                                }
+                            ),
+                            read(file),
+                        )
+                    })
+                    .collect();
+                let bases: Vec<Value> = case["baseFiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|f| serde_json::from_str(&read(f)).unwrap())
+                    .collect();
+                let opts = super::Options {
+                    tool_root: root.clone(),
+                    base_objects: super::base_objects_from_envelopes(&bases),
+                    ..super::Options::default()
+                };
+                let graph: Vec<(&str, &str)> = texts
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.as_str()))
+                    .collect();
+                let out = if let [(path, text)] = graph.as_slice() {
+                    super::compile_source(path, text, &opts)
+                } else {
+                    super::compile_module_graph(&graph, &opts)
+                }
+                .unwrap();
+                let envelopes = if let super::Outcome::Ok(output) = &out {
+                    let rules = output.compiled_rules();
+                    assert_eq!(rules.len(), output.core_programs.len(), "{name}");
+                    assert!(rules.iter().all(|r| r.payload.program == r.core), "{name}");
+                    super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default())
+                        .unwrap()
+                } else {
+                    Vec::new()
+                };
                 let mut actual = serde_json::to_value(out).unwrap();
-                if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
+                if let Some(golden) = case["golden"].as_str() {
+                    assert_eq!(
+                        crate::canonical_json(&actual).unwrap(),
+                        read(golden),
+                        "{name}"
+                    );
+                }
+                actual["base"] =
+                    serde_json::to_value(super::base_objects_from_envelopes(&envelopes)).unwrap();
                 actual["envelopes"] = Value::from(envelopes);
-                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() { assert_eq!(actual.pointer(pointer).unwrap_or(&Value::Null), expected, "{name} {pointer}"); }
+                for (pointer, expected) in case["probes"].as_object().into_iter().flatten() {
+                    assert_eq!(
+                        actual.pointer(pointer).unwrap_or(&Value::Null),
+                        expected,
+                        "{name} {pointer}"
+                    );
+                }
             }
-        }
+        })
+        .settings(Settings::new().test_cases(2).database(Database::Disabled))
+        .run();
     }
 }

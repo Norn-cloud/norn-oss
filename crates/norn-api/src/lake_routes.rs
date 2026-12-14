@@ -233,7 +233,7 @@ pub fn export_iceberg<E: SqlEngine>(
         return Err(crate::authz::read_denied());
     }
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let permit = crate::privacy::disclosure::admit_export(host, store, access, actor, object_type)?;
     let (_source, snapshot) = permit.into_parts();
     let manifest = store
@@ -284,7 +284,7 @@ fn commit_iceberg_plan<E: SqlEngine>(
 ) -> Result<String, Refusal> {
     let (pins, markings) = {
         let guard = host.cell()?;
-        let store = guard.store();
+        let store = guard.owner();
         let mapping_pin = format!("iceberg.v2@{}", plan.plan_sha256);
         let pins = store
             .dataset_pins(&request.object_type, &BTreeMap::new(), &mapping_pin)
@@ -372,7 +372,7 @@ pub fn import_iceberg<E: SqlEngine>(
     )?;
     let table = {
         let guard = host.cell()?;
-        let store = guard.store();
+        let store = guard.owner();
         store
             .analytics_table(&request.object_type)
             .map_err(|error| {

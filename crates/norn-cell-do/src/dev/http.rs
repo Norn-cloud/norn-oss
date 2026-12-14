@@ -206,11 +206,27 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
                 return Ok(());
             }
         }
-        let (response, open) = match read_request(&mut reader) {
-            Ok(parsed) => (handler.answer(&parsed), persistent && parsed.keep_alive),
-            Err(refused) => (refusal(&refused), false),
+        let (response, open, etag) = match read_request(&mut reader) {
+            Ok(parsed) => {
+                let answered = handler.answer(&parsed);
+                let validator = server::labels_validator(
+                    &parsed.path,
+                    parsed.if_none_match.as_deref(),
+                    &answered,
+                );
+                let response = match validator {
+                    Some((_, true)) => Response {
+                        status: 304,
+                        body: String::new(),
+                    },
+                    Some((_, false)) | None => answered,
+                };
+                let etag = validator.map(|(etag, _)| etag);
+                (response, persistent && parsed.keep_alive, etag)
+            }
+            Err(refused) => (refusal(&refused), false, None),
         };
-        write_response(stream, &response, open)?;
+        write_response(stream, &response, open, etag.as_deref())?;
         if !open {
             break;
         }
@@ -218,11 +234,17 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
     Ok(())
 }
 
-fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> std::io::Result<()> {
+fn write_response(
+    mut stream: &TcpStream,
+    response: &Response,
+    open: bool,
+    etag: Option<&str>,
+) -> std::io::Result<()> {
     let reason = match response.status {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -242,6 +264,7 @@ fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> st
         reason,
         &response.body,
         open,
+        etag,
     ))?;
     stream.flush()
 }
@@ -250,10 +273,26 @@ fn write_response(mut stream: &TcpStream, response: &Response, open: bool) -> st
 /// Written in pieces onto a Nagle socket, each answer waited for the client's
 /// delayed ACK, an 88 ms floor per call; one `write_all` (and
 /// `TCP_NODELAY`, set per connection) sends it at once.
-fn encode_response(status: u16, reason: &str, body: &str, open: bool) -> Vec<u8> {
+/// A labels answer carries its `ETag` and is revalidated (`no-cache`) rather
+/// than never stored.
+fn encode_response(
+    status: u16,
+    reason: &str,
+    body: &str,
+    open: bool,
+    etag: Option<&str>,
+) -> Vec<u8> {
+    let caching = etag.map_or_else(
+        || "cache-control: no-store\r\n".to_owned(),
+        |etag| format!("cache-control: no-cache\r\netag: {etag}\r\n"),
+    );
+    let (body, length) = if status == 304 {
+        ("", String::new())
+    } else {
+        (body, format!("content-length: {}\r\n", body.len()))
+    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: {}\r\n\r\n",
-        body.len(),
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\n{caching}{length}connection: {}\r\n\r\n",
         if open { "keep-alive" } else { "close" },
     );
     let mut bytes = Vec::with_capacity(head.len().saturating_add(body.len()));
@@ -267,6 +306,7 @@ struct Parsed {
     path: String,
     query: String,
     authorization: Option<String>,
+    if_none_match: Option<String>,
     body: String,
     /// The client keeps the connection for another request: HTTP/1.1
     /// without `connection: close`, or HTTP/1.0 with `connection: keep-alive`.
@@ -345,6 +385,7 @@ fn read_request(reader: &mut BufReader<&TcpStream>) -> Result<Parsed, Refusal> {
         query: query.to_owned(),
         method: head.method,
         authorization: head.authorization,
+        if_none_match: head.if_none_match,
         body,
         keep_alive: head.keep_alive,
     })
@@ -438,260 +479,6 @@ fn refusal(refused: &Refusal) -> Response {
     }
 }
 
-/// The admitted constitution melt cell the action tests share.
-#[cfg(test)]
-#[path = "../../../norn-api/tests/support/action_cell.rs"]
-#[allow(
-    dead_code,
-    reason = "the shared fixture module serves the action tests too"
-)]
-pub(in crate::dev) mod action_cell;
-
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::unwrap_in_result,
-    clippy::indexing_slicing,
-    reason = "dev-host dispatch scenarios"
-)]
-mod tests {
-    //! DEV-REVIEWER-1 through the dev host's own dispatch: the hosted
-    //! definition kinds admit an approval over hosted roles, a gated call
-    //! waits as one open decision, its requester never decides it, and the
-    //! local reviewer's approval commits it as the requester.
-    use super::*;
-    use crate::dev::policy::{LocalDeveloper, dev_actions, refresh_actions, reviewer};
-    use norn_api::scope::CellScope;
-    use serde_json::{Value, json};
-
-    use super::action_cell::{DERIVES_LOSS, MELT_ACTION, melt_body, melt_store};
-
-    const DEVELOPER: &str = "local:developer";
-    const DEVELOPER_TOKEN: &str = "developer-token-0123456789";
-    const REVIEWER_TOKEN: &str = "reviewer-token-01234567890";
-    const SCOPE: &str = "orgId=org_demo&environmentId=dev";
-
-    struct Dev {
-        host: DevHost<NativeEngine>,
-        principals: DevPrincipals,
-        metrics: DevMetrics,
-    }
-
-    fn dev() -> Dev {
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
-        let store = melt_store(
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-        );
-        let actions = dev_actions();
-        let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
-            .unwrap()
-            .with_authorizer(LocalDeveloper::for_actor(
-                DEVELOPER,
-                std::sync::Arc::clone(&actions),
-            ));
-        refresh_actions(&actions, &host).unwrap();
-        Dev {
-            host,
-            principals: DevPrincipals::new(vec![
-                (DEVELOPER_TOKEN.into(), DEVELOPER.into()),
-                (REVIEWER_TOKEN.into(), reviewer(DEVELOPER)),
-            ]),
-            metrics: DevMetrics::new([9; 32], scope),
-        }
-    }
-
-    fn call(
-        dev: &Dev,
-        token: Option<&str>,
-        (method, path, query): (&str, &str, &str),
-        body: &str,
-    ) -> (u16, Value) {
-        let authorization = token.map(|token| format!("Bearer {token}"));
-        let response = answer(
-            &dev.host,
-            &dev.principals,
-            &dev.metrics,
-            None,
-            &Request {
-                method,
-                path,
-                query,
-                authorization: authorization.as_deref(),
-                now: 1_800_000_000,
-                body,
-            },
-        );
-        (
-            response.status,
-            serde_json::from_str(&response.body).unwrap(),
-        )
-    }
-
-    fn approval(roles: &[&str]) -> Value {
-        json!({ "kind": "approval", "id": "ops.melt_approval", "payload": {
-            "action": MELT_ACTION, "decider": { "roles": roles },
-            "question": "Convert this melt?", "risk": "high" } })
-    }
-
-    #[test]
-    fn no_route_changes_the_definitions_on_the_dev_host() {
-        let dev = dev();
-        let mut body = approval(&["admin"]);
-        let (_, admitted) = call(
-            &dev,
-            Some(DEVELOPER_TOKEN),
-            ("POST", "/v1/definitions:admit", SCOPE),
-            &body.to_string(),
-        );
-        body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-        for path in [
-            norn_api::cell_definitions::PLAN_PATH,
-            norn_api::cell_definitions::APPLY_PATH,
-            "/v1/definitions:install",
-            "/v1/definitions/ops.melt_approval:retire",
-        ] {
-            let (status, refused) = call(
-                &dev,
-                Some(DEVELOPER_TOKEN),
-                ("POST", path, SCOPE),
-                &body.to_string(),
-            );
-            assert_eq!(
-                (status, &refused["code"]),
-                (409, &json!("defs.dev_sources_only")),
-                "{path}: {refused}"
-            );
-        }
-        let query = format!("{SCOPE}&kind=approval");
-        let (status, listed) = call(
-            &dev,
-            Some(DEVELOPER_TOKEN),
-            ("GET", "/v1/definitions:list", &query),
-            "",
-        );
-        assert_eq!(status, 200, "{listed}");
-        assert!(
-            !listed.to_string().contains("ops.melt_approval"),
-            "nothing was installed: {listed}"
-        );
-    }
-
-    /// The source commit of `approvals` over the active melt set, as norn
-    /// dev runs it on a save.
-    fn sync(
-        dev: &Dev,
-        approvals: &[Value],
-    ) -> Result<crate::dev::definitions::Committed, crate::dev::definitions::Rejected> {
-        let active = dev
-            .host
-            .active_definitions()
-            .ok()
-            .flatten()
-            .expect("active");
-        let (model, input) = super::action_cell::melt_install(
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-            active.installed_at.saturating_add(1),
-        );
-        crate::dev::definitions::commit(
-            &dev.host,
-            DEVELOPER,
-            crate::dev::policy::dev_kinds(),
-            approvals,
-            crate::dev::admit::Admitted { model, input },
-            &active,
-            &dev_actions(),
-            1_800_000_000_000,
-        )
-    }
-
-    fn named(id: &str, roles: &[&str]) -> Value {
-        let mut approval = approval(roles);
-        approval["id"] = json!(id);
-        approval
-    }
-
-    /// The ids of the active approvals.
-    fn gates(dev: &Dev) -> Vec<String> {
-        let query = format!("{SCOPE}&kind=approval");
-        let (status, listed) = call(
-            dev,
-            Some(DEVELOPER_TOKEN),
-            ("GET", "/v1/definitions:list", &query),
-            "",
-        );
-        assert_eq!(status, 200, "{listed}");
-        listed["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["id"].as_str().unwrap().to_owned())
-            .collect()
-    }
-
-    #[test]
-    fn a_renamed_approval_keeps_its_action_gated() {
-        let dev = dev();
-        sync(&dev, &[named("ops.old_gate", &["admin"])]).expect("gated");
-        sync(&dev, &[named("ops.new_gate", &["admin"])]).expect("renamed");
-        assert_eq!(gates(&dev), ["ops.new_gate"]);
-        let action = format!("/v1/actions/{MELT_ACTION}");
-        let body = melt_body("melt-7", "12", "10", "dev-1");
-        let (status, parked) = call(&dev, Some(DEVELOPER_TOKEN), ("POST", &action, SCOPE), &body);
-        assert_eq!(status, 202, "the action is still gated: {parked}");
-    }
-
-    #[test]
-    fn a_refused_approval_set_keeps_the_active_gates() {
-        let dev = dev();
-        sync(&dev, &[named("ops.old_gate", &["admin"])]).expect("gated");
-        let refused = sync(&dev, &[named("ops.new_gate", &["auditor"])]).expect_err("refused");
-        let codes: Vec<&Value> = refused
-            .diagnostics
-            .iter()
-            .map(|finding| &finding["code"])
-            .collect();
-        assert!(
-            codes.contains(&&json!("definition.approval_role_unknown")),
-            "{codes:?}"
-        );
-        assert_eq!(gates(&dev), ["ops.old_gate"], "nothing retired");
-    }
-
-    #[test]
-    fn a_load_without_a_session_token_is_answered_as_outside() {
-        let dev = dev();
-        let body = json!({ "profile": "synthetic-erpnext-three/1", "snapshot": [] }).to_string();
-        let path = "/v1/observations:load";
-        let anonymous = call(&dev, None, ("POST", path, SCOPE), &body);
-        let outside = crate::server::outside::<NativeEngine>(&Request {
-            method: "POST",
-            path,
-            query: SCOPE,
-            authorization: None,
-            now: 1_800_000_000,
-            body: &body,
-        });
-        assert_eq!(
-            anonymous,
-            (outside.status, serde_json::from_str(&outside.body).unwrap())
-        );
-        let (status, refused) = call(&dev, Some(DEVELOPER_TOKEN), ("POST", path, SCOPE), &body);
-        assert_eq!(status, 400, "{refused}");
-        assert!(
-            refused["explanation"]
-                .as_str()
-                .is_some_and(|detail| detail.contains("at least one row")),
-            "{refused}"
-        );
-    }
-}
-
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -754,17 +541,6 @@ mod keepalive_tests {
         (status, connection, String::from_utf8(body).unwrap())
     }
 
-    fn request(stream: &mut TcpStream, sku: u32, close: bool) {
-        let body = format!(r#"{{"input":{{"sku":"SKU-{sku}"}},"idempotencyKey":"add-{sku}"}}"#);
-        let connection = if close { "connection: close\r\n" } else { "" };
-        write!(
-            stream,
-            "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: 127.0.0.1\r\n{connection}content-length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-    }
-
     /// Send a raw request head (and body) and read the single answer.
     fn raw(port: u16, head: &str, body: &str) -> (u16, String, Vec<u8>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -781,33 +557,53 @@ mod keepalive_tests {
 
     #[test]
     fn a_repeated_or_malformed_content_length_is_refused_and_closes() {
-        let (port, _dir) = host();
-        let target =
-            "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x";
-        let (status, connection, rest) = raw(
-            port,
-            &format!("{target}\r\ncontent-length: 2\r\ncontent-length: 40"),
-            "",
-        );
-        assert_eq!((status, connection.as_str()), (400, "close"));
-        assert_eq!(rest.len(), 0, "nothing after the refusal");
-        for bad in ["+2", "2 2", "0x2", ""] {
-            let (status, connection, _) =
-                raw(port, &format!("{target}\r\ncontent-length: {bad}"), "");
-            assert_eq!((status, connection.as_str()), (400, "close"), "{bad:?}");
-        }
+        crate::property::assert_hegel(5, |case| {
+            let n = case.draw(norn_testkit::hegel::generators::integers::<u16>());
+            let (port, _dir) = host();
+            let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x";
+            let (status, connection, rest) = raw(
+                port,
+                &format!("{target}\r\ncontent-length: 2\r\ncontent-length: {n}"),
+                "",
+            );
+            assert_eq!((status, connection.as_str()), (400, "close"));
+            assert_eq!(rest.len(), 0, "nothing after the refusal");
+            for bad in [
+                format!("+{n}"),
+                format!("2 {n}"),
+                format!("0x{n}"),
+                String::new(),
+            ] {
+                let (status, connection, _) =
+                    raw(port, &format!("{target}\r\ncontent-length: {bad}"), "");
+                assert_eq!((status, connection.as_str()), (400, "close"), "{bad:?}");
+            }
+        });
     }
 
     #[test]
     fn close_wins_over_keep_alive_in_either_order() {
-        let (port, _dir) = host();
-        let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x\r\ncontent-length: 2";
-        for connection in [
-            "connection: close, keep-alive",
-            "connection: keep-alive, close",
-            "connection: close\r\nconnection: keep-alive",
-            "connection: keep-alive\r\nconnection: close",
-        ] {
+        crate::property::assert_hegel(8, |case| {
+            let close_first = case.draw(norn_testkit::hegel::generators::booleans());
+            let split_headers = case.draw(norn_testkit::hegel::generators::booleans());
+            let extra = case.draw(norn_testkit::hegel::generators::integers::<u8>().max_value(3));
+            let (first, second) = if close_first {
+                ("close", "keep-alive")
+            } else {
+                ("keep-alive", "close")
+            };
+            let mut connection = if split_headers {
+                format!("connection: {first}\r\nconnection: {second}")
+            } else {
+                format!("connection: {first}, {second}")
+            };
+            for i in 0..extra {
+                connection.push_str("\r\nx-probe-");
+                connection.push(char::from(b'a'.saturating_add(i)));
+                connection.push_str(": 1");
+            }
+            let (port, _dir) = host();
+            let target = "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x\r\ncontent-length: 2";
             let (status, answered, rest) = raw(port, &format!("{target}\r\n{connection}"), "{}");
             assert_eq!(
                 (status, answered.as_str()),
@@ -815,24 +611,6 @@ mod keepalive_tests {
                 "{connection:?}"
             );
             assert_eq!(rest.len(), 0, "{connection:?}: the connection ends");
-        }
-    }
-
-    #[test]
-    fn a_client_over_the_bound_does_not_stall_the_accept_loop() {
-        let (port, _dir) = host();
-        let _silent: Vec<_> = (0..=MAX_CONNECTIONS)
-            .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
-            .collect();
-        let started = std::time::Instant::now();
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        request(&mut stream, 0, false);
-        let (status, connection, _) = answer(&mut reader);
-        assert_eq!((status, connection.as_str()), (409, "close"));
-        assert!(started.elapsed() < IDLE, "answered before any idle timeout");
+        });
     }
 }

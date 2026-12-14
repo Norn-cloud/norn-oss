@@ -343,7 +343,7 @@ impl Lineage {
                 let when_read = map
                     .get("when")
                     .filter(|expr| !expr.is_null())
-                    .map(|expr| expr.as_str().map_or_else(whole_root_reads, input_reads));
+                    .map(json_input_reads);
                 for written in map
                     .get("properties")
                     .and_then(Value::as_array)
@@ -358,8 +358,7 @@ impl Lineage {
                     }
                     let value_read = written
                         .get("value")
-                        .and_then(Value::as_str)
-                        .map_or_else(whole_root_reads, input_reads);
+                        .map_or_else(whole_root_reads, json_input_reads);
                     if let Some(nested) = written.get("nested").filter(|value| !value.is_null()) {
                         let parent_read = nested.get("field").and_then(Value::as_str).map_or_else(
                             whole_root_reads,
@@ -371,8 +370,7 @@ impl Lineage {
                         self.push_dataset_reads(dataset, &parent_read, mapping, member, &mut paths);
                         let where_read = nested
                             .get("where")
-                            .and_then(Value::as_str)
-                            .map_or_else(whole_root_reads, input_reads);
+                            .map_or_else(whole_root_reads, json_input_reads);
                         let mut child_read = value_read;
                         child_read.whole_root |= where_read.whole_root;
                         child_read.fields.extend(where_read.fields);
@@ -455,14 +453,13 @@ fn shared_property_type(property: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// The source fields an expression reads from `input`, failing closed to a
-/// whole-root read when the expression cannot be parsed or reads `input`
-/// dynamically (`input[k]`, `$root`, pass-through).
-fn input_reads(expression: &str) -> norn_expr::ExpressionReads {
-    norn_expr::expression_reads(expression, "input").unwrap_or(norn_expr::ExpressionReads {
-        fields: BTreeSet::new(),
-        whole_root: true,
-    })
+/// The source fields a serialized [`CoreProgram`] reads from `input`, failing
+/// closed to a whole-root read when the JSON value does not decode.
+fn json_input_reads(value: &Value) -> norn_expr::ExpressionReads {
+    serde_json::from_value::<norn_ir::v2::core::CoreProgram>(value.clone()).map_or_else(
+        |_| whole_root_reads(),
+        |prog| norn_expr::program_reads(&prog, "input"),
+    )
 }
 
 /// Refuse each candidate model that trains on unpseudonymized personal data,
@@ -552,23 +549,22 @@ pub(crate) fn check(
     findings
 }
 
-/// Conservatively resolve the schema columns read by a transform expression.
+/// Conservatively resolve the schema columns read by a transform [`CoreProgram`].
 /// An empty dependency path (whole-row or unresolved alias read) maps to every
 /// column in `schema` so static and runtime marking guards never miss a read.
 pub(crate) fn expression_columns<'a>(
     schema: &'a crate::transform::NodeSchema,
-    source: &str,
-) -> Result<Vec<&'a crate::transform::Column>, String> {
-    let paths = norn_expr::expression_read_paths(source, crate::transform::ROW_ROOT)
-        .map_err(|error| error.to_string())?;
+    program: &norn_ir::v2::core::CoreProgram,
+) -> Vec<&'a crate::transform::Column> {
+    let paths = norn_expr::program_read_paths(program, crate::transform::ROW_ROOT);
     if paths.iter().any(Vec::is_empty) {
-        return Ok(schema.columns.iter().collect());
+        return schema.columns.iter().collect();
     }
-    Ok(paths
+    paths
         .iter()
         .filter_map(|path| path.first())
         .filter_map(|name| schema.column(name))
-        .collect())
+        .collect()
 }
 
 impl crate::transform::TransformPlan {
@@ -613,9 +609,7 @@ impl crate::transform::TransformPlan {
                 crate::transform::Step::Filter { input, predicate } => {
                     if let Some(input_node) = self.nodes.get(input) {
                         let pointer = format!("/nodes/{node_id}/predicate");
-                        let cols =
-                            expression_columns(&input_node.schema, predicate.expression.source())
-                                .unwrap_or_else(|_| input_node.schema.columns.iter().collect());
+                        let cols = expression_columns(&input_node.schema, predicate.core.program());
                         for col in cols {
                             self.push_column_origins(&mut out, &pointer, col);
                         }
@@ -683,27 +677,21 @@ impl crate::transform::TransformPlan {
 }
 
 /// The column type of a computed scalar in `ViewIR` transforms.
-pub(crate) fn transform_column_type(inferred: &norn_expr::InferredType) -> Option<norn_expr::Type> {
-    use norn_expr::{InferredType, Type};
-    if let InferredType::Optional(inner) = inferred {
-        return Some(Type::Optional(Box::new(transform_column_type(inner)?)));
-    }
-    if let InferredType::Enum(values) = inferred {
-        return Some(Type::enumeration(values.iter().cloned()));
-    }
-    if matches!(inferred, InferredType::Bool) {
-        Some(Type::Bool)
-    } else if matches!(inferred, InferredType::String | InferredType::Const(_)) {
-        Some(Type::text())
-    } else if matches!(inferred, InferredType::Date) {
-        Some(Type::Date)
-    } else if matches!(inferred, InferredType::Timestamp) {
-        Some(Type::Timestamp {
-            timezone: norn_ir::TimezonePolicy::Utc,
-        })
-    } else if matches!(inferred, InferredType::Number) {
-        Some(Type::Number)
-    } else {
-        None
+pub(crate) fn transform_column_type(abs: &norn_core::Abs) -> Option<norn_expr::Type> {
+    match abs {
+        norn_core::Abs::Opt { may_none, inner } => {
+            let ty = transform_column_type(inner)?;
+            Some(if *may_none { ty.optional() } else { ty })
+        }
+        norn_core::Abs::Bool
+        | norn_core::Abs::Int { .. }
+        | norn_core::Abs::Dec { .. }
+        | norn_core::Abs::Currency
+        | norn_core::Abs::Text { .. }
+        | norn_core::Abs::Enum(_)
+        | norn_core::Abs::Date { .. }
+        | norn_core::Abs::Instant
+        | norn_core::Abs::Duration => crate::core_expr::abs_to_zen_type(abs),
+        norn_core::Abs::List { .. } | norn_core::Abs::Record(_) | norn_core::Abs::Json => None,
     }
 }

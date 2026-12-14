@@ -224,75 +224,1286 @@
             "rules": [
               {
                 "_id": "string",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}string'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}string"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "boolean",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}boolean'",
-                "o_kind": "'boolean'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}boolean"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "boolean"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "decimal",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}decimal'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.xsd.deferred'"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}decimal"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.xsd.deferred"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "integer",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}integer'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.xsd.deferred'"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}integer"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.xsd.deferred"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "date",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}date'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.xsd.deferred'"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}date"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.xsd.deferred"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "dateTime",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}dateTime'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.xsd.deferred'"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}dateTime"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.xsd.deferred"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "anyURI",
-                "c_scalar": "'{http://www.w3.org/2001/XMLSchema}anyURI'",
-                "o_kind": "'text'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "''"
+                "c_scalar": {
+                  "params": [
+                    {
+                      "name": "$",
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      }
+                    }
+                  ],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "param",
+                          "param": 0
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "{http://www.w3.org/2001/XMLSchema}anyURI"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "bool"
+                        },
+                        "op": {
+                          "kind": "bin",
+                          "fun": "eq",
+                          "lhs": 0,
+                          "rhs": 1
+                        }
+                      }
+                    ],
+                    "result": 2
+                  }
+                },
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "text"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "_id": "unresolved",
-                "c_scalar": "",
-                "o_kind": "'json-ext'",
-                "o_scale": "0",
-                "o_format": "''",
-                "o_timezone": "''",
-                "o_code": "'format.xsd.deferred'"
+                "o_kind": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "json-ext"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_scale": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 0
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "int",
+                            "value": 0
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_format": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_timezone": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": ""
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                },
+                "o_code": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "format.xsd.deferred"
+                          }
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               }
             ],
             "passThrough": true
@@ -307,17 +1518,240 @@
               {
                 "id": "x_facts",
                 "key": "facts",
-                "value": "[]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "text",
+                            "maxBytes": 256
+                          },
+                          "maxLen": 0
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": []
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               },
               {
                 "id": "x_commands",
                 "key": "commands",
-                "value": "[{actionId: 'norn.formats.type_table.row', kind: kind, scale: scale, format: format, timezone: timezone, code: code}]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "const",
+                          "value": {
+                            "kind": "text",
+                            "value": "norn.formats.type_table.row"
+                          }
+                        }
+                      },
+                      {
+                        "id": 1,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "kind"
+                          }
+                        }
+                      },
+                      {
+                        "id": 2,
+                        "ty": {
+                          "kind": "int",
+                          "lo": 0,
+                          "hi": 28
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "scale"
+                          }
+                        }
+                      },
+                      {
+                        "id": 3,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "format"
+                          }
+                        }
+                      },
+                      {
+                        "id": 4,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "timezone"
+                          }
+                        }
+                      },
+                      {
+                        "id": 5,
+                        "ty": {
+                          "kind": "text",
+                          "maxBytes": 256
+                        },
+                        "op": {
+                          "kind": "read",
+                          "path": {
+                            "alias": "input",
+                            "property": "code"
+                          }
+                        }
+                      },
+                      {
+                        "id": 6,
+                        "ty": {
+                          "kind": "record",
+                          "members": {
+                            "actionId": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "kind": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "scale": {
+                              "kind": "int",
+                              "lo": 0,
+                              "hi": 28
+                            },
+                            "format": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "timezone": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            },
+                            "code": {
+                              "kind": "text",
+                              "maxBytes": 256
+                            }
+                          }
+                        },
+                        "op": {
+                          "kind": "record",
+                          "fields": {
+                            "actionId": 0,
+                            "kind": 1,
+                            "scale": 2,
+                            "format": 3,
+                            "timezone": 4,
+                            "code": 5
+                          }
+                        }
+                      },
+                      {
+                        "id": 7,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "record",
+                            "members": {
+                              "actionId": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "kind": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "scale": {
+                                "kind": "int",
+                                "lo": 0,
+                                "hi": 28
+                              },
+                              "format": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "timezone": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              },
+                              "code": {
+                                "kind": "text",
+                                "maxBytes": 256
+                              }
+                            }
+                          },
+                          "maxLen": 1
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": [
+                            6
+                          ]
+                        }
+                      }
+                    ],
+                    "result": 7
+                  }
+                }
               },
               {
                 "id": "x_timers",
                 "key": "timers",
-                "value": "[]"
+                "value": {
+                  "params": [],
+                  "body": {
+                    "lets": [
+                      {
+                        "id": 0,
+                        "ty": {
+                          "kind": "list",
+                          "elem": {
+                            "kind": "text",
+                            "maxBytes": 256
+                          },
+                          "maxLen": 0
+                        },
+                        "op": {
+                          "kind": "list",
+                          "items": []
+                        }
+                      }
+                    ],
+                    "result": 0
+                  }
+                }
               }
             ]
           }

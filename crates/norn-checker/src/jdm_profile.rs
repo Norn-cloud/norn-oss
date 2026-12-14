@@ -1,13 +1,8 @@
 //! The Norn profile of `RuleIR` v2 decision graphs.
 //!
-//! A `RuleIR` v2 rule is a `GoRules` JDM graph ([`norn_ir::JdmGraph`]) evaluated
-//! literally by `zen-engine` under the Norn profile (as
-//! narrowed by the 2026-09-27 compute-boundary ruling and ). This module is
-//! the profile validator: everything a graph must satisfy before
+//! This module checks a `RuleIR` v2 graph ([`norn_ir::JdmGraph`]) before
 //! `norn_expr::decision` may load it. Each finding has its own stable
-//! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
-//! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
-//! cases.
+//! code ([`codes`]). Artifact-set cases live in `fixtures/ir/artifact-set/`.
 //!
 //! # T2: one graph (`validate_jdm_graph`, run by [`crate::typed_roots::validate_rule_ir_v2_payload`])
 //!
@@ -22,7 +17,7 @@
 //!    rejected at DMN ingress).
 //! 2. **Decode** into the closed wire types; a member that does not decode is
 //!    `rule.validation.invalid_payload` at its path.
-//! 3. **Imports**: `zen-engine` imports name policy documents (dictionaries of
+//! 3. **Imports**: JDM imports name policy documents (dictionaries of
 //!    output-column types). Norn has no such artifact — value types come from
 //!    `EntityIR` v2 — so no import resolves ([`codes::JDM_UNRESOLVED_IMPORT`]).
 //! 4. **Well-formedness** (only when 1–2 are clean, so one defect is not
@@ -35,22 +30,22 @@
 //!    ([`codes::JDM_INVALID_EDGE`]); the graph is acyclic
 //!    ([`codes::JDM_CYCLE`]); every node is on a path from the input to the
 //!    output ([`codes::JDM_UNREACHABLE_NODE`]).
-//! 5. **Switch branches.** `zen-engine` takes a statement with an empty
-//!    `condition` unconditionally, so the empty statement is the default
-//!    branch. Every switch has exactly one default; under `first` it is the
-//!    last statement (anything after it is dead); `isDefault` agrees with the
-//!    empty condition ([`codes::JDM_SWITCH_DEFAULT`]). A default only
-//!    guarantees that a branch is selected; totality and output-schema
-//!    conformance come from typing and output validation.
-//!    Every statement has an outgoing edge ([`codes::JDM_SWITCH_UNCONNECTED_BRANCH`]).
+//! 5. **Switch branches.** A statement with `isDefault: true` is the default
+//!    branch and must carry a constant Boolean `true` `CoreProgram` condition.
+//!    Every switch has exactly one default; under `first` it is the last
+//!    statement (anything after it is dead) ([`codes::JDM_SWITCH_DEFAULT`]). A
+//!    default only guarantees that a branch is selected; totality and
+//!    output-schema conformance come from typing and output validation. Every
+//!    statement has an outgoing edge ([`codes::JDM_SWITCH_UNCONNECTED_BRANCH`]).
 //! 6. **Cells.** Every decision-table cell is keyed by a declared column id
-//!    ([`codes::JDM_UNKNOWN_COLUMN`]). Every expression site compiles as ZEN
-//!    Expression ([`codes::JDM_INVALID_EXPRESSION`]): expression-node values
-//!    (a blank key or value is rejected too, because the engine silently
-//!    skips it), switch conditions, column `field`s, `inputField`s, output
-//!    cells, input cells of a column without a `field` (standard
-//!    expressions), and input cells of a column with one (unary tests,
-//!    [`norn_expr::check_unary_syntax`]). A blank cell matches anything.
+//!    ([`codes::JDM_UNKNOWN_COLUMN`]). Every expression site admits as a typed
+//!    `CoreProgram` ([`codes::JDM_INVALID_EXPRESSION`]): expression-node values
+//!    (a blank key is rejected too, because the engine silently skips it),
+//!    switch conditions, output cells, input cells of a column without a
+//!    `field` (Boolean standard `CoreProgram`), and input cells of a column
+//!    with a `field` (Boolean unary `CoreProgram` with sole `$` parameter).
+//!    Wildcard input cells are omitted from the row; any present cell must
+//!    admit. Column `field`s and `inputField`s are dotted identifier paths.
 //! 7. **Sub-decisions.** A `decisionNode` `key` is the `artifactId` of a rule
 //!    the envelope declares as a required `rule` dependency
 //!    ([`codes::JDM_UNRESOLVED_SUB_DECISION`]), never the rule itself
@@ -83,14 +78,15 @@
 //!
 //! # Expression typing
 //!
-//! Expression sites are syntax-checked here; type-checking them against the
-//! declared slice with `norn_expr::check_expression` is and
-//! . `zen-engine` evaluates every node's expressions with the
+//! This module checks expression syntax. The evaluator uses each
 //! node's input as the **root scope** (a decide graph's input node reads
 //! `slice.…` and `event.…`, and downstream nodes read what upstream nodes
 //! wrote), so those checks need a per-node context type, not a single `input`
 //! variable.
 
+mod ordered_fold;
+
+use ordered_fold::{check_fold_closure, check_ordered_fold, fold_helper_matches};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::jdm::{
@@ -112,11 +108,10 @@ use crate::{Diagnostic, DiagnosticCode, Span};
 
 /// Stable diagnostic codes of the Norn profile.
 pub mod codes {
-    /// A JDM `functionNode`: arbitrary JavaScript is outside the Norn profile
-    /// ().
+    /// A JDM `functionNode` runs arbitrary JavaScript outside the Norn profile.
     pub const JDM_FUNCTION_NODE_REJECTED: &str = "rule.validation.jdm_function_node_rejected";
     /// A JDM `customNode` (and its template fields): inline custom nodes are
-    /// rejected ( compute boundary; decided v1).
+    /// rejected.
     pub const JDM_CUSTOM_NODE_REJECTED: &str = "rule.validation.jdm_custom_node_rejected";
     /// A node `type` that is not a JDM node type.
     pub const JDM_UNKNOWN_NODE_TYPE: &str = "rule.validation.jdm_unknown_node_type";
@@ -794,95 +789,108 @@ fn check_node(
     }
 }
 
-fn check_ordered_fold(fold: &norn_ir::jdm::OrderedFold, content: &str, sink: &mut Sink<'_>) {
-    use norn_expr::schema::Schema;
-    use norn_ir::jdm::FoldOrderKind;
-    let path = format!("{content}.orderedFold");
-    let invalid = |sink: &mut Sink<'_>, reason: &str| {
-        sink.push(codes::ORDERED_FOLD_INVALID, reason, &path);
-    };
-    if fold.semantics_version != "1.0" || fold.arithmetic.scale > 18 {
-        invalid(
-            sink,
-            "ordered folds require semantics 1.0 and an exact scale of 0..18",
+fn check_standard_admitted(
+    program: &norn_ir::v2::core::CoreProgram,
+    path: &str,
+    sink: &mut Sink<'_>,
+) -> Option<norn_core::AdmittedCore> {
+    check_program(
+        program,
+        path,
+        sink,
+        crate::core_expr::admit_program_standalone,
+    )
+}
+
+fn check_program(
+    program: &norn_ir::v2::core::CoreProgram,
+    path: &str,
+    sink: &mut Sink<'_>,
+    admit: impl FnOnce(
+        &norn_ir::v2::core::CoreProgram,
+        u64,
+    ) -> Result<norn_core::AdmittedCore, crate::core_expr::CoreAdmissionError>,
+) -> Option<norn_core::AdmittedCore> {
+    if !program.params.is_empty() {
+        sink.push(
+            codes::JDM_INVALID_EXPRESSION,
+            "standard decision Core program cannot declare parameters".to_owned(),
+            path,
         );
+        return None;
     }
-    if fold.max_items == 0
-        || fold.max_items > 4096
-        || fold.max_accumulator_bytes == 0
-        || fold.max_accumulator_bytes > 1_048_576
-    {
-        invalid(
-            sink,
-            "fold bounds require 1..4096 items and 1..1048576 accumulator bytes",
-        );
-    }
-    let item = Schema::parse(&JsonValue::Object(fold.item_schema.clone()), &path);
-    let state = Schema::parse(&JsonValue::Object(fold.accumulator_schema.clone()), &path);
-    if !matches!(state, Ok(Schema::Object { .. })) {
-        invalid(sink, "the accumulator must have a closed record schema");
-    }
-    let Ok(Schema::Object {
-        properties,
-        required,
-    }) = item
-    else {
-        invalid(sink, "each item must have a closed record schema");
-        return;
-    };
-    let mut keys = BTreeSet::new();
-    for key in &fold.order {
-        let typed = matches!(
-            (key.kind, properties.get(&key.property)),
-            (FoldOrderKind::String, Some(Schema::String(_)))
-                | (FoldOrderKind::Integer, Some(Schema::Integer))
-        );
-        if !typed || !required.contains(&key.property) || !keys.insert(&key.property) {
-            invalid(
-                sink,
-                "order keys must be distinct required non-null properties of the declared scalar type",
+    let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
+    let budget = limits.turn.fuel_units.min(limits.decide.fuel_units);
+    match admit(program, budget) {
+        Ok(admitted) => Some(admitted),
+        Err(error) => {
+            sink.push(
+                codes::JDM_INVALID_EXPRESSION,
+                format!("invalid decision Core program: {error}"),
+                path,
             );
+            None
         }
     }
-    if fold.identity.trim().is_empty()
-        || !fold
-            .order
-            .last()
-            .is_some_and(|key| key.property == fold.identity && key.kind == FoldOrderKind::String)
+}
+
+fn check_standard(program: &norn_ir::v2::core::CoreProgram, path: &str, sink: &mut Sink<'_>) {
+    let _ = check_program(program, path, sink, crate::core_expr::admit_decision_output);
+}
+
+fn check_boolean_standard(
+    program: &norn_ir::v2::core::CoreProgram,
+    path: String,
+    sink: &mut Sink<'_>,
+) {
+    if let Some(admitted) = check_standard_admitted(program, &path, sink)
+        && admitted.range() != &norn_core::Abs::Bool
     {
-        invalid(
-            sink,
-            "the final order key must be the stable string identity",
-        );
-    }
-    check_standard(fold.initial.as_str(), format!("{path}.initial"), sink);
-}
-
-fn check_standard(source: &str, path: String, sink: &mut Sink<'_>) {
-    if let Err(error) = norn_expr::Expression::compile(source.trim()) {
         sink.push(
             codes::JDM_INVALID_EXPRESSION,
-            format!("'{source}' is not a ZEN expression: {error}"),
+            format!(
+                "decision condition must return Boolean, got {:?}",
+                admitted.range()
+            ),
             path,
         );
     }
 }
 
-fn check_unary(source: &str, path: String, sink: &mut Sink<'_>) {
-    if let Err(error) = norn_expr::check_unary_syntax(source.trim()) {
+fn check_unary(program: &norn_ir::v2::core::CoreProgram, path: String, sink: &mut Sink<'_>) {
+    let budget = norn_ir::ResourceLimitProfile::norn_limits_v1()
+        .turn
+        .fuel_units;
+    if let Err(error) = crate::core_expr::admit_unary_cell_program(program, budget) {
         sink.push(
             codes::JDM_INVALID_EXPRESSION,
-            format!("'{source}' is not a ZEN unary test: {error}"),
+            format!("invalid unary Core cell program: {error}"),
             path,
         );
     }
 }
 
-/// An optional expression member (`inputField`, a column `field`): absent or
-/// blank is fine, otherwise it must compile.
+fn is_valid_path_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// An optional dotted field path member (`inputField`, a column `field`):
+/// absent or blank is fine, otherwise every dotted segment must be a plain identifier.
 fn check_optional_expression(source: Option<&str>, path: &str, sink: &mut Sink<'_>) {
     if let Some(source) = source.filter(|source| !source.trim().is_empty()) {
-        check_standard(source, path.to_owned(), sink);
+        let trimmed = source.trim();
+        let valid = !trimmed.is_empty() && trimmed.split('.').all(is_valid_path_segment);
+        if !valid {
+            sink.push(
+                codes::JDM_INVALID_EXPRESSION,
+                format!("'{source}' is not a valid dotted field path"),
+                path.to_owned(),
+            );
+        }
     }
 }
 
@@ -928,16 +936,15 @@ fn check_expression_node(content: &str, body: &JdmExpressionContent, sink: &mut 
                 format!("{path}.key"),
             );
         }
-        if expression.value.as_str().trim().is_empty() {
-            sink.push(
-                codes::JDM_INVALID_EXPRESSION,
-                "an expression with a blank value is silently skipped by the engine; give it a value",
-                format!("{path}.value"),
-            );
-        } else {
-            check_standard(expression.value.as_str(), format!("{path}.value"), sink);
-        }
+        check_standard(&expression.value, &format!("{path}.value"), sink);
     }
+}
+
+#[derive(Clone, Copy)]
+enum ColumnKind {
+    UnaryInput,
+    ExpressionInput,
+    Output,
 }
 
 fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_>) {
@@ -956,7 +963,13 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
                 (format!("{content}.outputs[{index}].id"), column.id.as_str())
             }));
     for (path, id) in columns {
-        if !seen.insert(id) {
+        if JdmDecisionTableContent::reserved_column(id) {
+            sink.push(
+                codes::INVALID_DECISION_CONTRACT,
+                format!("reserved table column id '{id}'"),
+                path,
+            );
+        } else if !seen.insert(id) {
             sink.push(
                 codes::JDM_DUPLICATE_ID,
                 format!("column id '{id}' is not unique in its decision table"),
@@ -980,7 +993,7 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
         |index| format!("{content}.rules[{index}]._id"),
         sink,
     );
-    let unary: BTreeMap<&str, bool> = body
+    let columns: BTreeMap<&str, ColumnKind> = body
         .inputs
         .iter()
         .map(|column| {
@@ -988,18 +1001,23 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
                 .field
                 .as_deref()
                 .is_some_and(|field| !field.trim().is_empty());
-            (column.id.as_str(), has_field)
+            let kind = if has_field {
+                ColumnKind::UnaryInput
+            } else {
+                ColumnKind::ExpressionInput
+            };
+            (column.id.as_str(), kind)
         })
         .chain(
             body.outputs
                 .iter()
-                .map(|column| (column.id.as_str(), false)),
+                .map(|column| (column.id.as_str(), ColumnKind::Output)),
         )
         .collect();
     for (row_index, row) in body.rules.iter().enumerate() {
         for (column, cell) in &row.cells {
             let path = format!("{content}.rules[{row_index}].{column}");
-            let Some(&is_unary) = unary.get(column.as_str()) else {
+            let Some(&kind) = columns.get(column.as_str()) else {
                 sink.push(
                     codes::JDM_UNKNOWN_COLUMN,
                     format!(
@@ -1010,13 +1028,10 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
                 );
                 continue;
             };
-            if cell.as_str().trim().is_empty() {
-                continue;
-            }
-            if is_unary {
-                check_unary(cell.as_str(), path, sink);
-            } else {
-                check_standard(cell.as_str(), path, sink);
+            match kind {
+                ColumnKind::UnaryInput => check_unary(cell, path, sink),
+                ColumnKind::ExpressionInput => check_boolean_standard(cell, path, sink),
+                ColumnKind::Output => check_standard(cell, &path, sink),
             }
         }
     }
@@ -1043,14 +1058,14 @@ fn check_switch(
         .statements
         .iter()
         .enumerate()
-        .filter(|(_, statement)| statement.condition.as_str().is_empty())
+        .filter(|(_, statement)| statement.is_default == Some(true))
         .map(|(index, _)| index)
         .collect();
     match defaults.as_slice() {
         [] => sink.push(
             codes::JDM_SWITCH_DEFAULT,
             format!(
-                "switch '{id}' has no default branch (a statement with an empty condition); without one an event can take no branch and the decision is not total"
+                "switch '{id}' has no default branch (a statement with isDefault: true); without one an event can take no branch and the decision is not total"
             ),
             format!("{content}.statements"),
         ),
@@ -1064,28 +1079,24 @@ fn check_switch(
         [_] => {}
         [_, second, ..] => sink.push(
             codes::JDM_SWITCH_DEFAULT,
-            format!("switch '{id}' has more than one default branch (empty condition)"),
+            format!("switch '{id}' has more than one default branch"),
             format!("{content}.statements[{second}].condition"),
         ),
     }
     for (position, statement) in body.statements.iter().enumerate() {
         let path = format!("{content}.statements[{position}]");
-        let is_default = statement.condition.as_str().is_empty();
-        if let Some(flag) = statement.is_default
-            && flag != is_default
-        {
-            sink.push(
-                codes::JDM_SWITCH_DEFAULT,
-                "isDefault must agree with the condition: the engine takes a statement with an empty condition as the default branch, and only that one",
-                format!("{path}.isDefault"),
-            );
-        }
-        if !is_default {
-            check_standard(
-                statement.condition.as_str(),
-                format!("{path}.condition"),
-                sink,
-            );
+        let is_default = statement.is_default == Some(true);
+        if is_default {
+            check_boolean_standard(&statement.condition, format!("{path}.condition"), sink);
+            if crate::core_expr::program_const_bool(&statement.condition) != Some(true) {
+                sink.push(
+                    codes::JDM_SWITCH_DEFAULT,
+                    "default switch branch condition must be a constant Boolean `true` Core program",
+                    format!("{path}.condition"),
+                );
+            }
+        } else {
+            check_boolean_standard(&statement.condition, format!("{path}.condition"), sink);
         }
         let connected = graph.edges.iter().any(|edge| {
             edge.source_id == id && edge.source_handle.as_deref() == Some(statement.id.as_str())
@@ -1361,31 +1372,24 @@ pub fn check_sub_decision_closures(
                 continue;
             };
             if let Some(JdmNode::DecisionNode { content, .. }) = graph.nodes.get(reference.node)
-                && content.ordered_fold.is_some()
-                && !std::iter::once(target)
+                && let Some(fold) = &content.ordered_fold
+            {
+                let closure_helpers: Vec<&ArtifactEnvelope> = std::iter::once(target)
                     .chain(
                         nested
                             .members
                             .iter()
                             .filter_map(|identity| pool.by_identity.get(identity).copied()),
                     )
-                    .all(|helper| {
-                        *fold_graphs
-                            .entry((helper.artifact_id.as_str(), helper.version.as_str()))
-                            .or_insert_with(|| {
-                                decode_graph(helper).is_some_and(|graph| {
-                                    norn_expr::schema::fold_step_graph_supported(&graph)
-                                })
-                            })
-                    })
-            {
-                findings.push(set_finding(
-                    codes::ORDERED_FOLD_INVALID,
-                    "nested fold or loop helper is unsupported".to_owned(),
+                    .collect();
+                check_fold_closure(
+                    fold,
                     artifact,
                     &pointer,
-                    DiagnosticRemediation::FixDefinition,
-                ));
+                    &closure_helpers,
+                    &mut fold_graphs,
+                    &mut findings,
+                );
             }
             let depth = nested.depth.saturating_add(1);
             if depth > MAX_SUB_DECISION_DEPTH {
@@ -1686,190 +1690,5 @@ fn set_finding(
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
         remediation: crate::RemediationHint::Suggested(remediation),
-    }
-}
-
-fn fold_helper_matches(fold: &norn_ir::jdm::OrderedFold, target: &ArtifactEnvelope) -> bool {
-    let Ok((input, output)) = norn_expr::schema::fold_step_schemas(fold) else {
-        return false;
-    };
-    let payload = target.payload.to_json_value();
-    let parse = |name| {
-        payload
-            .as_object()
-            .and_then(|fields| fields.get(name))
-            .and_then(|value| norn_expr::schema::Schema::parse(value, name).ok())
-    };
-    parse("inputSchema") == Some(input) && parse("outputSchema") == Some(output)
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::indexing_slicing, reason = "unit tests")]
-
-    use norn_ir::ArtifactEnvelope;
-    use serde_json::{Value, json};
-
-    use super::codes;
-
-    const PRIORITY: &str =
-        include_str!("../../../fixtures/rule-ir-v2/valid/reorder-priority.rule.json");
-
-    /// TABLE-UNIQUE-1 planted cases over a closed `{tier: a|b|c, vip}` input.
-    fn unique_payload(
-        conditions: &[&str],
-        schema: &Value,
-    ) -> std::collections::BTreeMap<String, norn_ir::JsonValue> {
-        let rules: Vec<Value> = conditions
-            .iter()
-            .enumerate()
-            .map(|(index, condition)| json!({"_id": format!("row_{index}"), "condition": condition, "out_r": "1"}))
-            .collect();
-        serde_json::from_value(json!({
-            "inputSchema": schema,
-            "graph": {"nodes": [
-                {"id": "in", "name": "input", "type": "inputNode"},
-                {"id": "t", "name": "table", "type": "decisionTableNode", "content": {
-                    "hitPolicy": "unique",
-                    "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                    "outputs": [{"id": "out_r", "name": "r", "field": "r"}],
-                    "rules": rules}},
-                {"id": "out", "name": "output", "type": "outputNode"}],
-             "edges": [
-                {"id": "e0", "sourceId": "in", "targetId": "t", "type": "edge"},
-                {"id": "e1", "sourceId": "t", "targetId": "out", "type": "edge"}]}
-        }))
-        .expect("payload")
-    }
-
-    fn finite() -> Value {
-        json!({"type": "object", "additionalProperties": false, "required": ["tier", "vip"],
-            "properties": {"tier": {"type": "string", "enum": ["a", "b", "c"]}, "vip": {"type": "boolean"}}})
-    }
-
-    fn unique_codes(
-        payload: &std::collections::BTreeMap<String, norn_ir::JsonValue>,
-    ) -> Vec<String> {
-        let mut out = Vec::new();
-        super::check_unique_tables(payload, &mut out, Some("t.rule"));
-        out.into_iter().map(|d| d.code).collect()
-    }
-
-    #[test]
-    fn a_unique_table_is_admitted_only_when_proved_disjoint() {
-        let disjoint = unique_payload(&["tier == 'a'", "tier == 'b' or tier == 'c'"], &finite());
-        assert_eq!(unique_codes(&disjoint).len(), 0);
-        let overlapping = unique_payload(&["tier == 'a'", "vip"], &finite());
-        let mut found = Vec::new();
-        super::check_unique_tables(&overlapping, &mut found, Some("t.rule"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].code, codes::JDM_UNIQUE_OVERLAP);
-        assert!(
-            found[0].message.contains("row_0") && found[0].message.contains("row_1"),
-            "{}",
-            found[0].message
-        );
-        assert!(
-            found[0].message.contains("\"tier\":\"a\""),
-            "{}",
-            found[0].message
-        );
-        let unbounded = unique_payload(
-            &["amount > 100", "amount <= 100"],
-            &json!({"type": "object", "additionalProperties": false, "required": ["amount"],
-                "properties": {"amount": {"type": "number"}}}),
-        );
-        assert_eq!(unique_codes(&unbounded), [codes::JDM_UNIQUE_UNPROVED]);
-        let mut detached = disjoint;
-        if let Some(norn_ir::JsonValue::Object(graph)) = detached.get_mut("graph")
-            && let Some(norn_ir::JsonValue::Array(edges)) = graph.get_mut("edges")
-        {
-            edges.clear();
-        }
-        assert_eq!(unique_codes(&detached), [codes::JDM_UNIQUE_UNPROVED]);
-    }
-
-    /// the deterministic VM has no RNG, so `rand` is refused as a
-    /// standard expression, as a unary cell, and before any finite analysis.
-    #[test]
-    fn rand_is_refused_by_standard_unary_and_unique_admission() {
-        let mut diagnostics = Vec::new();
-        let mut sink = super::Sink {
-            diagnostics: &mut diagnostics,
-            artifact_id: Some("t.rule"),
-        };
-        super::check_standard("rand(1)", "standard".to_owned(), &mut sink);
-        super::check_unary("rand(1)", "unary".to_owned(), &mut sink);
-        super::check_unary("< rand(1)", "unary_compare".to_owned(), &mut sink);
-        let found: Vec<(String, String)> = diagnostics
-            .into_iter()
-            .map(|d| (d.code, d.path.unwrap_or_default()))
-            .collect();
-        let expected = ["standard", "unary", "unary_compare"]
-            .map(|path| (codes::JDM_INVALID_EXPRESSION.to_owned(), path.to_owned()));
-        assert_eq!(found, expected);
-        assert!(norn_expr::Expression::compile("rand(1)").is_err());
-        assert!(norn_expr::check_unary_syntax("rand(1)").is_err());
-        let random = unique_payload(&["rand(1) == 0", "rand(1) == 1"], &finite());
-        assert_eq!(unique_codes(&random), [codes::JDM_UNIQUE_UNPROVED]);
-    }
-
-    /// A helper graph named `id`@`version` that calls each `(key, version)`.
-    fn helper(id: &str, version: &str, calls: &[(&str, &str)]) -> ArtifactEnvelope {
-        serde_json::from_value(helper_json(id, version, calls)).expect("envelope should decode")
-    }
-
-    fn helper_json(id: &str, version: &str, calls: &[(&str, &str)]) -> Value {
-        let mut rule: Value = serde_json::from_str(PRIORITY).expect("fixture should parse");
-        rule["artifactId"] = json!(id);
-        rule["version"] = json!(version);
-        rule["payload"]["ruleId"] = json!(id);
-        for (index, (key, pinned)) in calls.iter().enumerate() {
-            rule["payload"]["graph"]["nodes"]
-                .as_array_mut()
-                .expect("nodes")
-                .push(json!({
-                    "id": format!("call_{index}_{key}"), "name": key, "type": "decisionNode",
-                    "content": { "key": key, "outputPath": key, "passThrough": true }
-                }));
-            rule["dependencies"]
-                .as_array_mut()
-                .expect("dependencies")
-                .push(json!({ "artifactId": key, "kind": "rule", "version": pinned, "required": true }));
-        }
-        rule
-    }
-
-    fn keys(closure: &super::RuleClosure<'_>) -> Vec<String> {
-        closure
-            .sub_decisions
-            .iter()
-            .map(|(key, artifact)| format!("{key}@{}", artifact.version))
-            .collect()
-    }
-
-    #[test]
-    fn a_diamond_shares_one_member_and_skewed_pins_are_refused() {
-        let diamond = [
-            helper("demo.top", "1", &[("demo.left", "1"), ("demo.right", "1")]),
-            helper("demo.left", "1", &[("demo.leaf", "1")]),
-            helper("demo.right", "1", &[("demo.leaf", "1")]),
-            helper("demo.leaf", "1", &[]),
-        ];
-        let closure = super::rule_closure(&diamond, &[], "demo.top").expect("diamond");
-        assert_eq!(
-            keys(&closure),
-            ["demo.leaf@1", "demo.left@1", "demo.right@1"]
-        );
-        let mut skewed = diamond.to_vec();
-        skewed[2] = helper("demo.right", "1", &[("demo.leaf", "2")]);
-        skewed.push(helper("demo.leaf", "2", &[]));
-        assert_eq!(
-            super::rule_closure(&skewed, &[], "demo.top").err(),
-            Some(super::RuleClosureError::VersionSkew {
-                key: "demo.leaf".to_owned(),
-                versions: vec!["1".to_owned(), "2".to_owned()],
-            })
-        );
     }
 }

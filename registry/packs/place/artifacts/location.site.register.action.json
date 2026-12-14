@@ -80,7 +80,366 @@
       "type": "object"
     },
     "preconditions": [
-      "((((latitude >= -90) and (latitude <= 90)) and (longitude >= -180)) and (longitude <= 180)) and (accuracy_m >= 0)"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "latitude"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "decimal",
+                  "value": "-90.000000"
+                }
+              },
+              "ty": {
+                "hi": "-90.000000",
+                "kind": "decimal",
+                "lo": "-90.000000",
+                "scale": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ge",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "latitude"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "90.000000"
+                        }
+                      },
+                      "ty": {
+                        "hi": "90.000000",
+                        "kind": "decimal",
+                        "lo": "90.000000",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 12,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 11
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "longitude"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "-180.000000"
+                        }
+                      },
+                      "ty": {
+                        "hi": "-180.000000",
+                        "kind": "decimal",
+                        "lo": "-180.000000",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 17,
+              "op": {
+                "cond": 12,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 16,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 16
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 13,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "longitude"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543.950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543.950335",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "180.000000"
+                        }
+                      },
+                      "ty": {
+                        "hi": "180.000000",
+                        "kind": "decimal",
+                        "lo": "180.000000",
+                        "scale": 6
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "fun": "le",
+                        "kind": "bin",
+                        "lhs": 13,
+                        "rhs": 14
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 15
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 22,
+              "op": {
+                "cond": 17,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 21,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 21
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 18,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "accuracy_m"
+                        }
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593543950.335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593543950.335",
+                        "scale": 3
+                      }
+                    },
+                    {
+                      "id": 19,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "decimal",
+                          "value": "0.000"
+                        }
+                      },
+                      "ty": {
+                        "hi": "0.000",
+                        "kind": "decimal",
+                        "lo": "0.000",
+                        "scale": 3
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 18,
+                        "rhs": 19
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 20
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 22
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

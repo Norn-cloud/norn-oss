@@ -21,8 +21,8 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, MarkingIr, ObjectTypeName, PropertyId,
-    RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, ConstraintClass, Invariant, JsonValue, MarkingId, MarkingIr,
+    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 
@@ -38,8 +38,9 @@ use super::super::{
     v2_lcwa::{SliceCoverage, UnknownPolicy},
 };
 use super::bind::read_target;
-use super::values::{core, decode, present};
+use super::values::{decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
+use norn_core::persisted::core;
 
 #[path = "v2_write_laws.rs"]
 mod write_laws;
@@ -133,6 +134,8 @@ struct ObjectWire {
     links: Vec<LinkWire>,
     #[serde(default)]
     lifecycles: Vec<V2Lifecycle>,
+    #[serde(default)]
+    invariants: Vec<Invariant>,
 }
 
 #[derive(Deserialize)]
@@ -166,10 +169,22 @@ struct LedgerWire {
     law: Option<RulePayloadV3>,
 }
 
+fn reject_extension_invariants<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "declare classified invariants on objectType",
+    ))
+}
+
 #[derive(Deserialize)]
 struct ObjectExt {
-    #[serde(default)]
-    invariants: Vec<RulePayloadV3>,
+    /// Reject the superseded unclassified extension form; invariants now live
+    /// on `EntityIR` object/interface declarations as classified wrappers.
+    #[serde(
+        default,
+        rename = "invariants",
+        deserialize_with = "reject_extension_invariants"
+    )]
+    _unclassified: (),
     #[serde(default)]
     markings: Vec<MarkingId>,
     #[serde(default)]
@@ -259,7 +274,6 @@ impl V2Policy {
                         .extend(ext.no_overlap);
                 }
                 if let Some(declared) = ext.object {
-                    laws.extend(declared.invariants);
                     if let Some(tz) = declared.timezone {
                         policy.timezones.insert(object.name.clone(), tz);
                     }
@@ -275,6 +289,29 @@ impl V2Policy {
                             .or_default()
                             .extend(property.markings);
                     }
+                }
+            }
+            for invariant in object.invariants {
+                if invariant.rule.rule_id != invariant.id.as_str()
+                    || !invariant.binds_owner(object.name.as_str())
+                {
+                    return Err(format!(
+                        "{}: invariant {} has an invalid snapshot binding",
+                        artifact.artifact_id,
+                        invariant.id.as_str()
+                    ));
+                }
+                if invariant.classification == ConstraintClass::Integrity {
+                    let mut rule = invariant.rule;
+                    rule.rule_id = Invariant::law_id(object.name.as_str(), invariant.id.as_str());
+                    if rule.slice.is_empty() {
+                        rule.slice.push(Invariant::snapshot(object.name.clone()));
+                    }
+                    policy
+                        .laws
+                        .entry(object.name.clone())
+                        .or_default()
+                        .push(rule);
                 }
             }
         }
@@ -429,14 +466,11 @@ pub(super) fn evaluate_pure(rule: &Rule, inputs: &BTreeMap<String, Value>) -> Op
 }
 
 pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, Refused<X>> {
-    let program = payload
-        .program
-        .clone()
-        .ok_or_else(|| unwired(&format!("{} carries no compiled program", payload.rule_id)))?;
+    let program = &payload.program;
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
-    footprint(&program.body, &program, &mut reads, &mut declassify);
-    let facts = ProgramFacts::admit_output(program, &payload.output, env)
+    footprint(&program.body, program, &mut reads, &mut declassify);
+    let facts = ProgramFacts::admit_rule(payload, env)
         .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
     Ok(Rule {
         on_unknown: payload.on_unknown.effective(),
@@ -492,7 +526,21 @@ pub(super) fn footprint(
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::ReadSetting { .. } => {}
         }

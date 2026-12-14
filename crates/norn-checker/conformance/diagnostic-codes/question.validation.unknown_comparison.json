@@ -1,7 +1,0 @@
-{
-  "code": "question.validation.unknown_comparison",
-  "message": "Comparison questions must exist and have compatible selections.",
-  "severity": "error",
-  "since": "0.2.0",
-  "tier": "T3"
-}

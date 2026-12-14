@@ -13,8 +13,8 @@ use norn_kernel::cell_host::{
     LinkWrite,
 };
 use norn_kernel::pack_mbt_support::{
-    Decimal, EvaluationBudget, ExprValue, Expression, IrJsonValue, Lifecycle, ObjectTypeDef,
-    Property, PropertyId, PropertyType, PropertyTypeDef, ZenExpression,
+    CoreProgram, Decimal, IrJsonValue, Lifecycle, ObjectTypeDef, Property, PropertyId,
+    PropertyType, PropertyTypeDef, lifecycle_guard,
 };
 
 use super::{
@@ -304,11 +304,8 @@ fn satisfy_effective_invariants(
     if invariants.is_empty() {
         return;
     }
-    let compiled = compile_guards(&invariants).ok();
-    let holds = |candidate: &JsonObject| match compiled.as_deref() {
-        Some(exprs) => evaluate_compiled_guards(exprs, candidate) == GuardEval::True,
-        None => guards_hold(&invariants, candidate),
-    };
+    let eval = prepare_guards(&invariants);
+    let holds = |candidate: &JsonObject| eval(candidate) == GuardEval::True;
     if holds(values) {
         return;
     }
@@ -356,7 +353,7 @@ pub fn synthesize_guard_satisfying(
     pack: &AdmittedPack,
     object_type: &ObjectTypeDef,
     lifecycle: &Lifecycle,
-    guards: &[ZenExpression],
+    guards: &[CoreProgram],
     key: &str,
     seed: u64,
 ) -> JsonObject {
@@ -364,11 +361,8 @@ pub fn synthesize_guard_satisfying(
     if guards.is_empty() {
         return base;
     }
-    let compiled = compile_guards(guards).ok();
-    let holds = |values: &JsonObject| match compiled.as_deref() {
-        Some(exprs) => evaluate_compiled_guards(exprs, values) == GuardEval::True,
-        None => guards_hold(guards, values),
-    };
+    let eval = prepare_guards(guards);
+    let holds = |values: &JsonObject| eval(values) == GuardEval::True;
     if holds(&base) {
         return base;
     }
@@ -404,7 +398,7 @@ pub fn synthesize_guard_violating_at_state(
     object_type: &ObjectTypeDef,
     lifecycle: &Lifecycle,
     source_state: &str,
-    guards: &[ZenExpression],
+    guards: &[CoreProgram],
     key: &str,
     seed: u64,
 ) -> Option<(JsonObject, Option<(String, JsonValue)>)> {
@@ -412,11 +406,7 @@ pub fn synthesize_guard_violating_at_state(
         return None;
     }
     let shared = shared_property_map(pack);
-    let compiled = compile_guards(guards).ok();
-    let eval = |values: &JsonObject| match compiled.as_deref() {
-        Some(exprs) => evaluate_compiled_guards(exprs, values),
-        None => evaluate_guards(guards, values),
-    };
+    let eval = prepare_guards(guards);
     let mut base = synthesize_guard_satisfying(pack, object_type, lifecycle, guards, key, seed);
     base.insert(
         lifecycle.property.as_str().to_owned(),
@@ -527,93 +517,37 @@ pub fn pick_non_lifecycle_mutation(
     None
 }
 
-struct CompiledGuard<'a> {
-    source: &'a str,
-    expr: Expression,
-}
-
-fn compile_guards(guards: &[ZenExpression]) -> Result<Vec<CompiledGuard<'_>>, String> {
-    guards
-        .iter()
-        .map(|guard| {
-            Expression::compile(guard.as_str())
-                .map(|expr| CompiledGuard {
-                    source: guard.as_str(),
-                    expr,
-                })
-                .map_err(|err| format!("compile `{}`: {err}", guard.as_str()))
-        })
-        .collect()
-}
-
-fn evaluate_compiled_guards(compiled: &[CompiledGuard<'_>], values: &JsonObject) -> GuardEval {
-    let self_val = match ExprValue::try_from(&JsonValue::Object(values.clone())) {
-        Ok(val) => val,
-        Err(err) => return GuardEval::Error(format!("self conversion failed: {err}")),
-    };
-    let context = ExprValue::object([("self", self_val)]);
-    for guard in compiled {
-        let evaluated = match guard.expr.evaluate(&context, EvaluationBudget::default()) {
-            Ok(res) => res,
-            Err(err) => return GuardEval::Error(format!("eval `{}`: {err}", guard.source)),
-        };
-        match evaluated.value() {
-            ExprValue::Bool(true) => {}
-            ExprValue::Bool(false) => return GuardEval::False,
-            other @ (ExprValue::Null
-            | ExprValue::Number(_)
-            | ExprValue::String(_)
-            | ExprValue::Array(_)
-            | ExprValue::Object(_)) => {
-                return GuardEval::Error(format!(
-                    "guard `{}` returned non-boolean {other:?}",
-                    guard.source
-                ));
-            }
-        }
-    }
-    GuardEval::True
-}
-
-/// Evaluates all `guards` on `values`, separating [`GuardEval::True`],
-/// [`GuardEval::False`], and [`GuardEval::Error`].
+/// Evaluate typed guards against the exact runtime row, preserving errors.
 #[must_use]
-pub fn evaluate_guards(guards: &[ZenExpression], values: &JsonObject) -> GuardEval {
-    let self_val = match ExprValue::try_from(&JsonValue::Object(values.clone())) {
-        Ok(val) => val,
-        Err(err) => return GuardEval::Error(format!("self conversion failed: {err}")),
-    };
-    let context = ExprValue::object([("self", self_val)]);
-    for guard in guards {
-        let compiled = match Expression::compile(guard.as_str()) {
-            Ok(expr) => expr,
-            Err(err) => return GuardEval::Error(format!("compile `{}`: {err}", guard.as_str())),
+pub fn evaluate_guards(guards: &[CoreProgram], values: &JsonObject) -> GuardEval {
+    prepare_guards(guards)(values)
+}
+
+fn prepare_guards(guards: &[CoreProgram]) -> impl Fn(&JsonObject) -> GuardEval {
+    let admitted = guards
+        .iter()
+        .map(lifecycle_guard::admit)
+        .collect::<Result<Vec<_>, _>>();
+    move |values| {
+        let guards = match &admitted {
+            Ok(guards) => guards,
+            Err(error) => return GuardEval::Error(error.clone()),
         };
-        let evaluated = match compiled.evaluate(&context, EvaluationBudget::default()) {
-            Ok(res) => res,
-            Err(err) => return GuardEval::Error(format!("eval `{}`: {err}", guard.as_str())),
-        };
-        match evaluated.value() {
-            ExprValue::Bool(true) => {}
-            ExprValue::Bool(false) => return GuardEval::False,
-            other @ (ExprValue::Null
-            | ExprValue::Number(_)
-            | ExprValue::String(_)
-            | ExprValue::Array(_)
-            | ExprValue::Object(_)) => {
-                return GuardEval::Error(format!(
-                    "guard `{}` returned non-boolean {other:?}",
-                    guard.as_str()
-                ));
+        for guard in guards {
+            let mut work = guard.report().cost_bound;
+            match lifecycle_guard::evaluate_admitted_runtime_row(guard, values, &mut work) {
+                Ok(true) => {}
+                Ok(false) => return GuardEval::False,
+                Err(error) => return GuardEval::Error(error),
             }
         }
+        GuardEval::True
     }
-    GuardEval::True
 }
 
 /// Evaluates whether all `guards` cleanly return `true` on `values`.
 #[must_use]
-pub fn guards_hold(guards: &[ZenExpression], values: &JsonObject) -> bool {
+pub fn guards_hold(guards: &[CoreProgram], values: &JsonObject) -> bool {
     evaluate_guards(guards, values) == GuardEval::True
 }
 
@@ -622,7 +556,7 @@ fn apply_guard_positive_heuristics(
     values: &mut JsonObject,
     object_type: &ObjectTypeDef,
     lifecycle: &Lifecycle,
-    guards: &[ZenExpression],
+    guards: &[CoreProgram],
 ) {
     let shared = shared_property_map(pack);
     let lifecycle_props = lifecycle_property_names(pack, object_type, lifecycle);
@@ -662,13 +596,40 @@ fn apply_guard_positive_heuristics(
         }
     }
     for guard in guards {
-        let text = guard.as_str();
-        for (lhs, rhs) in super::extract_self_equality_pairs(text) {
-            if !lifecycle_props.contains(lhs.as_str())
-                && !lifecycle_props.contains(rhs.as_str())
-                && let Some(lhs_val) = values.get(&lhs).cloned()
-            {
-                values.insert(rhs, lhs_val);
+        use lifecycle_guard::Predicate as P;
+        let mut todo: Vec<_> = lifecycle_guard::predicate(guard).into_iter().collect();
+        while let Some(node) = todo.pop() {
+            match node {
+                P::And(a, b) => todo.extend([*a, *b]),
+                P::Eq(a, b) => {
+                    if let (P::Read(left), P::Read(right)) = (*a, *b)
+                        && left.alias == "self"
+                        && right.alias == "self"
+                        && left.hops.is_empty()
+                        && right.hops.is_empty()
+                        && !lifecycle_props.contains(left.property.as_str())
+                        && !lifecycle_props.contains(right.property.as_str())
+                        && let Some(value) = values.get(left.property.as_str()).cloned()
+                    {
+                        values.insert(right.property.as_str().to_owned(), value);
+                    }
+                }
+                P::Bool(_)
+                | P::Read(_)
+                | P::Add(..)
+                | P::Sub(..)
+                | P::Not(_)
+                | P::Or(..)
+                | P::Ne(..)
+                | P::Lt(..)
+                | P::Le(..)
+                | P::Gt(..)
+                | P::Ge(..)
+                | P::Int(_)
+                | P::Decimal(_)
+                | P::Text(_)
+                | P::Enum(_)
+                | P::None => {}
             }
         }
     }

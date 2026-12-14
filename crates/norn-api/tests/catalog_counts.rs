@@ -12,7 +12,8 @@
 use super::hosted_read::Mapping;
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
-use crate::cell_fixture::demo_scope as physical;
+use crate::cell_fixture::{demo_scope as physical, dev_host, put_row, query_scope};
+use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
@@ -20,11 +21,9 @@ use norn_api::object_routes::get_object_query;
 use norn_api::objects::NornQueryTotal;
 use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
-use norn_api::scope::ScopeQuery;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, FactWriteRow};
 use norn_ir::RuntimeValue as V;
-use proptest::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,80 +82,80 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
     let set = serde_json::to_string(&artifacts).unwrap();
     let retained = crate::cell_fixture::retained(set, "synthetic-catalog-counts", CLOCK);
     let engine = NativeEngine::open_in_memory().unwrap();
-    let mut store = CellStore::provision_definitions(engine, model, &retained, &key).unwrap();
+    let mut store = HostStore::provision_definitions(engine, model, &retained, &key).unwrap();
     if !rows.is_empty() {
         let writes = rows
             .iter()
-            .map(|(ty, id)| FactWriteRow::Put {
-                object_type: (*ty).into(),
-                key: id.clone(),
-                values: BTreeMap::from([("occurred_at".into(), V::from("2026-07-10T12:00:00Z"))]),
-            })
+            .map(|(ty, id)| put_row(ty, id, [("occurred_at", V::from("2026-07-10T12:00:00Z"))]))
             .collect();
         store
             .commit(&crate::cell_fixture::writes(key, CLOCK, writes))
             .unwrap();
     }
-    DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-        .unwrap()
-        .with_authorizer(grants)
+    dev_host(store, physical(), grants).expect("host")
 }
 
-fn rows() -> impl Strategy<Value = Vec<(bool, bool)>> {
-    proptest::collection::vec((any::<bool>(), any::<bool>()), 0..9)
+fn rows() -> impl gs::PrintableGenerator<Vec<(bool, bool)>> {
+    gs::vecs(norn_testkit::hegel::tuples!(gs::booleans(), gs::booleans())).max_size(8)
 }
 
-proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(96))]
-    #[test]
-    fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(
-        a in rows(),
-        b in rows(),
-        listable in (any::<bool>(), any::<bool>()),
-        bound in 1_usize..10,
-        anonymous in any::<bool>(),
-        foreign in any::<bool>(),
-    ) {
-        let mut grants = Grants::default();
-        let mut stored = Vec::new();
-        let mut visible = BTreeMap::from([(TYPE, 0_u64), (OTHER, 0_u64)]);
-        for (ty, prefix, held, list) in [(TYPE, "A", &a, listable.0), (OTHER, "B", &b, listable.1)] {
-            if list {
-                grants.collections.insert(ty.to_owned());
-            }
-            for (index, (pop, vals)) in held.iter().enumerate() {
-                let id = format!("{prefix}-{index:02}");
-                if *pop {
-                    grants.population.insert(id.clone());
-                    *visible.get_mut(ty).unwrap() += 1;
-                }
-                if *vals {
-                    grants.values.insert(id.clone());
-                }
-                stored.push((ty, id));
-            }
+#[hegel::test(crate::hegel_cases(96))]
+fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCase) {
+    let a = tc.draw(rows());
+    let b = tc.draw(rows());
+    let listable = tc.draw(norn_testkit::hegel::tuples!(gs::booleans(), gs::booleans()));
+    let bound = tc.draw(crate::ints::<usize>(1, 9));
+    let anonymous = tc.draw(gs::booleans());
+    let foreign = tc.draw(gs::booleans());
+    let mut grants = Grants::default();
+    let mut stored = Vec::new();
+    let mut visible = BTreeMap::from([(TYPE, 0_u64), (OTHER, 0_u64)]);
+    for (ty, prefix, held, list) in [(TYPE, "A", &a, listable.0), (OTHER, "B", &b, listable.1)] {
+        if list {
+            grants.collections.insert(ty.to_owned());
         }
-        let cell = host(&stored, grants);
-        let scope = ScopeQuery {
-            org_id: Some(if foreign { "org_foreign" } else { "org_demo" }.into()),
-            environment_id: Some("dev".into()),
-        };
-        let actor = (!anonymous).then_some(CALLER);
-        let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
-        let limit = u64::try_from(bound).unwrap();
-        for (ty, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
-            let expected = (list && !anonymous && !foreign).then(|| {
-                let seen = visible[ty];
-                NornQueryTotal { count: seen.min(limit), approximate: seen > limit }
-            });
-            prop_assert_eq!(counts.get(ty).copied(), expected, "{}", ty);
-            let listed = get_object_query(&cell, &scope, actor, ty, &ObjectQueryParams::default(), &Mapping);
-            match expected {
-                None => prop_assert!(listed.is_err()),
-                Some(t) if !t.approximate => prop_assert_eq!(listed.unwrap().total, Some(t)),
-                Some(_) => prop_assert_eq!(listed.unwrap().total.map(|t| t.count), Some(visible[ty])),
+        for (index, (pop, vals)) in held.iter().enumerate() {
+            let id = format!("{prefix}-{index:02}");
+            if *pop {
+                grants.population.insert(id.clone());
+                *visible.get_mut(ty).unwrap() += 1;
             }
+            if *vals {
+                grants.values.insert(id.clone());
+            }
+            stored.push((ty, id));
         }
-        prop_assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
     }
+    let cell = host(&stored, grants);
+    let scope = query_scope(
+        Some(if foreign { "org_foreign" } else { "org_demo" }),
+        Some("dev"),
+    );
+    let actor = (!anonymous).then_some(CALLER);
+    let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
+    let limit = u64::try_from(bound).unwrap();
+    for (ty, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
+        let expected = (list && !anonymous && !foreign).then(|| {
+            let seen = visible[ty];
+            NornQueryTotal {
+                count: seen.min(limit),
+                approximate: seen > limit,
+            }
+        });
+        assert_eq!(counts.get(ty).copied(), expected, "{ty}");
+        let listed = get_object_query(
+            &cell,
+            &scope,
+            actor,
+            ty,
+            &ObjectQueryParams::default(),
+            &Mapping,
+        );
+        match expected {
+            None => assert!(listed.is_err()),
+            Some(t) if !t.approximate => assert_eq!(listed.unwrap().total, Some(t)),
+            Some(_) => assert_eq!(listed.unwrap().total.map(|t| t.count), Some(visible[ty])),
+        }
+    }
+    assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
 }

@@ -18,6 +18,7 @@ use crate::entity_instance::{
 
 mod bounds;
 use bounds::{bounded, bounded_additivity};
+mod bindings;
 mod endorsement;
 mod lifecycles;
 mod source_acl;
@@ -814,13 +815,15 @@ fn artifact_removal(artifact: &ArtifactEnvelope, out: &mut Vec<Narrowing>) {
                 "RelationIR link artifact removed".to_owned(),
             );
         }
+        ArtifactKind::BusinessPack => {
+            bindings::diff(&artifact.artifact_id, &payload, &Value::Null, out);
+        }
         ArtifactKind::Entity
         | ArtifactKind::Rule
         | ArtifactKind::Connector
         | ArtifactKind::Widget
         | ArtifactKind::Customization
         | ArtifactKind::Setting
-        | ArtifactKind::BusinessPack
         | ArtifactKind::Policy
         | ArtifactKind::Derived
         | ArtifactKind::SourceSchema
@@ -881,7 +884,16 @@ fn diff_changed_artifact(
                 push_narrowing(out, "law_contract_changed", &previous.artifact_id, None, None, Vec::new(), "protected law contract changed; retain inherited laws and add conjunctive identities for tightening".to_owned());
             }
         }
-        (ArtifactKind::Action | ArtifactKind::Mapping | ArtifactKind::Law, _) => {
+        (ArtifactKind::BusinessPack, ArtifactKind::BusinessPack) => {
+            bindings::diff(&previous.artifact_id, &old_payload, &new_payload, out);
+        }
+        (
+            ArtifactKind::Action
+            | ArtifactKind::Mapping
+            | ArtifactKind::Law
+            | ArtifactKind::BusinessPack,
+            _,
+        ) => {
             artifact_removal(previous, out);
         }
         _ => {}
@@ -912,7 +924,7 @@ struct InterfaceSnapshot {
 #[derive(Debug, Clone)]
 struct InvariantSnapshot {
     classification: ConstraintClass,
-    expression: Value,
+    rule: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -1167,12 +1179,12 @@ fn invariant_array(value: Option<&Value>) -> BTreeMap<String, InvariantSnapshot>
                 Some("quality") => ConstraintClass::Quality,
                 _ => ConstraintClass::Integrity,
             };
-            let expression = invariant.get("expression").cloned().unwrap_or(Value::Null);
+            let rule = invariant.get("rule").cloned().unwrap_or(Value::Null);
             (
                 id,
                 InvariantSnapshot {
                     classification,
-                    expression,
+                    rule,
                 },
             )
         })
@@ -1439,7 +1451,7 @@ fn diff_effective_invariants(
                 Some(old) if old.invariant.classification == ConstraintClass::Quality => {
                     Some("quality invariant changed to integrity")
                 }
-                Some(old) if old.invariant.expression != next.invariant.expression => {
+                Some(old) if old.invariant.rule != next.invariant.rule => {
                     Some("integrity invariant expression changed")
                 }
                 Some(_) => None,

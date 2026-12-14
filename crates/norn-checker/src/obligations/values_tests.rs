@@ -1,364 +1,511 @@
 use super::*;
-use proptest::prelude::*;
-
-fn entity(guards: &[&str]) -> Value {
-    bounded_entity(guards, &json!({}))
+use norn_ir::DecimalLiteral;
+use norn_ir::v2::core::{BinOp, Block, Let, Literal, Op, ReadSource, UnOp};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::CoreType;
+use norn_testkit::hegel::generators::{self as gs, Generator as _};
+use norn_testkit::hegel::{TestCase, one_of, tuples};
+const D2_LO: &str = "-792281625142643375935439503.35";
+const D2_HI: &str = "792281625142643375935439503.35";
+const STORED_LO: &str = "-1000000000000.00";
+const STORED_HI: &str = "1000000000000.00";
+const D6_LO: &str = "-79228162514264337593543.950335";
+const D6_HI: &str = "79228162514264337593543.950335";
+fn dec(scale: u8, lo: &str, hi: &str) -> CoreType {
+    serde_json::from_value(json!({"kind":"decimal","scale":scale,"lo":lo,"hi":hi})).expect("dec")
 }
-
-fn bounded_entity(guards: &[&str], amount: &Value) -> Value {
-    json!({"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity",
-        "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"entityVersion":"2.0","objectType":{"name":"test.Order",
-            "identity":[{"name":"primary","properties":["id"]}],
-            "properties":[{"id":"id","type":{"kind":"text"}},
-                {"id":"amount","type":{"kind":"decimal","scale":2},"constraints":amount},
-                {"id":"paid","type":{"kind":"decimal","scale":2}},
-                {"id":"status","default":"open","type":{"kind":"enum","values":[
-                    {"value":"open"},{"value":"closed"}]}}],
-            "lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],
-                "transitions":[{"id":"close","from":["open"],"to":"closed","guards":guards}]}]}}})
+fn vid(raw: u32) -> ValueId {
+    ValueId::from_raw(raw)
 }
-
-fn law(id: &str, condition: Option<&str>, response: &str) -> Value {
-    let mut payload = json!({"lawVersion":"0.1","id":id,"owner":"test.controls",
-        "severity":"error","rationale":"test","provenance":{"source":"authoring_sdk"},
-        "scope":{"root":{"kind":"entity","id":"test.Order"},"objectTypes":["test.Order"]},
-        "subject":"test.Order","modality":{"kind":"always"},
-        "response":{"kind":"predicate","expression":response}});
-    if let Some(condition) = condition {
-        payload["condition"] = json!(condition);
+fn rd(prop: &str) -> Op {
+    let raw = json!({"kind":"read","path":{"alias":"self","property":prop}});
+    serde_json::from_value(raw).expect("read")
+}
+fn lit(val: &str) -> Op {
+    let value = Literal::Decimal(DecimalLiteral(val.into()));
+    Op::Const { value }
+}
+const fn bin(fun: BinOp, lhs: ValueId, rhs: ValueId) -> Op {
+    Op::Bin { fun, lhs, rhs }
+}
+const fn un(fun: UnOp, arg: ValueId) -> Op {
+    Op::Un { fun, arg }
+}
+fn core(ops: Vec<(CoreType, Op)>) -> CoreProgram {
+    let mk = |(i, (ty, op))| Let {
+        id: vid(u32::try_from(i).expect("id")),
+        ty,
+        op,
+    };
+    let lets: Vec<Let> = ops.into_iter().enumerate().map(mk).collect();
+    let result = lets.last().expect("non-empty").id;
+    CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block { lets, result },
     }
-    json!({"irVersion":"0.1","artifactId":format!("{id}.law"),"kind":"law",
-        "namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},
-        "dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}],
-        "provenance":{"source":"authoring_sdk"},"payload":payload})
 }
-
+fn cmp(prop: &str, fun: BinOp, bound: &str) -> CoreProgram {
+    let d2 = dec(2, D2_LO, D2_HI);
+    core(vec![
+        (d2.clone(), rd(prop)),
+        (d2, lit(bound)),
+        (CoreType::Bool, bin(fun, vid(0), vid(1))),
+    ])
+}
+fn entity(guards: &[Value]) -> Value {
+    bounded_entity(guards, &json!({}), &json!({}))
+}
+fn bounded_entity(guards: &[Value], amount: &Value, paid: &Value) -> Value {
+    let mut entity: Value = serde_json::from_str(
+        r#"{"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity","namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Order","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2},"constraints":{}},{"id":"paid","type":{"kind":"decimal","scale":2},"constraints":{}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed","guards":[]}]}]}}}"#,
+    )
+    .expect("order");
+    let obj = &mut entity["payload"]["objectType"];
+    obj["properties"][1]["constraints"] = amount.clone();
+    obj["properties"][2]["constraints"] = paid.clone();
+    obj["lifecycles"][0]["transitions"][0]["guards"] = json!(guards);
+    entity
+}
+fn law(id: &str, condition: Option<&CoreProgram>, response: &CoreProgram) -> Value {
+    let mut artifact: Value = serde_json::from_str(&format!(
+        r#"{{"irVersion":"0.1","artifactId":"{id}.law","kind":"law","namespace":"test","name":"law","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[{{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"0.1.0"}}],"provenance":{{"source":"authoring_sdk"}},"payload":{{"lawVersion":"0.1","id":"{id}","owner":"test.controls","severity":"error","rationale":"test","provenance":{{"source":"authoring_sdk"}},"scope":{{"root":{{"kind":"entity","id":"test.Order"}},"objectTypes":["test.Order"]}},"subject":"test.Order","modality":{{"kind":"always"}},"response":{{"kind":"predicate"}}}}}}"#
+    ))
+    .expect("law");
+    artifact["payload"]["response"]["expression"] = serde_json::to_value(response).expect("resp");
+    if let Some(condition) = condition {
+        artifact["payload"]["condition"] = serde_json::to_value(condition).expect("cond");
+    }
+    artifact
+}
 fn pool(artifacts: &[Value]) -> Vec<ArtifactEnvelope> {
-    artifacts
-        .iter()
-        .map(|artifact| serde_json::from_value(artifact.clone()).expect("envelope"))
-        .collect()
+    serde_json::from_value(Value::Array(artifacts.to_vec())).expect("envelopes")
 }
-
 fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
     check_values(&pool(artifacts), &BTreeSet::new())
 }
-
-fn find<'a>(checks: &'a [ValueCheck], member: &str) -> &'a ValueCheck {
-    checks
-        .iter()
-        .find(|check| check.member == member)
-        .unwrap_or_else(|| panic!("no check {member}: {checks:?}"))
-}
-
 fn codes(check: &ValueCheck) -> Vec<&'static str> {
     check.findings.iter().map(|finding| finding.code).collect()
 }
-
-#[test]
-fn guards_are_decided_never_always_or_contingent() {
-    let checks = run(&[entity(&[
-        "self.amount > 5 and self.amount < 3",
-        "self.amount > 5 or self.amount <= 5",
-        "self.amount - self.paid >= 0.01",
-        "self.status == 'open'",
-    ])]);
-    let never = find(&checks, "status.close guard 0");
-    assert_eq!(
-        (never.grade, never.fragment),
-        (Grade::Proved, Some(LINEAR_INTEGER))
-    );
-    assert_eq!(codes(never), [NEVER_TRUE]);
-    assert_eq!(codes(find(&checks, "status.close guard 1")), [ALWAYS_TRUE]);
-    let contingent = find(&checks, "status.close guard 2");
-    assert_eq!(contingent.grade, Grade::Proved, "{}", contingent.reason);
-    assert_eq!(codes(contingent), Vec::<&str>::new());
-    assert!(contingent.reason.starts_with("decided: contingent"));
-    let text = find(&checks, "status.close guard 3");
-    assert_eq!(text.grade, Grade::Unknown);
-    assert!(text.reason.starts_with("outside the linear fragment"));
-    let checks = run(&[entity(&["self.amount > 1 and self.amount < 1.01"])]);
-    assert_eq!(codes(find(&checks, "status.close guard 0")), [NEVER_TRUE]);
-    let checks = run(&[entity(&[
-        "self.amount + self.paid == 0.01 and self.amount - self.paid == 0",
-    ])]);
-    let half = find(&checks, "status.close guard 0");
-    assert_eq!(half.grade, Grade::Unknown, "{}", half.reason);
-    assert_eq!(codes(half), Vec::<&str>::new());
-}
-
-#[test]
-fn seeded_conflicting_and_unsatisfiable_laws_are_found() {
-    let artifacts = [
-        entity(&[]),
-        law("test.floor", None, "self.amount > 10"),
-        law("test.ceiling", Some("self.paid >= 0"), "self.amount < 5"),
-        law("test.impossible", None, "self.amount > self.amount"),
-        law(
-            "test.free",
-            Some("self.paid < 0 and self.paid > 0"),
-            "self.amount > 0",
-        ),
-    ];
-    let checks = run(&artifacts);
-    let pair = find(&checks, "test.ceiling & test.floor");
-    assert_eq!(pair.grade, Grade::Proved);
-    assert_eq!(codes(pair), [CONFLICTING_LAWS]);
-    assert_eq!(codes(find(&checks, "test.impossible")), [NEVER_TRUE]);
-    assert_eq!(codes(find(&checks, "test.free condition")), [NEVER_TRUE]);
-    let never_together = find(&checks, "test.ceiling & test.free");
-    assert_eq!(never_together.grade, Grade::Unknown);
-    assert_eq!(
-        never_together.reason,
-        "no stored object where both laws apply was found and replayed"
-    );
-    assert_eq!(pair.findings[0].witness["bothApply"], json!({"paid": "0"}));
-    assert_eq!(checks, run(&artifacts), "deterministic");
-}
-
 fn scaled(scale: u64) -> &'static PropertyType {
-    Box::leak(Box::new(PropertyType::Decimal {
-        scale: norn_ir::WholeNumber(scale),
-        additivity: norn_ir::PropertyAdditivity::default(),
-        rounding: None,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
-    }))
+    let desc = json!({"kind":"decimal","scale":scale});
+    Box::leak(Box::new(serde_json::from_value(desc).expect("decimal")))
 }
-
-fn fields() -> Table<'static> {
-    let decimal = scaled(2);
-    table([("a", decimal, None), ("b", decimal, None)].into_iter())
-}
-
-fn evaluator(source: &str, a: i128, b: i128) -> Option<bool> {
-    let number = |value: i128| decimal(value, 2).parse::<norn_expr::Number>().ok();
-    let record = norn_expr::Value::object([
-        ("a", norn_expr::Value::Number(number(a)?)),
-        ("b", norn_expr::Value::Number(number(b)?)),
-    ]);
-    let context = norn_expr::Value::object([("self", record)]);
-    let value = norn_expr::Expression::compile(source)
-        .ok()?
-        .evaluate_exact_metered(&context, norn_expr::EvaluationBudget::default(), None)
-        .result
-        .ok()?
-        .into_value();
-    if let norn_expr::Value::Bool(flag) = value {
-        Some(flag)
+fn emit_atom(ops: &mut Vec<(CoreType, Op)>, (term, op, val): (u8, BinOp, i64)) -> ValueId {
+    let (d2, sum) = (
+        dec(2, STORED_LO, STORED_HI),
+        dec(2, "-2000000000000.00", "2000000000000.00"),
+    );
+    let mut push = |ty, item| {
+        let id = vid(u32::try_from(ops.len()).expect("id"));
+        ops.push((ty, item));
+        id
+    };
+    let lhs = match term {
+        0 => push(d2.clone(), rd("a")),
+        1 => push(d2.clone(), rd("b")),
+        _ => {
+            let (first, second) = (push(d2.clone(), rd("a")), push(d2.clone(), rd("b")));
+            let fun = if term == 2 { BinOp::Add } else { BinOp::Sub };
+            push(sum, bin(fun, first, second))
+        }
+    };
+    let rhs = if val < 0 && val.unsigned_abs().is_multiple_of(2) {
+        let mag = push(d2.clone(), lit(&decimal(i128::from(val.unsigned_abs()), 2)));
+        push(d2, un(UnOp::Neg, mag))
     } else {
-        None
+        push(d2, lit(&decimal(i128::from(val), 2)))
+    };
+    push(CoreType::Bool, bin(op, lhs, rhs))
+}
+fn evaluator(program: &CoreProgram, a: i128, b: i128) -> Option<bool> {
+    use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval};
+    let aliases = BTreeMap::from([("self".to_owned(), ReadSource::Snapshot)]);
+    let budget = 10_000;
+    let core = admit_core(program.clone(), &CoreEnv { aliases, budget }).ok()?;
+    let mut reads = BTreeMap::new();
+    for (path, ty) in core.read_types() {
+        let scaled = [a, b][["a", "b"]
+            .iter()
+            .position(|p| *p == path.property.as_str())?];
+        let raw = RuntimeValue::from_json_text(decimal(scaled, 2)).ok()?;
+        let val = norn_core::persisted::core(ty, &raw)?.into_snapshot_read()?;
+        reads.insert(path.clone(), val);
     }
+    let inputs = ValidatedInputs::new(&core, Vec::new(), reads).ok()?;
+    let EvalExit::Value(CoreValue::Bool(flag)) = eval(&core, &inputs).ok()?.exit else {
+        return None;
+    };
+    Some(flag)
 }
-
-fn sources() -> impl Strategy<Value = String> {
-    let atom = (
-        prop::sample::select(vec![
-            "self.a",
-            "self.b",
-            "self.a + self.b",
-            "self.a - self.b",
-        ]),
-        prop::sample::select(vec!["==", "!=", "<", "<=", ">", ">="]),
-        -300_i64..300,
-    )
-        .prop_map(|(left, op, constant)| {
-            let magnitude = decimal(i128::from(constant.unsigned_abs()), 2);
-            if constant < 0 {
-                format!("{left} {op} 0 - {magnitude}")
-            } else {
-                format!("{left} {op} {magnitude}")
-            }
-        });
-    (
-        atom.clone(),
-        prop::sample::select(vec!["and", "or"]),
-        atom,
-        any::<bool>(),
-    )
-        .prop_map(|(left, joint, right, negate)| {
-            let body = format!("{left} {joint} {right}");
-            if negate {
-                format!("not ({body})")
-            } else {
-                body
-            }
-        })
+fn point() -> impl gs::PrintableGenerator<(i128, i128)> {
+    tuples!(crate::ints(-400_i128, 399), crate::ints(-400_i128, 399))
 }
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    #[test]
-    fn verdicts_agree_with_the_real_evaluator(
-        source in sources(),
-        points in prop::collection::vec((-400_i128..400, -400_i128..400), 1..24),
-    ) {
-        let fields = fields();
-        let normal = normalize(&source, "self", &fields).expect("linear fragment");
-        let used: BTreeSet<usize> = (0..2).collect();
+fn programs(tc: &TestCase) -> CoreProgram {
+    use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    let cmps = || gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]);
+    let atom = || tuples!(crate::ints(0_u8, 3), cmps(), crate::ints(-300_i64, 299));
+    let left = tc.draw(atom());
+    let joint = tc.draw(gs::sampled_from(vec![And, Or]));
+    let right = tc.draw(atom());
+    let negate = tc.draw(gs::booleans());
+    let mut ops = Vec::new();
+    let (lhs, rhs) = (emit_atom(&mut ops, left), emit_atom(&mut ops, right));
+    let body = vid(u32::try_from(ops.len()).expect("id"));
+    ops.push((CoreType::Bool, bin(joint, lhs, rhs)));
+    if negate {
+        ops.push((CoreType::Bool, un(UnOp::Not, body)));
+    }
+    core(ops)
+}
+#[test]
+fn verdicts_agree_with_the_real_evaluator() {
+    crate::hegel(256, |tc| {
+        let program = programs(&tc);
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(23));
+        let dec2 = scaled(2);
+        let fields = table([("a", dec2, None), ("b", dec2, None)].into_iter());
+        let normal = normalize(&program, "self", &fields).expect("linear fragment");
         let mut work = u64::MAX;
-        let verdict = decide(&normal.node, &fields, &used, &mut work);
+        let verdict = decide(&normal.node, &fields, &BTreeSet::from([0, 1]), &mut work);
         for (a, b) in points {
-            let model = holds(&source, &fields, &[a, b]);
-            let real = evaluator(&source, a, b);
-            prop_assert_eq!(model, real, "{} at a={}, b={}", source, a, b);
+            let (model, real) = (holds(&program, &fields, &[a, b]), evaluator(&program, a, b));
+            assert_eq!(model, real, "{program:?} at a={a}, b={b}");
             match &verdict {
-                Ok(Decision::Never) => prop_assert_eq!(real, Some(false)),
-                Ok(Decision::Always) => prop_assert_eq!(real, Some(true)),
+                Ok(Decision::Never) => assert_eq!(real, Some(false)),
+                Ok(Decision::Always) => assert_eq!(real, Some(true)),
                 Ok(Decision::Contingent(..)) | Err(_) => {}
             }
         }
         if let Ok(Decision::Contingent(yes, no)) = &verdict {
-            prop_assert_eq!(evaluator(&source, yes[0], yes[1]), Some(true));
-            prop_assert_eq!(evaluator(&source, no[0], no[1]), Some(false));
+            assert_eq!(evaluator(&program, yes[0], yes[1]), Some(true));
+            assert_eq!(evaluator(&program, no[0], no[1]), Some(false));
         }
-    }
+    });
 }
-
+fn renamed(program: &CoreProgram) -> CoreProgram {
+    let text = serde_json::to_string(program).expect("program");
+    let text = text
+        .replace(r#""property":"a""#, r#""property":"amount""#)
+        .replace(r#""property":"b""#, r#""property":"paid""#);
+    serde_json::from_str(&text).expect("renamed program")
+}
+fn member_codes(checks: &[ValueCheck], member: &str) -> Vec<&'static str> {
+    checks
+        .iter()
+        .find(|check| check.member == member)
+        .map_or_else(Vec::new, codes)
+}
 #[test]
-fn storage_bounds_decide_what_unbounded_values_leave_contingent() {
-    let guards = ["self.amount > 10", "self.amount >= 0", "self.amount > 5"];
-    let free = run(&[entity(&guards)]);
-    for index in 0..2 {
+fn pipeline_findings_agree_with_the_evaluator() {
+    crate::hegel(64, |tc| {
+        let program = programs(&tc);
+        let points = tc.draw(gs::vecs(point()).min_size(1).max_size(15));
+        let excused = tc.draw(gs::booleans());
+        let stored = renamed(&program);
+        let mut subject = law("test.generated", None, &stored);
+        if excused {
+            let cond = serde_json::to_value(cmp("paid", BinOp::Gt, "0")).expect("cond");
+            let law_id = subject["artifactId"].clone();
+            subject["payload"]["exceptions"] = json!([{"id":"waiver","overrides":"test.generated","condition":cond,"rationale":"Waived","source":{"artifactId":law_id,"pointer":"/payload/exceptions/0"}}]);
+        }
+        let guard = serde_json::to_value(&stored).expect("guard");
+        let floor = law("test.floor", None, &cmp("amount", BinOp::Gt, "10"));
+        let stored = json!({"min": STORED_LO, "max": STORED_HI});
+        let artifacts = [bounded_entity(&[guard], &stored, &stored), subject, floor];
+        let checks = run(&artifacts);
+        assert_eq!(&checks, &run(&artifacts));
+        if excused {
+            let excused_check = checks.iter().find(|check| check.member == "test.generated");
+            assert!(
+                excused_check.is_some_and(|c| c.grade == Grade::Unknown && c.findings.is_empty())
+            );
+            assert!(checks.iter().all(|check| check.kind != "law_pair"));
+        }
+        let findings = ["test.generated", "status.close guard 0"].map(|m| member_codes(&checks, m));
+        for (a, b) in points {
+            let real = evaluator(&program, a, b);
+            for found in &findings {
+                if found.contains(&NEVER_TRUE) {
+                    assert_eq!(real, Some(false), "{program:?} at a={a}, b={b}");
+                }
+                if found.contains(&ALWAYS_TRUE) {
+                    assert_eq!(real, Some(true), "{program:?} at a={a}, b={b}");
+                }
+            }
+        }
+    });
+}
+#[test]
+fn witness_replay_requires_storage_and_the_evaluator() {
+    crate::hegel(64, |tc| {
+        let amount = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
+        let paid = tc.draw(crate::ints::<i128>(-100_000_i128, 99999));
+        let expected = tc.draw(gs::booleans());
+        let dec2 = scaled(2);
+        let fields = table([("amount", dec2, None), ("paid", dec2, None)].into_iter());
+        let normal = normalize(&cmp("amount", BinOp::Gt, "5"), "self", &fields).expect("linear");
+        let row = |stored| {
+            BTreeMap::from([
+                ("amount".to_owned(), stored),
+                ("paid".to_owned(), decimal(paid, 2)),
+            ])
+        };
+        let replay = |stored: String, work: &mut u64| {
+            revalidates(&row(stored), &normal, &fields, expected, work)
+        };
+        let mut work = u64::MAX;
         assert_eq!(
-            codes(find(&free, &format!("status.close guard {index}"))),
-            Vec::<&str>::new()
+            replay(decimal(amount, 2), &mut work),
+            Ok((amount > 500) == expected)
         );
-    }
-    let bounded = run(&[bounded_entity(&guards, &json!({"min": "0", "max": "10"}))]);
-    assert_eq!(codes(find(&bounded, "status.close guard 0")), [NEVER_TRUE]);
-    assert_eq!(codes(find(&bounded, "status.close guard 1")), [ALWAYS_TRUE]);
-    let contingent = find(&bounded, "status.close guard 2");
-    assert_eq!(contingent.grade, Grade::Proved, "{}", contingent.reason);
-    assert!(!contingent.reason.contains("\"-"), "{}", contingent.reason);
+        assert_eq!(replay("six".to_owned(), &mut work), Ok(false));
+        assert!(replay(decimal(amount, 2), &mut 0).is_err());
+    });
 }
-
 #[test]
-fn a_witness_that_fails_storage_or_the_evaluator_is_not_published() {
-    let fields = fields();
-    let normal = normalize("self.a > 5", "self", &fields).expect("linear");
-    let inside = BTreeMap::from([("a".to_owned(), "6".to_owned())]);
-    let mut work = u64::MAX;
-    assert_eq!(
-        revalidates(&inside, &normal, &fields, true, &mut work),
-        Ok(true)
-    );
-    assert_eq!(
-        revalidates(&inside, &normal, &fields, false, &mut work),
-        Ok(false)
-    );
-    let spent = u64::MAX.saturating_sub(work);
-    assert!(spent > 0);
-    let mut scarce = 4_u64;
-    assert!(revalidates(&inside, &normal, &fields, true, &mut scarce).is_err());
-    let malformed = BTreeMap::from([("a".to_owned(), "six".to_owned())]);
-    assert_eq!(
-        revalidates(&malformed, &normal, &fields, true, &mut work),
-        Ok(false)
-    );
-}
-
-#[test]
-fn value_work_is_one_shared_budget_and_exhaustion_is_unknown() {
-    let artifacts: Vec<Value> = (0..24)
-        .map(|index| {
-            law(
-                &format!("test.law{index:02}"),
-                None,
-                &format!("self.amount > {index}"),
-            )
-        })
-        .chain(std::iter::once(entity(&[])))
-        .collect();
-    let pool = pool(&artifacts);
-    let full = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(VALUE_WORK));
-    assert!(full.iter().all(|check| check.kind != "budget"));
-    for units in [0, 500, 2_000, 5_000] {
+fn exhausted_work_is_reported_as_an_unknown_budget_check() {
+    crate::hegel(64, |tc| {
+        let units = tc.draw(crate::ints(0_u64, 5_000));
+        let gt = |i: u8| cmp("amount", BinOp::Gt, &i.to_string());
+        let mut artifacts: Vec<Value> = (0..24)
+            .map(|i| law(&format!("test.law{i:02}"), None, &gt(i)))
+            .collect();
+        artifacts.push(entity(&[]));
+        let pool = pool(&artifacts);
+        let full = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(VALUE_WORK));
+        assert!(full.iter().all(|check| check.kind != "budget"));
         let cut = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(units));
-        let last = cut.last().expect("a budget check");
-        assert_eq!(
-            (last.kind, last.grade, last.reason.as_str()),
-            ("budget", Grade::Unknown, EXHAUSTED),
-            "{units}"
-        );
-        assert!(cut.len() < full.len(), "{units}");
+        let last = cut.last().map(|c| (c.kind, c.grade, c.reason.as_str()));
+        assert_eq!(last, Some(("budget", Grade::Unknown, EXHAUSTED)));
+        assert!(cut.len() < full.len());
+    });
+}
+#[test]
+fn sums_past_the_native_range_at_the_working_scale_stay_unknown() {
+    crate::hegel(64, |tc| {
+        let micros = tc.draw(crate::ints::<i128>(1_i128, 999_999));
+        let mut fields = table([("x", scaled(6), None)].into_iter());
+        fields.get_mut("x").expect("x").max = Some(0);
+        let d6 = dec(6, D6_LO, D6_HI);
+        let prog = core(vec![
+            (dec(6, D6_LO, "0"), rd("x")),
+            (d6.clone(), lit(&decimal(micros, 6))),
+            (d6, bin(BinOp::Add, vid(0), vid(1))),
+            (CoreType::Bool, bin(BinOp::Gt, vid(2), vid(0))),
+        ]);
+        let normal = normalize(&prog, "self", &fields).expect("linear");
+        let mut work = u64::MAX;
+        let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
+        assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
+    });
+}
+type Atom = (BinOp, i128, bool);
+type Shape = (Atom, BinOp, Atom, bool);
+fn property(desc: Value) -> PropertyType {
+    serde_json::from_value(desc).expect("property type")
+}
+fn bounded(int: bool, value: i128) -> i128 {
+    let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    if int { value.clamp(lo, hi) } else { value }
+}
+fn compares(fun: BinOp, lhs: i128, rhs: i128) -> bool {
+    match fun {
+        BinOp::Eq => lhs == rhs,
+        BinOp::Ne => lhs != rhs,
+        BinOp::Lt => lhs < rhs,
+        BinOp::Le => lhs <= rhs,
+        BinOp::Gt => lhs > rhs,
+        BinOp::Ge => lhs >= rhs,
+        other => panic!("not a comparison: {other:?}"),
     }
 }
-
-#[test]
-fn a_proof_whose_intermediates_can_leave_the_native_range_is_unknown() {
-    let checks = run(&[bounded_entity(
-        &[
-            "self.amount + self.paid < self.amount + self.paid",
-            "self.amount - self.amount > 0",
-        ],
-        &json!({"min": "0", "max": "10"}),
-    )]);
-    let unbounded = find(&checks, "status.close guard 0");
-    assert_eq!(unbounded.grade, Grade::Unknown);
-    assert!(
-        unbounded.reason.contains("native decimal range"),
-        "{}",
-        unbounded.reason
-    );
-    assert_eq!(codes(unbounded), Vec::<&str>::new());
-    let bounded = find(&checks, "status.close guard 1");
-    assert_eq!(codes(bounded), [NEVER_TRUE]);
+fn expected(int: bool, (left, joint, right, negate): &Shape, n: i128) -> bool {
+    let atom = |&(fun, bound, read_left): &Atom| {
+        let bound = bounded(int, bound);
+        if read_left {
+            compares(fun, n, bound)
+        } else {
+            compares(fun, bound, n)
+        }
+    };
+    let body = if matches!(joint, BinOp::And) {
+        atom(left) && atom(right)
+    } else {
+        atom(left) || atom(right)
+    };
+    body != *negate
 }
-
-#[test]
-fn a_law_with_declared_exceptions_is_never_proved_or_paired() {
-    let mut excused = law("test.excused", None, "self.amount > self.amount");
-    excused["payload"]["exceptions"] = json!([{
-        "id": "waiver",
-        "overrides": "test.excused",
-        "condition": "self.paid > 0",
-        "rationale": "Waived",
-        "source": {"artifactId": format!("{}.law", "test.excused"), "pointer": "/payload/exceptions/0"}
-    }]);
-    let checks = run(&[
-        entity(&[]),
-        excused,
-        law("test.floor", None, "self.amount > 10"),
-    ]);
-    let excused = find(&checks, "test.excused");
-    assert_eq!(excused.grade, Grade::Unknown);
-    assert_eq!(codes(excused), Vec::<&str>::new());
-    assert!(checks.iter().all(|check| check.kind != "law_pair"));
-}
-
-#[test]
-fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
-    let mut fields = table([("x", scaled(6), None)].into_iter());
-    if let Some(field) = fields.get_mut("x") {
-        field.max = Some(0);
+fn int_or_wide(int: bool, (left, joint, right, negate): &Shape) -> CoreProgram {
+    let ty: CoreType = if int {
+        let range = json!({"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()});
+        serde_json::from_value(range).expect("int")
+    } else {
+        dec(0, &ENGINE_FLOOR.to_string(), &ENGINE_LIMIT.to_string())
+    };
+    let mut ops = vec![(ty.clone(), rd("n"))];
+    let mut atom = |&(fun, bound, read_left): &Atom| {
+        let bound = bounded(int, bound);
+        let konst = if int {
+            let value = Literal::Int(i64::try_from(bound).expect("clamped"));
+            Op::Const { value }
+        } else {
+            lit(&bound.to_string())
+        };
+        let at = vid(u32::try_from(ops.len()).expect("id"));
+        ops.push((ty.clone(), konst));
+        let read = vid(0);
+        let (lhs, rhs) = if read_left { (read, at) } else { (at, read) };
+        let id = vid(u32::try_from(ops.len()).expect("id"));
+        ops.push((CoreType::Bool, bin(fun, lhs, rhs)));
+        id
+    };
+    let (lhs, rhs) = (atom(left), atom(right));
+    let body = vid(u32::try_from(ops.len()).expect("id"));
+    ops.push((CoreType::Bool, bin(*joint, lhs, rhs)));
+    if *negate {
+        ops.push((CoreType::Bool, un(UnOp::Not, body)));
     }
-    let normal = normalize("self.x + 0.000001 > self.x", "self", &fields).expect("linear");
-    let mut work = u64::MAX;
-    let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
-    assert!(matches!(&verdict, Err(reason) if reason.contains("native decimal range")));
-    let entity = json!({"irVersion":"0.1","artifactId":"test.Tiny.entity","kind":"entity",
-        "namespace":"test","name":"entity","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"entityVersion":"2.0","objectType":{"name":"test.Tiny",
-            "identity":[{"name":"primary","properties":["id"]}],
-            "properties":[{"id":"id","type":{"kind":"text"}},
-                {"id":"x","type":{"kind":"decimal","scale":18},"constraints":{"max":"0"}},
-                {"id":"status","default":"open","type":{"kind":"enum","values":[
-                    {"value":"open"},{"value":"closed"}]}}],
-            "lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],
-                "transitions":[{"id":"close","from":["open"],"to":"closed",
-                    "guards":["self.x + 0.000000000000000001 > self.x"]}]}]}}});
-    let checks = run(&[entity]);
-    let guard = find(&checks, "status.close guard 0");
-    assert_eq!(guard.grade, Grade::Unknown);
-    assert_eq!(codes(guard), Vec::<&str>::new());
+    core(ops)
+}
+fn near_i64() -> impl gs::PrintableGenerator<i128> {
+    let (lo, hi) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    let mid = 1_099_511_627_776_i128;
+    let anchors = || gs::sampled_from(vec![lo, mid.saturating_neg(), -1, 0, mid, hi]);
+    let edge = || {
+        tuples!(anchors(), crate::ints(-3, 3)).map(|(a, step): (i128, i128)| a.saturating_add(step))
+    };
+    let wide = crate::ints::<i128>(-100_000_000_000_000_000_000, 100_000_000_000_000_000_000);
+    one_of![edge(), edge(), edge(), wide]
+}
+fn int_shapes(tc: &TestCase) -> Shape {
+    use BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    let atom = || {
+        tuples!(
+            gs::sampled_from(vec![Eq, Ne, Lt, Le, Gt, Ge]),
+            near_i64(),
+            gs::booleans()
+        )
+    };
+    let left = tc.draw(atom());
+    let joint = tc.draw(gs::sampled_from(vec![And, Or]));
+    let right = tc.draw(atom());
+    (left, joint, right, tc.draw(gs::booleans()))
+}
+#[test]
+fn an_integer_read_needs_an_integer_property_and_a_wide_decimal_fits_both() {
+    crate::hegel(128, |tc| {
+        let shape = int_shapes(&tc);
+        let points = tc.draw(gs::vecs(near_i64()).min_size(1).max_size(11));
+        let int_ty = property(json!({"kind":"integer"}));
+        let dec0 = property(json!({"kind":"decimal","scale":0}));
+        for (kind, int, fits) in [
+            (&int_ty, true, true),
+            (&int_ty, false, true),
+            (&dec0, false, true),
+            (&dec0, true, false),
+        ] {
+            let fields = table([("n", kind, None)].into_iter());
+            let domain = matches!(kind, PropertyType::Integer { .. });
+            let program = int_or_wide(int, &shape);
+            for normal in [
+                typed_guard_normal(&program, &fields),
+                normalize(&program, "self", &fields),
+            ] {
+                let normal = match normal {
+                    Ok(normal) => normal,
+                    Err(reason) if reason == "decimal exceeds bounded arithmetic range" => {
+                        let wide = |(_, b, _): &Atom| bounded(int, *b).unsigned_abs() > 1_000_000;
+                        assert!(fits && (wide(&shape.0) || wide(&shape.2)), "{reason}");
+                        continue;
+                    }
+                    Err(reason) => {
+                        assert!(!fits && reason.contains("numeric contract"), "{reason}");
+                        continue;
+                    }
+                };
+                assert!(fits, "int read accepted on a decimal property: {program:?}");
+                let mut work = u64::MAX;
+                let decision = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work)
+                    .unwrap_or_else(|reason| panic!("{shape:?} undecided: {reason}"));
+                for n in points.iter().map(|n| bounded(domain, *n)) {
+                    let want = expected(int, &shape, n);
+                    assert_eq!(expr::truth(&normal.node, &[n]), Ok(want), "n={n}");
+                    if !matches!(decision, Decision::Contingent(..)) {
+                        assert_eq!(matches!(decision, Decision::Always), want, "n={n}");
+                    }
+                }
+                if let Decision::Contingent(yes, no) = decision {
+                    let inside = |n: &i128| bounded(domain, *n) == *n;
+                    let all_inside = yes.iter().chain(no.iter()).all(inside);
+                    assert!(all_inside, "outside: {yes:?} {no:?}");
+                    assert!(expected(int, &shape, yes[0]), "yes={yes:?}");
+                    assert!(!expected(int, &shape, no[0]), "no={no:?}");
+                }
+            }
+        }
+    });
+}
+#[test]
+fn an_integer_property_is_signed_64_bit_under_any_tighter_storage_bound() {
+    crate::hegel(128, |tc| {
+        let max = tc.draw(crate::ints(i64::MIN, i64::MAX));
+        let huge = "100000000000000000000000";
+        let (lo, hi, ten) = (i128::from(i64::MIN), i128::from(i64::MAX), 10_i128.pow(23));
+        let wide = json!({"min": format!("-{huge}"), "max": huge});
+        let int = json!({"kind":"integer"});
+        let dec0 = json!({"kind":"decimal","scale":0});
+        for (kind, amount, expected) in [
+            (
+                &int,
+                json!({"max": max.to_string()}),
+                Some((Some(lo), Some(i128::from(max)))),
+            ),
+            (&int, wide.clone(), None),
+            (&dec0, wide, Some((Some(-ten), Some(ten)))),
+        ] {
+            let mut e = bounded_entity(&[], &amount, &json!({}));
+            e["payload"]["objectType"]["properties"][1]["type"] = kind.clone();
+            let catalog =
+                EffectiveCatalog::from_artifacts_with_registry(&pool(&[e]), &BTreeSet::new());
+            let object = catalog.by_artifact.values().next().expect("entity");
+            let Some(expected) = expected else {
+                let refusal = object.as_ref().err().map(|d| d.code.as_str());
+                assert_eq!(
+                    refusal,
+                    Some(crate::property_types::codes::BOUND_NOT_INTEGER)
+                );
+                continue;
+            };
+            let fields = object_table(object.as_ref().expect("object"));
+            let field = fields.get("amount").expect("amount");
+            assert_eq!((field.min, field.max), expected, "{kind} {amount}");
+            let paid = fields.get("paid").map(|paid| (paid.min, paid.max));
+            assert_eq!(paid, Some((None, None)));
+        }
+        let past = (BinOp::Gt, hi, true);
+        let program = int_or_wide(false, &(past, BinOp::And, past, false));
+        let (int_ty, dec0_ty) = (property(int), property(dec0));
+        for (kind, never) in [(&int_ty, true), (&dec0_ty, false)] {
+            let fields = table([("n", kind, None)].into_iter());
+            let refused = normalize(&program, "self", &fields).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some("decimal exceeds bounded arithmetic range")
+            );
+            let normal = typed_guard_normal(&program, &fields).expect("decimal read fits");
+            let mut work = u64::MAX;
+            let verdict = decide(&normal.node, &fields, &BTreeSet::from([0]), &mut work);
+            let outside = matches!(
+                &verdict,
+                Ok(Decision::Contingent(yes, _)) if matches!(yes.as_slice(), [first, ..] if *first > hi)
+            );
+            let correct = if never {
+                matches!(verdict, Ok(Decision::Never))
+            } else {
+                outside
+            };
+            assert!(correct);
+        }
+    });
 }

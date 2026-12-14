@@ -1,7 +1,3 @@
-//! All VOPR torture classes: storage/`DiskFull`/WAL+Rollback vs `MemoryCell`, hot-upgrade
-//! rollback, Native-vs-DO parity, deterministic statement-barrier concurrency & replay, budget
-//! exhaustion, stormy clocks (`FLOW-TIME-1`), hostile outbox, twin-world IFC, and cell fencing.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -12,19 +8,20 @@ use norn_cell::cell_identity::CellId;
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
 use norn_cell::disclosure::{
     AuthorityGrants, CallerAuthority, DeclassificationGrant, DisclosedField, DisclosedRow,
-    DisclosureError, DisclosureRole,
+    DisclosureError, DisclosureRole, GovernedReadView,
 };
 use norn_cell::engine::{
     DoEngine, DoStorageEmulator, EngineFault, EngineFaultKind, FaultEngine, FaultSwitch,
     NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::{
-    CellError, CellStore, ClaimOutcome, CommitOutcome, InstalledDefinitionInput, JournalMode,
+    CellError, ClaimOutcome, CommitOutcome, HostStore, InstalledDefinitionInput, JournalMode,
     LedgerHead, MAIN_WORLD, MarkingDeclassification, Model, ScrubStatus, SqliteCell, StoreOptions,
 };
+use norn_core::{CoreEnv, EvalExit, ValidatedInputs, Value as CoreValue, admit_core, eval};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, quantity_ledger::QuantityRequest};
 use norn_kernel::cell_host::JsonObject;
-use norn_kernel::pack_mbt_support::{EvaluationBudget, ExprValue, Expression};
 use norn_kernel::quantity::QuantityError as Qe;
 use norn_kernel::timer_schedule::{TimerDeadline, deadline, effective_now, next_due};
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
@@ -80,7 +77,7 @@ const V2_TYPES: &str = r#"[{"name":"vopr.Item","properties":[{"id":"name","type"
 const V1_ARTS: &str = r#"[{"irVersion":"0.1","artifactId":"vopr.Item.entity","kind":"entity","namespace":"vopr","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Item","properties":[{"id":"name","type":{"kind":"text"}}]}}}]"#;
 const V2_ARTS: &str = r#"[{"irVersion":"0.1","artifactId":"vopr.Item.entity","kind":"entity","namespace":"vopr","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Item","properties":[{"id":"name","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"},"constraints":{"nullable":true}}]}}},{"irVersion":"0.1","artifactId":"vopr.Memo.entity","kind":"entity","namespace":"vopr","name":"Memo","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_vopr","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"vopr.Memo","properties":[{"id":"body","type":{"kind":"text"}}]}}}]"#;
 const INHERIT_JSON: &str = r#"[{"name":"dst.Base","properties":[{"id":"base","type":{"kind":"integer"}}]},{"name":"dst.Child","extends":"dst.Base","properties":[{"id":"child","type":{"kind":"integer"}}]}]"#;
-const LOCK_ACTION_JSON: &str = r#"{"actionId":"vopr.account.lock","title":"lock","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"guard":{"type":"string"}},"required":["id","guard"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"guard","objectType":"dst.Account","key":{"property":{"from":"input","property":"guard"}}}],"preconditions":["slice.guard.balance >= 0"],"writes":[{"entityKind":"dst.Account","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"dst.Account","entityArtifactId":"dst.Account.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"lock"}}"#;
+const LOCK_ACTION_JSON: &str = r#"{"actionId":"vopr.account.lock","title":"lock","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"guard":{"type":"string"}},"required":["id","guard"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"guard","objectType":"dst.Account","key":{"property":{"from":"input","property":"guard"}}}],"preconditions":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-1000000,"hi":1000000},"op":{"kind":"read","path":{"alias":"slice","hops":["guard"],"property":"balance"}}},{"id":1,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}],"writes":[{"entityKind":"dst.Account","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":"dst.Account","entityArtifactId":"dst.Account.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"lock"}}"#;
 const IFC_DEFS_JSON: &str = r#"[{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"high","type":{"kind":"text"},"markings":["restricted.high"],"constraints":{"nullable":true}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}},{"id":"alpha","type":{"kind":"text"},"markings":["compartment.alpha"],"constraints":{"nullable":true}},{"id":"beta","type":{"kind":"text"},"markings":["compartment.beta"],"constraints":{"nullable":true}},{"id":"resident","type":{"kind":"text"},"markings":["local_only.device"],"constraints":{"nullable":true}}]},{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret","local_only.device"]}]"#;
 const IFC_ARTS_JSON: &str = r#"[{"irVersion":"0.1","artifactId":"ifc.Record.entity","kind":"entity","namespace":"ifc","name":"ifc.Record.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"high","type":{"kind":"text"},"markings":["restricted.high"],"constraints":{"nullable":true}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}},{"id":"alpha","type":{"kind":"text"},"markings":["compartment.alpha"],"constraints":{"nullable":true}},{"id":"beta","type":{"kind":"text"},"markings":["compartment.beta"],"constraints":{"nullable":true}},{"id":"resident","type":{"kind":"text"},"markings":["local_only.device"],"constraints":{"nullable":true}}]}}},{"irVersion":"0.1","artifactId":"ifc.SecretRecord.entity","kind":"entity","namespace":"ifc","name":"ifc.SecretRecord.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret","local_only.device"]}}},{"irVersion":"0.1","artifactId":"ifc.markings.entity","kind":"entity","namespace":"ifc","name":"ifc.markings.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"restricted.high","label":"restricted.high","severity":"high","category":"restricted.high","mask":{"kind":"redacted"}},{"id":"restricted.secret","label":"restricted.secret","severity":"critical","category":"restricted.secret","mask":{"kind":"redacted"}},{"id":"compartment.alpha","label":"compartment.alpha","severity":"high","category":"compartment.alpha","mask":{"kind":"redacted"}},{"id":"compartment.beta","label":"compartment.beta","severity":"high","category":"compartment.beta","mask":{"kind":"redacted"}},{"id":"local_only.device","label":"local_only.device","severity":"low","category":"local_only.device","mask":{"kind":"redacted"}}]}}]"#;
 
@@ -161,23 +158,23 @@ fn open_native(
 fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
     c.payload.clone()
 }
-fn bind_host<S: SqlEngine>(store: CellStore<S>) -> VoprResult<Host<S>> {
+fn bind_host<S: SqlEngine>(store: HostStore<S>) -> VoprResult<Host<S>> {
     ok(SqliteCell::new(store, SCOPE, cmd_payload))
 }
 fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
     let raw = "00000000000000000000000000000001".to_owned();
     let id = ok(CellId::try_from(raw))?;
-    let st = CellStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
+    let st = HostStore::from_engine_with_identity_source(engine, model, move |_| Ok(id.clone()));
     bind_host(ok(st)?)
 }
 fn open_at(path: &Path, j: JournalMode, sync_full: bool, model: Model) -> VoprResult<Host> {
     open_cell(open_native(path, j, sync_full)?, model)
 }
 fn dump<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<Dump> {
-    ok(cell.store().read().dump())
+    ok(cell.owner().read().dump())
 }
 fn head<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<LedgerHead> {
-    ok(cell.store().verified_head())
+    ok(cell.owner().verified_head())
 }
 fn snap<E, C, I, S: SqlEngine>(cell: &SqliteCell<E, C, I, S>) -> VoprResult<(Dump, LedgerHead)> {
     Ok((dump(cell)?, head(cell)?))
@@ -208,9 +205,9 @@ fn fact_b(ty: &str, key: &str, ver: u64, row: Value) -> VoprResult<Batch> {
     Ok(writes_b([put_fact(ty, key, ver, row)?]))
 }
 fn check_active(cell: &FaultedCell, ver: u64, model: &Model) -> VoprResult {
-    let active = ok(cell.store().read().active_definitions_version())?;
+    let active = ok(cell.owner().read().active_definitions_version())?;
     eq("active ver", &active, &Some(ver))?;
-    eq("ah", cell.store().model().model_hash(), model.model_hash())
+    eq("ah", cell.owner().model().model_hash(), model.model_hash())
 }
 fn refuse_action<X>(res: ActRes<X>, want: &str) -> VoprResult {
     eq("refusal", &res.err().map(|e| e.code()), &Some(want))
@@ -219,7 +216,9 @@ fn act_rec<X: Debug>(res: ActRes<X>, want_replay: bool) -> VoprResult<ActionCall
     match ok(res)? {
         ActionOutcome::Committed { record, .. } if !want_replay => Ok(record),
         ActionOutcome::Replayed { record } if want_replay => Ok(record),
-        other => Err(format!("unexpected action outcome: {other:?}")),
+        other @ (ActionOutcome::Committed { .. } | ActionOutcome::Replayed { .. }) => {
+            Err(format!("unexpected action outcome: {other:?}"))
+        }
     }
 }
 fn alarm(id: &str, due_ms: u64) -> Effect<String, String> {
@@ -284,7 +283,7 @@ fn upgrade_bundle(v2: bool, at: u64, pad: bool) -> VoprResult<(Model, DefIn)> {
 }
 fn open_action_cell(path: &Path, sync_full: bool, model: Model) -> VoprResult<ActionCell> {
     let eng = open_native(path, JournalMode::Wal, sync_full)?;
-    let st = ok(CellStore::from_engine(eng, model))?;
+    let st = ok(HostStore::from_engine(eng, model))?;
     ok(SqliteCell::new(st, SCOPE, cmd_payload))
 }
 fn action_call<'a>(action: &'a ActionRoot, key: &str, actor: &str) -> VoprResult<ActionCall<'a>> {
@@ -318,7 +317,7 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     defs.extend(extra);
     let input = install_input(canon(IFC_ARTS_JSON)?, "ifc".into(), json!({}), 1);
     let model = ok(Model::from_definitions(&defs, &[]))?;
-    let mut cell = bind_host(ok(CellStore::open_in_memory(model.clone()))?)?;
+    let mut cell = bind_host(ok(HostStore::open_in_memory(model.clone()))?)?;
     ok(cell.install_definitions(model, input, Some(0)))?;
     let mut mixed = serde_json::Map::from_iter([("name".to_owned(), json!("visible"))]);
     for f in ["high", "secret", "alpha", "beta", "resident"] {
@@ -329,14 +328,14 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     let w2 = put_fact(IFC_OBJECT, "zz-visible", 0, json!({"name": "end"}))?;
     ok(cell.commit(writes_b([w1, w2])))?;
     if hidden {
-        let call = json!({
+        let call_fact = json!({
             "actionId": "ifc.record", "actor": "caller", "turn": suffix, "transition": "create",
             "from": "", "to": "created", "object": {"objectType": IFC_OBJECT, "key": "visible"}
         });
         cell.advance_to(LogicalTime::from_millis(3));
         let hv = json!({"name": "hidden"});
         let w3 = put_fact("ifc.SecretRecord", "00-withheld", 0, hv)?;
-        let w4 = put_fact(norn_kernel::ACTION_CALL_TYPE, IFC_CALL, 0, call)?;
+        let w4 = put_fact(norn_kernel::ACTION_CALL_TYPE, IFC_CALL, 0, call_fact)?;
         ok(cell.commit(writes_b([w3, w4])))?;
         cell.advance_to(LogicalTime::from_millis(4));
         let upd = json!({"name": "visible", "secret": "updated classified value"});
@@ -344,7 +343,7 @@ fn ifc_world(suffix: &str, hidden: bool) -> VoprResult<Host> {
     }
     Ok(cell)
 }
-fn auth(s: &CellStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
+fn auth(s: &HostStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
     use DisclosureRole::{Declassify, Export, Mirror, Read};
     let clearance = if cs.is_empty() {
         ClassificationLabel::default()
@@ -363,12 +362,10 @@ fn auth(s: &CellStore, cs: &[&str], sc: &str, dc: Grants) -> CallerAuthority {
         declassifications: dc,
     })
 }
-fn gov(s: &CellStore, cs: &[&str]) -> CallerAuthority {
+fn gov(s: &HostStore, cs: &[&str]) -> CallerAuthority {
     auth(s, cs, SCOPE, BTreeSet::new())
 }
-fn observe_low(store: &CellStore) -> VoprResult<Vec<Vec<u8>>> {
-    let caller = gov(store, &[]);
-    let r = store.governed(&caller);
+fn observe_low(r: &GovernedReadView<'_>) -> VoprResult<Vec<Vec<u8>>> {
     let mut out = vec![
         jvec(&r.export(IFC_OBJECT, None, 3))?,
         jvec(&r.mirror(IFC_OBJECT, None, 3))?,
@@ -392,7 +389,7 @@ fn check_governed_declassification(mut cell: Host) -> VoprResult {
     let stale = dc("high", 2, "restricted.high");
     let res_c = dc("resident", 1, "local_only.device");
     let grants = [&ok_c, &stale, &res_c].map(DeclassificationGrant::from);
-    let caller = auth(cell.store(), &[], SCOPE, grants.into());
+    let caller = auth(cell.owner(), &[], SCOPE, grants.into());
     let before = head(&cell)?;
     for (k, r) in [
         ("stale", stale),
@@ -406,9 +403,9 @@ fn check_governed_declassification(mut cell: Host) -> VoprResult {
     eq("head", &head(&cell)?, &before)?;
     let event = ok(ok_c.ledger_event())?;
     ok(cell.declassify_governed(&caller, "approved", ok_c))?;
-    let entries = ok(cell.store().read().ledger(before.seq))?;
+    let entries = ok(cell.owner().read().ledger(before.seq))?;
     req("audited", entries.iter().any(|e| e.event == event))?;
-    let view = cell.store().governed(&caller);
+    let view = cell.store().read(&caller);
     let row = ok(view.object(IFC_OBJECT, "visible"))?.ok_or_else(|| "visible".to_owned())?;
     let f = row.row().fields();
     let want = RuntimeValue::String("high/b".into());
@@ -468,7 +465,6 @@ impl Run<'_> {
         self.apply(cell, b.clone())?;
         ok(oracle.commit(b)).map(|_| ())
     }
-    /// Class 1: WAL & Rollback crash/I/O/`DiskFull` reopen vs `MemoryCell` oracle.
     pub(super) fn storage_and_disk_full(&mut self) -> VoprResult {
         let (_dir, path) = tmp("storage.sqlite")?;
         let (model, faults) = (base_model()?, FaultSwitch::default());
@@ -549,8 +545,8 @@ impl Run<'_> {
         self.both(&mut cell, &mut oracle, acct_b("left", 2, 55, "ok")?)?;
         let bad = self.sab == Sabotage::CorruptModelHashOnReopen;
         let want_h = if bad { "corrupt" } else { model.model_hash() };
-        eq("model hash", cell.store().model().model_hash(), want_h)?;
-        let (h, vh) = (head(&cell)?, ok(cell.store().read().verify_ledger())?);
+        eq("model hash", cell.owner().model().model_hash(), want_h)?;
+        let (h, vh) = (head(&cell)?, ok(cell.owner().read().verify_ledger())?);
         let olen = u64::try_from(oracle.ledger().len()).unwrap_or(u64::MAX);
         eq("ledger", &(h.commits, h), &(olen, vh))?;
         for id in ["left", "right"] {
@@ -560,7 +556,6 @@ impl Run<'_> {
         let (cl, ol) = (ok(cell.load_link(&link))?, ok(oracle.load_link(&link))?);
         eq("link", &cl, &ol)
     }
-    /// Class 2: Live hot-upgrade & faulted rollback mid-flight.
     pub(super) fn hot_upgrade(&mut self) -> VoprResult {
         let ((_dir, path), faults) = (tmp("upgrade.sqlite")?, FaultSwitch::default());
         let (v1, in1) = upgrade_bundle(false, 1, false)?;
@@ -598,7 +593,6 @@ impl Run<'_> {
         let memo = ok(cell.load(&FactKey::new("vopr.Memo", "m1")))?;
         req("memo", memo.exists())
     }
-    /// Native SQLite vs `DoEngine<DoStorageEmulator>` refinement with `EngineFaultKind::Commit`.
     pub(super) fn native_do_refinement(&mut self) -> VoprResult {
         let dir = ok(tempfile::tempdir())?;
         let (left, right) = (dir.path().join("nat.sqlite"), dir.path().join("do.sqlite"));
@@ -664,8 +658,8 @@ impl Run<'_> {
         let sibling = || raced.set(write_both(1, 2).is_ok());
         let hook = Cell::new(None::<&dyn Fn()>);
         let eng = HookEngine(&native, SQL_PFX, &hook);
-        let mut r = bind_host(ok(CellStore::from_engine(eng, model))?)?;
-        let rd = || r.store().read().object(MAIN_WORLD, "dst.Base", "shared");
+        let mut r = bind_host(ok(HostStore::from_engine(eng, model))?)?;
+        let rd = || r.owner().read().object(MAIN_WORLD, "dst.Base", "shared");
         let before = ok(rd())?.ok_or_else(|| "before".to_owned())?;
         hook.set(Some(&sibling));
         eq("WAL snapshot", &ok(rd())?, &Some(before.clone()))?;
@@ -681,7 +675,7 @@ impl Run<'_> {
         let mut cell = open_at(path, JournalMode::Wal, self.sync_full, base_model()?)?;
         ok(cell.commit_quantity(&define(), "define"))?;
         let pin = |cell: &Host, mut r: QuantityRequest| -> VoprResult<QuantityRequest> {
-            let rd = cell.store().read();
+            let rd = cell.owner().read();
             r.balance_versions = ok(rd.quantity_balance_versions(MAIN_WORLD, &r))?;
             Ok(r)
         };
@@ -710,7 +704,6 @@ impl Run<'_> {
         self.c.conflicts = self.c.conflicts.saturating_add(2);
         Ok(())
     }
-    /// Classes 3 & 7: statement-barrier races, replay conflicts, and budget/slice/envelope limits.
     pub(super) fn concurrency_and_budgets(&mut self) -> VoprResult {
         self.wal_snapshot_and_cas_race()?;
         let (dir, defs) = (ok(tempfile::tempdir())?, account_defs()?);
@@ -727,7 +720,7 @@ impl Run<'_> {
         ok(cell.commit(ab(rows)))?;
         let mut racer = open_action_cell(&path, self.sync_full, model.clone())?;
         let target = FactKey::new(ACCOUNT, "target");
-        let call = action_call(&action, "idem-0", "actor-a")?;
+        let request = action_call(&action, "idem-0", "actor-a")?;
         let (before, seq) = (ok(cell.load(&target))?, head(&cell)?.commits);
         let racer_cell = RefCell::new(&mut racer);
         let interleave = || {
@@ -736,19 +729,19 @@ impl Run<'_> {
             }
         };
         let auth = RaceAuth("locked", Cell::new(Some(&interleave)));
-        let raced = commit_action(&mut cell, &catalog, &call, &auth);
-        refuse_action(raced, "action.precondition_stale_read")?;
+        let race_result = commit_action(&mut cell, &catalog, &request, &auth);
+        refuse_action(race_result, "action.precondition_stale_read")?;
         eq("target intact", &ok(cell.load(&target))?, &before)?;
         eq("racer", &head(&cell)?.commits, &seq.saturating_add(1))?;
         bump(&mut self.c.conflicts);
         self.check_budgets(&mut cell, &catalog, &action)?;
         let allow = RaceAuth::default();
-        let record = act_rec(commit_action(&mut cell, &catalog, &call, &allow), false)?;
+        let record = act_rec(commit_action(&mut cell, &catalog, &request, &allow), false)?;
         bump(&mut self.c.commits);
         let snap_d = dump(&cell)?;
         cell = open_action_cell(&path, self.sync_full, model)?;
         bump(&mut self.c.reopens);
-        let mut replay = act_rec(commit_action(&mut cell, &catalog, &call, &allow), true)?;
+        let mut replay = act_rec(commit_action(&mut cell, &catalog, &request, &allow), true)?;
         if self.sab == Sabotage::DropCommitReplayCheck {
             "bad".clone_into(&mut replay.actor);
         }
@@ -762,12 +755,34 @@ impl Run<'_> {
         self.quantity_idempotency(&dir.path().join("qty.sqlite"), amt)
     }
     fn check_budgets(&mut self, c: &mut ActionCell, cat: &Cat<'_>, act: &ActionRoot) -> VoprResult {
-        let (before, expr) = (snap(c)?, ok(Expression::compile("a + b + c"))?);
-        let a = i64::from(self.rng.pick(100).saturating_add(1));
-        let ctx = ExprValue::object([("a", a.into()), ("b", 2_i64.into()), ("c", 3_i64.into())]);
-        let full = expr.evaluate(&ctx, EvaluationBudget::default()).is_ok();
-        let low = expr.evaluate(&ctx, EvaluationBudget::new(1)).is_err();
-        req("expr budget", low && full)?;
+        let before = snap(c)?;
+        let prog: CoreProgram = ok(serde_json::from_str(
+            r#"{"params":[{"name":"a","ty":{"kind":"int","lo":0,"hi":200}},{"name":"b","ty":{"kind":"int","lo":0,"hi":200}},{"name":"c","ty":{"kind":"int","lo":0,"hi":200}}],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":0}},{"id":1,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":1}},{"id":2,"ty":{"kind":"int","lo":0,"hi":200},"op":{"kind":"param","param":2}},{"id":3,"ty":{"kind":"int","lo":0,"hi":400},"op":{"kind":"bin","fun":"add","lhs":0,"rhs":1}},{"id":4,"ty":{"kind":"int","lo":0,"hi":600},"op":{"kind":"bin","fun":"add","lhs":3,"rhs":2}}],"result":4}}"#,
+        ))?;
+        let params = vec![
+            CoreValue::Int(i64::from(self.rng.pick(100).saturating_add(1))),
+            CoreValue::Int(2),
+            CoreValue::Int(3),
+        ];
+        let run_budget = |budget| -> VoprResult<EvalExit> {
+            let core = ok(admit_core(
+                prog.clone(),
+                &CoreEnv {
+                    aliases: BTreeMap::new(),
+                    budget,
+                },
+            ))?;
+            Ok(ok(eval(
+                &core,
+                &ok(ValidatedInputs::new(&core, params.clone(), BTreeMap::new()))?,
+            ))?
+            .exit)
+        };
+        req(
+            "expr budget",
+            matches!(run_budget(1)?, EvalExit::OutOfFuel)
+                && matches!(run_budget(100)?, EvalExit::Value(_)),
+        )?;
         let mut meter = SliceMeter::new(SliceLimits {
             max_canonical_bytes: 32,
             max_records: 1,
@@ -801,7 +816,6 @@ impl Run<'_> {
         bump(&mut self.c.envelope_rollbacks);
         Ok(())
     }
-    /// Class 4: Clock 0, backward jumps, same-ms bursts, and `u64::MAX - 10` overflow boundaries.
     pub(super) fn stormy_clocks(&mut self) -> VoprResult {
         let fl = u64::from(self.rng.pick(500).saturating_add(100));
         let (near, reg) = (u64::MAX.saturating_sub(10), fl.saturating_sub(50));
@@ -845,7 +859,7 @@ impl Run<'_> {
         let due_z = due(&mut cell)?;
         eq("burst-z", due_z.timer.id.0.as_str(), "burst-z")?;
         self.apply(&mut cell, consume_b(due_z.consumed()))?;
-        eq("db floor", &ok(cell.store().read().clock_floor())?, &fl)?;
+        eq("db floor", &ok(cell.owner().read().clock_floor())?, &fl)?;
         cell.advance_to(LogicalTime::from_millis(next_ms));
         let due_a2 = due(&mut cell)?;
         eq("resched inc", &due_a2.incarnation, &resched.seq)?;
@@ -862,7 +876,6 @@ impl Run<'_> {
         let e2 = self.refuse(&mut cell, acct_b("clock", 0, 1, "x")?)?;
         req("oor", oor(e2) && ok(cell.pending_timers())?.is_empty())
     }
-    /// Class 5: Hostile outbox provider (drop-ACK crash, out-of-order, duplicate, stale gen).
     pub(super) fn hostile_outbox(&mut self) -> VoprResult {
         let (_dir, path) = tmp("outbox.sqlite")?;
         let (model, faults) = (base_model()?, FaultSwitch::default());
@@ -910,20 +923,20 @@ impl Run<'_> {
         }
         req("outbox empty", ok(cell.pending_commands())?.is_empty())
     }
-    /// Class 6a: Twin-world `DualLabel` IFC noninterference, revocation, and governed disclosure.
     pub(super) fn check_governed_disclosure(&mut self) -> VoprResult {
         let (first, second) = (ifc_world("a", true)?, ifc_world("b", false)?);
-        let (mut obs_a, obs_b) = (observe_low(first.store())?, observe_low(second.store())?);
+        let observe = |cell: &Host| observe_low(&cell.store().read(&gov(cell.owner(), &[])));
+        let (mut obs_a, obs_b) = (observe(&first)?, observe(&second)?);
         if self.sab == Sabotage::LeakMarkedValueToPublic {
             obs_a.push(b"secret/a".to_vec());
         }
         eq("twin low bytes", &obs_a, &obs_b)?;
         bump(&mut self.c.twin_world_checks);
-        let full = gov(first.store(), &["restricted", "compartment", "local_only"]);
-        let sees = ok(first.store().governed(&full).action_observation(IFC_CALL))?.is_some();
+        let full = gov(first.owner(), &["restricted", "compartment", "local_only"]);
+        let sees = ok(first.store().read(&full).action_observation(IFC_CALL))?.is_some();
         req("cleared call", sees)?;
-        let low = gov(first.store(), &[]);
-        let view = first.store().governed(&low);
+        let low = gov(first.owner(), &[]);
+        let view = first.store().read(&low);
         let rows = ok(view.list(IFC_OBJECT, None, 3))?;
         let ids: Vec<&str> = rows.iter().map(DisclosedRow::id).collect();
         eq("ls", ids.as_slice(), ["visible", "zz-visible"].as_slice())?;
@@ -932,8 +945,8 @@ impl Run<'_> {
         eq("missing", &view.list("ifc.Missing", None, 0), &Err(ERR_U))?;
         bump(&mut self.c.disclosure_refusals);
         let pcs = ["compartment.alpha", "restricted", "local_only"];
-        let part = gov(second.store(), &pcs);
-        let pv = second.store().governed(&part);
+        let part = gov(second.owner(), &pcs);
+        let pv = second.store().read(&part);
         let local = ok(pv.object(IFC_OBJECT, "visible"))?.ok_or_else(|| "vis".to_owned())?;
         let lf = local.row().fields();
         for f in ["name", "alpha", "secret", "high", "resident"] {
@@ -947,14 +960,13 @@ impl Run<'_> {
             let ok_f = !f.contains_key("resident") && f.contains_key("secret");
             req("res/sec", ok_f)?;
         }
-        let wrong = auth(second.store(), &[], "other/dev", Grants::new());
-        let wv = second.store().governed(&wrong);
+        let wrong = auth(second.owner(), &[], "other/dev", Grants::new());
+        let wv = second.store().read(&wrong);
         eq("scope", &wv.object(IFC_OBJECT, "visible"), &Ok(None))?;
-        let cg = first.store().governed(&part);
+        let cg = first.store().read(&part);
         eq("cross", &cg.object(IFC_OBJECT, "visible"), &Err(ERR_U))?;
         check_governed_declassification(second)
     }
-    /// Class 6b: Derived lineage markings across reopen and historical declassification retention.
     pub(super) fn check_derived_lineage(&mut self) -> VoprResult {
         let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (lp, rp) = (dir.path().join("l.sqlite"), dir.path().join("r.sqlite"));
@@ -979,7 +991,7 @@ impl Run<'_> {
         }
         eq("twin codes", &codes.first(), &codes.get(1))?;
         let vis = |c: &Host, k: &FactKey| -> VoprResult<(u64, BTreeMap<String, RuntimeValue>)> {
-            let (rd, ty, id) = (c.store().read(), k.object_type.as_str(), k.key.as_str());
+            let (rd, ty, id) = (c.owner().read(), k.object_type.as_str(), k.key.as_str());
             let mut row = ok(rd.object(MAIN_WORLD, ty, id))?.ok_or_else(|| "row".to_owned())?;
             let occ = ok(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None))?
                 .ok_or_else(|| "occ".to_owned())?;
@@ -1003,7 +1015,7 @@ impl Run<'_> {
             self.apply(world, acct_b("source", 1, 42, "approved")?)?;
             let dc = declass_req(ACCOUNT, "source", "secret", 2, SECRET_MARKING);
             ok(world.declassify_markings("release", dc))?;
-            let rd = world.store().read();
+            let rd = world.owner().read();
             let hist = ok(rd.effective_markings(MAIN_WORLD, ACCOUNT, "source", Some(1)))?;
             let got = hist.and_then(|m| m.get("secret").cloned());
             eq("hist", &got, &Some(vec![SECRET_MARKING.to_owned()]))?;
@@ -1011,7 +1023,6 @@ impl Run<'_> {
         }
         eq("post-declass", &vis(&left, &sk)?, &vis(&right, &sk)?)
     }
-    /// Class 6c: Poisoned `RwLock` fail-closed probe and cell-scoped `enforce_invariant` isolation.
     pub(super) fn check_poison_and_isolation(&mut self) -> VoprResult {
         let (dir, model) = (ok(tempfile::tempdir())?, base_model()?);
         let (pa, pb) = (dir.path().join("a.sqlite"), dir.path().join("b.sqlite"));
@@ -1023,7 +1034,7 @@ impl Run<'_> {
         let mut cb = open_at(&pb, JournalMode::Wal, self.sync_full, model.clone())?;
         self.apply(&mut ca, acct_b("a", 0, 1, "ok")?)?;
         self.apply(&mut cb, acct_b("b", 0, 1, "ok")?)?;
-        let viol = ca.store().enforce_invariant(false, "VOPR-FENCE-1", "x");
+        let viol = ca.owner().enforce_invariant(false, "VOPR-FENCE-1", "x");
         let inv = matches!(
             viol,
             Err(CellError::InvariantViolation {
@@ -1031,17 +1042,17 @@ impl Run<'_> {
                 ..
             })
         );
-        let fenced = matches!(ca.store().scrub_status(), ScrubStatus::Fenced { .. });
+        let fenced = matches!(ca.owner().scrub_status(), ScrubStatus::Fenced { .. });
         let deny = ca.commit(acct_b("a", 1, 2, "denied")?);
         let f_commit = matches!(deny, Err(CommitError::Host(CellError::Fenced(_))));
         drop(ca);
-        let reopen_a = CellStore::open(&pa, model.clone(), StoreOptions::default());
+        let reopen_a = HostStore::open(&pa, model.clone(), StoreOptions::default());
         let f_reopen = matches!(reopen_a, Err(CellError::Fenced(_)));
         req("fenced", inv && fenced && f_commit && f_reopen)?;
         if self.sab == Sabotage::SkipSiblingCellIsolation {
-            let _blast = cb.store().enforce_invariant(false, "VOPR-BLAST", "x");
+            let _blast = cb.owner().enforce_invariant(false, "VOPR-BLAST", "x");
         }
-        eq("idle", &cb.store().scrub_status(), &ScrubStatus::Idle)?;
+        eq("idle", &cb.owner().scrub_status(), &ScrubStatus::Idle)?;
         self.apply(&mut cb, acct_b("b", 1, 2, "ok")?)?;
         let _reopened_b = open_at(&pb, JournalMode::Wal, self.sync_full, model)?;
         bump(&mut self.c.reopens);

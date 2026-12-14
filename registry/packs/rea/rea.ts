@@ -1,15 +1,163 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
-const QuantityAndMeasure = Schema.Struct({
-  quantity: Norn.decimal(6),
-  unit: Schema.NullOr(Schema.String),
-  currency: Schema.NullOr(Schema.String),
-})
+const REA_NONNEGATIVE_QUANTITY_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
 
-const MoneyAmount = Schema.Struct({
-  amount: Norn.decimal(6),
-})
+const REA_POSITIVE_QUANTITY_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const REA_SINGLE_MEASURE_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"self","property":"unit"}}},
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {"id":2,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":560}},"op":{"kind":"read","path":{"alias":"self","property":"currency"}}},
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},
+      {"id":4,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}},
+      {"id":5,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":3}},
+      {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":1,"rhs":5}},
+      {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":4,"rhs":3}},
+      {"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":6,"rhs":7}}
+    ],
+    "result": 8
+  }
+} as const
+
+const REA_NONZERO_AMOUNT_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const REA_POSITIVE_AMOUNT_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {"id":0,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},
+      {"id":1,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},
+      {"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}
+    ],
+    "result": 2
+  }
+} as const
+
+const CORE_RESOURCE_NON_NEGATIVE_QUANTITY_RULE = {
+  ruleId: "non_negative_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Resource", key: "triggerObject" }],
+  program: REA_NONNEGATIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_RESOURCE_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Resource", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_COMMITMENT_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Commitment", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_COMMITMENT_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Commitment", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_HOLD_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Hold", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_HOLD_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Hold", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_ECONOMICEVENT_POSITIVE_QUANTITY_RULE = {
+  ruleId: "positive_quantity",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.EconomicEvent", key: "triggerObject" }],
+  program: REA_POSITIVE_QUANTITY_PROGRAM,
+} as const
+
+const CORE_ECONOMICEVENT_SINGLE_MEASURE_RULE = {
+  ruleId: "single_measure",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.EconomicEvent", key: "triggerObject" }],
+  program: REA_SINGLE_MEASURE_PROGRAM,
+} as const
+
+const CORE_LEDGEREFFECT_NON_ZERO_AMOUNT_RULE = {
+  ruleId: "non_zero_amount",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.LedgerEffect", key: "triggerObject" }],
+  program: REA_NONZERO_AMOUNT_PROGRAM,
+} as const
+
+const CORE_CLAIM_POSITIVE_AMOUNT_RULE = {
+  ruleId: "positive_amount",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "core.Claim", key: "triggerObject" }],
+  program: REA_POSITIVE_AMOUNT_PROGRAM,
+} as const
+
+
 
 export const Agent = Norn.interfaceType({
   name: "core.Agent",
@@ -71,15 +219,14 @@ export const Resource = Norn.interfaceType({
     {
       id: "non_negative_quantity",
       message: "A resource quantity must be non-negative.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity >= 0),
+      classification: "integrity",
+      rule: CORE_RESOURCE_NON_NEGATIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A resource must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_RESOURCE_SINGLE_MEASURE_RULE,
     },
   ],
 })
@@ -110,15 +257,14 @@ export const Commitment = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "A commitment quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_COMMITMENT_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A commitment must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_COMMITMENT_SINGLE_MEASURE_RULE,
     },
   ],
   lifecycles: [
@@ -168,15 +314,14 @@ export const Hold = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "A hold quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_HOLD_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "A hold must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_HOLD_SINGLE_MEASURE_RULE,
     },
   ],
   lifecycles: [
@@ -227,15 +372,14 @@ export const EconomicEvent = Norn.interfaceType({
     {
       id: "positive_quantity",
       message: "An economic event quantity must be strictly positive.",
-      expression: Norn.expression(QuantityAndMeasure, (self) => self.quantity > 0),
+      classification: "integrity",
+      rule: CORE_ECONOMICEVENT_POSITIVE_QUANTITY_RULE,
     },
     {
       id: "single_measure",
       message: "An economic event must carry either a unit or a currency, never both or neither.",
-      expression: Norn.expression(
-        QuantityAndMeasure,
-        (self) => (self.unit !== null && self.currency === null) || (self.unit === null && self.currency !== null),
-      ),
+      classification: "integrity",
+      rule: CORE_ECONOMICEVENT_SINGLE_MEASURE_RULE,
     },
   ],
 })
@@ -261,7 +405,8 @@ export const LedgerEffect = Norn.interfaceType({
     {
       id: "non_zero_amount",
       message: "A ledger effect amount must be non-zero.",
-      expression: Norn.expression(MoneyAmount, (self) => self.amount !== 0),
+      classification: "integrity",
+      rule: CORE_LEDGEREFFECT_NON_ZERO_AMOUNT_RULE,
     },
   ],
 })
@@ -291,7 +436,8 @@ export const Claim = Norn.interfaceType({
     {
       id: "positive_amount",
       message: "A claim amount must be strictly positive.",
-      expression: Norn.expression(MoneyAmount, (self) => self.amount > 0),
+      classification: "integrity",
+      rule: CORE_CLAIM_POSITIVE_AMOUNT_RULE,
     },
   ],
 })
@@ -405,6 +551,45 @@ export const ReversibleEvent = Norn.interfaceType({
   ],
 })
 
+const EventAction = Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"])
+const EventFacts = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  action: EventAction,
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
+})
+const HoldMeasure = Schema.Struct({
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
+  resource: Schema.Struct({
+    unit: Schema.NullOr(Schema.String),
+    currency: Schema.NullOr(Schema.String),
+  }),
+})
+const EventReversal = Schema.Struct({ reverses: Schema.NullOr(EventFacts) })
+const EventWithOriginal = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  action: EventAction,
+  unit: Schema.NullOr(Schema.String),
+  currency: Schema.NullOr(Schema.String),
+  reverses: EventFacts,
+})
+const ReversibleFlag = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.NullOr(Schema.Struct({ is_reversal: Schema.Boolean })) })
+const ReversibleWithOriginal = Schema.Struct({ is_reversal: Schema.Boolean, reverses: Schema.Struct({ is_reversal: Schema.Boolean }) })
+const HoldableBalance = Schema.Struct({
+  quantity: Norn.ref("core.quantity"),
+  holds: Schema.Array(Schema.Struct({ status: Schema.Literals(["open", "released", "consumed", "expired"]), quantity: Norn.ref("core.quantity") })),
+})
+const ValuedEffects = Schema.Struct({ effects: Schema.Array(Schema.Struct({ amount: Norn.ref("core.money_amount") })) })
+const ValuedLeg = Schema.Struct({ currency: Schema.String, event: Schema.Struct({ valuation_currency: Schema.String }) })
+const ExchangeLegs = Schema.Struct({
+  give_event: Schema.Struct({ action: EventAction }),
+  take_event: Schema.Struct({ action: EventAction }),
+  inside_agent: Schema.Struct({ display_name: Schema.String }),
+  outside_agent: Schema.Struct({ display_name: Schema.String }),
+})
+const ConversionLegs = Schema.Struct({ input_event: Schema.Struct({ action: EventAction }), output_event: Schema.Struct({ action: EventAction }) })
+
 export const HoldMeasureMatchesResource = Norn.law({
   id: "core.Hold.measure_matches_resource.law",
   title: "A hold's unit and currency match its target resource",
@@ -425,8 +610,9 @@ export const HoldMeasureMatchesResource = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "((self.unit == null) == (self.resource.unit == null)) and ((self.unit ?? '') == (self.resource.unit ?? '')) and ((self.currency == null) == (self.resource.currency == null)) and ((self.currency ?? '') == (self.resource.currency ?? ''))",
+      expression: Norn.expression(HoldMeasure, self =>
+        self.unit === self.resource.unit &&
+        self.currency === self.resource.currency),
     },
   },
 })
@@ -448,12 +634,15 @@ export const EconomicEventReversalMatchesOriginal = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.EconomicEvent",
     scope: { root: { kind: "entity", id: "core.EconomicEvent" }, objectTypes: ["core.EconomicEvent"] },
-    condition: "self.reverses != null",
+    condition: Norn.expression(EventReversal, self => self.reverses !== null),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "self.quantity == self.reverses.quantity and ((self.unit == null) == (self.reverses.unit == null)) and ((self.unit ?? '') == (self.reverses.unit ?? '')) and ((self.currency == null) == (self.reverses.currency == null)) and ((self.currency ?? '') == (self.reverses.currency ?? '')) and self.action == self.reverses.action",
+      expression: Norn.expression(EventWithOriginal, self =>
+        self.quantity === self.reverses.quantity &&
+        self.unit === self.reverses.unit &&
+        self.currency === self.reverses.currency &&
+        self.action === self.reverses.action),
     },
   },
 })
@@ -474,11 +663,11 @@ export const ReversibleEventNoDoubleReversal = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ReversibleEvent",
     scope: { root: { kind: "entity", id: "core.ReversibleEvent" }, objectTypes: ["core.ReversibleEvent"] },
-    condition: "self.reverses != null",
+    condition: Norn.expression(ReversibleFlag, self => self.reverses !== null),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.is_reversal == true and self.reverses.is_reversal == false",
+      expression: Norn.expression(ReversibleWithOriginal, self => self.is_reversal === true && self.reverses.is_reversal === false),
     },
   },
 })
@@ -499,11 +688,11 @@ export const ReversibleEventFlagRequiresLink = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ReversibleEvent",
     scope: { root: { kind: "entity", id: "core.ReversibleEvent" }, objectTypes: ["core.ReversibleEvent"] },
-    condition: "self.is_reversal == true",
+    condition: Norn.expression(ReversibleFlag, self => self.is_reversal === true),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.reverses != null",
+      expression: Norn.expression(ReversibleFlag, self => self.reverses !== null),
     },
   },
 })
@@ -525,11 +714,11 @@ export const HoldableResourceOpenHoldsWithinQuantity = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.HoldableResource",
     scope: { root: { kind: "entity", id: "core.HoldableResource" }, objectTypes: ["core.HoldableResource"] },
-    condition: "len(self.holds) > 0",
+    condition: Norn.expression(HoldableBalance, self => self.holds.length > 0),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "sum(map(self.holds, #.status == 'open' ? #.quantity : 0)) <= self.quantity",
+      expression: Norn.expression(HoldableBalance, self => Norn.sum(self.holds.map(hold => hold.status === "open" ? hold.quantity : 0)) <= self.quantity),
     },
   },
 })
@@ -551,11 +740,11 @@ export const ValuedEventEffectsBalance = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "registry/core/src/rea.ts" },
     subject: "core.ValuedEvent",
     scope: { root: { kind: "entity", id: "core.ValuedEvent" }, objectTypes: ["core.ValuedEvent"] },
-    condition: "len(self.effects) > 0",
+    condition: Norn.expression(ValuedEffects, self => self.effects.length > 0),
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "sum(map(self.effects, #.amount)) == 0",
+      expression: Norn.expression(ValuedEffects, self => Norn.sum(self.effects.map(effect => effect.amount)) === 0),
     },
   },
 })
@@ -580,7 +769,7 @@ export const ValuedLedgerEffectCurrencyMatchesEvent = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.currency == self.event.valuation_currency",
+      expression: Norn.expression(ValuedLeg, self => self.currency === self.event.valuation_currency),
     },
   },
 })
@@ -676,8 +865,9 @@ export const DualityExchangeTransfers = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "(self.give_event.action == 'transfer_ownership' or self.give_event.action == 'transfer_custody') and (self.take_event.action == 'transfer_ownership' or self.take_event.action == 'transfer_custody')",
+      expression: Norn.expression(ExchangeLegs, self =>
+        (self.give_event.action === "transfer_ownership" || self.give_event.action === "transfer_custody") &&
+        (self.take_event.action === "transfer_ownership" || self.take_event.action === "transfer_custody")),
     },
   },
 })
@@ -702,7 +892,7 @@ export const DualityExchangeParticipation = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression: "self.inside_agent.display_name != self.outside_agent.display_name",
+      expression: Norn.expression(ExchangeLegs, self => self.inside_agent.display_name !== self.outside_agent.display_name),
     },
   },
 })
@@ -727,8 +917,7 @@ export const BalancedConversionCoupling = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "self.input_event.action == 'consume' and self.output_event.action == 'produce'",
+      expression: Norn.expression(ConversionLegs, self => self.input_event.action === "consume" && self.output_event.action === "produce"),
     },
   },
 })

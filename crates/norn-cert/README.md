@@ -6,4 +6,4 @@ Ring-0 proof-certificate checker. Untrusted solvers emit `norn_ir::v2::proof::Ce
 - `FiniteEnumeration`: the case count must equal the goal's domain size.
 - `ExternalKernel`: refused in Ring 0.
 
-The binding (goal hash, definition digest, semantics version, arithmetic scale) rejects certificate substitution. Farkas soundness, binding and fail-closed limits are proved in Verus in [src/cert_core.rs](src/cert_core.rs). [src/proof_log.rs](src/proof_log.rs) records proof roots, source hashes, axioms and unstable flags. See the [crate boundary](boundary.toml).
+The binding (goal hash, definition digest, semantics version, arithmetic scale) rejects certificate substitution. Farkas soundness, binding and fail-closed limits are proved in Verus in [src/cert_core.rs](src/cert_core.rs). [src/proof_log.rs](src/proof_log.rs) records proof roots, source hashes, axioms and unstable flags. See the [crate boundary](../norn-skeleton-guard/src/boundaries/registry.rs).

@@ -1,7 +1,7 @@
-//! Core 08 Fork Unit 2b (E4,, `FORK-EVIDENCE-1` Lemma L6): pin-bound
+//! Core 08 Fork Unit 2b (E4, `FORK-EVIDENCE-1` Lemma L6): pin-bound
 //! fork writes and auditable fork-local simulated evidence for Decision Cards.
 //!
-//! Under storage version 12, every commit newly minted inside a forked store
+//! Every commit minted inside a forked store
 //! binds its durable [`ForkPin`] directly into:
 //! - [`ReceiptBody::fork_pin`](crate::store::ReceiptBody::fork_pin) (hashed
 //!   into [`Receipt::hash`]),
@@ -11,16 +11,16 @@
 //!
 //! Ordinary `main`-world receipt bodies and ledger entries omit these fields
 //! and keep byte-identical hashes (`ExportRecord::storage_version` records
-//! `STORAGE_VERSION` 12 per `ENGINE-UPGRADE-1`). Two invariants hold across
+//! `STORAGE_VERSION` per `ENGINE-UPGRADE-1`). Two invariants hold across
 //! arbitrary fork nesting depths (`D_i`, nested `S_i`, ...):
 //! 1. **Never main evidence (Lemma L6):** any fork-bound receipt, row, ledger
 //!    entry, or export record refuses `core.world.fork_evidence_forbidden` if
 //!    presented as main-world evidence ([`verify_main_receipt`],
-//!    [`verify_main_export_record`], [`CellStore::export_record`],
+//!    [`verify_main_export_record`], [`HostStore::export_record`],
 //!    [`ExportRecord::advance`], [`ExportRecord::validate_manifest`], and
 //!    restore/rebuild/open paths).
 //! 2. **Auditable simulated evidence outliving its fork:** while a fork is open,
-//!    [`CellStore::export_fork_commit_evidence`] exports explicitly simulated,
+//!    [`HostStore::export_fork_commit_evidence`] exports explicitly simulated,
 //!    pin-bound [`ForkCommitEvidence`] (carrying cryptographic lineage records
 //!    linking inherited commits directly to `exporting_pin.base`), and
 //!    [`SimulatedDecisionCardEvidence`] bundles fork question/comparison pins
@@ -43,7 +43,7 @@ use crate::error::CellError;
 use crate::export::{EXPORT_FORMAT, ExportRecord};
 use crate::fork::ForkPin;
 use crate::read::{LedgerEntry, LedgerHead, entry_hash_with_pin};
-use crate::store::{CellStore, MAIN_WORLD, Receipt, ReceiptBody, WrittenRow};
+use crate::store::{HostStore, MAIN_WORLD, Receipt, ReceiptBody, WrittenRow};
 use crate::system::STORE_FORMAT;
 
 const FORK_COMMIT_EVIDENCE_DOMAIN: &str = "norn.fork.commit_evidence/1";
@@ -191,7 +191,7 @@ pub enum ComparisonBaseline<'a> {
 }
 
 /// Explicitly simulated, pin-bound evidence for one commit minted inside a
-/// fork lineage (`commit_seq > main_horizon`) under storage version 12.
+/// fork lineage (`commit_seq > main_horizon`).
 ///
 /// Independently verifiable after the originating fork is discarded via
 /// [`verify_fork_commit_evidence`], and always refused as main-world evidence
@@ -200,7 +200,7 @@ pub enum ComparisonBaseline<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForkCommitEvidence {
     /// Logical cell identity inherited unchanged from `main` (`CELL-ID-1`).
-    pub cell_id: String,
+    pub cell_id: CellId,
     /// Always `true`: marks this commit evidence as fork-simulated.
     pub simulated: bool,
     /// Durable pin of the fork that exported this evidence (`D_i` or nested `S_i`).
@@ -231,7 +231,7 @@ pub struct ForkCommitEvidence {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SimulatedDecisionCardEvidence {
     /// Logical cell identity inherited unchanged from `main`.
-    pub cell_id: String,
+    pub cell_id: CellId,
     /// Always `true`: marks this Decision Card evidence as explicitly simulated.
     pub simulated: bool,
     /// Simulated execution world (`World::Fork { id }`).
@@ -290,7 +290,7 @@ impl SimulatedDecisionCardEvidence {
             None => None,
         };
         let mut bundle = Self {
-            cell_id: cell_id.as_str().to_owned(),
+            cell_id: cell_id.clone(),
             simulated: fork_result.simulated,
             world: fork_result.world.clone(),
             pin: fork_result.pin.clone(),
@@ -315,11 +315,11 @@ impl SimulatedDecisionCardEvidence {
     /// `core.world.fork_invalid_world`, `core.world.fork_evidence_forbidden`,
     /// `BindingMismatch`, or `LedgerCorrupt` on any tampering.
     pub fn verify(&self, expected_cell_id: &CellId) -> Result<(), CellError> {
-        if self.cell_id != expected_cell_id.as_str() {
+        if &self.cell_id != expected_cell_id {
             return Err(CellError::BindingMismatch {
                 key: crate::cell_identity::KEY.to_owned(),
                 expected: expected_cell_id.as_str().to_owned(),
-                found: self.cell_id.clone(),
+                found: self.cell_id.as_str().to_owned(),
             });
         }
         validate_fork_pin(&self.pin)?;
@@ -511,11 +511,11 @@ pub fn verify_fork_commit_evidence(
     if !evidence.simulated {
         return Err(CellError::ForkInvalidWorld);
     }
-    if evidence.cell_id != expected_cell_id.as_str() {
+    if &evidence.cell_id != expected_cell_id {
         return Err(CellError::BindingMismatch {
             key: crate::cell_identity::KEY.to_owned(),
             expected: expected_cell_id.as_str().to_owned(),
-            found: evidence.cell_id.clone(),
+            found: evidence.cell_id.as_str().to_owned(),
         });
     }
     validate_fork_pin(&evidence.exporting_pin)?;
@@ -552,7 +552,7 @@ pub fn verify_fork_commit_evidence(
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Core 08 Fork Unit 2b (`FORK-EVIDENCE-1`): export explicitly simulated,
     /// pin-bound evidence for one commit minted after this fork lineage's
     /// `main_horizon` (`commit_seq > pin.main_horizon`).
@@ -597,7 +597,7 @@ impl<E: SqlEngine> CellStore<E> {
         };
         self.require_cell_id(&cell_id)?;
         let evidence_digest = compute_fork_commit_digest(
-            cell_id.as_str(),
+            &cell_id,
             true,
             &pin,
             &commit_pin,
@@ -605,7 +605,7 @@ impl<E: SqlEngine> CellStore<E> {
             &record.hash()?,
         )?;
         let evidence = ForkCommitEvidence {
-            cell_id: cell_id.as_str().to_owned(),
+            cell_id: cell_id.clone(),
             simulated: true,
             exporting_pin: pin,
             commit_pin,
@@ -885,7 +885,7 @@ fn validate_fork_pin(pin: &ForkPin) -> Result<(), CellError> {
 }
 
 fn compute_fork_commit_digest(
-    cell_id: &str,
+    cell_id: &CellId,
     simulated: bool,
     exporting_pin: &ForkPin,
     commit_pin: &ForkPin,

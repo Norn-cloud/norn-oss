@@ -10,16 +10,22 @@ use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
 use super::def_decision_cb::CallbackGraphSpec;
-use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
+use super::def_helpers::{
+    DECISIONS, DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES,
+};
 use super::def_literals::{build_label_entries, build_labels_artifact};
-use super::expr::{Binding, Expr, Scope, render, type_of};
+use super::expr::{
+    Binding, Expr, ScaledProfile, Scope, lower_expr_to_core_bool_json, lower_expr_to_core_json,
+    type_of,
+};
 use super::flow_syntax::{DecisionHooks, SyntaxCompiler};
-use super::schema::NullableMode;
+use super::schema::{NullableMode, TemporalWire};
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     pinned_dependencies, push_pin_if_absent,
 };
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::zen_reads::validate_jdm_graph_core;
 
 const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
 
@@ -36,6 +42,7 @@ const DECISION_ALLOWED: &[&str] = &[
     "input",
     "output",
     "scopeRequired",
+    "readLimits",
     "graph",
     "hit",
     "label",
@@ -59,23 +66,6 @@ impl DecisionHooks for RejectSubDecisionHooks {
             call,
         ))
     }
-
-    fn on_escape(
-        &mut self,
-        node: P<Node>,
-        _text: &str,
-        _schema: ValueSchema,
-    ) -> Result<Expr, CompileError> {
-        Err(CompileError::new(
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "raw ZEN cannot be embedded in typed expressions",
-            node,
-        ))
-    }
-
-    fn supports_escape(&self) -> bool {
-        false
-    }
 }
 
 struct TableGraphSpec<'a> {
@@ -90,6 +80,7 @@ struct DecisionGraphSpec<'a> {
     body: Option<P<Node>>,
     members: &'a Members,
     hit: &'a str,
+    contract: &'a str,
     artifact_id: &'a str,
     input_schema: &'a ObjectSchema,
     output_schema: &'a ObjectSchema,
@@ -163,6 +154,7 @@ impl DefinitionCompiler<'_> {
                 body,
                 members: &members,
                 hit: &hit,
+                contract: &contract,
                 artifact_id: &artifact_id,
                 input_schema: &input_schema,
                 output_schema: &output_schema,
@@ -287,20 +279,31 @@ impl DefinitionCompiler<'_> {
         spec: &DecisionGraphSpec<'_>,
         called_deps: &mut Vec<DependencyPin>,
     ) -> Result<Value, CompileError> {
+        let limits = spec.members.get("readLimits");
+        if let Some(node) = limits
+            && (spec.body.is_none() || spec.members.has("graph"))
+        {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "readLimits requires a decision callback",
+                node,
+            ));
+        }
         let Some(body_node) = spec.body else {
             let g_node = Self::member(spec.members, "graph", spec.call)?;
             let g = self.json(checker, expansion, g_node, 0)?;
-            if !g.is_object() {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "a decision graph is a JDM object { nodes, edges }",
-                    g_node,
-                ));
-            }
+            validate_jdm_graph_core(&g, g_node)?;
             return Ok(g);
         };
         let deref = self.deref(checker, body_node)?;
         if deref.kind() == Kind::ArrayLiteralExpression {
+            if let Some(node) = limits {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "readLimits requires a decision callback",
+                    node,
+                ));
+            }
             if spec.members.has("graph") {
                 return Err(CompileError::new(
                     "NORN-FLOW-LITERAL",
@@ -327,6 +330,40 @@ impl DefinitionCompiler<'_> {
                 body_node,
             ));
         }
+        let read_limits = if let Some(node) = limits {
+            let keys = ["maxItems", "maxBytes"];
+            let fields = self.closed_record(checker, node, &keys, &keys)?;
+            let max_items = self.whole_positive_int(
+                checker,
+                Self::member(&fields, "maxItems", node)?,
+                "maxItems",
+            )?;
+            let max_bytes = self.whole_positive_int(
+                checker,
+                Self::member(&fields, "maxBytes", node)?,
+                "maxBytes",
+            )?;
+            if max_items > super::expr_render::default_collection_max_items()
+                || max_bytes > super::expr_render::default_text_max_bytes()
+            {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "readLimits cannot exceed default list or text limits",
+                    node,
+                ));
+            }
+            Some(super::expr::ReadLimits {
+                max_items,
+                max_bytes,
+            })
+        } else {
+            None
+        };
+        let step_scaled = if spec.contract == "sub_decision" {
+            self.infer_ordered_fold_step_profile(checker, expansion, spec.call)?
+        } else {
+            None
+        };
         self.compile_decision_callback(
             checker,
             expansion,
@@ -336,10 +373,59 @@ impl DefinitionCompiler<'_> {
                 artifact_id: spec.artifact_id,
                 input_schema: spec.input_schema,
                 output_schema: spec.output_schema,
+                step_scaled,
+                read_limits,
                 call: spec.call,
             },
             called_deps,
         )
+    }
+
+    fn infer_ordered_fold_step_profile(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        step_call: P<Node>,
+    ) -> Result<Option<ScaledProfile>, CompileError> {
+        let Some(sf) = get_source_file_of_node(step_call) else {
+            return Ok(None);
+        };
+        let mut calls = Vec::new();
+        collect_call_nodes(sf.as_node(), &mut calls);
+        let mut found: Option<ScaledProfile> = None;
+        for node in calls {
+            if self.call_id(checker, node).as_deref() != Some("@norn/authoring#Norn.orderedFold") {
+                continue;
+            }
+            let args = node.as_call_expression().arguments().nodes();
+            let (Some(&step_arg), Some(&policy_arg)) = (args.first(), args.get(2)) else {
+                continue;
+            };
+            let Ok((target_call, _)) =
+                self.referenced(checker, step_arg, DECISIONS, "a Norn.decision definition")
+            else {
+                continue;
+            };
+            if target_call != step_call {
+                continue;
+            }
+            let policy = self.record(checker, policy_arg)?;
+            let Some(arith_node) = policy.get("arithmetic") else {
+                continue;
+            };
+            let profile = self.parse_ordered_fold_arithmetic(checker, expansion, arith_node)?;
+            if let Some(prev) = found
+                && prev != profile
+            {
+                return Err(CompileError::new(
+                    "NORN-FLOW-EXPRESSION",
+                    "orderedFold step is referenced with conflicting arithmetic profiles in the same module",
+                    step_call,
+                ));
+            }
+            found = Some(profile);
+        }
+        Ok(found)
     }
 
     fn build_decision_payload(
@@ -410,9 +496,9 @@ impl DefinitionCompiler<'_> {
     ) -> Result<ObjectSchema, CompileError> {
         let node = Self::member(members, key, call)?;
         let read = self.schemas.read(checker, node)?;
-        let closed = self
-            .schemas
-            .closed(&read, NullableMode::Any, false, expansion)?;
+        let closed =
+            self.schemas
+                .closed(&read, NullableMode::Any, TemporalWire::Typed, expansion)?;
         match closed {
             ValueSchema::Object(obj) => Ok(*obj),
             ValueSchema::String { .. }
@@ -440,6 +526,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: None,
                 zen: String::new(),
                 schema: ValueSchema::object(spec.input.clone()),
             },
@@ -527,10 +614,7 @@ impl DefinitionCompiler<'_> {
         cells.insert("_id".to_owned(), Value::String(format!("row_{index}")));
         cells.insert(
             "condition".to_owned(),
-            Value::String(
-                render(&cond, scope)
-                    .map_err(|err| CompileError::new(err.code, err.message, element))?,
-            ),
+            lower_expr_to_core_bool_json(&cond, scope, element)?,
         );
         for &field in outputs {
             let Some((_, cell)) = fields.iter().find(|(k, _)| k == field) else {
@@ -542,10 +626,7 @@ impl DefinitionCompiler<'_> {
             };
             cells.insert(
                 format!("out_{field}"),
-                Value::String(
-                    render(cell, scope)
-                        .map_err(|err| CompileError::new(err.code, err.message, element))?,
-                ),
+                lower_expr_to_core_json(cell, scope, element)?,
             );
         }
         Ok(cells)
@@ -668,6 +749,16 @@ impl DefinitionCompiler<'_> {
         }
         Ok(Value::Object(obj))
     }
+}
+
+fn collect_call_nodes(node: P<Node>, out: &mut Vec<P<Node>>) {
+    if node.kind() == Kind::CallExpression {
+        out.push(node);
+    }
+    node.for_each_child(&mut |child| {
+        collect_call_nodes(child, out);
+        false
+    });
 }
 
 pub(super) fn build_decision_table_graph(

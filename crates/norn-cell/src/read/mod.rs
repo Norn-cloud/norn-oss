@@ -368,7 +368,7 @@ pub(crate) fn decode_row(
 
 pub(crate) type PendingDigests = BTreeMap<(String, String, u64), String>;
 
-/// Cache attachment on a [`StoreReader`]: absent, shared across reads with
+/// Cache attachment on a [`HostReader`]: absent, shared across reads with
 /// revision checking, or scoped to one read-only transaction pass.
 #[derive(Debug)]
 pub(crate) enum ScopedCache<'a, T> {
@@ -398,7 +398,7 @@ impl<'a, T> ScopedCache<'a, T> {
     }
 }
 
-/// Live fence and fork handles attached to a served [`StoreReader`].
+/// Live fence and fork handles attached to a served [`HostReader`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReaderLiveness<'a> {
     /// S12: live scrub reference so even an already-acquired served reader
@@ -414,7 +414,7 @@ pub(crate) struct ReaderLiveness<'a> {
 /// Committed-state reads over one engine, including its active commit
 /// transaction when called during a commit.
 #[derive(Debug, Clone, Copy)]
-pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
+pub struct HostReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) conn: &'a E,
     model: &'a Model,
     quantity_boundary: Option<crate::quantity::FormatBoundary>,
@@ -431,7 +431,7 @@ pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
     pub(crate) liveness: ReaderLiveness<'a>,
 }
 
-impl<'a, E: SqlEngine> StoreReader<'a, E> {
+impl<'a, E: SqlEngine> HostReader<'a, E> {
     pub(crate) const fn new(conn: &'a E, model: &'a Model) -> Self {
         Self {
             conn,
@@ -717,6 +717,7 @@ mod link_candidate_index_tests {
     use super::objects::marking_snapshot_rows_sql;
     use super::{LinkDirection, LinkPagePosition};
     use crate::engine::{NativeEngine, SqlEngine, SqlValue};
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::system::SYSTEM_DDL;
     use std::cmp::Ordering;
 
@@ -778,113 +779,122 @@ mod link_candidate_index_tests {
         }
     }
 
-    #[test]
-    fn marking_snapshot_rows_seek_live_objects_and_markers_by_key() -> Result<(), crate::CellError>
-    {
-        let engine = NativeEngine::open_in_memory()?;
-        for statement in SYSTEM_DDL {
-            engine.execute(statement, &[])?;
-        }
-        engine.execute(
-            r#"CREATE TABLE "o:test.Item" ("_world" TEXT NOT NULL, "_id" TEXT NOT NULL, "_type" TEXT NOT NULL, "_version" INTEGER NOT NULL, PRIMARY KEY ("_world", "_id"))"#,
+    #[hegel::test(cases(6))]
+    fn marking_snapshot_rows_seek_live_objects_and_markers_by_key(tc: TestCase) {
+        let table = draw(&tc, "o:test[.]Item[A-Za-z]{1,16}");
+        let run = || -> Result<(), crate::CellError> {
+            let engine = NativeEngine::open_in_memory()?;
+            for statement in SYSTEM_DDL {
+                engine.execute(statement, &[])?;
+            }
+            engine.execute(
+            &format!(r#"CREATE TABLE "{table}" ("_world" TEXT NOT NULL, "_id" TEXT NOT NULL, "_type" TEXT NOT NULL, "_version" INTEGER NOT NULL, PRIMARY KEY ("_world", "_id"))"#),
             &[],
         )?;
-        let sql = marking_snapshot_rows_sql("o:test.Item");
-        let bindings = [
-            SqlValue::Text("main".to_owned()),
-            SqlValue::Text("test.Item".to_owned()),
-        ];
-        let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
-        let details = plan
-            .iter()
-            .filter_map(|row| match row.get(3) {
-                Some(SqlValue::Text(detail)) => Some(detail.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            details.iter().all(|detail| !detail.contains("CORRELATED")),
-            "no correlated subquery: {details:?}"
-        );
-        assert!(
-            details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
-            "no temp B-tree: {details:?}"
-        );
-        for table in ["o ", "s ", "ms ", "m "] {
+            let sql = marking_snapshot_rows_sql(&table);
+            let bindings = [
+                SqlValue::Text("main".to_owned()),
+                SqlValue::Text("test.Item".to_owned()),
+            ];
+            let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
+            let details = plan
+                .iter()
+                .filter_map(|row| match row.get(3) {
+                    Some(SqlValue::Text(detail)) => Some(detail.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                details.iter().all(|detail| !detail.contains("CORRELATED")),
+                "no correlated subquery: {details:?}"
+            );
+            assert!(
+                details.iter().all(|detail| !detail.contains("TEMP B-TREE")),
+                "no temp B-tree: {details:?}"
+            );
+            for table in ["o ", "s ", "ms ", "m "] {
+                assert!(
+                    details
+                        .iter()
+                        .any(|detail| detail.starts_with(&format!("SEARCH {table}"))),
+                    "{table}is searched by key: {details:?}"
+                );
+            }
             assert!(
                 details
                     .iter()
-                    .any(|detail| detail.starts_with(&format!("SEARCH {table}"))),
-                "{table}is searched by key: {details:?}"
+                    .all(|detail| !detail.starts_with("SCAN ") || detail.contains("subquery")),
+                "no full table scan: {details:?}"
             );
-        }
-        assert!(
-            details
-                .iter()
-                .all(|detail| !detail.starts_with("SCAN ") || detail.contains("subquery")),
-            "no full table scan: {details:?}"
-        );
-        Ok(())
+            Ok(())
+        };
+        let result = run();
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 
-    #[test]
-    fn link_sources_to_uses_covering_target_order_without_prefix_indexes()
-    -> Result<(), crate::CellError> {
-        let engine = NativeEngine::open_in_memory()?;
-        for statement in SYSTEM_DDL {
-            engine.execute(statement, &[])?;
-        }
-        let indexes = engine.query(
+    #[hegel::test(cases(6))]
+    fn link_sources_to_uses_covering_target_order_without_prefix_indexes(tc: TestCase) {
+        let limit = draw(&tc, 1i64..1024);
+        let run = || -> Result<(), crate::CellError> {
+            let engine = NativeEngine::open_in_memory()?;
+            for statement in SYSTEM_DDL {
+                engine.execute(statement, &[])?;
+            }
+            let indexes = engine.query(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '_norn_link_version' AND sql IS NOT NULL ORDER BY name",
             &[],
         )?;
-        let names = indexes
-            .iter()
-            .filter_map(|row| match row.first() {
-                Some(SqlValue::Text(name)) => Some(name.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec![
-                "_norn_link_version/source_link_order",
-                "_norn_link_version/source_order",
-                "_norn_link_version/target_link_order",
-                "_norn_link_version/target_order",
-            ]
-        );
-        let sql = "SELECT \"link\", \"source\" FROM \"_norn_link_version\" WHERE \"world\" = ?1 AND \"target\" = ?2 ORDER BY \"link_table\", \"source\" LIMIT ?3";
-        let bindings = [
-            SqlValue::Text("main".to_owned()),
-            SqlValue::Text("anchor".to_owned()),
-            SqlValue::Integer(8),
-        ];
-        let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
-        let details = plan
-            .iter()
-            .filter_map(|row| match row.get(3) {
-                Some(SqlValue::Text(detail)) => Some(detail.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            details.iter().any(|detail| {
-                detail.contains("USING COVERING INDEX _norn_link_version/target_order")
-            }),
-            "expected covering target_order index: {details:?}"
-        );
-        assert!(
-            details
+            let names = indexes
                 .iter()
-                .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
-            "expected pre-ordered index scan: {details:?}"
-        );
-        Ok(())
+                .filter_map(|row| match row.first() {
+                    Some(SqlValue::Text(name)) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                vec![
+                    "_norn_link_version/source_link_order",
+                    "_norn_link_version/source_order",
+                    "_norn_link_version/target_link_order",
+                    "_norn_link_version/target_order",
+                ]
+            );
+            let sql = "SELECT \"link\", \"source\" FROM \"_norn_link_version\" WHERE \"world\" = ?1 AND \"target\" = ?2 ORDER BY \"link_table\", \"source\" LIMIT ?3";
+            let bindings = [
+                SqlValue::Text("main".to_owned()),
+                SqlValue::Text("anchor".to_owned()),
+                SqlValue::Integer(limit),
+            ];
+            let plan = engine.query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)?;
+            let details = plan
+                .iter()
+                .filter_map(|row| match row.get(3) {
+                    Some(SqlValue::Text(detail)) => Some(detail.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                details.iter().any(|detail| {
+                    detail.contains("USING COVERING INDEX _norn_link_version/target_order")
+                }),
+                "expected covering target_order index: {details:?}"
+            );
+            assert!(
+                details
+                    .iter()
+                    .all(|detail| !detail.contains("USE TEMP B-TREE FOR ORDER BY")),
+                "expected pre-ordered index scan: {details:?}"
+            );
+            Ok(())
+        };
+        let result = run();
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 
-    #[test]
-    fn directional_candidate_pages_seek_covering_indexes_with_and_without_link_type() {
+    #[hegel::test(cases(5))]
+    fn directional_candidate_pages_seek_covering_indexes_with_and_without_link_type(tc: TestCase) {
+        let anchor = draw(&tc, "a[a-z]{1,20}");
         let engine = NativeEngine::open_in_memory().expect("opens SQLite");
         for statement in SYSTEM_DDL {
             engine
@@ -893,24 +903,24 @@ mod link_candidate_index_tests {
         }
         let position = LinkPagePosition {
             link_table: "_link/test.Node/related".to_owned(),
-            source: "anchor".to_owned(),
-            target: "anchor".to_owned(),
+            source: anchor.as_str().to_owned(),
+            target: anchor.as_str().to_owned(),
             row_locator: None,
         };
         let both_after_outgoing = LinkPagePosition {
-            source: "anchor".to_owned(),
+            source: anchor.as_str().to_owned(),
             target: "target".to_owned(),
             ..position.clone()
         };
         let both_after_incoming = LinkPagePosition {
             source: "source".to_owned(),
-            target: "anchor".to_owned(),
+            target: anchor.as_str().to_owned(),
             ..position.clone()
         };
 
         assert_covering_plan(
             &engine,
-            "anchor",
+            anchor.as_str(),
             LinkDirection::Out,
             None,
             None,
@@ -920,7 +930,7 @@ mod link_candidate_index_tests {
         );
         assert_covering_plan(
             &engine,
-            "anchor",
+            anchor.as_str(),
             LinkDirection::In,
             None,
             Some(&position),
@@ -930,7 +940,7 @@ mod link_candidate_index_tests {
         );
         assert_covering_plan(
             &engine,
-            "anchor",
+            anchor.as_str(),
             LinkDirection::Out,
             Some("related"),
             Some(&both_after_outgoing),
@@ -940,7 +950,7 @@ mod link_candidate_index_tests {
         );
         assert_covering_plan(
             &engine,
-            "anchor",
+            anchor.as_str(),
             LinkDirection::In,
             Some("related"),
             Some(&both_after_incoming),
@@ -950,8 +960,9 @@ mod link_candidate_index_tests {
         );
     }
 
-    #[test]
-    fn both_locator_branch_ranges_follow_global_tuple_order() {
+    #[hegel::test(cases(5))]
+    fn both_locator_branch_ranges_follow_global_tuple_order(tc: TestCase) {
+        let anchor = draw(&tc, "[b-y][a-z]{1,20}");
         let engine = NativeEngine::open_in_memory().expect("opens SQLite");
         for statement in SYSTEM_DDL {
             engine
@@ -984,12 +995,12 @@ mod link_candidate_index_tests {
             (LinkDirection::Out, "source", Ordering::Greater),
             (LinkDirection::In, "target", Ordering::Less),
         ] {
-            let order = link_locator_endpoint_order(&engine, "main", "m", 1, endpoint)
+            let order = link_locator_endpoint_order(&engine, "main", anchor.as_str(), 1, endpoint)
                 .expect("compares endpoint to anchor");
             assert_eq!(order, expected);
             assert_covering_plan(
                 &engine,
-                "m",
+                anchor.as_str(),
                 branch,
                 Some("related"),
                 Some(&locator),
@@ -1006,6 +1017,8 @@ mod link_candidate_index_tests {
                 },
             );
         }
-        assert!(link_locator_endpoint_order(&engine, "other", "m", 1, "source").is_err());
+        assert!(
+            link_locator_endpoint_order(&engine, "other", anchor.as_str(), 1, "source").is_err()
+        );
     }
 }

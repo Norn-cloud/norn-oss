@@ -99,7 +99,54 @@
                     ],
                     "to": "submitted",
                     "guards": [
-                      "self.po_number != \"\""
+                      {
+                        "params": [],
+                        "body": {
+                          "lets": [
+                            {
+                              "id": 0,
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "po_number"
+                                }
+                              }
+                            },
+                            {
+                              "id": 1,
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              },
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ""
+                                }
+                              }
+                            },
+                            {
+                              "id": 2,
+                              "ty": {
+                                "kind": "bool"
+                              },
+                              "op": {
+                                "kind": "bin",
+                                "fun": "ne",
+                                "lhs": 0,
+                                "rhs": 1
+                              }
+                            }
+                          ],
+                          "result": 2
+                        }
+                      }
                     ]
                   },
                   {
@@ -175,202 +222,350 @@
     {
       "fixture": "rule-ir-v2/valid/purchase-order-approval.rule.json",
       "patch": {
-        "payload": {
-          "ruleId": "commerce.rule.purchase_order_approval",
-          "ruleVersion": "2.0",
-          "contract": "decide",
-          "inputSchema": {
-            "type": "object",
-            "properties": {
-              "slice": {
-                "type": "object",
-                "properties": {
-                  "order": {
-                    "type": "object",
-                    "properties": {
-                      "poNumber": {
-                        "type": "string"
-                      },
-                      "status": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "poNumber",
-                      "status"
-                    ],
-                    "additionalProperties": false
-                  }
-                },
-                "required": [
-                  "order"
-                ],
-                "additionalProperties": false
-              },
-              "event": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string"
-                  },
-                  "poNumber": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "poNumber"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "slice",
-              "event"
-            ],
-            "additionalProperties": false
-          },
-          "outputSchema": {
-            "type": "object",
-            "properties": {
-              "facts": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "op": {
-                      "type": "string",
-                      "enum": [
-                        "set"
-                      ]
-                    },
-                    "objectType": {
-                      "type": "string",
-                      "enum": [
-                        "commerce.PurchaseOrder"
-                      ]
-                    },
-                    "key": {
-                      "type": "string"
-                    },
-                    "property": {
-                      "type": "string",
-                      "enum": [
-                        "status"
-                      ]
-                    },
-                    "value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "op",
-                    "objectType",
-                    "key"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "commands": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "actionId": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "actionId"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "timers": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "timerId": {
-                      "type": "string"
-                    },
-                    "dueIn": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "timerId",
-                    "dueIn"
-                  ],
-                  "additionalProperties": false
-                }
-              }
-            },
-            "required": [
-              "facts",
-              "commands",
-              "timers"
-            ],
-            "additionalProperties": false
-          },
-          "scopeRequired": [
-            "orgId",
-            "environmentId"
-          ],
-          "graph": {
-            "contentType": "application/vnd.gorules.decision",
-            "nodes": [
-              {
-                "id": "in",
-                "name": "slice and event",
-                "type": "inputNode"
-              },
-              {
-                "id": "emit",
-                "name": "emit",
-                "type": "expressionNode",
-                "content": {
-                  "expressions": [
-                    {
-                      "id": "x_facts",
-                      "key": "facts",
-                      "value": "[{op: 'set', objectType: 'commerce.PurchaseOrder', key: slice.order.poNumber, property: 'status', value: 'approved'}]"
-                    },
-                    {
-                      "id": "x_commands",
-                      "key": "commands",
-                      "value": "[]"
-                    },
-                    {
-                      "id": "x_timers",
-                      "key": "timers",
-                      "value": "[]"
-                    }
-                  ]
-                }
-              },
-              {
-                "id": "out",
-                "name": "decision",
-                "type": "outputNode"
-              }
-            ],
-            "edges": [
-              {
-                "id": "e_in",
-                "sourceId": "in",
-                "targetId": "emit",
-                "type": "edge"
-              },
-              {
-                "id": "e_out",
-                "sourceId": "emit",
-                "targetId": "out",
-                "type": "edge"
-              }
+        "/payload/outputSchema/properties/facts/items/properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "set"
             ]
+          },
+          "objectType": {
+            "type": "string",
+            "enum": [
+              "commerce.PurchaseOrder"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "property": {
+            "type": "string",
+            "enum": [
+              "status"
+            ]
+          },
+          "value": {
+            "type": "string"
           }
-        }
+        },
+        "/payload/graph/nodes": [
+          {
+            "id": "in",
+            "name": "slice and event",
+            "type": "inputNode"
+          },
+          {
+            "id": "emit",
+            "name": "emit",
+            "type": "expressionNode",
+            "content": {
+              "expressions": [
+                {
+                  "id": "x_facts",
+                  "key": "facts",
+                  "value": {
+                    "params": [],
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "order": {
+                                "kind": "record",
+                                "members": {
+                                  "poNumber": {
+                                    "kind": "text",
+                                    "maxBytes": 65536
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "op": {
+                            "kind": "read",
+                            "path": {
+                              "alias": "input",
+                              "property": "slice"
+                            }
+                          }
+                        },
+                        {
+                          "id": 1,
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "poNumber": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            }
+                          },
+                          "op": {
+                            "kind": "field",
+                            "record": 0,
+                            "field": "order"
+                          }
+                        },
+                        {
+                          "id": 2,
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 65536
+                          },
+                          "op": {
+                            "kind": "field",
+                            "record": 1,
+                            "field": "poNumber"
+                          }
+                        },
+                        {
+                          "id": 3,
+                          "ty": {
+                            "kind": "enum",
+                            "values": [
+                              "commerce.PurchaseOrder"
+                            ]
+                          },
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "enum",
+                              "value": "commerce.PurchaseOrder"
+                            }
+                          }
+                        },
+                        {
+                          "id": 4,
+                          "ty": {
+                            "kind": "enum",
+                            "values": [
+                              "set"
+                            ]
+                          },
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "enum",
+                              "value": "set"
+                            }
+                          }
+                        },
+                        {
+                          "id": 5,
+                          "ty": {
+                            "kind": "enum",
+                            "values": [
+                              "status"
+                            ]
+                          },
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "enum",
+                              "value": "status"
+                            }
+                          }
+                        },
+                        {
+                          "id": 6,
+                          "ty": {
+                            "kind": "text",
+                            "maxBytes": 8
+                          },
+                          "op": {
+                            "kind": "const",
+                            "value": {
+                              "kind": "text",
+                              "value": "approved"
+                            }
+                          }
+                        },
+                        {
+                          "id": 7,
+                          "ty": {
+                            "kind": "record",
+                            "members": {
+                              "key": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              },
+                              "objectType": {
+                                "kind": "enum",
+                                "values": [
+                                  "commerce.PurchaseOrder"
+                                ]
+                              },
+                              "op": {
+                                "kind": "enum",
+                                "values": [
+                                  "set"
+                                ]
+                              },
+                              "property": {
+                                "kind": "enum",
+                                "values": [
+                                  "status"
+                                ]
+                              },
+                              "value": {
+                                "kind": "text",
+                                "maxBytes": 8
+                              }
+                            }
+                          },
+                          "op": {
+                            "kind": "record",
+                            "fields": {
+                              "key": 2,
+                              "objectType": 3,
+                              "op": 4,
+                              "property": 5,
+                              "value": 6
+                            }
+                          }
+                        },
+                        {
+                          "id": 8,
+                          "ty": {
+                            "kind": "list",
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "key": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "objectType": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "commerce.PurchaseOrder"
+                                  ]
+                                },
+                                "op": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "set"
+                                  ]
+                                },
+                                "property": {
+                                  "kind": "enum",
+                                  "values": [
+                                    "status"
+                                  ]
+                                },
+                                "value": {
+                                  "kind": "text",
+                                  "maxBytes": 8
+                                }
+                              }
+                            },
+                            "maxLen": 1
+                          },
+                          "op": {
+                            "kind": "list",
+                            "items": [
+                              7
+                            ]
+                          }
+                        }
+                      ],
+                      "result": 8
+                    }
+                  }
+                },
+                {
+                  "id": "x_commands",
+                  "key": "commands",
+                  "value": {
+                    "params": [],
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "ty": {
+                            "kind": "list",
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "actionId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                }
+                              }
+                            },
+                            "maxLen": 0
+                          },
+                          "op": {
+                            "kind": "list",
+                            "items": []
+                          }
+                        }
+                      ],
+                      "result": 0
+                    }
+                  }
+                },
+                {
+                  "id": "x_timers",
+                  "key": "timers",
+                  "value": {
+                    "params": [],
+                    "body": {
+                      "lets": [
+                        {
+                          "id": 0,
+                          "ty": {
+                            "kind": "list",
+                            "elem": {
+                              "kind": "record",
+                              "members": {
+                                "dueIn": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                },
+                                "timerId": {
+                                  "kind": "text",
+                                  "maxBytes": 65536
+                                }
+                              }
+                            },
+                            "maxLen": 0
+                          },
+                          "op": {
+                            "kind": "list",
+                            "items": []
+                          }
+                        }
+                      ],
+                      "result": 0
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "out",
+            "name": "decision",
+            "type": "outputNode"
+          }
+        ],
+        "/payload/graph/edges": [
+          {
+            "id": "e_in",
+            "sourceId": "in",
+            "targetId": "emit",
+            "type": "edge"
+          },
+          {
+            "id": "e_out",
+            "sourceId": "emit",
+            "targetId": "out",
+            "type": "edge"
+          }
+        ]
       }
     }
   ],

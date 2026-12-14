@@ -214,12 +214,116 @@ impl CompositionPackRoot {
     }
 }
 
+/// Keys of requirements are import aliases. Keys of offers are provided capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackBindings {
+    pub requires: BTreeMap<String, EffectContract>,
+    pub offers: BTreeMap<String, EffectContract>,
+}
+
+/// Exact semantic identities. Compatibility never grants execution authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EffectContract {
+    pub capability: String,
+    pub subject_type: String,
+    pub unit: String,
+    pub effective_date: String,
+    pub authority: String,
+    pub retry_key: String,
+    pub compensation: String,
+}
+
+/// Match canonical receipt identity before resolving declarations and graph edges.
+fn instance_identity<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    String::deserialize(input).map(|id| norn_canonical::nfc(&id))
+}
+
 /// PACK-PIN-1: an opaque instance identity, pinned separately from its release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackInstanceRef {
+    #[serde(deserialize_with = "instance_identity")]
     pub instance_id: String,
     pub pack: InterpretationEndpoint,
+}
+
+/// An effect offered by one exact instance in the obligation's scope.
+/// Copy the provider into imports only after reviewing the effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BindingProposal {
+    pub provider: PackInstanceRef,
+    pub effect: EffectContract,
+}
+
+/// Why the application still needs an explicit composition decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingReason {
+    MissingProvider,
+    MissingRequirement,
+    ReviewRequired,
+    AmbiguousProvider,
+    IncompatibleSelection,
+    CyclicSelection,
+    StalePin,
+}
+
+/// The declaration that needs attention. A dependency names an exact release
+/// even if there is no installed provider instance yet.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BindingSource {
+    Instance,
+    Import(String),
+    UnresolvedDependency {
+        artifact_id: String,
+        version: String,
+    },
+    Dependency {
+        artifact_id: String,
+        version: String,
+        sha256: String,
+    },
+}
+
+/// One scoped review item. No alias or effect is invented for a dependency.
+/// Proposals are bounded and advisory. The checker recomputes them on admission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BindingObligation {
+    #[serde(
+        deserialize_with = "instance_scope",
+        serialize_with = "instance_scope_wire"
+    )]
+    pub scope: ScopeRef,
+    pub consumer: PackInstanceRef,
+    pub source: BindingSource,
+    pub required: Option<EffectContract>,
+    pub selected: Option<PackInstanceRef>,
+    pub reason: BindingReason,
+    /// Wire field names only, for an exact provider pin in the consumer's scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_fields: Vec<String>,
+    pub proposals: Vec<BindingProposal>,
+    pub proposal_count: u64,
+}
+
+impl PackInstance {
+    /// Exact import endpoint, relative to this instance's scope.
+    #[must_use]
+    pub fn reference(&self) -> PackInstanceRef {
+        PackInstanceRef {
+            instance_id: self.instance_id.clone(),
+            pack: self.pack.clone(),
+        }
+    }
 }
 
 /// A scoped declaration; imports and contained instances reference this same model.
@@ -227,6 +331,7 @@ pub struct PackInstanceRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackInstance {
+    #[serde(deserialize_with = "instance_identity")]
     pub instance_id: String,
     #[serde(
         deserialize_with = "instance_scope",

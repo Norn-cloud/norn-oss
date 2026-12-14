@@ -9,7 +9,7 @@ use norn_projections::ObjectTable;
 
 use super::{MAX_BYTES, MAX_ROWS, check_key, validate};
 use crate::identity::subtype::KeyRows;
-use crate::{CellError, StoreReader, engine::SqlEngine};
+use crate::{CellError, HostReader, engine::SqlEngine};
 
 #[derive(Debug, Default)]
 pub(crate) struct IdentityCache(Mutex<Option<(Arc<()>, Arc<IdentityProof>)>>);
@@ -68,7 +68,7 @@ fn is_subtype_key(names: &BTreeSet<&norn_ir::KeyName>, key: &EffectiveKey) -> bo
 }
 
 pub(crate) fn validate_for_commit<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     cell: &Arc<()>,
 ) -> Result<Option<IdentityProof>, CellError> {
     let model = reader.model();

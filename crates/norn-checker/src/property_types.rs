@@ -58,9 +58,7 @@ pub mod codes {
     pub const BOUND_NOT_INTEGER: &str = "property_type.validation.bound_not_integer";
     /// A `decimal` bound needs more fraction digits than the declared scale.
     pub const BOUND_EXCEEDS_SCALE: &str = "property_type.validation.bound_exceeds_scale";
-    /// A bound is not exactly representable as a ZEN Expression decimal
-    /// (`norn_expr::Number`: a 96-bit mantissa with at most 28 fraction
-    /// digits), so rules and computed properties could not evaluate it.
+    /// A bound cannot be represented exactly at its declared Core scale.
     pub const BOUND_OUT_OF_RANGE: &str = "property_type.validation.bound_out_of_range";
     /// `min` is greater than `max`, or `minLength` greater than `maxLength`.
     pub const INVERTED_RANGE: &str = "property_type.validation.inverted_range";
@@ -79,10 +77,8 @@ pub mod codes {
     pub const INVALID_UNIT_SOURCE: &str = "property_type.validation.invalid_unit_source";
 }
 
-/// Largest admitted `decimal` scale: the exact range of ZEN Expression's
-/// decimal number (`rust_decimal`, 28 fraction digits), so every declared
-/// value is representable where rules and computed properties evaluate it.
-pub const MAX_DECIMAL_SCALE: u64 = 28;
+/// Largest admitted scale for Core decimal values.
+pub const MAX_DECIMAL_SCALE: u8 = norn_core::MAX_SCALE;
 
 /// Compiled-program size limit for a `pattern` (bytes), so one definition
 /// cannot make the checker or runtime build an unbounded automaton.
@@ -657,7 +653,7 @@ fn check_decimal_members(base: &[&str], property_type: &PropertyType, out: &mut 
             span_at(base, &["type", "scale"]),
         ));
     }
-    if scale.0 > MAX_DECIMAL_SCALE {
+    if scale.0 > u64::from(MAX_DECIMAL_SCALE) {
         out.push(error(
             codes::SCALE_OUT_OF_RANGE,
             format!(
@@ -771,6 +767,20 @@ fn check_decimal_binding_group(base: &[&str], group: &str, out: &mut Vec<Diagnos
     }
 }
 
+/// Match the exact representation used by the persisted Core decoder.
+/// An unscaled literal can fit while its declared-scale mantissa overflows.
+pub(crate) fn fits_decimal(text: &str, scale: Option<u64>) -> bool {
+    let Some(value) = norn_core::Dec::parse(text) else {
+        return false;
+    };
+    scale.is_none_or(|digits| {
+        u8::try_from(digits)
+            .ok()
+            .and_then(|scale| norn_core::persisted::rescale(value, scale))
+            .is_some()
+    })
+}
+
 /// Constraint applicability, bounds, and text constraints against the
 /// resolved base type (`None` when it is a registry type or unresolvable);
 /// `base` is the JSON-pointer prefix of the object holding `constraints`.
@@ -838,11 +848,15 @@ pub(crate) fn check_constraints(
             }
             _ => {}
         }
-        if let Err(range_error) = bound.as_str().parse::<norn_expr::Number>() {
+        let scale = match base {
+            Some(PropertyType::Decimal { scale, .. }) => Some(scale.0),
+            _ => None,
+        };
+        if !fits_decimal(bound.as_str(), scale) {
             out.push(error(
                 codes::BOUND_OUT_OF_RANGE,
                 format!(
-                    "{member} {:?} is outside the ZEN Expression decimal range: {range_error}",
+                    "{member} {:?} cannot be represented exactly at the declared Core decimal scale",
                     bound.as_str()
                 ),
                 at,

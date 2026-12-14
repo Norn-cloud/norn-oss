@@ -398,30 +398,27 @@ mod tests {
 
     #[test]
     fn full_width_cancellation_and_minimum_result() {
-        for (a, b, expected) in [(i128::MIN, i128::MAX, -1), (-i128::MAX, -1, i128::MIN)] {
-            for [first, second] in [[a, b], [b, a]] {
-                let prefix = ExactSum::ZERO.add(first);
-                let sum = prefix.and_then(|s| s.add(second));
-                assert_eq!(sum.and_then(ExactSum::total), Some(expected));
-                assert_eq!(sum.and_then(|s| s.retract(second)), prefix);
-            }
-        }
-        assert!(Amount::new(i128::MIN).is_none());
-        let limbs =
-            [(0, 0), (0, u128::MAX), (1, 0), (u32::MAX, u128::MAX)].map(|(hi, lo)| U160 { hi, lo });
-        for (pos, neg, terms) in limbs.into_iter().flat_map(|p| {
-            limbs
-                .into_iter()
-                .flat_map(move |n| [0_u32, 1, u32::MAX].map(move |t| (p, n, t)))
-        }) {
+        use hegel::generators as gs;
+        crate::assert_hegel(256, |tc| {
+            let (a, b) = (
+                tc.draw(gs::integers::<i128>()),
+                tc.draw(gs::integers::<i128>()),
+            );
+            let prefix = ExactSum::ZERO.add(a);
+            let sum = prefix.and_then(|s| s.add(b));
+            assert_eq!(sum.and_then(ExactSum::total), a.checked_add(b));
+            assert_eq!(sum.and_then(|s| s.retract(b)), prefix);
+            assert_eq!(Amount::new(a).is_some(), a != i128::MIN);
+            let limb = || U160 {
+                hi: tc.draw(gs::integers::<u32>()),
+                lo: tc.draw(gs::integers::<u128>()),
+            };
+            let (pos, neg, terms) = (limb(), limb(), tc.draw(gs::integers::<u32>()));
             let s = ExactSum { pos, neg, terms };
             assert_eq!(s.is_zero(), pos == neg);
             assert!(pos != neg || s.total() == Some(0));
-            assert_eq!(s.magnitude(), s.magnitude());
-            for term in [i128::MIN, -1, 0, 1, i128::MAX] {
-                assert_eq!(s.add(term).is_none(), terms == u32::MAX);
-                assert!(terms != 0 || s.retract(term).is_none());
-            }
-        }
+            assert_eq!(s.add(a).is_none(), terms == u32::MAX);
+            assert!(terms != 0 || s.retract(a).is_none());
+        });
     }
 }

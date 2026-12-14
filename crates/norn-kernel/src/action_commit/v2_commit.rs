@@ -455,63 +455,281 @@ fn law_refusal(law: &str, admission: LawAdmission) -> Refusal {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fixtures are known-valid literals")]
 mod tests {
-    use std::{collections::BTreeMap, fmt::Error as E};
+    use super::super::{
+        stub::Stub,
+        types::{ActionCallRecord, ClaimBinding},
+        v2_claims::claim_delta_digest,
+        v2_exec::{V2Policy, observed_laws},
+        v2_lcwa::{
+            LawAdmission::{self, EvidenceMissing, NeedsApproval, Violated},
+            SliceCoverage, UnknownPolicy,
+            UnknownReason::{IncompleteScope, StaleWatermark},
+        },
+    };
+    use super::{
+        LawObservation as O, V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit,
+        v2_contract_digest,
+    };
     use norn_checker::ifc::v2::lattice::LabelCatalog;
-    use norn_ir::v2::{claims::{ClaimDelta, ClaimRef}, label::{IfcSummary, LabelExpr, LabelSet}};
-    use super::super::{stub::Stub, types::{ActionCallRecord, ClaimBinding}, v2_claims::claim_delta_digest, v2_lcwa::{LawAdmission, SliceCoverage, UnknownPolicy, UnknownReason}};
-    use super::{LawObservation as O, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit, v2_contract_digest};
-    fn record(input: i64, delta: Option<&ClaimDelta>) -> ActionCallRecord {
-        let mut r: ActionCallRecord = serde_json::from_value(serde_json::json!({"actionId": "t.pay", "object": {"objectType": "t.P", "key": "p1"}, "input": {"n": format!("v{input}")}, "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": ""})).expect("record");
-        r.claim_binding = delta.map_or(ClaimBinding::Unclaimed, |d| ClaimBinding::Delta(claim_delta_digest(d).expect("digest"))); r
+    use norn_ir::v2::{
+        claims::{ClaimDelta, ClaimRef},
+        label::{IfcSummary, LabelExpr, LabelSet},
+    };
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, fmt::Error as E};
+    type Authorize<'a> = &'a dyn Fn(&ActionCallRecord) -> Result<(), String>;
+    fn deny(_: &ActionCallRecord) -> Result<(), String> {
+        Err("denied".to_owned())
+    }
+    #[allow(clippy::unnecessary_wraps, reason = "matches Authorize fn signature")]
+    fn allow(_: &ActionCallRecord) -> Result<(), String> {
+        Ok(())
+    }
+    fn delta() -> ClaimDelta {
+        ClaimDelta {
+            produce: [ClaimRef {
+                object_type: norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()),
+                object_id: "k".into(),
+            }]
+            .into(),
+            ..ClaimDelta::default()
+        }
+    }
+    fn summary() -> IfcSummary {
+        let pc = LabelExpr::Static {
+            label: LabelSet::default(),
+        };
+        IfcSummary {
+            commit_pc: pc.clone(),
+            write_set_pc: pc,
+            writes: vec![],
+            implicit_reads: vec![],
+            declassify: vec![],
+            endorse: vec![],
+        }
+    }
+    fn record(input: i64, claimed: bool) -> ActionCallRecord {
+        let mut r: ActionCallRecord = serde_json::from_value(json!({"actionId": "t.pay", "object": {"objectType": "t.P", "key": "p1"}, "input": {"n": format!("v{input}")}, "actor": "a", "turn": "t1", "transition": "pay", "from": "", "to": ""})).expect("record");
+        if claimed {
+            r.claim_binding = ClaimBinding::Delta(claim_delta_digest(&delta()).expect("digest"));
+        }
+        r
+    }
+    fn run(
+        wired: bool,
+        recorded: Option<&ActionCallRecord>,
+        record: &ActionCallRecord,
+        laws: &[WriteLaw],
+        authorize: Authorize<'_>,
+    ) -> Result<V2Admitted, V2Stop<E>> {
+        let (delta, summary, catalog, clearance) = (
+            delta(),
+            summary(),
+            LabelCatalog::new([]),
+            LabelSet::default(),
+        );
+        let (sinks, rows, links) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        check_v2_commit(&V2CommitPlan {
+            host: &Stub {
+                v2: wired,
+                marked: "",
+            },
+            recorded,
+            record,
+            authorize,
+            summary: &summary,
+            catalog: &catalog,
+            clearance: &clearance,
+            sinks: &sinks,
+            rows: &rows,
+            links: &links,
+            delta: &delta,
+            claim_reads: &[],
+            laws,
+            now_ms: 100,
+        })
     }
     #[test]
     fn exact_retries_replay_before_authorization_and_stale_coverage_refuses() {
-        let delta = ClaimDelta { produce: [ClaimRef { object_type: norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()), object_id: "k".into() }].into(), ..ClaimDelta::default() };
-        let pc = LabelExpr::Static { label: LabelSet::default() };
-        let summary = IfcSummary { commit_pc: pc.clone(), write_set_pc: pc, writes: vec![], implicit_reads: vec![], declassify: vec![], endorse: vec![] };
-        let (catalog, clearance, sinks, rows, links) = (LabelCatalog::new([]), LabelSet::default(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-        let (empty, stale): (&[WriteLaw], _) = (&[], WriteLaw { id: "fresh".into(), observation: O::Exists { witness: false }, coverage: SliceCoverage::Declared { watermark_ms: 0, max_lag_ms: 5, filter_matches: true }, policy: UnknownPolicy::Refuse });
-        let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
-        let (deny, allow) = (|_: &ActionCallRecord| -> Result<(), String> { Err("denied".to_owned()) }, |_: &ActionCallRecord| -> Result<(), String> { Ok(()) });
-        let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Stub { v2: wired, marked: "" }, recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
-        let cases = [
-            (false, None, &bound, empty, true, V2Stop::Unwired), (true, None, &unbound, empty, true, V2Stop::DeltaDigestUnbound),
-            (true, Some(&bound), &bound, empty, false, V2Stop::Replayed(Box::new(bound.clone()))), (true, Some(&other), &bound, empty, true, V2Stop::ReplayMismatch),
-            (true, None, &bound, empty, false, V2Stop::Unauthorized("denied".into())), (true, None, &bound, std::slice::from_ref(&stale), true, V2Stop::Law { law: "fresh".into(), admission: LawAdmission::EvidenceMissing(UnknownReason::StaleWatermark) }),
-        ];
-        for (wired, recorded, rec, laws, ok, want) in cases { assert_eq!(run(wired, recorded, rec, laws, if ok { &allow } else { &deny }), Err(want)); }
-        use super::super::v2_exec::{V2Policy, observed_laws};
-        use serde_json::{Value, json};
-        use super::super::v2_lcwa::{LawAdmission::{EvidenceMissing, NeedsApproval, Violated}, UnknownReason::{IncompleteScope, StaleWatermark}};
-        let docs: Vec<Value> = serde_json::from_str(include_str!("../../../norn-checker/tests/fixtures/v2/treasury.json")).expect("domain");
-        let mut entity = docs.into_iter().nth(3).expect("count");
-        let mut connector: Value = serde_json::from_str(include_str!("../../../../fixtures/ir/retail-inventory.connector.json")).expect("connector");
-        let (fresh, partial, missing, old) = (json!({"completeFor":{"asOf":95,"maxLagMs":5}}), json!({"coverage":"partial"}), json!({}), json!({"completeFor":{"asOf":94,"maxLagMs":5}}));
-        let (approve, refuse, pass, fail) = ("require_approval", "refuse", Some("minor"), Some("major"));
-        for (source, policy, band, expected) in [(&fresh, approve, pass, None), (&fresh, approve, fail, Some(Violated)), (&partial, approve, fail, Some(Violated)), (&partial, approve, pass, Some(NeedsApproval(IncompleteScope))), (&partial, refuse, pass, Some(EvidenceMissing(IncompleteScope))), (&missing, approve, pass, Some(NeedsApproval(IncompleteScope))), (&fresh, refuse, None, Some(EvidenceMissing(IncompleteScope))), (&old, refuse, pass, Some(EvidenceMissing(StaleWatermark)))] {
-            let ext = &mut entity["payload"]["extensions"]["norn.v2/1.0.0"];
-            ext["object"]["invariants"][0]["onUnknown"] = json!(policy); ext["laws"][0]["onUnknown"] = json!(policy);
-            let mut mapping = json!({"kind":"field","resourceId":"inventory_csv","sourcePath":"$.sku","targetObjectKind":"treasury.CashCount","targetField":"band"});
-            mapping.as_object_mut().expect("mapping").extend(source.as_object().expect("coverage").clone()); connector["payload"]["mappings"] = json!([mapping]);
-            let artifacts = [entity.clone(), connector.clone()].map(|doc| serde_json::from_value(doc).expect("envelope"));
-            let installed = V2Policy::from_artifacts(&artifacts).expect("policy");
-            let laws = observed_laws(&installed, &[band]).expect("observations");
-            assert_eq!(laws.len(), 2);
-            let law = if *source == fresh || expected == Some(Violated) { "treasury.no_major_variance" } else { "treasury.cash_count.counted_non_negative" };
-            assert_eq!(run(true, None, &bound, &laws, &allow).err(), expected.map(|admission| V2Stop::Law { law: law.into(), admission }), "{source} {policy} {band:?}");
-            for rows in [[None, fail], [fail, None], [pass, fail], [fail, pass]] {
-                assert_eq!(run(true, None, &bound, &observed_laws(&installed, &rows).expect("two rows"), &allow).err(), Some(V2Stop::Law { law: "treasury.no_major_variance".into(), admission: Violated }), "{source} {policy} {rows:?}");
+        norn_testkit::finite::check_property(1_i64..=8, |epoch| {
+            let stale = WriteLaw {
+                id: "fresh".into(),
+                observation: O::Exists { witness: false },
+                coverage: SliceCoverage::Declared {
+                    watermark_ms: 0,
+                    max_lag_ms: 5,
+                    filter_matches: true,
+                },
+                policy: UnknownPolicy::Refuse,
+            };
+            let (bound, other, unbound) = (
+                record(epoch, true),
+                record(epoch.saturating_add(1), true),
+                record(epoch, false),
+            );
+            let empty: &[WriteLaw] = &[];
+            let cases = [
+                (false, None, &bound, empty, true, V2Stop::Unwired),
+                (
+                    true,
+                    None,
+                    &unbound,
+                    empty,
+                    true,
+                    V2Stop::DeltaDigestUnbound,
+                ),
+                (
+                    true,
+                    Some(&bound),
+                    &bound,
+                    empty,
+                    false,
+                    V2Stop::Replayed(Box::new(bound.clone())),
+                ),
+                (
+                    true,
+                    Some(&other),
+                    &bound,
+                    empty,
+                    true,
+                    V2Stop::ReplayMismatch,
+                ),
+                (
+                    true,
+                    None,
+                    &bound,
+                    empty,
+                    false,
+                    V2Stop::Unauthorized("denied".into()),
+                ),
+                (
+                    true,
+                    None,
+                    &bound,
+                    std::slice::from_ref(&stale),
+                    true,
+                    V2Stop::Law {
+                        law: "fresh".into(),
+                        admission: EvidenceMissing(StaleWatermark),
+                    },
+                ),
+            ];
+            for (wired, recorded, rec, laws, ok, want) in cases {
+                let authorize: Authorize<'_> = if ok { &allow } else { &deny };
+                assert_eq!(run(wired, recorded, rec, laws, authorize), Err(want));
             }
-            assert_eq!(run(true, None, &bound, &laws, &deny), Err(V2Stop::Unauthorized("denied".into())));
-        }
-        let admitted = run(true, None, &bound, &[], &allow).expect("admitted");
-        assert_eq!(admitted.fences().iter().map(|f| f.expected_version).collect::<Vec<_>>(), [0]);
-        assert_eq!(admitted.contract_digest(), v2_contract_digest(&bound, &summary, &delta).expect("contract digest"));
-        assert_ne!(admitted.contract_digest(), v2_contract_digest(&other, &summary, &delta).expect("other digest"));
-        let slot = crate::cell_host::FactState { version: crate::cell_host::FactVersion(1), values: Some(bound.to_values()) };
-        assert!(matches!(super::super::replay::<E>(&slot, &bound, "k"), Ok(Some(super::super::ActionOutcome::Replayed { .. }))));
+            let admitted = run(true, None, &bound, &[], &allow).expect("admitted");
+            assert_eq!(
+                admitted
+                    .fences()
+                    .iter()
+                    .map(|f| f.expected_version)
+                    .collect::<Vec<_>>(),
+                [0]
+            );
+            let digest = |r| v2_contract_digest(r, &summary(), &delta()).expect("contract digest");
+            assert_eq!(admitted.contract_digest(), digest(&bound));
+            assert_ne!(admitted.contract_digest(), digest(&other));
+            let slot = crate::cell_host::FactState {
+                version: crate::cell_host::FactVersion(1),
+                values: Some(bound.to_values()),
+            };
+            assert!(matches!(
+                super::super::replay::<E>(&slot, &bound, "k"),
+                Ok(Some(super::super::ActionOutcome::Replayed { .. }))
+            ));
+        });
+    }
+    #[test]
+    fn treasury_laws_admit_only_fresh_passing_bands_and_still_need_authorization() {
+        norn_testkit::finite::check_property(1_i64..=8, |epoch| {
+            let bound = record(epoch, true);
+            let docs: Vec<Value> = serde_json::from_str(include_str!(
+                "../../../norn-checker/tests/fixtures/v2/treasury.json"
+            ))
+            .expect("domain");
+            let mut entity = docs.into_iter().nth(3).expect("count");
+            let mut connector: Value = serde_json::from_str(include_str!(
+                "../../../../fixtures/ir/retail-inventory.connector.json"
+            ))
+            .expect("connector");
+            let (fresh, partial, missing, old) = (
+                json!({"completeFor":{"asOf":95,"maxLagMs":5}}),
+                json!({"coverage":"partial"}),
+                json!({}),
+                json!({"completeFor":{"asOf":94,"maxLagMs":5}}),
+            );
+            let (approve, refuse, pass, fail) =
+                ("require_approval", "refuse", Some("minor"), Some("major"));
+            for (source, policy, band, expected) in [
+                (&fresh, approve, pass, None),
+                (&fresh, approve, fail, Some(Violated)),
+                (&partial, approve, fail, Some(Violated)),
+                (
+                    &partial,
+                    approve,
+                    pass,
+                    Some(NeedsApproval(IncompleteScope)),
+                ),
+                (
+                    &partial,
+                    refuse,
+                    pass,
+                    Some(EvidenceMissing(IncompleteScope)),
+                ),
+                (
+                    &missing,
+                    approve,
+                    pass,
+                    Some(NeedsApproval(IncompleteScope)),
+                ),
+                (&fresh, refuse, None, Some(EvidenceMissing(IncompleteScope))),
+                (&old, refuse, pass, Some(EvidenceMissing(StaleWatermark))),
+            ] {
+                let ext = &mut entity["payload"]["extensions"]["norn.v2/1.0.0"];
+                ext["laws"][0]["onUnknown"] = json!(policy);
+                entity["payload"]["objectType"]["invariants"][0]["rule"]["onUnknown"] =
+                    json!(policy);
+                let mut mapping = json!({"kind":"field","resourceId":"inventory_csv","sourcePath":"$.sku","targetObjectKind":"treasury.CashCount","targetField":"band"});
+                mapping
+                    .as_object_mut()
+                    .expect("mapping")
+                    .extend(source.as_object().expect("coverage").clone());
+                connector["payload"]["mappings"] = json!([mapping]);
+                let artifacts = [entity.clone(), connector.clone()]
+                    .map(|doc| serde_json::from_value(doc).expect("envelope"));
+                let installed = V2Policy::from_artifacts(&artifacts).expect("policy");
+                let laws = observed_laws(&installed, &[band]).expect("observations");
+                assert_eq!(laws.len(), 2);
+                let law = if *source == fresh || expected == Some(Violated) {
+                    "treasury.no_major_variance"
+                } else {
+                    "treasury.cash_count.counted_non_negative"
+                };
+                let law_stop = |law: &str, admission: LawAdmission| V2Stop::Law {
+                    law: law.into(),
+                    admission,
+                };
+                assert_eq!(
+                    run(true, None, &bound, &laws, &allow).err(),
+                    expected.map(|admission| law_stop(law, admission)),
+                    "{source} {policy} {band:?}"
+                );
+                for rows in [[None, fail], [fail, None], [pass, fail], [fail, pass]] {
+                    let laws = observed_laws(&installed, &rows).expect("two rows");
+                    assert_eq!(
+                        run(true, None, &bound, &laws, &allow).err(),
+                        Some(law_stop("treasury.no_major_variance", Violated)),
+                        "{source} {policy} {rows:?}"
+                    );
+                }
+                assert_eq!(
+                    run(true, None, &bound, &laws, &deny),
+                    Err(V2Stop::Unauthorized("denied".into()))
+                );
+            }
+        });
     }
 }

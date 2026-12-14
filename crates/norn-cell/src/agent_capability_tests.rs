@@ -1,6 +1,7 @@
 //! Unit tests for Ring-0 capability-closed agent step enforcement
 //! ([`norn_kernel::agent_capability`]).
 
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs, text};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::Effect as ToolEffect;
@@ -49,101 +50,123 @@ fn fixture() -> (AgentStepCapabilityManifest, HiddenActingPrincipal) {
     )
 }
 
-#[test]
-fn enforces_capability_closure_and_anti_spoofing() -> Result<(), Box<dyn std::error::Error>> {
+#[hegel::test(cases(256))]
+fn capabilities_are_closed_over_the_hidden_principal(tc: TestCase) {
+    assert_capability_case(&tc);
+}
+
+#[allow(clippy::indexing_slicing, reason = "test helper")]
+fn assert_capability_case(tc: &TestCase) {
+    use AgentCapabilityKind::{Action, Connector, Subflow, View};
+    let target = draw(tc, "undeclared[0-9]+");
+    let value = draw(tc, ".{0,32}");
+    let prefix = draw(tc, "[a-z]{0,8}[.:/]");
+    let verified = draw(tc, Gen(gs::booleans()));
+    let same_session = draw(tc, Gen(gs::booleans()));
+    let same_action = draw(tc, Gen(gs::booleans()));
+    let grants = draw(
+        tc,
+        Gen(gs::btree_sets(text("invoice\\.[a-z]{1,8}")).max_size(7)),
+    );
     let (manifest, acting) = fixture();
-    assert_eq!(manifest.manifest_digest()?.len(), 64);
-
-    let mut ok_req = req(AgentCapabilityKind::Action, "invoice.approve");
-    ok_req
+    let mut allowed = req(Action, "invoice.approve");
+    allowed
         .prompt_supplied_fields
-        .insert("invoiceId".to_owned(), "inv-1".to_owned());
-    let allowed = authorize_agent_invocation(&manifest, &acting, &ok_req)?;
-    assert_eq!(allowed.acting, acting);
-    assert_eq!(allowed.invocation_digest.len(), 64);
-
-    for (cap, target) in [
-        (AgentCapabilityKind::Action, "invoice.delete"),
-        (AgentCapabilityKind::View, "salary.table"),
-        (AgentCapabilityKind::Connector, "email.send"),
-        (AgentCapabilityKind::Subflow, "subflow.admin"),
-    ] {
+        .insert("invoiceId".into(), value.clone());
+    let result = authorize_agent_invocation(&manifest, &acting, &allowed);
+    assert!(matches!(result,Ok(ref invocation) if invocation.acting==acting));
+    for cap in [Action, View, Connector, Subflow] {
         assert!(matches!(
-            authorize_agent_invocation(&manifest, &acting, &req(cap, target)),
+            authorize_agent_invocation(&manifest, &acting, &req(cap, &target)),
             Err(AgentCapabilityRefusal::CapabilityNotDeclared { .. })
         ));
     }
-    for spoof in ["actor_id", "orgId", "roles", "acting.tenant_id"] {
-        let mut bad = req(AgentCapabilityKind::Action, "invoice.approve");
-        bad.prompt_supplied_fields
-            .insert(spoof.to_owned(), "admin".to_owned());
-        assert!(matches!(
-            authorize_agent_invocation(&manifest, &acting, &bad),
-            Err(AgentCapabilityRefusal::PrincipalSpoofAttempt { .. })
-        ));
+    for field in ["actor_id", "orgId", "roles", "acting.tenant_id"] {
+        for spoof in [
+            field.to_owned(),
+            format!("{prefix} {} ", field.to_uppercase()),
+        ] {
+            let mut bad = req(Action, "invoice.approve");
+            bad.prompt_supplied_fields.insert(spoof, value.clone());
+            assert!(matches!(
+                authorize_agent_invocation(&manifest, &acting, &bad),
+                Err(AgentCapabilityRefusal::PrincipalSpoofAttempt { .. })
+            ));
+        }
     }
-    Ok(())
-}
-
-#[test]
-fn enforces_human_signoff_phase_isolation_and_attenuation() -> Result<(), Box<dyn std::error::Error>>
-{
-    let (manifest, acting) = fixture();
-    let mut high_risk = req(AgentCapabilityKind::Action, "invoice.wire_funds");
-    assert!(matches!(
-        authorize_agent_invocation(&manifest, &acting, &high_risk),
-        Err(AgentCapabilityRefusal::HumanSignoffRequired { .. })
-    ));
-    high_risk.human_ratification = Some(HumanRatificationToken {
-        approver_actor_id: "cfo-1".to_owned(),
-        action_id: "invoice.wire_funds".to_owned(),
-        session_id: "sess-99".to_owned(),
-        approval_digest: "sha256:approved".to_owned(),
-        verified: true,
-    });
-    assert!(authorize_agent_invocation(&manifest, &acting, &high_risk).is_ok());
-
-    let mut ext = req(AgentCapabilityKind::Connector, "bank.transfer");
-    ext.connector_effect = Some(ConnectorEffectGate::from_tool_effect(
+    let mut transfer = req(Connector, "bank.transfer");
+    transfer.connector_effect = Some(ConnectorEffectGate::from_tool_effect(
         &ToolEffect::Command {
-            provider_key: Some("idempotencyKey".to_owned()),
+            provider_key: Some("idempotencyKey".into()),
             reconcile: None,
         },
         true,
     ));
-    assert!(matches!(
-        authorize_agent_invocation(&manifest, &acting, &ext),
-        Err(AgentCapabilityRefusal::HumanSignoffRequired { .. })
-    ));
+    for mut request in [req(Action, "invoice.wire_funds"), transfer] {
+        assert!(matches!(
+            authorize_agent_invocation(&manifest, &acting, &request),
+            Err(AgentCapabilityRefusal::HumanSignoffRequired { .. })
+        ));
+        request.human_ratification = Some(HumanRatificationToken {
+            approver_actor_id: "cfo".into(),
+            approval_digest: "sha256:approved".into(),
+            verified,
+            session_id: if same_session {
+                acting.session_id.clone()
+            } else {
+                target.clone()
+            },
+            action_id: if same_action {
+                request.target.clone()
+            } else {
+                target.clone()
+            },
+        });
+        assert_eq!(
+            authorize_agent_invocation(&manifest, &acting, &request).is_ok(),
+            verified && same_session && same_action
+        );
+    }
+    judge_isolation_holds(manifest, &acting, grants, target);
+}
 
+fn judge_isolation_holds(
+    manifest: AgentStepCapabilityManifest,
+    acting: &HiddenActingPrincipal,
+    grants: BTreeSet<String>,
+    target: String,
+) {
     let judge = AgentStepCapabilityManifest {
         phase_isolation: PhaseIsolationMode::ReviewJudge,
         ..manifest
     };
-    let mut scratch = req(AgentCapabilityKind::View, "invoice.summary_slice");
-    scratch.artifact_slice = Some(ArtifactSliceKind::ProposerScratchpad);
+    let mut view = req(AgentCapabilityKind::View, "invoice.summary_slice");
+    view.artifact_slice = Some(ArtifactSliceKind::ProposerScratchpad);
     assert!(matches!(
-        authorize_agent_invocation(&judge, &acting, &scratch),
+        authorize_agent_invocation(&judge, acting, &view),
         Err(AgentCapabilityRefusal::PhaseIsolationViolation { .. })
     ));
-    scratch.artifact_slice = Some(ArtifactSliceKind::GovernedArtifact);
-    assert_eq!(
-        authorize_agent_invocation(&judge, &acting, &scratch)?.phase_isolation,
-        PhaseIsolationMode::ReviewJudge
+    view.artifact_slice = Some(ArtifactSliceKind::GovernedArtifact);
+    assert!(
+        matches!(authorize_agent_invocation(&judge,acting,&view),Ok(invocation) if invocation.phase_isolation==PhaseIsolationMode::ReviewJudge)
     );
-
-    let child = AgentStepCapabilityManifest {
-        step_id: "child".to_owned(),
-        allowed_actions: set(&["invoice.approve", "invoice.delete"]),
-        allowed_views: set(&["invoice.summary_slice"]),
-        allowed_connectors: set(&[]),
-        allowed_subflows: set(&[]),
-        phase_isolation: PhaseIsolationMode::Explore,
-        delegated_ai_session: false,
-        require_human_signoff_for_actions: set(&[]),
-    };
-    let att = judge.attenuate_subflow(&child);
-    assert_eq!(att.allowed_actions, set(&["invoice.approve"]));
-    assert!(att.phase_isolation == PhaseIsolationMode::ReviewJudge && att.delegated_ai_session);
-    Ok(())
+    let mut child = judge.clone();
+    child.phase_isolation = PhaseIsolationMode::Explore;
+    child.delegated_ai_session = false;
+    child.allowed_actions = grants;
+    child.allowed_actions.insert("invoice.approve".into());
+    child.allowed_actions.insert(target);
+    let attenuated = judge.attenuate_subflow(&child);
+    assert_eq!(
+        attenuated.allowed_actions,
+        child
+            .allowed_actions
+            .intersection(&judge.allowed_actions)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    );
+    assert!(
+        attenuated.delegated_ai_session
+            && attenuated.phase_isolation == PhaseIsolationMode::ReviewJudge
+    );
 }

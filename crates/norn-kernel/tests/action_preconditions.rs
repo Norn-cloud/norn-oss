@@ -5,7 +5,8 @@
     reason = "integration test fixtures and assertions"
 )]
 use crate::support::{
-    AllowAll, Cell, HookCell, demo_scope, fk, j, jv, main_turn, new_cell, put_commit, rec,
+    AllowAll, Cell, HookCell, core_prog, core_read, core_text_ty, core_trim_input, demo_scope, fk,
+    j, jv, main_turn, new_cell, put_commit, rec,
 };
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, SliceKey};
 use norn_kernel::cell_host::{BoundedFact, JsonObject};
@@ -21,7 +22,11 @@ use std::cell::{Cell as Counter, RefCell};
 use std::convert::Infallible;
 const SEASON: &str = "fashion.Season";
 const COLLECTION: &str = "fashion.Collection";
-const GUARD: &str = "len(slice.collections) == 0";
+#[rustfmt::skip]
+fn guard_program() -> serde_json::Value {
+    let elem = json!({"kind": "record", "members": {"code": core_text_ty()}});
+    core_prog(vec![json!({"id":0,"ty":{"kind":"list","elem":elem,"maxLen":1024},"op":{"kind":"read","path":{"alias":"slice","property":"collections"}}}), json!({"id":1,"ty":{"kind":"int","lo":0,"hi":1024},"op":{"kind":"un","fun":"len","arg":0}}), json!({"id":2,"ty":{"kind":"int","lo":0,"hi":0},"op":{"kind":"const","value":{"kind":"int","value":0}}}), json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":2}})], 3)
+}
 type ActionCommit = CellCommit<FactEvent, JsonObject, JsonObject>;
 fn types() -> Vec<ObjectTypeDef> {
     jv(json!([
@@ -29,14 +34,20 @@ fn types() -> Vec<ObjectTypeDef> {
         {"name": "fashion.Collection", "properties": [{"id": "code", "type": {"kind": "text"}}, {"id": "season_code", "type": {"kind": "text"}}, {"id": "brand", "type": {"kind": "text"}}, {"id": "label", "type": {"kind": "text"}}]}
     ]))
 }
+#[rustfmt::skip]
 fn action() -> ActionRoot {
+    let t = core_text_ty();
+    let label_coalesce = core_prog(vec![json!({"id":0,"ty":{"kind":"option","inner":t},"op":{"kind":"read","path":{"alias":"input","property":"label"}}}), json!({"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}}), json!({"id":2,"ty":t,"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":t,"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":[{"id":4,"ty":t,"op":{"kind":"read","path":{"alias":"input","property":"code"}}}],"result":4}}})], 2);
+    let code_eq = core_prog(vec![json!({"id":0,"ty":t,"op":{"kind":"read","path":{"alias":"self","property":"code"}}}), json!({"id":1,"ty":t,"op":{"kind":"read","path":{"alias":"input","property":"code"}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}})], 2);
+    let brand_eq = core_prog(vec![json!({"id":0,"ty":t,"op":{"kind":"read","path":{"alias":"slice","hops":["season"],"property":"brand"}}}), json!({"id":1,"ty":t,"op":{"kind":"read","path":{"alias":"input","property":"brand"}}}), json!({"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}})], 2);
+    let season_active = core_read("slice", &["season"], "active", json!({"kind": "bool"}));
     jv(json!({
         "actionId": "fashion.collection.create", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
         "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"code": {"type": "string"}, "season_code": {"type": "string"}, "brand": {"type": "string"}, "label": {"type": "string"}}, "required": ["code", "season_code", "brand", "label"]},
         "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "derive": [{"field": "code", "expression": "trim(input.code)"}, {"field": "code", "expression": "upper(input.code)"}, {"field": "season_code", "expression": "upper(trim(input.season_code))"}, {"field": "label", "expression": "input.label ?? input.code", "inputRequired": false}],
+        "derive": [{"field": "code", "expression": core_trim_input("code")}, {"field": "season_code", "expression": core_trim_input("season_code")}, {"field": "label", "expression": label_coalesce, "inputRequired": false}],
         "slice": [{"name": "season", "objectType": "fashion.Season", "key": {"property": {"from": "input", "property": "season_code"}}}],
-        "preconditions": ["code == input.code", "slice.season.brand == input.brand", "slice.season.active"],
+        "preconditions": [code_eq, brand_eq, season_active],
         "writes": [{"entityKind": "fashion.Collection", "change": "created"}],
         "effectProgram": {"kind": "upsert_input_object", "objectKind": "fashion.Collection", "objectIdField": "code", "entityArtifactId": "fashion.Collection.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}}
     }))
@@ -49,7 +60,7 @@ fn invocation(action: &ActionRoot) -> ActionCall<'_> {
         scope: demo_scope(),
         actor: "fashion:manager".into(),
         approved_intent: None,
-        input: rec(json!({"code":" c26 ","season_code":" ss26 ","brand":"NORN"})),
+        input: rec(json!({"code":" C26 ","season_code":" SS26 ","brand":"NORN"})),
         idempotency_key: "create-c26".into(),
         object_type: None,
         turn: main_turn("create-c26-turn", 1000),
@@ -109,7 +120,7 @@ fn slice_refusals_are_atomic_and_opaque() {
         hidden: true,
         ..ReadPolicy::default()
     };
-    for notes in [None, Some(0), Some(300_000)] {
+    norn_testkit::finite::check_property([None, Some(0), Some(300_000)], |notes| {
         let mut host = notes.map_or_else(new_cell, |size| seeded(season(true, "NORN", size)));
         let before = host.ledger().len();
         let refused =
@@ -117,7 +128,7 @@ fn slice_refusals_are_atomic_and_opaque() {
         assert_eq!(refused.code(), "action.target_not_found");
         insta::allow_duplicates! { insta::assert_snapshot!(refused.to_string(), @"the target object was not found"); }
         assert_eq!(host.ledger().len(), before);
-    }
+    });
     let mut aliased = action.clone();
     let mut alias = aliased.slice[0].clone();
     alias.name = "season_alias".into();
@@ -210,7 +221,7 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let mut action = action();
-    for tombstone in [false, true] {
+    norn_testkit::finite::check_property([false, true], |tombstone| {
         let mut host = HookCell::on_commit_with_commit(
             seeded(season(true, "NORN", 0)),
             move |host, commit| {
@@ -238,7 +249,7 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
         );
         assert_eq!(host.cell().ledger().len(), 2);
         absent(&host, COLLECTION, "C26");
-    }
+    });
     action.slice.push(j(r#"{"name":"self","objectType":"fashion.Collection","key":{"property":{"from":"input","property":"code"}}}"#));
     let target = fk(COLLECTION, "C26");
     let values =
@@ -270,10 +281,13 @@ fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
     let mut action = action();
     let link = json!({"name":"collections","objectType":COLLECTION,"key":{"link":{"from":"season","link":"collections"}}});
     action.slice.push(jv(link));
-    action
-        .preconditions
-        .push(norn_ir::ZenExpression(GUARD.into()));
-    for winner in [false, true] {
+    let guard_core: norn_ir::v2::core::CoreProgram = jv(guard_program());
+    let expected_guard_id = format!(
+        "core:{}",
+        norn_ir::canonical::domain_hash_hex(b"norn.core-program.v1\0", &guard_core).unwrap()
+    );
+    action.preconditions.push(guard_core);
+    norn_testkit::finite::check_property([false, true], |winner| {
         let mut host = HookCell::on_commit_with_commit(
             seeded(season(true, "NORN", 0)).with_types(types.clone()),
             move |cell, commit| {
@@ -299,12 +313,12 @@ fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
             absent(&host, COLLECTION, "C26");
         }
         assert_eq!(host.cell().ledger().len(), if winner { 2 } else { 1 });
-    }
+    });
     let mut doc = serde_json::to_value(&action).unwrap();
     doc["inputSchema"]["properties"]["optional_season"] = json!({"type":["string","null"]});
     doc["slice"][0]["optional"] = json!(true);
     doc["slice"][0]["key"]["property"]["property"] = json!("optional_season");
-    doc["preconditions"] = json!([GUARD]);
+    doc["preconditions"] = json!([guard_program()]);
     let action = jv(doc);
     for (selector, present) in [
         (None, false),
@@ -332,7 +346,7 @@ fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
             let [guard] = record.precondition_outcomes.as_slice() else {
                 panic!("one guard")
             };
-            assert_eq!(guard.expression, GUARD);
+            assert_eq!(guard.expression, expected_guard_id);
             assert!(guard.satisfied);
         }
     }

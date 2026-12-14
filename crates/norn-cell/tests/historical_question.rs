@@ -1,4 +1,3 @@
-//! DATA-ASOF: T is the declared query window, K is receipt time plus frontier.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -8,21 +7,21 @@
 )]
 
 use super::query_support::*;
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, KnowledgeCutoff};
 use norn_kernel::LogicalTime;
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
-#[test]
-fn asof_requires_matching_authenticated_cutoff_and_preserves_historical_pins() {
+#[hegel::test(cases(6))]
+fn asof_requires_matching_authenticated_cutoff_and_preserves_historical_pins(tc: TestCase) {
     use norn_cell::{
         CellError,
         compute::{Freshness, ivm::IncrementalQuestion},
     };
+    let lag = draw(&tc, 1u64..120_000);
     let (mut store, base, mut context) = fixture();
     load(&mut store);
     let point = KnowledgeCutoff {
@@ -40,7 +39,7 @@ fn asof_requires_matching_authenticated_cutoff_and_preserves_historical_pins() {
         .expect("source")
         .get_mut("measurements")
         .expect("partition")
-        .heartbeat_ms = Some(CLOCK.checked_sub(60_000).expect("old heartbeat"));
+        .heartbeat_ms = Some(CLOCK.checked_sub(lag).expect("old heartbeat"));
     let result = store
         .evaluate_question_known_at(&plan, context.clone(), point, |_| Ok(true))
         .expect("AsOf accepted");
@@ -66,9 +65,10 @@ fn asof_requires_matching_authenticated_cutoff_and_preserves_historical_pins() {
     }
 }
 
-#[test]
-fn asof_incremental_advance_refuses_a_changed_cutoff_without_publishing() {
+#[hegel::test(cases(6))]
+fn asof_incremental_advance_refuses_a_changed_cutoff_without_publishing(tc: TestCase) {
     use norn_cell::{CellError, compute::ivm::IncrementalQuestion};
+    let offset = draw(&tc, 1u64..60_000);
     let (mut store, base, context) = fixture();
     load(&mut store);
     let point = KnowledgeCutoff {
@@ -83,7 +83,7 @@ fn asof_incremental_advance_refuses_a_changed_cutoff_without_publishing() {
         .advance_known_at(&store, context.clone(), point, |_| Ok(true))
         .expect("matching redelivery");
     let before = maintained.result().clone();
-    let later = CLOCK.checked_add(1).expect("later knowledge");
+    let later = CLOCK.checked_add(offset).expect("later knowledge");
     store
         .commit(&CommitBatch {
             world: WORLD.into(),
@@ -116,14 +116,12 @@ fn asof_incremental_advance_refuses_a_changed_cutoff_without_publishing() {
     assert_eq!(maintained.result(), &before);
 }
 
-/// A retained (dashboard) save commits a new definitions version over the
-/// same kernel set and receipt, so a knowledge cutoff taken before it still
-/// evaluates: historical frames compare kernel identity, not the number.
-#[test]
-fn a_retained_save_keeps_earlier_cutoffs_evaluable() {
+#[hegel::test(cases(6))]
+fn a_retained_save_keeps_earlier_cutoffs_evaluable(tc: TestCase) {
     use norn_cell::retained::{
         RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, payload_sha256,
     };
+    let title = draw(&tc, "[A-Za-z0-9]{1,32}");
     let (mut store, base, mut context) = fixture();
     let object = store
         .model()
@@ -158,14 +156,14 @@ fn a_retained_save_keeps_earlier_cutoffs_evaluable() {
     let before = store
         .evaluate_question_known_at(&plan, context.clone(), point, |_| Ok(true))
         .expect("AsOf before the save");
-    let payload = r#"{"tiles":[],"title":"D"}"#.to_owned();
+    let payload = serde_json::json!({"tiles":[],"title":title}).to_string();
     let save = RetainedDefinitionChange {
         definition: RetainedDefinition {
             kind: "dashboard".to_owned(),
             id: "studio.dashboard.d".to_owned(),
             revision: 1,
             lifecycle: RetainedLifecycle::Active,
-            title: "D".to_owned(),
+            title,
             payload_sha256: payload_sha256(&payload),
             payload,
             signoff: None,

@@ -18,6 +18,14 @@ pub struct CellScope {
     pub environment_id: String,
 }
 
+#[cfg(test)]
+pub(crate) fn demo_scope() -> CellScope {
+    CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    }
+}
+
 impl CellScope {
     /// The scope string recorded on objects this cell creates and bound to
     /// its store file: `{orgId}/{environmentId}` with `%` and `/` escaped in
@@ -35,6 +43,19 @@ impl CellScope {
             org_id: Some(self.org_id.clone()),
             environment_id: Some(self.environment_id.clone()),
             ..ScopeRef::default()
+        }
+    }
+
+    /// The scope as the kernel's five-dimension authorization key: an exact
+    /// org and environment with every other dimension absent.
+    #[must_use]
+    pub fn authz_key(&self) -> norn_kernel::authz::ScopeKey {
+        norn_kernel::authz::ScopeKey {
+            org: self.org_id.clone(),
+            environment: Some(self.environment_id.clone()),
+            tenant: None,
+            workspace: None,
+            business_unit: None,
         }
     }
 

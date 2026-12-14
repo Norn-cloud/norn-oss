@@ -102,50 +102,45 @@ impl EffectiveTarget {
     }
 
     pub(super) fn ordered_lifecycle_props(&self) -> Vec<&String> {
-        let mut props: Vec<&String> = self.lifecycles.keys().collect();
-        if props.len() <= 1 {
-            return props;
-        }
-        let mentions_other = |lc: &Lifecycle, other: &str| {
-            let needle = format!("self.{other}");
-            let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            lc.transitions.iter().any(|tr| {
-                tr.guards.iter().any(|g| {
-                    let text = g.as_str();
-                    text.match_indices(needle.as_str()).any(|(start, matched)| {
-                        let before_ok = start == 0
-                            || text
-                                .as_bytes()
-                                .get(start.saturating_sub(1))
-                                .is_none_or(|&b| !is_ident(b) && b != b'.');
-                        let after_ok = text
-                            .as_bytes()
-                            .get(start.saturating_add(matched.len()))
-                            .is_none_or(|&b| !is_ident(b));
-                        before_ok && after_ok
-                    })
-                })
-            })
-        };
-        for _ in 0..props.len() {
-            let mut swapped = false;
-            for i in 0..props.len() {
-                for j in i.saturating_add(1)..props.len() {
-                    if let (Some(left), Some(right)) = (
-                        props.get(i).and_then(|k| self.lifecycles.get(*k)),
-                        props.get(j).copied(),
-                    ) && mentions_other(left, right)
-                    {
-                        props.swap(i, j);
-                        swapped = true;
-                    }
+        let mut dependencies: BTreeMap<&String, BTreeSet<&String>> = BTreeMap::new();
+        let mut dependents: BTreeMap<&String, BTreeSet<&String>> = BTreeMap::new();
+        for (key, machine) in &self.lifecycles {
+            let incoming = dependencies.entry(key).or_default();
+            for path in machine
+                .transitions
+                .iter()
+                .flat_map(norn_ir::Transition::guard_reads)
+            {
+                if path.alias == "self"
+                    && path.hops.is_empty()
+                    && let Some((source, _)) = self.lifecycles.get_key_value(path.property.as_str())
+                    && source != key
+                {
+                    incoming.insert(source);
+                    dependents.entry(source).or_default().insert(key);
                 }
             }
-            if !swapped {
-                break;
+        }
+        let mut ready: BTreeSet<_> = dependencies
+            .iter()
+            .filter(|(_, reads)| reads.is_empty())
+            .map(|(key, _)| *key)
+            .collect();
+        let mut ordered = Vec::with_capacity(dependencies.len());
+        while let Some(key) = ready.pop_first() {
+            ordered.push(key);
+            dependencies.remove(key);
+            for &target in dependents.get(key).into_iter().flatten() {
+                if let Some(reads) = dependencies.get_mut(target)
+                    && reads.remove(key)
+                    && reads.is_empty()
+                {
+                    ready.insert(target);
+                }
             }
         }
-        props
+        ordered.extend(dependencies.into_keys());
+        ordered
     }
 }
 
@@ -465,6 +460,13 @@ impl EntityIndex {
 
     pub(super) fn property_is_text(&self, prop: &Property) -> bool {
         matches!(self.resolve_property_type(prop), PropertyType::Text { .. })
+    }
+
+    pub(super) fn property_is_timestamp(&self, prop: &Property) -> bool {
+        matches!(
+            self.resolve_property_type(prop),
+            PropertyType::Timestamp { .. }
+        )
     }
 
     fn resolve_property_type<'a>(&'a self, prop: &'a Property) -> &'a PropertyType {

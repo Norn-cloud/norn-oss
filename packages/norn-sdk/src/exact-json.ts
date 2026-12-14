@@ -1,3 +1,4 @@
+import { Effect, Result } from "effect"
 /**
  * JSON text read with every number kept as its exact source token (a string), never a binary64
  * `number`: the cell's runtime values are exact decimals (`norn_ir::RuntimeValue`), and
@@ -23,7 +24,7 @@ export function parseExactJson(text: string): ExactJson | undefined {
 export function readJson<N>(text: string, number: (token: string, path: readonly string[]) => N): Json<N> | undefined {
   let at = 0
   const path: string[] = []
-  const fail = (): never => { throw new SyntaxError(`not JSON at ${at}`) }
+  const fail = (): never => Result.getOrThrowWith(Result.gen(function* () { return yield* Result.fail(new SyntaxError(`not JSON at ${at}`)) }), error => error)
   const space = () => { SPACE.lastIndex = at; SPACE.exec(text); at = SPACE.lastIndex }
   const token = (pattern: RegExp): string | null => {
     pattern.lastIndex = at
@@ -99,13 +100,12 @@ export function readJson<N>(text: string, number: (token: string, path: readonly
     const digits = token(NUMBER) ?? fail()
     return number(digits, path)
   }
-  try {
+  const parsed = Result.try(() => {
     const result = value()
     space()
     return at === text.length ? result : undefined
-  } catch (error) {
-    // Too deep to read is no document either.
-    if (error instanceof SyntaxError || error instanceof RangeError) return undefined
-    throw error
-  }
+  })
+  if (Result.isSuccess(parsed)) return parsed.success
+  if (parsed.failure instanceof SyntaxError || parsed.failure instanceof RangeError) return undefined
+  return Effect.runSync(Effect.die(parsed.failure))
 }

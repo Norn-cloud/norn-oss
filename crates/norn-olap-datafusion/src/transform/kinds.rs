@@ -279,20 +279,32 @@ mod tests {
     use super::scaled;
 
     #[test]
-    fn a_value_is_scaled_exactly_or_not_at_all() {
-        for (text, scale, expected) in [
-            ("12.5", 2, Some(1250)),
-            ("-0.05", 2, Some(-5)),
-            ("7", 0, Some(7)),
-            ("1.005", 2, None),
-            ("1e5", 2, None),
-            ("", 0, None),
-            (".5", 1, None),
-        ] {
-            assert_eq!(scaled(text, scale), expected, "{text}@{scale}");
-        }
-        assert!(scaled(&"9".repeat(38), 0).is_some());
-        assert_eq!(scaled(&"9".repeat(39), 0), None);
-        assert_eq!(scaled(&"9".repeat(21), 18), None, "39 digits at scale 18");
+    fn scaling_matches_integer_arithmetic() {
+        norn_testkit::assert_hegel(256, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let whole = tc.draw(
+                gs::integers::<i128>()
+                    .min_value(1)
+                    .max_value(999_999_999_999_999_999_999_999_999_999),
+            );
+            let fraction = tc.draw(gs::integers::<i128>().min_value(0).max_value(999));
+            let scale = tc.draw(gs::integers::<u32>().min_value(0).max_value(18));
+            let negative = tc.draw(gs::booleans());
+            let sign = if negative { "-" } else { "" };
+            let text = format!("{sign}{whole}.{fraction:03}");
+            let expected = scale
+                .checked_sub(3)
+                .and_then(|n| {
+                    whole
+                        .checked_mul(1000)?
+                        .checked_add(fraction)?
+                        .checked_mul(10_i128.pow(n))
+                })
+                .filter(|v| *v < 10_i128.pow(38))
+                .and_then(|v| if negative { v.checked_neg() } else { Some(v) });
+            assert_eq!(scaled(&text, scale), expected);
+            assert_eq!(scaled(&format!("{whole}e{scale}"), scale), None);
+            assert_eq!(scaled(&format!(".{fraction}"), scale), None);
+        });
     }
 }

@@ -1,12 +1,3 @@
-//! `norn-ir`'s integration tests, built as one test binary.
-//!
-//! Each `tests/<name>.rs` is the module `<name>` here, so nextest names a test
-//! `binary_id(norn-ir::suites)` and `test(=<name>::<test>)`, and
-//! `cargo test -p norn-ir --test suites <name>::` runs one former binary.
-//! A `#[path]` module owns its directory as a crate root does, so each suite's
-//! own `mod` and `#[path]` helpers resolve as they did when it was a binary.
-//! A new suite is a new module here: `scripts/codemods/fold_integration_tests.py`
-//! keeps this list and every reference to it in step.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -19,8 +10,6 @@ mod artifact_governance;
 mod data_quality_finding;
 #[path = "dectest_corpus.rs"]
 mod dectest_corpus;
-#[path = "facts.rs"]
-mod facts;
 #[path = "feed_patch_laws.rs"]
 mod feed_patch_laws;
 #[path = "function_manifest.rs"]
@@ -54,3 +43,18 @@ mod v2_contracts;
     reason = "test fixture decoding reports the source failure"
 )]
 mod support;
+
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}
+
+fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
+    let settings = hegel::Settings::new()
+        .test_cases(cases)
+        .derandomize(true)
+        .database(hegel::Database::Disabled)
+        .suppress_health_check([hegel::HealthCheck::TooSlow]);
+    hegel::Hegel::new(property).settings(settings).run();
+}

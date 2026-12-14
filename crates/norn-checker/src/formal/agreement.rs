@@ -2,19 +2,27 @@
 //!
 //! Cross-checks concrete integer witnesses emitted by Ring-0 symbolic analyses
 //! (such as [`OctagonDomain`] model extraction or law-weakening refutations)
-//! against the real [`norn_expr::Expression`] runtime evaluator, surfacing
-//! checker-vs-runtime divergences explicitly as [`AgreementVerdict::Misread`]
-//! and tracking `compared_paths` vs `uncompared_paths` coverage so gaps are
-//! never silently ignored.
+//! against the real [`norn_expr::evaluate_core_metered`] runtime evaluator,
+//! surfacing checker-vs-runtime divergences explicitly as
+//! [`AgreementVerdict::Misread`] and tracking `compared_paths` vs
+//! `uncompared_paths` coverage so gaps are never silently ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EvaluationBudget, Expression, Number, Value};
+use norn_core::{AdmittedCore, CoreEnv, ValidatedInputs, Value as CoreValue, admit_core};
+use norn_expr::{EvaluationBudget, Value, evaluate_core_metered};
+use norn_ir::PropertyId;
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource, UnOp};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, IntRange};
 
+use super::law_lock::{BoolFormula, CmpOp, OctTerm, parse_formula};
 use super::octagon::{OctagonConstraint, OctagonDomain};
 
+const WITNESS_ALIAS: &str = "w";
+
 /// A concrete symbolic witness to cross-check against the real runtime
-/// [`norn_expr::Expression`] evaluator.
+/// [`norn_expr::evaluate_core_metered`] evaluator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolicWitness {
     /// Deterministic identifier for this witness path.
@@ -141,12 +149,11 @@ impl AgreementReport {
 }
 
 /// Verifies symbolic predictions for `expression` against the real
-/// [`norn_expr::Expression`] runtime evaluator across `witnesses`.
+/// [`norn_expr::evaluate_core_metered`] runtime evaluator across `witnesses`.
 ///
 /// Variable paths in each witness's `assignments` map are bound cleanly into
-/// the runtime context object: bare names bind at the root object, while
-/// dotted paths such as `self.amount` or `input.limit` build matching nested
-/// objects.
+/// the runtime snapshot: bare names and dotted paths such as `self.amount` or
+/// `input.limit` are checked against exact `i64` Core reads.
 #[must_use]
 pub fn verify_symbolic_agreement(
     expression: &str,
@@ -157,7 +164,7 @@ pub fn verify_symbolic_agreement(
     let mut uncompared_paths = 0_usize;
     let mut misreads = Vec::new();
 
-    let compiled = match Expression::compile(expression) {
+    let compiled = match compile_agreement_program(expression) {
         Ok(expr) => expr,
         Err(error) => {
             let reason = format!("compile error: {error}");
@@ -286,7 +293,7 @@ fn pick_witness_integer(lo: Option<i128>, hi: Option<i128>) -> Option<i128> {
 
 /// Automatically extracts a concrete integer model from a closed
 /// [`OctagonDomain`] over `var_names` and cross-checks it against the real
-/// [`norn_expr::Expression`] runtime evaluator.
+/// [`norn_expr::evaluate_core_metered`] runtime evaluator.
 ///
 /// If the octagon is unsatisfiable or yields no extractable integer model,
 /// records an explicit [`AgreementVerdict::Unconfirmed`] entry with
@@ -342,17 +349,12 @@ fn confirm_single_expr(
     assignments: &BTreeMap<String, i128>,
     expected: bool,
 ) -> bool {
-    let zen = if Expression::compile(expr).is_ok() {
-        expr.to_owned()
-    } else {
-        expr.replace("&&", " and ").replace("||", " or ")
-    };
     let witness = SymbolicWitness {
         witness_id: witness_id.to_owned(),
         assignments: assignments.clone(),
         symbolic_outcome: expected,
     };
-    let report = verify_symbolic_agreement(&zen, &[witness]);
+    let report = verify_symbolic_agreement(expr, &[witness]);
     if !report.is_sound_agreement() || report.compared_paths != 1 {
         return false;
     }
@@ -365,15 +367,245 @@ fn confirm_single_expr(
     }
 }
 
-/// Evaluates `compiled` under `assignments`, requiring a concrete boolean
-/// outcome from the real runtime engine.
+struct CompiledAgreement {
+    admitted: AdmittedCore,
+    vars: BTreeSet<String>,
+}
+
+struct AgreementBuilder {
+    lets: Vec<Let>,
+    var_ids: BTreeMap<String, ValueId>,
+}
+
+impl AgreementBuilder {
+    fn new() -> Self {
+        Self {
+            lets: Vec::new(),
+            var_ids: BTreeMap::new(),
+        }
+    }
+
+    fn emit(&mut self, ty: CoreType, op: Op) -> Result<ValueId, String> {
+        let index = u32::try_from(self.lets.len())
+            .map_err(|_err| "agreement program binding budget exceeded".to_owned())?;
+        let id = ValueId::from_raw(index);
+        self.lets.push(Let { id, ty, op });
+        Ok(id)
+    }
+
+    fn int_ty() -> CoreType {
+        CoreType::Int(IntRange {
+            lo: i64::MIN,
+            hi: i64::MAX,
+        })
+    }
+
+    fn var(&mut self, name: &str) -> Result<ValueId, String> {
+        if let Some(id) = self.var_ids.get(name).copied() {
+            return Ok(id);
+        }
+        let id = self.emit(
+            Self::int_ty(),
+            Op::Read {
+                path: ReadPath {
+                    alias: WITNESS_ALIAS.to_owned(),
+                    hops: Vec::new(),
+                    property: PropertyId(name.to_owned()),
+                },
+            },
+        )?;
+        self.var_ids.insert(name.to_owned(), id);
+        Ok(id)
+    }
+
+    fn signed_var(&mut self, name: &str, positive: bool) -> Result<ValueId, String> {
+        let base = self.var(name)?;
+        if positive {
+            Ok(base)
+        } else {
+            self.emit(
+                Self::int_ty(),
+                Op::Un {
+                    fun: UnOp::Neg,
+                    arg: base,
+                },
+            )
+        }
+    }
+
+    fn lower_term(&mut self, term: &OctTerm) -> Result<ValueId, String> {
+        match term {
+            OctTerm::Zero => self.emit(
+                CoreType::Int(IntRange { lo: 0, hi: 0 }),
+                Op::Const {
+                    value: Literal::Int(0),
+                },
+            ),
+            OctTerm::Unary(name, positive) => self.signed_var(name, *positive),
+            OctTerm::Binary(left, left_pos, right, right_pos) => match (*left_pos, *right_pos) {
+                (true, false) => {
+                    let lhs = self.var(left)?;
+                    let rhs = self.var(right)?;
+                    self.emit(
+                        Self::int_ty(),
+                        Op::Bin {
+                            fun: BinOp::Sub,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+                (false, true) => {
+                    let lhs = self.var(right)?;
+                    let rhs = self.var(left)?;
+                    self.emit(
+                        Self::int_ty(),
+                        Op::Bin {
+                            fun: BinOp::Sub,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+                (true, true) | (false, false) => {
+                    let lhs = self.signed_var(left, *left_pos)?;
+                    let rhs = self.signed_var(right, *right_pos)?;
+                    self.emit(
+                        Self::int_ty(),
+                        Op::Bin {
+                            fun: BinOp::Add,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+            },
+        }
+    }
+
+    fn lower_formula(&mut self, formula: &BoolFormula) -> Result<ValueId, String> {
+        match formula {
+            BoolFormula::Bool(flag) => self.emit(
+                CoreType::Bool,
+                Op::Const {
+                    value: Literal::Bool(*flag),
+                },
+            ),
+            BoolFormula::Atom(term, op, rhs) => {
+                let lhs_id = self.lower_term(term)?;
+                let rhs_val = i64::try_from(*rhs)
+                    .map_err(|_err| format!("constant `{rhs}` outside Core i64 range"))?;
+                let rhs_id = self.emit(
+                    CoreType::Int(IntRange {
+                        lo: rhs_val,
+                        hi: rhs_val,
+                    }),
+                    Op::Const {
+                        value: Literal::Int(rhs_val),
+                    },
+                )?;
+                let fun = match op {
+                    CmpOp::Le => BinOp::Le,
+                    CmpOp::Lt => BinOp::Lt,
+                    CmpOp::Ge => BinOp::Ge,
+                    CmpOp::Gt => BinOp::Gt,
+                    CmpOp::Eq => BinOp::Eq,
+                    CmpOp::Ne => BinOp::Ne,
+                };
+                self.emit(
+                    CoreType::Bool,
+                    Op::Bin {
+                        fun,
+                        lhs: lhs_id,
+                        rhs: rhs_id,
+                    },
+                )
+            }
+            BoolFormula::Not(inner) => {
+                let arg = self.lower_formula(inner)?;
+                self.emit(
+                    CoreType::Bool,
+                    Op::Un {
+                        fun: UnOp::Not,
+                        arg,
+                    },
+                )
+            }
+            BoolFormula::And(left, right) => {
+                let lhs = self.lower_formula(left)?;
+                let rhs = self.lower_formula(right)?;
+                self.emit(
+                    CoreType::Bool,
+                    Op::Bin {
+                        fun: BinOp::And,
+                        lhs,
+                        rhs,
+                    },
+                )
+            }
+            BoolFormula::Or(left, right) => {
+                let lhs = self.lower_formula(left)?;
+                let rhs = self.lower_formula(right)?;
+                self.emit(
+                    CoreType::Bool,
+                    Op::Bin {
+                        fun: BinOp::Or,
+                        lhs,
+                        rhs,
+                    },
+                )
+            }
+        }
+    }
+}
+
+fn compile_agreement_program(expression: &str) -> Result<CompiledAgreement, String> {
+    let mut vars = BTreeSet::new();
+    let formula = parse_formula(expression, &mut vars)?;
+    let mut builder = AgreementBuilder::new();
+    let result = builder.lower_formula(&formula)?;
+    let program = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: builder.lets,
+            result,
+        },
+    };
+    let env = CoreEnv {
+        aliases: BTreeMap::from([(WITNESS_ALIAS.to_owned(), ReadSource::Snapshot)]),
+        budget: 1_000_000,
+    };
+    let admitted = admit_core(program, &env).map_err(|error| error.to_string())?;
+    Ok(CompiledAgreement { admitted, vars })
+}
+
 fn evaluate_witness_bool(
-    compiled: &Expression,
+    compiled: &CompiledAgreement,
     assignments: &BTreeMap<String, i128>,
 ) -> Result<bool, String> {
-    let context = build_runtime_context(assignments)?;
-    let evaluation = compiled
-        .evaluate(&context, EvaluationBudget::default())
+    let mut reads = BTreeMap::new();
+    for var in &compiled.vars {
+        let Some(value) = assignments.get(var) else {
+            return Err(format!("missing assignment for `{var}`"));
+        };
+        let int_val = i64::try_from(*value)
+            .map_err(|_err| format!("unrepresentable integer `{value}` for `{var}`"))?;
+        reads.insert(
+            ReadPath {
+                alias: WITNESS_ALIAS.to_owned(),
+                hops: Vec::new(),
+                property: PropertyId(var.clone()),
+            },
+            CoreValue::Int(int_val),
+        );
+    }
+    let validated = ValidatedInputs::new(&compiled.admitted, Vec::new(), reads)
+        .map_err(|error| format!("runtime input error: {error}"))?;
+    let attempt =
+        evaluate_core_metered(&compiled.admitted, &validated, EvaluationBudget::default());
+    let evaluation = attempt
+        .result
         .map_err(|error| format!("runtime error: {error}"))?;
     match evaluation.value() {
         Value::Bool(flag) => Ok(*flag),
@@ -382,50 +614,5 @@ fn evaluate_witness_bool(
         Value::String(text) => Err(format!("non-boolean runtime result: {text:?}")),
         Value::Array(_) => Err("non-boolean runtime result: array".to_owned()),
         Value::Object(_) => Err("non-boolean runtime result: object".to_owned()),
-    }
-}
-
-/// Builds a deterministic [`Value::Object`] binding every variable path in
-/// `assignments`, supporting both top-level keys (`amount`) and nested dotted
-/// object paths (`self.amount`, `input.limit`, `self.order.total`).
-fn build_runtime_context(assignments: &BTreeMap<String, i128>) -> Result<Value, String> {
-    let mut root = BTreeMap::new();
-    for (path, value) in assignments {
-        let number = value
-            .to_string()
-            .parse::<Number>()
-            .map_err(|error| format!("unrepresentable integer `{value}` for `{path}`: {error}"))?;
-        let segments: Vec<&str> = path.split('.').collect();
-        insert_nested_path(&mut root, &segments, Value::Number(number))?;
-    }
-    Ok(Value::Object(root))
-}
-
-fn insert_nested_path(
-    object: &mut BTreeMap<String, Value>,
-    segments: &[&str],
-    leaf: Value,
-) -> Result<(), String> {
-    let Some((first, rest)) = segments.split_first() else {
-        return Err("empty variable path".to_owned());
-    };
-    if first.is_empty() {
-        return Err("empty segment in variable path".to_owned());
-    }
-    if rest.is_empty() {
-        if let Some(Value::Object(_)) = object.get(*first) {
-            return Err(format!("variable path conflict at `{first}`"));
-        }
-        object.insert((*first).to_owned(), leaf);
-        return Ok(());
-    }
-    let entry = object
-        .entry((*first).to_owned())
-        .or_insert_with(|| Value::Object(BTreeMap::new()));
-    match entry {
-        Value::Object(child) => insert_nested_path(child, rest, leaf),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
-            Err(format!("variable path conflict at `{first}`"))
-        }
     }
 }

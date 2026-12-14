@@ -403,83 +403,92 @@ pub(super) fn group_rows(
 mod tests {
     use super::*;
 
-    fn chunk(dictionary: u64, pages: &[(u64, u64)]) -> Chunk {
-        Chunk {
-            dictionary,
-            pages: pages.to_vec(),
-        }
-    }
-
-    /// A run pays for every page its rows can touch, and for its column's
-    /// dictionary and a view per value.
-    fn a_run_pays_for_every_page_it_touches() {
-        let tiny_and_giant = [(10, 100), (1, 5_000), (10, 100)];
-        assert_eq!(widest_window(&tiny_and_giant, 21), 5_200);
-        assert_eq!(widest_window(&tiny_and_giant, 10), 5_200);
-        assert_eq!(widest_window(&tiny_and_giant, 2), 5_100);
-        assert_eq!(widest_window(&tiny_and_giant, 1), 5_000);
-        assert_eq!(widest_window(&[(4, 10), (4, 10), (4, 10)], 5), 20);
-        assert_eq!(widest_window(&[], 5), 0);
-        let chunks = [chunk(700, &[(4, 10), (4, 10)]), chunk(0, &[(8, 64)])];
-        assert_eq!(widest_batch(&chunks, 4), 700 + 20 + 64 + 2 * 4 * 16);
-    }
-
-    /// A v1 data page header (Thrift compact) is read for its sizes and rows,
-    /// with statistics and other fields skipped.
-    fn a_page_header_is_read_for_its_sizes_and_rows() {
-        let bytes: Vec<u8> = vec![
-            0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15, 0x0e, 0x15, 0x00, 0x3c,
-            0x18, 0x02, b'a', b'b', 0x00, 0x00, 0x00,
-        ];
-        let length = u64::try_from(bytes.len()).unwrap_or(0);
-        let mut thrift = Thrift {
-            inner: bytes.as_slice(),
-            left: length,
-        };
-        assert_eq!(
-            thrift.page_header().ok(),
-            Some(PageHeader {
-                kind: DATA_PAGE,
-                uncompressed: 300,
-                compressed: 150,
-                rows: Some(7),
-            })
-        );
-        assert_eq!(thrift.left, 0);
-        for cut in 0..bytes.len() {
-            let mut short = Thrift {
-                inner: bytes.get(..cut).unwrap_or_default(),
-                left: length,
-            };
-            assert!(short.page_header().is_err(), "{cut}");
-        }
-        let deep: Vec<u8> = std::iter::repeat_n(0x4c_u8, 20).collect();
-        let mut nested = Thrift {
-            inner: deep.as_slice(),
-            left: 20,
-        };
-        assert!(nested.page_header().is_err());
-        let huge_map: Vec<u8> = vec![
-            0x4b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x11, 0x00,
-        ];
-        let mut bounded = Thrift {
-            inner: huge_map.as_slice(),
-            left: u64::try_from(huge_map.len()).unwrap_or(0),
-        };
-        assert!(bounded.page_header().is_err());
+    #[test]
+    fn page_budget_matches_all_row_windows() {
+        norn_testkit::assert_hegel(256, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let pages = tc.draw(
+                gs::vecs(gs::tuples!(
+                    gs::integers::<u64>().min_value(1).max_value(9),
+                    gs::integers::<u64>().min_value(1).max_value(9_999)
+                ))
+                .max_size(19),
+            );
+            let rows = tc.draw(gs::integers::<u64>().min_value(1).max_value(99));
+            let dictionary = tc.draw(gs::integers::<u64>().min_value(0).max_value(9_999));
+            let expanded: Vec<_> = pages
+                .iter()
+                .enumerate()
+                .flat_map(|(id, &(count, bytes))| (0..count).map(move |_| (id, bytes)))
+                .collect();
+            let width = usize::try_from(rows).unwrap_or_default();
+            let widest = (0..expanded.len())
+                .map(|start| {
+                    expanded
+                        .iter()
+                        .skip(start)
+                        .take(width)
+                        .copied()
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                        .values()
+                        .sum::<u64>()
+                })
+                .max()
+                .unwrap_or_default();
+            assert_eq!(widest_window(&pages, rows), widest);
+            assert_eq!(
+                widest_batch(&[Chunk { dictionary, pages }], rows),
+                dictionary
+                    .saturating_add(widest)
+                    .saturating_add(rows.saturating_mul(16))
+            );
+        });
     }
 
     #[test]
-    fn page_header_and_accounting_cases() {
-        let cases: [fn(); 2] = [
-            a_run_pays_for_every_page_it_touches,
-            a_page_header_is_read_for_its_sizes_and_rows,
-        ];
-        let mut ran = 0_usize;
-        for case in cases {
-            case();
-            ran += 1;
-        }
-        assert_eq!(ran, cases.len());
+    fn header_round_trips_and_rejects_all_truncations() {
+        norn_testkit::assert_hegel(256, |tc| {
+            use norn_testkit::hegel::generators as gs;
+            let rows = tc.draw(gs::integers::<u8>().min_value(1).max_value(63));
+            let head = [0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15];
+            let tail = [0x15, 0x00, 0x3c, 0x18, 0x02, b'a', b'b', 0x00, 0x00, 0x00];
+            let bytes = [&head[..], &[rows << 1], &tail[..]].concat();
+            let length = u64::try_from(bytes.len()).unwrap_or(0);
+            let mut thrift = Thrift {
+                inner: bytes.as_slice(),
+                left: length,
+            };
+            assert_eq!(
+                thrift.page_header().ok(),
+                Some(PageHeader {
+                    kind: DATA_PAGE,
+                    uncompressed: 300,
+                    compressed: 150,
+                    rows: Some(rows.into()),
+                })
+            );
+            assert_eq!(thrift.left, 0);
+            for cut in 0..bytes.len() {
+                let mut short = Thrift {
+                    inner: bytes.get(..cut).unwrap_or_default(),
+                    left: length,
+                };
+                assert!(short.page_header().is_err(), "{cut}");
+            }
+            let deep: Vec<u8> = std::iter::repeat_n(0x4c_u8, 20).collect();
+            let mut nested = Thrift {
+                inner: deep.as_slice(),
+                left: 20,
+            };
+            assert!(nested.page_header().is_err());
+            let huge_map: Vec<u8> = vec![
+                0x4b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x11, 0x00,
+            ];
+            let mut bounded = Thrift {
+                inner: huge_map.as_slice(),
+                left: u64::try_from(huge_map.len()).unwrap_or(0),
+            };
+            assert!(bounded.page_header().is_err());
+        });
     }
 }

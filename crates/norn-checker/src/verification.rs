@@ -6,7 +6,7 @@ use crate::{
 };
 use norn_datalog::graph::Budget;
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
-use norn_expr::{Expression, Type, ZenTypeEnv, check_expression};
+use norn_expr::{Type, ZenTypeEnv};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, LawIR, LawModality, LawResponse, LawRoot,
     LawTiming, PropertyTypeName,
@@ -14,6 +14,7 @@ use norn_ir::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod admission_index;
+mod predicates;
 mod writer_inventory;
 
 pub(crate) use admission_index::{LawTypeOwners, law_type_owners};
@@ -362,11 +363,10 @@ pub fn retained_law_membership(
             }
         }
     }
-    let first = instances.get(root).ok_or_else(refused)?;
-    let initial = norn_ir::PackInstanceRef {
-        instance_id: root.clone(),
-        pack: first.pack.clone(),
-    };
+    let initial = instances
+        .get(&norn_canonical::nfc(root))
+        .ok_or_else(refused)?
+        .reference();
     scope_members(base, &packs, &instances, initial, budget).ok_or_else(refused)
 }
 
@@ -1028,22 +1028,28 @@ impl LawContext<'_> {
             artifact,
             inherited: false,
         };
-        let cond = law.condition.as_ref().map(norn_ir::ZenExpression::as_str);
-        if let Some(condition) = cond {
-            check.pred(condition, "/payload/condition", out);
+        if let Some(condition) = &law.condition {
+            check.law_program(
+                condition,
+                interface.name.as_str(),
+                &law.settings,
+                "/payload/condition",
+                out,
+            );
         }
         for (index, exception) in law.exceptions.iter().enumerate() {
-            check.guarded(
-                exception.condition.as_str(),
-                cond,
+            check.law_program(
+                &exception.condition,
+                interface.name.as_str(),
+                &law.settings,
                 &format!("/payload/exceptions/{index}/condition"),
                 out,
             );
         }
         if let LawModality::Until { predicate: stop } = &law.modality {
-            check.pred(stop.as_str(), "/payload/modality/predicate", out);
+            check.until_program(stop, interface.name.as_str(), STOP_POINTER, out);
         }
-        self.check_interface_response(law, &owners, &check, out);
+        self.check_interface_response(law, interface.name.as_str(), &owners, &check, out);
         link_reads(
             law,
             artifact,
@@ -1056,15 +1062,17 @@ impl LawContext<'_> {
     fn check_interface_response(
         &self,
         law: &LawIR,
+        subject_name: &str,
         owners: &[&norn_ir::InterfaceDef],
         check: &PredicateCheck<'_>,
         out: &mut Vec<Diagnostic>,
     ) {
         let artifact = check.artifact;
         match &law.response {
-            LawResponse::Predicate { expression } => check.guarded(
-                expression.as_str(),
-                law.condition.as_ref().map(norn_ir::ZenExpression::as_str),
+            LawResponse::Predicate { expression } => check.law_program(
+                expression,
+                subject_name,
+                &law.settings,
                 "/payload/response/expression",
                 out,
             ),
@@ -1084,7 +1092,7 @@ impl LawContext<'_> {
                         "invariant is not declared by the interface contract",
                     ));
                 } else if let Some(invariant) = invariant {
-                    check.pred(invariant.expression.as_str(), "/payload/response", out);
+                    check.core(&invariant.rule, "/payload/response", out);
                 }
             }
             LawResponse::Action { artifact_id } => {
@@ -1143,20 +1151,26 @@ impl LawContext<'_> {
                 artifact,
                 inherited,
             };
-            let cond = law.condition.as_ref().map(norn_ir::ZenExpression::as_str);
-            if let Some(condition) = cond {
-                check.pred(condition, "/payload/condition", out);
+            if let Some(condition) = &law.condition {
+                check.law_program(
+                    condition,
+                    subject.name.as_str(),
+                    &law.settings,
+                    "/payload/condition",
+                    out,
+                );
             }
             for (index, exception) in law.exceptions.iter().enumerate() {
-                check.guarded(
-                    exception.condition.as_str(),
-                    cond,
+                check.law_program(
+                    &exception.condition,
+                    subject.name.as_str(),
+                    &law.settings,
                     &format!("/payload/exceptions/{index}/condition"),
                     out,
                 );
             }
             if let LawModality::Until { predicate: stop } = &law.modality {
-                check.pred(stop.as_str(), "/payload/modality/predicate", out);
+                check.until_program(stop, subject.name.as_str(), STOP_POINTER, out);
             }
             self.check_response(law, subject, &check, out);
             link_reads(
@@ -1201,9 +1215,10 @@ impl LawContext<'_> {
     ) {
         let artifact = check.artifact;
         match &law.response {
-            LawResponse::Predicate { expression } => check.guarded(
-                expression.as_str(),
-                law.condition.as_ref().map(norn_ir::ZenExpression::as_str),
+            LawResponse::Predicate { expression } => check.law_program(
+                expression,
+                subject.name.as_str(),
+                &law.settings,
                 "/payload/response/expression",
                 out,
             ),
@@ -1233,7 +1248,7 @@ impl LawContext<'_> {
                         "invariant identity is absent from the subject's effective contract",
                     ));
                 } else if let Some(invariant) = invariant {
-                    check.pred(invariant.expression.as_str(), "/payload/response", out);
+                    check.core(&invariant.rule, "/payload/response", out);
                 }
             }
             LawResponse::Action { artifact_id } => {
@@ -1286,7 +1301,7 @@ impl LawContext<'_> {
         law: &LawIR,
         artifact: &ArtifactEnvelope,
         target_type: &str,
-        assignments: &std::collections::BTreeMap<String, norn_ir::ZenExpression>,
+        assignments: &std::collections::BTreeMap<String, norn_ir::v2::core::CoreProgram>,
         observation: &norn_ir::verification::translation::TranslationObservation,
         out: &mut Vec<Diagnostic>,
     ) {
@@ -1318,16 +1333,20 @@ impl LawContext<'_> {
                 "translation target must be a concrete object type, assigned exactly its properties",
             ));
         }
-        for source in assignments
-            .values()
-            .chain([&observation.source, &observation.target])
+        for (field, program) in assignments
+            .iter()
+            .map(|(name, p)| (format!("assignments/{name}"), p))
+            .chain([
+                ("observation/source".to_owned(), &observation.source),
+                ("observation/target".to_owned(), &observation.target),
+            ])
         {
-            if let Err(error) = Expression::compile(source.as_str()) {
+            if let Err(error) = crate::lifecycle_guard::admit_snapshot(program) {
                 out.push(finding(
                     codes::PREDICATE_TYPE,
                     artifact,
-                    "/payload/response",
-                    error.to_string(),
+                    &format!("/payload/response/{field}"),
+                    error,
                 ));
             }
         }
@@ -1350,54 +1369,6 @@ struct PredicateCheck<'a> {
     /// True only when re-checking an already-validated interface law on one of
     /// its concrete implementors, where properties may validly narrow `T? -> T`.
     inherited: bool,
-}
-
-impl PredicateCheck<'_> {
-    fn pred(&self, source: &str, pointer: &str, out: &mut Vec<Diagnostic>) {
-        self.guarded(source, None, pointer, out);
-    }
-
-    /// A law's exception conditions and response are evaluated only when its
-    /// condition holds, so they are checked with every read path the condition
-    /// proves non-null as non-null (`when: self.link != null`, then `self.link.amount`).
-    fn guarded(
-        &self,
-        source: &str,
-        condition: Option<&str>,
-        pointer: &str,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        let guard = condition.and_then(|cond| Expression::compile(cond).ok());
-        let result = Expression::compile(source)
-            .map_err(|e| e.to_string())
-            .and_then(|expr| {
-                match (self.inherited, guard.as_ref()) {
-                    (true, Some(cond)) => norn_expr::check_inherited_expression_under(
-                        &expr,
-                        cond,
-                        self.env,
-                        &Type::Bool,
-                    ),
-                    (true, None) => {
-                        norn_expr::check_inherited_expression(&expr, self.env, &Type::Bool)
-                    }
-                    (false, Some(cond)) => {
-                        norn_expr::check_expression_under(&expr, cond, self.env, &Type::Bool)
-                    }
-                    (false, None) => check_expression(&expr, self.env, &Type::Bool),
-                }
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
-            });
-        if let Err(error) = result {
-            out.push(finding(
-                codes::PREDICATE_TYPE,
-                self.artifact,
-                pointer,
-                error,
-            ));
-        }
-    }
 }
 
 /// The record a to-one link field reaches; `None` for a to-many link.
@@ -1439,49 +1410,42 @@ fn link_reads(
         return;
     };
     let response = if let LawResponse::Predicate { expression } = &law.response {
-        Some(("/payload/response/expression", expression.as_str()))
+        Some((Cow::Borrowed("/payload/response/expression"), expression))
     } else {
         None
     };
-    let sources = law
+    let stop = if let LawModality::Until { predicate } = &law.modality {
+        Some((Cow::Borrowed(STOP_POINTER), predicate))
+    } else {
+        None
+    };
+    let programs = law
         .condition
         .iter()
-        .map(|c| (Cow::Borrowed("/payload/condition"), c.as_str()))
+        .map(|c| (Cow::Borrowed("/payload/condition"), c))
         .chain(law.exceptions.iter().enumerate().map(|(i, ex)| {
             (
                 Cow::Owned(format!("/payload/exceptions/{i}/condition")),
-                ex.condition.as_str(),
+                &ex.condition,
             )
         }))
-        .chain(response.map(|(p, s)| (Cow::Borrowed(p), s)));
-    let stop = if let LawModality::Until { predicate } = &law.modality {
-        Some((STOP_POINTER, predicate.as_str()))
-    } else {
-        None
-    };
-    let sources = sources.chain(stop.map(|(p, s)| (Cow::Borrowed(p), s)));
+        .chain(response)
+        .chain(stop);
     let mut deadlocks = BTreeSet::new();
-    for (pointer, source) in sources {
-        let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
-            continue;
-        };
-        let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
+    for (pointer, program) in programs {
+        let (paths, elements) = crate::law_core::program_self_paths(program);
         let mut said = BTreeSet::new();
-        let refused = pointer != STOP_POINTER;
         for message in paths
             .iter()
             .filter_map(|path| link_read_refusal(path, record, env))
-            .chain(
-                elements
-                    .iter()
-                    .flat_map(|(collection, reads)| {
-                        reads.iter().map(move |read| (collection, read))
-                    })
-                    .filter_map(|(collection, read)| {
-                        element_read_refusal(collection, read, record, env)
-                    }),
-            )
-            .filter(|_| refused)
+            .chain(elements.iter().filter_map(|(collection, read)| {
+                element_read_refusal(
+                    std::slice::from_ref(collection),
+                    std::slice::from_ref(read),
+                    record,
+                    env,
+                )
+            }))
         {
             if said.insert(message.clone()) {
                 out.push(finding(codes::UNKNOWN_BINDING, artifact, &pointer, message));
@@ -1509,7 +1473,7 @@ fn link_reads(
     }
 }
 
-/// The `until` stop predicate: scanned for cross-entity deadlocks only.
+/// JSON pointer to the `until` stop predicate.
 const STOP_POINTER: &str = "/payload/modality/predicate";
 
 /// Whether `self.{name}.{member}` reads, through a forward to-one link, a

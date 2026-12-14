@@ -379,29 +379,57 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
     #[test]
-    #[rustfmt::skip]
     fn constructed_variants_distinguishes_construction_from_match() {
-        for (src, expect_missing) in [
-            ("pub enum LawProofStatus { Unknown, Proved } fn f(s: LawProofStatus) -> bool { matches!(s, LawProofStatus::Proved) }", vec!["LawProofStatus::Proved", "LawProofStatus::Unknown"]),
-            ("pub enum LawProofStatus { Unknown, Proved } fn f() -> [LawProofStatus; 2] { [LawProofStatus::Unknown, LawProofStatus::Proved] }", vec![]),
-            ("pub enum MyError { Bad } fn f(e: MyError) { match e { MyError::Bad => {} } }", vec![]),
-        ] {
-            let facts = summarize("norn-checker", &syn::parse_file(src).expect("parse"));
-            let mut missing: Vec<String> = facts
+        Hegel::new(|tc| {
+            let f = tc.draw(gs::vecs(gs::booleans()).min_size(2).max_size(2));
+            let sfx = tc.draw(gs::integers::<usize>().max_value(SUFFIXES.len()));
+            let stem = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let vars = tc.draw(gs::btree_sets(gs::from_regex("[a-z]{1,4}")).min_size(1).max_size(3));
+            let krate = if f[0] { "norn-checker" } else { "norn-ir" };
+            let enm = format!("E{stem}{}", SUFFIXES.get(sfx).copied().unwrap_or("Error"));
+            let (mut decls, mut prod, mut tst, mut want) =
+                (Vec::new(), Vec::new(), Vec::new(), BTreeSet::new());
+            for v in vars {
+                let (var, m) = (format!("V{v}"), tc.draw(gs::integers::<u8>().max_value(3)));
+                decls.push(var.clone());
+                match m {
+                    1 => prod.push(format!("let _ = matches!(x, {enm}::{var});")),
+                    2 => tst.push(format!("let _ = {enm}::{var};")),
+                    3 => prod.push(format!("let _ = {enm}::{var};")),
+                    _ => {}
+                }
+                if f[0] && sfx < SUFFIXES.len() && !f[1] && m != 3 {
+                    want.insert(var);
+                }
+            }
+            let attr = if f[1] { "#[doc(hidden)] " } else { "" };
+            let src = format!(
+                "{attr}pub enum {enm} {{ {} }} fn f(x: {enm}) {{ {} }} #[cfg(test)] fn t() {{ {} }}",
+                decls.join(", "),
+                prod.join(" "),
+                tst.join(" ")
+            );
+            let facts = summarize(krate, &syn::parse_file(&src).expect("parse"));
+            let missing: BTreeSet<_> = facts
                 .defined
                 .iter()
-                .filter(|((enm, var), _)| {
-                    !facts.constructed.contains(format!(":{enm}:{var}").as_str())
-                        && !facts
-                            .constructed
-                            .contains(format!("norn-checker:{enm}:{var}").as_str())
+                .filter(|((e, v), _)| {
+                    !facts.constructed.contains(format!(":{e}:{v}").as_str())
+                        && !facts.constructed.contains(format!("{krate}:{e}:{v}").as_str())
                 })
-                .map(|((enm, var), _)| format!("{enm}::{var}"))
+                .map(|((_, v), _)| v.clone())
                 .collect();
-            missing.sort();
-            assert_eq!(missing, expect_missing, "{src}");
-        }
+            assert_eq!(missing, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

@@ -7,7 +7,7 @@ use norn_api::actions::{ActionAnswer, ActionQuery, call_action, decode_action_re
 use norn_api::host::DevHost;
 use norn_api::timers::{STUCK_RETRY_MS, next_due, run_due};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, Consumption, FactWriteRow, MAIN_WORLD, StoreOptions};
+use norn_cell::{Consumption, HostStore, MAIN_WORLD, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, LogicalTime};
 use serde_json::{Value, json};
@@ -47,15 +47,15 @@ fn call(host: &DevHost<FaultEngine>, action: &str, ids: &Value, now: u64) -> Che
     Ok(())
 }
 
-#[test]
-fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation() -> Checked {
+#[hegel::test(crate::hegel_cases(6))]
+fn expiry_is_atomic_after_a_store_failure_or_prior_confirmation(tc: hegel::TestCase) {
+    let generated = tc.draw(crate::ints::<u64>(1, 3_499_999));
     for confirmed in [false, true] {
-        assert_timer_disposition(confirmed)?;
+        assert_timer_disposition(confirmed, generated).expect("property");
     }
-    Ok(())
 }
 
-fn assert_timer_disposition(confirm: bool) -> Checked {
+fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {
     let documents: Vec<Value> = serde_json::from_str(include_str!("fixtures/action_timer.json"))?;
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(documents.clone().into())?;
     let db = TempDb::new("action-timer")?;
@@ -70,25 +70,13 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         norn_api::action_admission::prepare_action_model_for(model, &artifacts)
     });
     let model = store.model().clone();
-    let values: norn_ir::RuntimeObject =
-        serde_json::from_value(json!({"confirmed":false, "status":"open"}))?;
-    let batch = CommitBatch {
-        world: MAIN_WORLD.into(),
-        scope: demo_scope().key(),
-        logical_time: 2,
-        writes: ["o1", "o2"]
-            .map(|id| FactWriteRow::Put {
-                object_type: "till.Order".into(),
-                key: id.into(),
-                values: values.clone(),
-            })
-            .to_vec(),
-        ..Default::default()
+    let order = |id| {
+        let fields = [("confirmed", false.into()), ("status", "open".into())];
+        crate::cell_fixture::put_row("till.Order", id, fields)
     };
+    let batch = crate::cell_fixture::writes(demo_scope().key(), 2, vec![order("o1"), order("o2")]);
     let (store, _) = commit_owned(store, &batch)?;
-    let host = DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
-        .map_err(refused)?
-        .with_authorizer(Floor);
+    let host = crate::cell_fixture::dev_host(store, demo_scope(), Floor)?;
     if !confirm {
         let o1 = json!({"order": "o1"});
         for (actor, key, want) in [
@@ -110,7 +98,8 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
     }
     let before = host.verified_head().map_err(refused)?;
     let wake = |ms| run_due(&host, LogicalTime::from_millis(ms)).map_err(refused);
-    assert_eq!(wake(due - 1)?.timers, 0);
+    let before_due = due.checked_sub(early).ok_or("time before epoch")?;
+    assert_eq!(wake(before_due)?.timers, 0);
     let at = if confirm {
         due
     } else {
@@ -139,7 +128,7 @@ fn assert_timer_disposition(confirm: bool) -> Checked {
         Some(if confirm { "settled" } else { "expired" })
     );
     drop(host);
-    let store = CellStore::open(db.path(), model, StoreOptions::default())?;
+    let store = HostStore::open(db.path(), model, StoreOptions::default())?;
     let receipt = store
         .read()
         .receipt_at(after.commits)?

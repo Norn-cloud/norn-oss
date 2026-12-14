@@ -58,7 +58,8 @@
         {
           "id": "display_name",
           "type": { "kind": "text" },
-          "computed": "self.name + ' (' + self.sku_code + ')'"
+          "constraints": {"maxLength": 131075},
+          "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 65536}, "op": {"kind": "read", "path": {"alias": "self", "property": "name"}}}, {"id": 1, "ty": {"kind": "text", "maxBytes": 2}, "op": {"kind": "const", "value": {"kind": "text", "value": " ("}}}, {"id": 2, "ty": {"kind": "text", "maxBytes": 65538}, "op": {"kind": "bin", "fun": "add", "lhs": 0, "rhs": 1}}, {"id": 3, "ty": {"kind": "text", "maxBytes": 65536}, "op": {"kind": "read", "path": {"alias": "self", "property": "sku_code"}}}, {"id": 4, "ty": {"kind": "text", "maxBytes": 131074}, "op": {"kind": "bin", "fun": "add", "lhs": 2, "rhs": 3}}, {"id": 5, "ty": {"kind": "text", "maxBytes": 1}, "op": {"kind": "const", "value": {"kind": "text", "value": ")"}}}, {"id": 6, "ty": {"kind": "text", "maxBytes": 131075}, "op": {"kind": "bin", "fun": "add", "lhs": 4, "rhs": 5}}], "result": 6}}
         }
       ],
       "identity": [{ "name": "primary", "properties": ["sku_code"] }]

@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::config::ProductionAst;
 use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
-use crate::script_hygiene::{ALLOWLIST, script_path};
 use crate::source_guards::{Counts, read_counts};
 use crate::workspace_files::{NON_TOML_ALLOWLIST, non_toml_paths, requires_toml};
 use crate::workspace_policy::read;
@@ -48,31 +47,9 @@ fn parse<T: DeserializeOwned>(text: &str, path: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|err| format!("{path}: {err}"))
 }
 
-pub(crate) fn scripts(root: &Path, file: &Path) -> Result<BTreeSet<String>, String> {
-    let path = root.join(file);
-    parse(&read(&path)?, &path.display().to_string())
-}
-
-fn script_base(
-    root: &Path,
-    commit: &str,
-    blobs: &BaseFiles<'_>,
-) -> Result<BTreeSet<String>, String> {
-    if let Some(baseline) = previous(blobs, ALLOWLIST)? {
-        return Ok(baseline);
-    }
-    let tree = git(root, &["ls-tree", "-r", "-z", "--name-only", commit])?;
-    Ok(tree
-        .split('\0')
-        .filter(|file| script_path(file))
-        .map(str::to_owned)
-        .collect())
-}
-
 pub(crate) fn check(
     root: &Path,
     base: &str,
-    allowlist: &Path,
     shelfware: &Path,
     production: &ProductionAst,
 ) -> Result<Vec<Violation>, String> {
@@ -86,7 +63,6 @@ pub(crate) fn check(
         root,
         commit,
         &[
-            ALLOWLIST,
             SKELETON,
             LOC,
             crate::lint_pin::PIN,
@@ -95,27 +71,19 @@ pub(crate) fn check(
             crate::test_loc::TEST_LOC_BASELINE,
             crate::laws::ADMIT_BASELINE_PATH,
             crate::laws::MANIFEST,
+            crate::norn_style::MANIFEST,
             crate::disclosure_boundary::BASELINE,
             SHELFWARE,
             NON_TOML_ALLOWLIST,
             NON_CODE_LITERALS,
+            crate::cli_compat::PATH,
             crate::perf_antipatterns::BASELINE,
             crate::no_float_money::BASELINE,
             crate::dead_enum_variants::BASELINE,
             crate::ci::size_budget::MANIFEST,
         ],
     )?;
-    let mut findings = additions(
-        &if root.join(allowlist).exists() || blobs.contains_key(ALLOWLIST) {
-            scripts(root, allowlist)?
-        } else {
-            BTreeSet::new()
-        },
-        &script_base(root, commit, &blobs)?,
-        &allowlist.display().to_string(),
-        base,
-    );
-
+    let mut findings = Vec::new();
     if let Some(old) = previous(&blobs, SHELFWARE)? {
         findings.extend(additions(
             &read_baseline(root, shelfware)?,
@@ -126,21 +94,13 @@ pub(crate) fn check(
     } else if root.join(shelfware).exists() {
         read_baseline(root, shelfware)?;
     }
-    if let Some((current, old)) = documents::<Literals>(root, &blobs, NON_CODE_LITERALS)?
-        && let Some(old) = old
-    {
-        findings.extend(additions(
-            &current.non_code_literals,
-            &old.non_code_literals,
-            NON_CODE_LITERALS,
-            base,
-        ));
-    }
     let comparison = Comparison {
         root,
         commit,
         blobs: &blobs,
     };
+    comparison.literals(base, &mut findings)?;
+    comparison.cli(&mut findings)?;
     comparison.non_toml(base, &mut findings)?;
     comparison.skeleton(&mut findings)?;
     comparison.loc(&mut findings)?;
@@ -152,17 +112,10 @@ pub(crate) fn check(
             crate::lint_pin::compare_pins(root, &old, &current).map_err(|err| err.to_string())?,
         );
     }
-    if let Some(old) = blobs.get(crate::laws::MANIFEST) {
-        findings.extend(crate::laws::monotonic(
-            old,
-            &read(&root.join(crate::laws::MANIFEST))?,
-        )?);
-    }
-    if let Some(old) = blobs.get(crate::ci::size_budget::MANIFEST) {
-        findings.extend(crate::ci::size_budget::monotonic(
-            old,
-            &read(&root.join(crate::ci::size_budget::MANIFEST))?,
-        )?);
+    for (path, compare) in CONTRACTS {
+        if let Some(old) = blobs.get(path) {
+            findings.extend(compare(old, &read(&root.join(path))?)?);
+        }
     }
     if let Some((current, old)) =
         documents::<Counts>(root, &blobs, crate::laws::ADMIT_BASELINE_PATH)?
@@ -230,6 +183,16 @@ fn compare_production(
     }
     Ok(())
 }
+
+type Compare = fn(&str, &str) -> crate::workspace_policy::Findings;
+const CONTRACTS: [(&str, Compare); 3] = [
+    (crate::norn_style::MANIFEST, crate::norn_style::monotonic),
+    (crate::laws::MANIFEST, crate::laws::monotonic),
+    (
+        crate::ci::size_budget::MANIFEST,
+        crate::ci::size_budget::monotonic,
+    ),
+];
 
 type BaseFiles<'a> = BTreeMap<&'a str, String>;
 
@@ -383,6 +346,29 @@ struct Comparison<'a> {
 }
 
 impl Comparison<'_> {
+    fn literals(&self, base: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
+        if let Some((current, Some(old))) =
+            documents::<Literals>(self.root, self.blobs, NON_CODE_LITERALS)?
+        {
+            findings.extend(additions(
+                &current.non_code_literals,
+                &old.non_code_literals,
+                NON_CODE_LITERALS,
+                base,
+            ));
+        }
+        Ok(())
+    }
+
+    fn cli(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        if let Some((current, Some(old))) =
+            documents::<crate::cli_compat::Command>(self.root, self.blobs, crate::cli_compat::PATH)?
+        {
+            current.compare(&old, "norn", findings);
+        }
+        Ok(())
+    }
+
     fn non_toml(&self, base: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
         let path = self.root.join(NON_TOML_ALLOWLIST);
         let old = self.blobs.get(NON_TOML_ALLOWLIST);
@@ -598,7 +584,6 @@ impl Comparison<'_> {
     fn new_root_doc(&self, file: &str, bytes: u64) -> Result<bool, String> {
         let max_bytes = match file {
             "AGENTS.md" => 2048,
-            "NORN_STYLE.md" => 8192,
             _ => return Ok(false),
         };
         if bytes > max_bytes || !self.root.join(file).is_file() {
@@ -728,56 +713,237 @@ impl Comparison<'_> {
     }
 }
 
+pub(crate) fn frozen_lines(root: &Path, base: Option<&str>, file: &str) -> Result<(), String> {
+    let Some(base) = base else { return Ok(()) };
+    let path = format!("crates/norn-skeleton-guard/src/{file}");
+    if git(root, &["ls-tree", base, "--", &path])?.is_empty() {
+        return Ok(());
+    }
+    let old = git(root, &["show", &format!("{base}:{path}")])?;
+    let mut lines = old.lines();
+    for line in read(&root.join(&path))?.lines() {
+        if !lines.any(|prior| prior == line) {
+            return Err(format!("{path}: only deletions allowed, found {line}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
+    use hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
 
-    #[test]
-    fn rejects_new_non_code_literals_but_allows_removals() -> Result<(), String> {
-        let old: Literals = parse(r#"{"non_code_literals":["a","b"]}"#, NON_CODE_LITERALS)?;
-        let current: Literals = parse(r#"{"non_code_literals":["b","c"]}"#, NON_CODE_LITERALS)?;
-        let findings = additions(
-            &current.non_code_literals,
-            &old.non_code_literals,
-            NON_CODE_LITERALS,
-            "base",
-        );
-        assert_eq!(findings.len(), 1);
-        assert!(findings.iter().any(|v| v.message.contains("\"c\"")));
-        Ok(())
+    fn settings(cases: u64) -> Settings {
+        Settings::new()
+            .test_cases(cases)
+            .database(Database::Disabled)
+            .suppress_health_check([HealthCheck::TooSlow])
     }
-    #[test]
-    fn laws_keep_ids_and_witness_names() -> Result<(), String> {
-        let old = include_str!("../../../LAWS.toml");
-        let current = old.replace("atomic-commit", "new-law").replace(
-            "an_approval_runs_only_the_commit_it_was_granted_for",
-            "new_witness",
-        );
-        let rules: Vec<_> = crate::laws::monotonic(old, &current)?
+
+    const ESCAPES: [(&str, [usize; 3]); 8] = [
+        ("fn f() { assume(true); }", [1, 0, 0]),
+        ("fn f() { s.assume(true); }", [0, 0, 0]),
+        ("fn f() { admit(); }", [0, 1, 0]),
+        ("fn f() { verus_builtin::admit(); }", [0, 1, 0]),
+        ("fn f() { m::admit(&q, 1); }", [0, 0, 0]),
+        ("#[verifier::external_body] fn f() {}", [0, 0, 1]),
+        ("fn assume(x: bool) {}", [0, 0, 0]),
+        ("fn admit() {}", [0, 0, 0]),
+    ];
+
+    fn words(tc: &TestCase, alphabet: &str) -> BTreeSet<String> {
+        tc.draw(gs::btree_sets(gs::text().alphabet(alphabet).min_size(1).max_size(2)).max_size(3))
+    }
+
+    fn law_registry(laws: &BTreeMap<String, BTreeSet<String>>) -> String {
+        let rows = laws.iter().map(|(id, witnesses)| {
+            let evidence = witnesses.iter().map(|symbol| {
+                format!(r#"Evidence {{ path: "p", symbol: {symbol:?} }}"#)
+            }).collect::<Vec<_>>().join(", ");
+            format!(r#"Law {{ id: {id:?}, statement: "s", production_symbol: "p", max_escapes: 0, enforced_by: &[{evidence}] }}"#)
+        }).collect::<Vec<_>>().join(", ");
+        format!("const LAWS: &[Law] = &[{rows}];")
+    }
+
+    fn style_registry(guards: &BTreeSet<String>, deny: bool) -> String {
+        let guards = guards.iter().collect::<Vec<_>>();
+        let mode = if deny {
+            "const TEST_MODE: TestMode = TestMode::Deny;"
+        } else {
+            ""
+        };
+        format!("const GUARDS: &[&str] = &{guards:?}; {mode}")
+    }
+
+    fn check_style_and_escapes(tc: &TestCase) {
+        let guards: BTreeSet<String> = words(tc, "ab")
             .into_iter()
-            .map(|finding| finding.rule)
+            .chain(["zz".to_owned()])
             .collect();
-        assert_eq!(rules, ["law-removed", "law-witness-removed"]);
-        let src = "fn admit(_x: usize) {} fn f(s: &S) { s.admit(&q, 1); m::admit(&q, 1); s.assume(true); } #[verifier::external_body] fn e() { admit(); verus_builtin::admit(); assume(false); }";
-        let facts = crate::laws::summarize(src, &syn::parse_file(src).map_err(|e| e.to_string())?);
-        assert_eq!((facts.assume, facts.admit, facts.external), (1, 2, 1));
-        Ok(())
+        let kept: BTreeSet<String> = guards
+            .iter()
+            .filter(|g| g.as_str() == "zz" || tc.draw(gs::booleans()))
+            .cloned()
+            .collect();
+        let (was_deny, is_deny) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let style = crate::norn_style::monotonic(
+            &style_registry(&guards, was_deny),
+            &style_registry(&kept, is_deny),
+        )
+        .unwrap();
+        assert_eq!(
+            style.len(),
+            guards
+                .difference(&kept)
+                .count()
+                .saturating_add(usize::from(was_deny && !is_deny))
+        );
+        let picks = tc.draw(
+            gs::vecs(gs::integers::<usize>().max_value(ESCAPES.len().saturating_sub(1)))
+                .max_size(5),
+        );
+        let source = picks
+            .iter()
+            .map(|p| ESCAPES[*p].0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let facts = crate::laws::summarize(&source, &syn::parse_file(&source).unwrap());
+        let total = |slot: usize| picks.iter().map(|p| ESCAPES[*p].1[slot]).sum::<usize>();
+        assert_eq!(
+            [facts.assume, facts.admit, facts.external],
+            [total(0), total(1), total(2)]
+        );
     }
 
     #[test]
-    #[rustfmt::skip]
-    fn exempts_new_registry_readmes_and_root_agents_md() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"]] { git(root, args)?; }
-        std::fs::create_dir_all(root.join("registry/packs/existing"))?; std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
-        git(root, &["add", "."])?; git(root, &["commit", "-q", "-m", "base"])?;
-        std::fs::create_dir_all(root.join("registry/packs/crm/nested"))?;
-        for path in ["AGENTS.md", "NORN_STYLE.md", "registry/README.md", "registry/packs/crm/README.md", "registry/packs/crm/nested/README.md"] { std::fs::write(root.join(path), "doc\n")?; }
-        let check = Comparison { root, commit: "HEAD", blobs: &BTreeMap::new() };
-        for (root_doc, path, bytes, want) in [(false, "registry/README.md", 4096, true), (false, "registry/packs/crm/README.md", 128, true), (false, "registry/packs/crm/README.md", 4097, false), (false, "registry/packs/crm/nested/README.md", 16, false), (false, "registry/packs/existing/README.md", 16, false), (false, "registry/packs/missing/README.md", 16, false), (true, "AGENTS.md", 2048, true), (true, "AGENTS.md", 2049, false), (true, "NORN_STYLE.md", 8192, true), (true, "NORN_STYLE.md", 8193, false), (true, "registry/README.md", 64, false)] {
-            assert_eq!(if root_doc { check.new_root_doc(path, bytes)? } else { check.new_registry_readme(path, bytes)? }, want, "{path}:{bytes}");
-        }
-        Ok(())
+    fn shrink_only_manifests_report_exactly_the_drawn_losses() {
+        Hegel::new(|tc| {
+            let (old, new) = (words(&tc, "abc"), words(&tc, "abc"));
+            let parsed = |set: &BTreeSet<String>| {
+                let doc = serde_json::json!({ "non_code_literals": set }).to_string();
+                parse::<Literals>(&doc, NON_CODE_LITERALS)
+                    .unwrap()
+                    .non_code_literals
+            };
+            let added = additions(&parsed(&new), &parsed(&old), NON_CODE_LITERALS, "base");
+            let quoted: Vec<String> = new.difference(&old).map(|e| format!("{e:?}")).collect();
+            assert_eq!(added.len(), quoted.len());
+            assert!(
+                added
+                    .iter()
+                    .zip(&quoted)
+                    .all(|(f, e)| f.message.contains(e.as_str()))
+            );
+            let sentinel = ("zz".to_owned(), BTreeSet::new());
+            let old_laws: BTreeMap<String, BTreeSet<String>> = words(&tc, "ab")
+                .into_iter()
+                .map(|id| (id, words(&tc, "xy")))
+                .chain([sentinel.clone()])
+                .collect();
+            let (mut expected, mut new_laws) = (Vec::new(), BTreeMap::from([sentinel]));
+            for (id, witnesses) in old_laws.iter().filter(|(id, _)| id.as_str() != "zz") {
+                if tc.draw(gs::booleans()) {
+                    expected.push("law-removed");
+                    continue;
+                }
+                let lost = words(&tc, "xy");
+                expected.extend(witnesses.intersection(&lost).map(|_| "law-witness-removed"));
+                new_laws.insert(id.clone(), witnesses.difference(&lost).cloned().collect());
+            }
+            let laws =
+                crate::laws::monotonic(&law_registry(&old_laws), &law_registry(&new_laws)).unwrap();
+            assert_eq!(laws.iter().map(|f| f.rule).collect::<Vec<_>>(), expected);
+            check_style_and_escapes(&tc);
+        })
+        .settings(settings(32))
+        .run();
+    }
+
+    #[test]
+    fn new_docs_are_exempt_only_when_fresh_small_and_well_placed() {
+        Hegel::new(|tc| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            let drawn = tc.draw(
+                gs::vecs(hegel::tuples!(
+                    gs::integers::<u8>().max_value(5),
+                    gs::text().alphabet("ab").min_size(1).max_size(2),
+                    gs::booleans(),
+                    gs::booleans(),
+                    gs::integers::<u64>().max_value(9000)
+                ))
+                .max_size(4),
+            );
+            let docs: BTreeMap<String, (u8, bool, bool, u64)> = drawn
+                .into_iter()
+                .map(|(kind, name, in_base, on_disk, bytes)| {
+                    let path = match kind {
+                        0 => "registry/README.md".to_owned(),
+                        1 => format!("registry/packs/{name}/README.md"),
+                        2 => format!("registry/packs/{name}/x/README.md"),
+                        3 => "AGENTS.md".to_owned(),
+                        4 => "NORN_STYLE.md".to_owned(),
+                        _ => format!("crates/{name}/README.md"),
+                    };
+                    (path, (kind, in_base, on_disk, bytes))
+                })
+                .collect();
+            let put = |path: &str| {
+                let file = root.join(path);
+                std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+                std::fs::write(file, "doc\n").expect("write");
+            };
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.email", "t@e.com"],
+                &["config", "user.name", "T"],
+            ] {
+                git(root, args).expect("git");
+            }
+            put("seed");
+            for (path, (_, in_base, _, _)) in &docs {
+                if *in_base {
+                    put(path);
+                }
+            }
+            for args in [&["add", "."][..], &["commit", "-q", "-m", "base"]] {
+                git(root, args).expect("git");
+            }
+            for (path, (_, in_base, on_disk, _)) in &docs {
+                if *on_disk {
+                    put(path);
+                } else if *in_base {
+                    std::fs::remove_file(root.join(path)).expect("remove");
+                }
+            }
+            let check = Comparison {
+                root,
+                commit: "HEAD",
+                blobs: &BTreeMap::new(),
+            };
+            for (path, &(kind, in_base, on_disk, bytes)) in &docs {
+                let fresh = on_disk && !in_base;
+                let limit = match kind {
+                    3 => 2048,
+                    4 => 8192,
+                    _ => 0,
+                };
+                let want = (
+                    fresh && kind <= 1 && bytes <= 4096,
+                    fresh && bytes <= limit && limit > 0,
+                );
+                let got = (
+                    check
+                        .new_registry_readme(path, bytes)
+                        .expect("registry readme"),
+                    check.new_root_doc(path, bytes).expect("root doc"),
+                );
+                assert_eq!(got, want, "{path}:{bytes}");
+            }
+        })
+        .settings(settings(8))
+        .run();
     }
 }

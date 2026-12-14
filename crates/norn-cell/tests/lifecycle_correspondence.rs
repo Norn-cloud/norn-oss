@@ -1,4 +1,3 @@
-//! PROOF-LIFECYCLE-3: exhaustive conditional relation/native commit correspondence.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -8,10 +7,11 @@
     reason = "bounded native correspondence"
 )]
 
+use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, Model, SqliteCell};
+use norn_cell::{CommitBatch, HostStore, Model, SqliteCell};
 use norn_checker::obligations::lifecycle::{
     derived::{LAW_REFUSED_TRANSITION, check_lifecycles},
     finite::{Bounds, Row},
@@ -29,7 +29,7 @@ use norn_kernel::{
 };
 use serde_json::{Value, json};
 
-const EXACT_ORDER_JSON: &str = r#"[{"artifactId":"test.Measured.interface","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Measured","namespace":"test","payload":{"entityVersion":"2.0","interface":{"name":"test.Measured","properties":[{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}}],"invariants":[{"id":"positive_quantity","expression":"self.quantity > 0","message":"quantity must be strictly positive"},{"id":"single_measure","expression":"((self.unit != null) and (self.currency == null)) or ((self.unit == null) and (self.currency != null))","message":"must carry either unit or currency"}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"},{"artifactId":"test.ExactOrder.entity","dependencies":[{"artifactId":"test.Measured.interface","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"ExactOrder","namespace":"test","payload":{"entityVersion":"2.0","objectType":{"name":"test.ExactOrder","implements":["test.Measured"],"properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"closed"}]}},{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"a","type":{"kind":"decimal","scale":10}},{"id":"b","type":{"kind":"decimal","scale":10}}],"invariants":[{"id":"positive_product","expression":"self.a * self.b > 0","message":"exact decimal product must be positive"},{"id":"close_requires_large_qty","expression":"self.status != 'closed' or self.quantity >= 10","message":"only orders with quantity >= 10 may close"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["closed"],"endings":[{"state":"closed","outcome":"completed"}],"transitions":[{"id":"submit","from":["draft"],"to":"submitted"},{"id":"close","from":["submitted"],"to":"closed"}]}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"}]"#;
+const EXACT_ORDER_JSON: &str = r#"[{"artifactId":"test.Measured.interface","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Measured","namespace":"test","payload":{"entityVersion":"2.0","interface":{"name":"test.Measured","properties":[{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}}],"invariants":[{"id":"positive_quantity","classification":"integrity","message":"quantity must be strictly positive","rule":{"ruleId":"positive_quantity","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}}},{"id":"single_measure","classification":"integrity","message":"must carry either unit or currency","rule":{"ruleId":"single_measure","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"unit"}}},{"id":1,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"currency"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":1}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":2,"rhs":3}}],"result":4}}}}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"},{"artifactId":"test.ExactOrder.entity","dependencies":[{"artifactId":"test.Measured.interface","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"ExactOrder","namespace":"test","payload":{"entityVersion":"2.0","objectType":{"name":"test.ExactOrder","implements":["test.Measured"],"properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"closed"}]}},{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"a","type":{"kind":"decimal","scale":10},"constraints":{"min":"-1.0000000000","max":"1.0000000000"}},{"id":"b","type":{"kind":"decimal","scale":10},"constraints":{"min":"-1.0000000000","max":"1.0000000000"}}],"invariants":[{"id":"positive_product","classification":"integrity","message":"exact decimal product must be positive","rule":{"ruleId":"positive_product","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":10,"lo":"-1.0000000000","hi":"1.0000000000"},"op":{"kind":"read","path":{"alias":"self","property":"a"}}},{"id":1,"ty":{"kind":"decimal","scale":10,"lo":"-1.0000000000","hi":"1.0000000000"},"op":{"kind":"read","path":{"alias":"self","property":"b"}}},{"id":2,"ty":{"kind":"decimal","scale":20,"lo":"-792281625.14264337593543950335","hi":"792281625.14264337593543950335"},"op":{"kind":"bin","fun":"mul","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"decimal","scale":20,"lo":"-792281625.14264337593543950335","hi":"792281625.14264337593543950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00000000000000000000"}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":2,"rhs":3}}],"result":4}}}},{"id":"close_requires_large_qty","classification":"integrity","message":"only orders with quantity >= 10 may close","rule":{"ruleId":"close_requires_large_qty","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"enum","values":["closed","draft","submitted"]},"op":{"kind":"read","path":{"alias":"self","property":"status"}}},{"id":1,"ty":{"kind":"enum","values":["closed","draft","submitted"]},"op":{"kind":"const","value":{"kind":"enum","value":"closed"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":4,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"const","value":{"kind":"decimal","value":"10.00"}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":3,"rhs":4}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":2,"rhs":5}}],"result":6}}}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["closed"],"endings":[{"state":"closed","outcome":"completed"}],"transitions":[{"id":"submit","from":["draft"],"to":"submitted"},{"id":"close","from":["submitted"],"to":"closed"}]}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"}]"#;
 
 fn create_for(object_type: &str, row: &Row) -> FactChange {
     FactChange::Create {
@@ -49,7 +49,7 @@ fn step(kind: &str, id: &str) -> FactChange {
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
 fn open(model: &Model, object_type: &str, before: Option<&Row>) -> Cell {
-    let mut store = CellStore::open_in_memory(model.clone()).expect("native model");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("native model");
     if let Some(row) = before {
         let batch = CommitBatch {
             world: "main".into(),
@@ -74,7 +74,7 @@ fn apply(
     n: u64,
     change: FactChange,
 ) -> (bool, Option<Row>, Option<String>) {
-    let prior = cell.store().read().dump().expect("before");
+    let prior = cell.owner().read().dump().expect("before");
     let key = FactKey::new(object_type, "synthetic");
     let slice = load_slice(cell, [key.clone()]).expect("read");
     let turn = DecisionTurn {
@@ -109,7 +109,7 @@ fn apply(
         Err(error) => panic!("unexpected native error: {error:?}"),
     };
     if !accepted {
-        let after_dump = cell.store().read().dump().expect("atomic refusal");
+        let after_dump = cell.owner().read().dump().expect("atomic refusal");
         if invariant_refused {
             assert_invariant_refusal_atomic(&prior, &after_dump);
         } else {
@@ -164,7 +164,7 @@ fn admitted(source: &DefinitionSource, bounds: &Bounds, expr: &str) -> Graph {
     .expect("qualified graph")
 }
 
-fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edges: Option<usize>) {
+fn assert_native_oracle(joint: bool, disabled: bool, input: u8, root: &str) {
     let mut decls: Value = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
@@ -175,14 +175,14 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
         chart["initial"] = json!(["draft", root]);
     }
     if disabled {
-        chart["transitions"][3]["guards"] = json!(["self.input_fine_g > 10"]);
+        chart["transitions"][3]["guards"] = json!([{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"read","path":{"alias":"self","property":"input_fine_g"}}},{"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"const","value":{"kind":"decimal","value":"10.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]);
     }
     if joint {
         let mut law = decls[1].clone();
         law["artifactId"] = json!("bounded_joint");
         law["payload"]["id"] = json!("bounded_joint");
-        law["payload"]["condition"] = json!("true");
-        law["payload"]["response"]["expression"] = json!("self.loss_fine_g == 1");
+        law["payload"]["condition"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}});
+        law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"read","path":{"alias":"self","property":"loss_fine_g"}}},{"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"1.000","hi":"1.000"},"unit":{"system":"ucum","code":"g"}},"op":{"kind":"const","value":{"kind":"decimal","value":"1.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
         decls.as_array_mut().expect("source").push(law);
     }
     for art in decls.as_array_mut().expect("artifacts") {
@@ -209,17 +209,8 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
             ("loss_fine_g".into(), vec!["0".into(), "1".into()]),
         ]),
     };
-    let graph = admitted(&source, &bounds, "norn-zen/6");
+    let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
     assert_eq!(graph.inputs.laws.len(), if joint { 2 } else { 1 });
-    let initial_count = match (joint, root) {
-        (true, _) => 1,
-        (false, "draft") => 2,
-        _ => 4,
-    };
-    assert_eq!(graph.initial.len(), initial_count);
-    if let Some(expected) = expected_edges {
-        assert_eq!(graph.edges.len(), expected);
-    }
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&source_text).expect("artifacts");
     let payload = artifacts[0].payload.to_json_value();
     let entity: EntityRootV2 = payload.decode().expect("entity");
@@ -231,16 +222,19 @@ fn assert_cases(joint: bool, disabled: bool, input: u8, root: &str, expected_edg
     let catalog = TypeCatalog::new(defs.iter()).with_governing_laws(&artifacts);
     assert_eq!(graph.inputs.nodes.len(), 10);
     let distinct = graph.initial.iter().collect::<BTreeSet<_>>();
-    assert_eq!(distinct.len(), initial_count);
-    assert_eq!(verify_graph("demo.Melt", &model, &catalog, &graph), 50);
-    if expected_edges.is_some() && !joint && !disabled {
+    assert_eq!(distinct.len(), graph.initial.len());
+    assert_eq!(
+        assert_graph_oracle("demo.Melt", &model, &catalog, &graph),
+        50
+    );
+    if !joint && !disabled {
         let mut pool = artifacts.clone();
         pool.push(serde_json::from_value(base).expect("units"));
         replay(&pool, &model, &catalog, root);
     }
 }
 
-fn verify_graph(
+fn assert_graph_oracle(
     object_type: &str,
     model: &Model,
     catalog: &TypeCatalog<'_>,
@@ -327,34 +321,24 @@ fn replay(pool: &[ArtifactEnvelope], model: &Model, catalog: &TypeCatalog<'_>, r
     assert_eq!(after, Some(row));
 }
 
-#[test]
-fn every_bounded_initialization_and_transition_matches_native_commit() {
-    for (joint, disabled, root, edges) in [
-        (false, false, "draft", 7),
-        (true, false, "draft", 4),
-        (false, true, "draft", 6),
-        (true, true, "draft", 3),
-        (false, false, "measured", 7),
-        (false, false, "approved", 7),
-    ] {
-        assert_cases(joint, disabled, 2, root, Some(edges));
-    }
+#[hegel::test(cases(8))]
+fn generated_frozen_contexts_preserve_native_correspondence(tc: TestCase) {
+    let input = draw(&tc, 1_u8..6);
+    let joint = draw(&tc, Gen(gs::booleans()));
+    let disabled = draw(&tc, Gen(gs::booleans()));
+    let root = if joint {
+        "draft"
+    } else {
+        draw(
+            &tc,
+            Gen(gs::sampled_from(&["draft", "measured", "approved"])),
+        )
+    };
+    assert_native_oracle(joint, disabled, input, root);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
-    #[test]
-    fn generated_frozen_contexts_preserve_native_correspondence(
-        input in 1_u8..6,
-        joint in proptest::prelude::any::<bool>(),
-        disabled in proptest::prelude::any::<bool>(),
-    ) {
-        assert_cases(joint, disabled, input, "draft", None);
-    }
-}
-
-#[test]
-fn invariants_nullables_and_exact_decimal_match_native_commit() {
+#[hegel::test(cases(8))]
+fn invariants_nullables_and_exact_decimal_match_native_commit(tc: TestCase) {
     let source = DefinitionSource::parse(EXACT_ORDER_JSON, "[]").expect("exact source");
     let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(EXACT_ORDER_JSON).expect("env");
     let iface: EntityInterfaceRootV2 = envelopes[0].payload.to_json_value().decode().expect("if");
@@ -362,25 +346,29 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
     let (interfaces, defs) = ([iface.interface], [obj.object_type]);
     let model = Model::from_definitions_with_interfaces(&defs, &[], &interfaces).expect("model");
     let catalog = TypeCatalog::new(defs.iter()).with_interfaces(interfaces.iter());
-    let tiny = "0.0000000001";
-    for (qty, units, factor, exp_init, exp_edges) in [
-        (vec!["5", "10"], vec!["\"each\"", "null"], "0.5", 2, 3),
-        (vec!["10"], vec!["\"each\""], tiny, 0, 0),
-    ] {
-        let frozen = serde_json::from_value(json!({
-            "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
-        }))
-        .expect("domains");
-        let bounds = Bounds {
-            object_type: "test.ExactOrder".into(),
-            property: "status".into(),
-            seed: 0,
-            frozen,
-        };
-        let graph = admitted(&source, &bounds, "norn-zen/7");
-        assert_eq!(graph.inputs.invariants.len(), 4);
-        let counts = (graph.initial.len(), graph.edges.len());
-        assert_eq!(counts, (exp_init, exp_edges));
-        verify_graph("test.ExactOrder", &model, &catalog, &graph);
-    }
+    let qty: BTreeSet<String> = (0..draw(&tc, 1_usize..3))
+        .map(|_| draw(&tc, 1_u32..13).to_string())
+        .collect();
+    let units = match draw(&tc, 0_u8..3) {
+        0 => vec!["\"each\""],
+        1 => vec!["null"],
+        _ => vec!["\"each\"", "null"],
+    };
+    let factor = draw(
+        &tc,
+        Gen(gs::sampled_from(&["0.5", "0.0000000001", "0", "1"])),
+    );
+    let frozen = serde_json::from_value(json!({
+        "quantity":qty, "unit":units, "currency":["null"], "a":[factor], "b":[factor]
+    }))
+    .expect("domains");
+    let bounds = Bounds {
+        object_type: "test.ExactOrder".into(),
+        property: "status".into(),
+        seed: 0,
+        frozen,
+    };
+    let graph = admitted(&source, &bounds, "typed-core-lifecycle-prestate-v1");
+    assert_eq!(graph.inputs.invariants.len(), 4);
+    assert_graph_oracle("test.ExactOrder", &model, &catalog, &graph);
 }

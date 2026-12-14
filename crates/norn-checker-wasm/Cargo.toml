@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 norn-checker = { path = "../norn-checker", optional = true }
-norn-expr = { path = "../norn-expr" }
+norn-core = { path = "../norn-core", optional = true }
 norn-ir = { path = "../norn-ir" }
 norn-projections = { path = "../norn-projections", default-features = false, optional = true }
 norn-ui-checker = { path = "../norn-ui-checker", optional = true }
@@ -22,17 +22,19 @@ serde_json = "1.0.150"
 
 # The JS bindings exist only on wasm32; native callers (tests, a future C
 # ABI) use the plain Rust functions. Exact pin: the wasm-bindgen CLI that
-# post-processes the module must be the same version (scripts/build-pkg.sh,
+# post-processes the module must be the same version (scripts/build-pkg.ts,
 # CI job `checker-wasm`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.129"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+norn-testkit = { path = "../norn-testkit" }
+
 [features]
 default = ["checker"]
-checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-ui-checker"]
+checker = ["dep:norn-checker", "dep:norn-projections", "dep:norn-ui-checker", "dep:norn-core"]
 
-# The checker ABI's own tests need the checker; the engine-only build (--no-default-features)
-# skips them (its parity with the full build is tests/parity/engine-parity.mjs).
+# The checker ABI parity tests exercise checker-enabled exports.
 [[test]]
 name = "parity"
 required-features = ["checker"]
@@ -40,6 +42,10 @@ required-features = ["checker"]
 [[test]]
 name = "suites"
 path = "tests/suites.rs"
+
+[[example]]
+name = "pack_admission"
+required-features = ["checker"]
 
 [lints]
 workspace = true

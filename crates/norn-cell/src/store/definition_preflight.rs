@@ -1,12 +1,48 @@
 //! Preflight for activating a retained definition set.
 
 use super::{
-    Arc, CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight,
-    InstalledDefinitionSet, MAIN_WORLD, Model, SqlEngine, StoreReader, definition_by_version,
+    Arc, CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader,
+    InstalledDefinitionSet, MAIN_WORLD, Model, SqlEngine, definition_by_version,
     preflight_marking_definition_changes, preflight_mask_policy_changes, preflight_retained,
     preflight_riding, preflight_source_marking_changes, resolve_layout_snapshot,
     validate_readmission, verify_admission_receipt,
 };
+
+/// A live writer must detect missing seal metadata just as a reopening host does.
+fn active_install<E: SqlEngine>(
+    engine: &E,
+    version: u64,
+) -> Result<InstalledDefinitionSet, CellError> {
+    let active =
+        definition_by_version(engine, version)?.ok_or_else(|| CellError::LedgerCorrupt {
+            seq: version,
+            reason: "active definitions version has no retained set".to_owned(),
+        })?;
+    crate::store::HostStore::read_pack_seal(engine, &active)?;
+    Ok(active)
+}
+
+fn verify_admission(
+    previous: Option<&InstalledDefinitionSet>,
+    install: &DefinitionInstallContext<'_>,
+) -> Result<(), CellError> {
+    if install.input.readmission.is_some() {
+        let previous = previous.ok_or_else(|| {
+            CellError::DefinitionReceiptInvalid(
+                "readmission requires an active definitions version".to_owned(),
+            )
+        })?;
+        validate_readmission(
+            previous,
+            install.candidate_model,
+            install.input,
+            install.expected_version,
+        )?;
+    } else if let Some(receipt) = &install.input.admission_receipt {
+        verify_admission_receipt(receipt, &install.input.receipt_sha256)?;
+    }
+    Ok(())
+}
 
 pub(crate) fn preflight_definition_install<E: SqlEngine>(
     engine: &E,
@@ -26,12 +62,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         });
     }
     let previous = actual_version
-        .map(|version| {
-            definition_by_version(engine, version)?.ok_or_else(|| CellError::LedgerCorrupt {
-                seq: version,
-                reason: "active definitions version has no retained set".to_owned(),
-            })
-        })
+        .map(|version| active_install(engine, version))
         .transpose()?;
     if let Some(change) = install.retained {
         preflight_retained(previous.as_ref(), previous_model, install, change)?;
@@ -40,21 +71,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     preflight_riding(engine, install)?;
     let (layout, layout_revision) =
         resolve_layout_snapshot(previous.as_ref(), install.input.layout.as_deref())?;
-    if install.input.readmission.is_some() {
-        let previous = previous.as_ref().ok_or_else(|| {
-            CellError::DefinitionReceiptInvalid(
-                "readmission requires an active definitions version".to_owned(),
-            )
-        })?;
-        validate_readmission(
-            previous,
-            install.candidate_model,
-            install.input,
-            install.expected_version,
-        )?;
-    } else if let Some(receipt) = &install.input.admission_receipt {
-        verify_admission_receipt(receipt, &install.input.receipt_sha256)?;
-    }
+    verify_admission(previous.as_ref(), install)?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
     let candidate = install.candidate_model;
     let candidate_set = install.input.canonical_set.as_str();
@@ -113,7 +130,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or(CellError::OutOfRange("definitions version"))?;
-    let commit_seq = StoreReader::new(engine, previous_model).next_commit_seq()?;
+    let commit_seq = HostReader::new(engine, previous_model).next_commit_seq()?;
     Ok(DefinitionPreflight {
         quantity,
         installed: InstalledDefinitionSet {

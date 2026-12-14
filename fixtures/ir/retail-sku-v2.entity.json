@@ -88,7 +88,7 @@
               "code": "kg"
             }
           },
-          "computed": "self.net_weight * self.reorder_quantity"
+          "computed": {"params": [], "body": {"lets": [{"id": 0, "ty": {"kind": "quantity", "amount": {"scale": 3, "lo": "0.000", "hi": "25000"}, "unit": {"system": "ucum", "code": "kg"}}, "op": {"kind": "read", "path": {"alias": "self", "property": "net_weight"}}}, {"id": 1, "ty": {"kind": "int", "lo": 1, "hi": 100000}, "op": {"kind": "read", "path": {"alias": "self", "property": "reorder_quantity"}}}, {"id": 2, "ty": {"kind": "quantity", "amount": {"scale": 3, "lo": "-79228162514264337593543950.335", "hi": "79228162514264337593543950.335"}, "unit": {"system": "ucum", "code": "kg"}}, "op": {"kind": "bin", "fun": "mul", "lhs": 0, "rhs": 1}}], "result": 2}}
         },
         {
           "id": "channel_metadata",

@@ -163,6 +163,7 @@ pub fn suggest_conservation(
 )]
 mod tests {
     use super::*;
+    use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
     use norn_ir::{UnitRef, UnitSystem};
 
     fn q(n: i64, d: i64) -> Rational {
@@ -190,52 +191,51 @@ mod tests {
             .collect();
         (coordinates, observations)
     }
-    #[test]
-    fn true_candidate_is_only_suggested_with_full_evidence() {
-        let (c, o) = fixture(4);
-        let result =
-            suggest_conservation("revision:42", &c, &o, 2, &[None, Some(q(1, 1))]).unwrap();
+    #[hegel::test(cases(256))]
+    fn training_weight_and_held_out_residuals_follow_exact_balance(tc: TestCase) {
+        let input = draw(&tc, 1i64..100);
+        let errors = draw(&tc, VecOf(Gen(gs::booleans()), 1..30));
+        let (mut coordinates, mut flows) = fixture(errors.len().saturating_add(2));
+        let mut support = Vec::new();
+        let mut exceptions = Vec::new();
+        for (flow, bad) in flows
+            .iter_mut()
+            .zip([false, false].into_iter().chain(errors))
+        {
+            flow.delta[0] = q(input.saturating_neg(), 1);
+            if bad {
+                flow.delta[1] = q(3, 2);
+                exceptions.push(flow.record.clone());
+            } else {
+                support.push(flow.record.clone());
+            }
+        }
+        let suggest = |c: &[Coordinate], o: &[ObservedFlow], n| {
+            suggest_conservation("revision:42", c, o, n, &[None, Some(q(1, 1))])
+        };
+        let result = suggest(&coordinates, &flows, 2).unwrap();
         assert_eq!(result.status, SuggestionStatus::SuggestedNotAdmitted);
         assert_eq!(result.window, "revision:42");
-        assert_eq!(result.coordinates[0].weight, q(1, 2));
-        assert_eq!(
-            result.supporting_records,
-            o.iter().map(|v| v.record.clone()).collect::<Vec<_>>()
-        );
-        assert_eq!(result.counterexamples, []);
-        assert_eq!(c[0].weight, q(1, 1));
-    }
-    #[test]
-    fn near_miss_retains_exact_counterexample() {
-        let (c, mut o) = fixture(4);
-        o[3].delta[1] = q(3, 2);
-        let result =
-            suggest_conservation("revision:42", &c, &o, 2, &[None, Some(q(1, 1))]).unwrap();
-        assert_eq!(result.supporting_records.len(), 3);
-        assert_eq!(result.counterexamples.len(), 1);
-        assert_eq!(result.counterexamples[0].0, o[3].record);
-        assert!(
-            matches!(&result.counterexamples[0].1, Failure::Unbalanced { residual, .. } if *residual == q(1, 2))
-        );
-        assert_eq!(result.status, SuggestionStatus::SuggestedNotAdmitted);
-    }
-    #[test]
-    fn no_signal_and_invalid_or_excessive_windows_produce_no_proposal() {
-        let (c, mut o) = fixture(2);
-        o[1].delta[1] = q(2, 1);
-        assert!(suggest_conservation("r", &c, &o, 2, &[None, Some(q(1, 1))]).is_err());
-        o[0].delta.fill(q(0, 1));
-        assert!(suggest_conservation("r", &c, &o, 1, &[None, Some(q(1, 1))]).is_err());
-        let (c, mut o) = fixture(2);
-        o[1].record = o[0].record.clone();
+        assert_eq!(result.coordinates[0].weight, q(1, input));
+        assert_eq!(coordinates[0].weight, q(1, 1));
+        assert_eq!(result.supporting_records, support);
+        assert_eq!(result.counterexamples.len(), exceptions.len());
+        for ((id, failure), expected) in result.counterexamples.iter().zip(exceptions) {
+            assert_eq!(id, &expected);
+            assert!(matches!(failure,Failure::Unbalanced{residual,..} if residual == &q(1, 2)));
+        }
+        flows[1].delta[1] = q(2, 1);
+        assert!(suggest(&coordinates, &flows, 2).is_err());
+        flows[0].delta.fill(q(0, 1));
+        assert!(suggest(&coordinates, &flows, 1).is_err());
+        let (_, mut duplicate) = fixture(2);
+        duplicate[1].record = duplicate[0].record.clone();
         assert!(matches!(
-            suggest_conservation("r", &c, &o, 1, &[None, Some(q(1, 1))]),
+            suggest(&coordinates, &duplicate, 1),
             Err(Failure::Malformed)
         ));
-        let (c, o) = fixture(257);
-        assert!(suggest_conservation("r", &c, &o, 1, &[None, Some(q(1, 1))]).is_err());
-        let (mut c, o) = fixture(2);
-        c[1].unit.code = "mg".into();
-        assert!(suggest_conservation("r", &c, &o, 1, &[None, Some(q(1, 1))]).is_err());
+        assert!(suggest(&coordinates, &fixture(257).1, 1).is_err());
+        coordinates[1].unit.code = "mg".into();
+        assert!(suggest(&coordinates, &fixture(2).1, 1).is_err());
     }
 }

@@ -1,27 +1,33 @@
-/**
- * The data builder and the flow lowering run in a browser too (Studio's
- * canvas lowers what the user draws), so nothing they import may reach a
- * Node module.
- */
-import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
+import { isBuiltin } from "node:module"
+import { join } from "node:path"
+import { readdirSync } from "../src/file-system.ts"
+import { Effect, checkContract } from "./property.ts"
 
-// Static imports and re-exports, side-effect imports, and dynamic `import()`.
-const IMPORT = /^\s*(?:import|export)\s[^"';]*?\bfrom\s+["']([^"']+)["']|^\s*import\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']/gm
+const BUILDER = join(import.meta.dir, "../src/builder")
 
-function reached(entry: string, seen = new Set<string>()): Set<string> {
-  if (seen.has(entry)) return seen
-  seen.add(entry)
-  for (const [, from, bare, dynamic] of readFileSync(entry, "utf8").matchAll(IMPORT)) {
-    const target = from ?? bare ?? dynamic ?? ""
-    if (target.startsWith(".")) reached(join(dirname(entry), target), seen)
-    else seen.add(target)
-  }
-  return seen
-}
-
-test("the builder reaches no Node module", () => {
-  const modules = [...reached(join(import.meta.dir, "../src/builder/index.ts"))]
-  expect(modules.filter((module) => module.startsWith("node:") || !module.endsWith(".ts"))).toEqual([])
-})
+test("no builder module reaches a Node or Bun builtin in a browser bundle", () => Effect.runPromise(checkContract(
+  "every builder entry bundles for the browser without host modules",
+  readdirSync(BUILDER).filter(file => file.endsWith(".ts")).sort(),
+  file => Effect.promise(() => {
+    const builtins = new Set<string>()
+    return Bun.build({
+      entrypoints: [join(BUILDER, file)],
+      target: "browser",
+      packages: "bundle",
+      plugins: [{
+        name: "browser-dependencies",
+        setup(build) {
+          build.onResolve({ filter: /.*/ }, ({ path }) => {
+            if (isBuiltin(path) || path.startsWith("node:") || path.startsWith("bun:")) builtins.add(path)
+          })
+        },
+      }],
+    }).then(bundle => ({ bundle, builtins: [...builtins] }))
+  }),
+  (_file, { bundle, builtins }) => Effect.sync(() => {
+    assert(bundle.success && bundle.outputs.length > 0)
+    assert.deepEqual(builtins, [])
+  }),
+)), 60_000)

@@ -152,6 +152,8 @@
     { "symbol": "@norn/authoring#Norn.sum", "probe": "norn.Norn.sum", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.round", "probe": "norn.Norn.round", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.floor", "probe": "norn.Norn.floor", "row": "ontology", "use": "call", "context": "any" },
+    { "symbol": "@norn/authoring#Norn.tryMul", "probe": "norn.Norn.tryMul", "row": "ontology", "use": "call", "context": "any" },
+    { "symbol": "@norn/authoring#Norn.nearestQuotients", "probe": "norn.Norn.nearestQuotients", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.daysBetween", "probe": "norn.Norn.daysBetween", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.addDays", "probe": "norn.Norn.addDays", "row": "ontology", "use": "call", "context": "any" },
     { "symbol": "@norn/authoring#Norn.secondsBetween", "probe": "norn.Norn.secondsBetween", "row": "ontology", "use": "call", "context": "any" },

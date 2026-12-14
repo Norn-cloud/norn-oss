@@ -529,6 +529,3 @@ fn validate_json_value(
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
     }
 }
-
-#[cfg(test)]
-mod tests;

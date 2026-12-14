@@ -24,7 +24,7 @@
 //! [`APPROVAL_CONSUMED`] event naming the approval it consumed, so each
 //! commit is attributed to exactly one approval. A commit that names
 //! no approval (one made before the event existed, or an ungated one) is
-//! read the same way on every path: [`StoreReader::approval_consumed_at`]
+//! read the same way on every path: [`HostReader::approval_consumed_at`]
 //! answers it from these ledger-derived rows alone, so an opened file and
 //! its restored export attribute every commit alike.
 //!
@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::{StoreReader, to_i64};
+use crate::read::{HostReader, to_i64};
 use crate::store::{CommitBatch, Consumption};
 
 /// The `type` of the ledger event that resolves a decision.
@@ -118,7 +118,7 @@ pub(crate) const DDL: [&str; 6] = [
 /// logical time; such a ledger carries no refusal or consumption event, so
 /// none is recorded either way). Nothing is marked apart: whether a commit
 /// consumed an approval is read from the rows alone
-/// ([`StoreReader::approval_consumed_at`]), the same on both paths.
+/// ([`HostReader::approval_consumed_at`]), the same on both paths.
 /// Idempotent: an approval already recorded is left as it is, so its refusal
 /// stays.
 pub(crate) const BACKFILL_APPROVED_CALLS: &str = r#"INSERT OR IGNORE INTO "_norn_approved_call" ("world","decision_id","command_id","run_id","resolved_at_ms") SELECT "world","decision_id","command_id","run_id","resolved_at_ms" FROM "_norn_decision" WHERE "resolution"='decided' AND "choice"='approve' AND substr("command_id",1,14)='norn.approval/'"#;
@@ -404,7 +404,7 @@ fn owners(batch: &CommitBatch) -> Result<Vec<StepCallOwner>, CellError> {
 /// # Errors
 /// `decision.resolution_invalid`, `decision.resolved`, or SQL engine errors.
 pub(crate) fn check<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
 ) -> Result<(), CellError> {
     for resolved in resolutions(batch)? {
@@ -620,7 +620,7 @@ fn approves_call(resolved: &DecisionResolved) -> bool {
 /// # Errors
 /// As [`check`]; SQL engine errors.
 pub(crate) fn apply<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     commit_seq: u64,
 ) -> Result<(), CellError> {
@@ -759,7 +759,7 @@ fn decode(row: &SqlRow) -> Result<DecisionRow, CellError> {
     })
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// APPROVAL-RECOVERY-1: the approved call of `decision_id`, if it
     /// approved one.
     ///
@@ -904,37 +904,38 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 mod tests {
     use super::{ApprovalConsumed, ApprovalRefused};
     use crate::error::CellError;
+    use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
     use crate::model::Model;
-    use crate::store::{CellStore, CommitBatch, MAIN_WORLD};
+    use crate::store::{CommitBatch, HostStore, MAIN_WORLD};
     use crate::test_door::TestCommit;
 
-    /// S8: one commit never both refuses and consumes the same approval.
-    /// Each would pass its check against the state before the commit, so the
-    /// store refuses the pair together, and nothing is written.
-    #[test]
-    fn a_commit_never_both_refuses_and_consumes_an_approval() {
+    #[hegel::test(cases(16))]
+    fn a_commit_never_both_refuses_and_consumes_an_approval(tc: TestCase) {
+        let id = draw(&tc, "decision-[a-z0-9]{1,16}");
+        let reverse = draw(&tc, Gen(gs::booleans()));
         let mut store =
-            CellStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
+            HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
         store.bind("scope", "org_demo/dev").unwrap();
         let refused = ApprovalRefused {
-            decision_id: "decision-1".to_owned(),
+            decision_id: id.clone(),
             status: 409,
             code: "action.conflict".to_owned(),
             category: "conflict".to_owned(),
         }
         .event()
         .unwrap();
-        let consumed = ApprovalConsumed {
-            decision_id: "decision-1".to_owned(),
-        }
-        .event()
-        .unwrap();
+        let consumed = ApprovalConsumed { decision_id: id }.event().unwrap();
+        let before = store.read().dump().unwrap();
         let refusal = store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
                 scope: "org_demo/dev".to_owned(),
                 logical_time: 1_000,
-                events: vec![refused, consumed],
+                events: if reverse {
+                    vec![consumed, refused]
+                } else {
+                    vec![refused, consumed]
+                },
                 ..CommitBatch::default()
             })
             .unwrap_err();
@@ -945,6 +946,7 @@ mod tests {
             ),
             "{refusal:?}"
         );
+        assert_eq!(store.read().dump().unwrap(), before);
         assert!(
             store
                 .read()

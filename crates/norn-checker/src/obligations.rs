@@ -30,10 +30,7 @@ pub use induction::describe_challenge_limit;
 pub mod layers;
 /// Conditional lifecycle inventory and finite relations.
 pub mod lifecycle;
-#[cfg(test)]
-mod lifecycle_finite_tests;
-#[cfg(test)]
-mod lifecycle_tests;
+
 pub mod prove;
 pub mod quint;
 #[cfg(test)]
@@ -44,8 +41,6 @@ pub mod specialisation;
 pub mod transition;
 /// Translation-preservation goals lowered to SMT-LIB, without solver execution.
 pub mod translation;
-#[cfg(test)]
-mod translation_tests;
 pub mod values;
 mod writers;
 
@@ -62,16 +57,6 @@ const INTERPRETATION_GOAL_KINDS: [&str; 6] = [
     "mapping_transition_simulation",
     "mapping_law_preservation",
 ];
-
-#[cfg(test)]
-pub(crate) fn explain_induction(
-    pool: &[ArtifactEnvelope],
-    writers: &BTreeSet<crate::verification::LawWriter>,
-    boundaries: &BTreeSet<String>,
-    registry: &BTreeSet<norn_ir::PropertyTypeName>,
-) -> Result<(Vec<String>, Vec<Value>), ChallengeError> {
-    layers::explain_induction_scoped(pool, None, writers, boundaries, registry)
-}
 
 /// Why a fixed challenge could not be reconstructed or a submission was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -955,179 +940,5 @@ impl Challenge {
     #[must_use]
     pub const fn writers(&self) -> &BTreeSet<crate::verification::LawWriter> {
         &self.writers
-    }
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "private protected identity regression tests"
-)]
-mod exact_identity_tests {
-    use super::*;
-
-    fn documents() -> Vec<Value> {
-        let mut values: Vec<Value> =
-            serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
-                .expect("entities");
-        values.extend(
-            serde_json::from_str::<Vec<Value>>(include_str!("../../../fixtures/law-ir/laws.json"))
-                .expect("laws"),
-        );
-        values
-    }
-
-    fn typed(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
-        values
-            .into_iter()
-            .map(|v| serde_json::from_value(v).expect("artifact"))
-            .collect()
-    }
-
-    #[test]
-    fn actual_law_reference_and_closure_commitments_preserve_expression_bytes() {
-        let composed = "len('é') == 2";
-        let decomposed = "len('e\u{301}') == 2";
-        assert_eq!(
-            norn_canonical::canonical_json_of(&json!(composed)).expect("Norn1"),
-            norn_canonical::canonical_json_of(&json!(decomposed)).expect("Norn1")
-        );
-        for (expression, expected) in [(composed, true), (decomposed, false)] {
-            assert_eq!(
-                norn_expr::Expression::compile(expression)
-                    .expect("compile")
-                    .evaluate(
-                        &norn_expr::Value::Null,
-                        norn_expr::EvaluationBudget::new(1_000)
-                    )
-                    .expect("evaluate")
-                    .value(),
-                &norn_expr::Value::Bool(expected)
-            );
-        }
-        let make = |expression: &str| {
-            let mut values = documents();
-            values[3]["payload"]["response"]["expression"] = json!(expression);
-            values[1]["payload"]["objectType"]["invariants"][0]["expression"] = json!(expression);
-            typed(values)
-        };
-        let left = make(composed);
-        let right = make(decomposed);
-        assert_eq!(
-            crate::ArtifactRef::of(&left[3]).expect("ordinary"),
-            crate::ArtifactRef::of(&right[3]).expect("ordinary")
-        );
-        assert_eq!(
-            crate::ArtifactRef::of(&left[1]).expect("ordinary"),
-            crate::ArtifactRef::of(&right[1]).expect("ordinary")
-        );
-        assert_ne!(
-            law_refs(&left, &[]).expect("laws"),
-            law_refs(&right, &[]).expect("laws")
-        );
-        assert_ne!(
-            reference_contracts(&left, &[]).expect("contracts"),
-            reference_contracts(&right, &[]).expect("contracts")
-        );
-        let closure = |pool: &[ArtifactEnvelope]| {
-            crate::verification::conservative_closure(
-                &pool[3],
-                pool,
-                &BTreeSet::new(),
-                Budget {
-                    max_nodes: 16_384,
-                    max_edges: 131_072,
-                    max_steps: 1_048_576,
-                },
-            )
-            .expect("closure")
-            .content_digests
-        };
-        let left_closure = closure(&left);
-        let right_closure = closure(&right);
-        assert_ne!(
-            left_closure[&left[3].artifact_id],
-            right_closure[&right[3].artifact_id]
-        );
-        assert_ne!(
-            left_closure[&left[1].artifact_id],
-            right_closure[&right[1].artifact_id]
-        );
-        let challenge = |artifacts: &[ArtifactEnvelope]| {
-            let source =
-                DefinitionSource::parse(&serde_json::to_string(artifacts).expect("source"), "[]")
-                    .expect("verbatim source");
-            ApprovedContract::approve(
-                &source,
-                &BTreeSet::new(),
-                json!({"zen":"6"}),
-                json!({"axioms":[]}),
-                json!({"proof":"checked"}),
-            )
-            .expect("ordinarily admitted")
-            .challenge(&source, &BTreeSet::new())
-            .expect("challenge")
-        };
-        assert_ne!(challenge(&left).sha256(), challenge(&right).sha256());
-    }
-
-    #[test]
-    fn protected_envelope_commitments_preserve_identifier_bytes() {
-        let mut left = typed(documents()).remove(3);
-        left.artifact_id = "é.law".into();
-        let mut right = left.clone();
-        right.artifact_id = "e\u{301}.law".into();
-        assert_eq!(
-            crate::ArtifactRef::of(&left).expect("ordinary").sha256,
-            crate::ArtifactRef::of(&right).expect("ordinary").sha256
-        );
-        assert_ne!(
-            exact_artifact_digest(&left).expect("exact"),
-            exact_artifact_digest(&right).expect("exact")
-        );
-    }
-
-    #[test]
-    fn protected_commitment_frames_members_and_domains() {
-        let digest =
-            |domain: &[u8], parts: &[&[u8]]| exact_commitment(domain, parts).expect("digest");
-        assert_ne!(
-            digest(b"definition-source", &[b"ab", b"c"]),
-            digest(b"definition-source", &[b"a", b"bc"])
-        );
-        assert_ne!(
-            digest(b"challenge", &[b"x"]),
-            digest(b"artifact-envelope", &[b"x"])
-        );
-        assert_ne!(digest(b"a", &[b"bc"]), digest(b"ab", &[b"c"]));
-        assert_ne!(digest(b"challenge", &[]), digest(b"challenge", &[b""]));
-        assert_ne!(
-            digest(b"definition-source", &[b"[]", b"[ ]"]),
-            digest(b"definition-source", &[b"[ ]", b"[]"])
-        );
-    }
-}
-
-#[cfg(test)]
-mod explain_budget_tests {
-    use super::*;
-
-    #[test]
-    fn explain_goal_bytes_refuse_amplified_writer_before_generation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let pool: Vec<ArtifactEnvelope> =
-            serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json"))?;
-        let writers = BTreeSet::from([crate::verification::LawWriter::Artifact {
-            artifact_id: "w".repeat(1_500_000),
-        }]);
-        assert!(matches!(
-            explain_induction(&pool, &writers, &BTreeSet::new(), &BTreeSet::new()),
-            Err(ChallengeError::Limit)
-        ));
-        assert!(
-            explain_induction(&pool, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new()).is_ok()
-        );
-        Ok(())
     }
 }

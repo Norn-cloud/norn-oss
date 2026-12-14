@@ -13,7 +13,7 @@ use norn_kernel::TypeCatalog;
 use norn_kernel::pack_mbt_support::{
     AccessCondition, AccessIr, ActionEffectProgram, ActionRoot, ActionUiEffect, IrJsonValue,
     LawResponse, Lifecycle, ObjectTypeDef, PropertyType, PropertyTypeDef, ResourceCompareOp,
-    ResourceOperand, WriteChange, expression_read_paths,
+    ResourceOperand, WriteChange,
 };
 
 use super::{AdmittedPack, EvidenceLevel, action_call_object_type};
@@ -434,21 +434,20 @@ fn collect_referenced_fields(
     object_type: &ObjectTypeDef,
 ) -> BTreeMap<String, Vec<String>> {
     let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut record = |expr: &str, source: String| {
-        if let Ok(paths) = expression_read_paths(expr, "self") {
-            for path in paths {
-                if let Some(first) = path.first() {
-                    refs.entry(first.clone()).or_default().push(source.clone());
-                }
+    let mut record = |program: &norn_kernel::pack_mbt_support::CoreProgram, source: String| {
+        for path in program.read_paths() {
+            if path.alias == "self" && path.hops.is_empty() {
+                refs.entry(path.property.as_str().to_owned())
+                    .or_default()
+                    .push(source.clone());
             }
         }
     };
-
     for lifecycle in catalog.lifecycles(&object_type.name).into_values() {
         for transition in &lifecycle.transitions {
             for guard in &transition.guards {
                 record(
-                    guard.as_str(),
+                    guard,
                     format!(
                         "guard:{}.{}",
                         lifecycle.property.as_str(),
@@ -464,7 +463,7 @@ fn collect_referenced_fields(
         for invariant in &def.invariants {
             if seen_invariants.insert(invariant.id.as_str().to_owned()) {
                 record(
-                    invariant.expression.as_str(),
+                    &invariant.rule.program,
                     format!("invariant:{}", invariant.id.as_str()),
                 );
             }
@@ -474,12 +473,26 @@ fn collect_referenced_fields(
         for invariant in &owner.invariants {
             if seen_invariants.insert(invariant.id.as_str().to_owned()) {
                 record(
-                    invariant.expression.as_str(),
+                    &invariant.rule.program,
                     format!("invariant:{}", invariant.id.as_str()),
                 );
             }
         }
     }
+    let mut record = |program: &norn_kernel::pack_mbt_support::CoreProgram, source: String| {
+        for path in program.read_paths() {
+            if path.alias == "self" {
+                let first = path
+                    .hops
+                    .first()
+                    .map_or_else(|| path.property.as_str(), |hop| hop.0.as_str());
+                refs.entry(first.to_owned())
+                    .or_default()
+                    .push(source.clone());
+            }
+        }
+    };
+
     let governed_subjects = collect_governed_subjects(pack, object_type);
     let governed_law_ids: Option<BTreeSet<String>> = catalog
         .governing_laws(&object_type.name)
@@ -504,10 +517,10 @@ fn collect_referenced_fields(
             continue;
         }
         if let Some(cond) = &law.condition {
-            record(cond.as_str(), format!("law:{}:condition", law.id));
+            record(cond, format!("law:{}:condition", law.id));
         }
         if let LawResponse::Predicate { expression } = &law.response {
-            record(expression.as_str(), format!("law:{}:response", law.id));
+            record(expression, format!("law:{}:response", law.id));
         }
     }
     refs

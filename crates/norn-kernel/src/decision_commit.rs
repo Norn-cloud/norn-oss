@@ -27,9 +27,10 @@
 //!   the declared transition, verifies the object's current state is one of
 //!   its `from` states (`norn_ir::Lifecycle::fire`, the per-call semantics
 //!   `norn-checker` uses for `fire_transition`, with the same codes: a repeat
-//!   firing from the target state is refused too), and evaluates every guard with `norn-expr` against the
-//!   object's typed state (`self`) immediately before the change. A guard that
-//!   is false, errors, or is not boolean refuses the turn (fail closed).
+//!   firing from the target state is refused too), and evaluates every guard as
+//!   an admitted typed Core program against the object's typed state (`self`)
+//!   immediately before the change. A guard that is false, errors, or is not
+//!   boolean refuses the turn (fail closed).
 //!
 //! Every object the decision read and did not write becomes a
 //! compare-and-swap read expectation, and every written object a write
@@ -42,7 +43,7 @@
 //! [`code`]: DecisionRefusal::code
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use norn_checker::entity_instance::InstanceError;
 use norn_checker::entity_model::{EntityContext, EntityModel};
@@ -50,7 +51,7 @@ use norn_checker::property_codec::{self, PropertyCodecError};
 use norn_checker::{
     EffectiveKind, EffectiveLink, EffectiveObjectType, EffectiveProperty, effective_object_types,
 };
-use norn_expr::{EvaluationBudget, Expression, TurnFuel, Value as ExprValue};
+use norn_expr::TurnFuel;
 use norn_ir::{
     ConstraintClass, DataQualityOutcome, DataQualityRuleRef, DecisionOutput, FactChange,
     InterfaceDef, Invariant, InvariantId, InvariantOwner, Lifecycle, ObjectTypeDef,
@@ -84,7 +85,6 @@ pub(crate) use lifecycle_admission::{
 /// Stable platform rule for an exact retained property-domain declaration.
 pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
 
-mod expression_work;
 mod object_index;
 
 use object_index::ObjectTypeIndex;
@@ -114,20 +114,16 @@ pub struct TypeCatalog<'a> {
 
 /// Work a catalog derives from its object, interface, extension and
 /// property-type definitions alone, done once instead of once per checked
-/// row or per commit (ADMIT-CACHE-1): the effective model,
-/// compiled expressions, expression environments, prepared invariants and
-/// (ADMIT-CACHE-2) the law plan of each law set bound over them.
+/// row or per commit (ADMIT-CACHE-1): the effective model, admitted typed Core
+/// action caches, and (ADMIT-CACHE-2) the law plan of each law set bound
+/// over them.
 /// Builder methods that change those definitions start a new one;
 /// [`TypeCatalog::with_definition_work`] shares one across catalogs built
 /// over the same definitions (a cell model keeps one per definitions
-/// version). Its keys are names and expression sources, never addresses.
+/// version). Its keys are names and canonical program digests, never addresses.
 #[derive(Debug, Default)]
 pub struct DefinitionWork {
     effective_model: OnceLock<Result<EffectiveModel, norn_checker::EffectiveViewRefused>>,
-    expressions: Mutex<BTreeMap<String, Result<Arc<Expression>, String>>>,
-    base_environment: OnceLock<Result<Arc<norn_expr::ZenTypeEnv>, String>>,
-    environments: Mutex<BTreeMap<ObjectTypeName, Result<Arc<norn_expr::ZenTypeEnv>, String>>>,
-    admissions: Mutex<BTreeMap<(ObjectTypeName, String), Arc<norn_expr::PreparedAdmission>>>,
     actions: crate::action_commit::work::ActionWork,
     /// ADMIT-CACHE-2: the plan of each law set bound over these definitions.
     laws: crate::governing_laws::LawWork,
@@ -390,54 +386,6 @@ impl<'a> TypeCatalog<'a> {
             values.insert(name.to_owned(), value);
         }
         Ok(values)
-    }
-
-    /// How the invariant `expression` on `object_type` runs as a Boolean in
-    /// `env` (that type's [`Self::shared_expression_environment`]), decided
-    /// once per catalog.
-    pub(crate) fn prepared_invariant(
-        &self,
-        object_type: &ObjectTypeName,
-        expression: &Expression,
-        env: &norn_expr::ZenTypeEnv,
-    ) -> Arc<norn_expr::PreparedAdmission> {
-        let mut admissions = self
-            .work
-            .admissions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(
-            admissions
-                .entry((object_type.clone(), expression.source().to_owned()))
-                .or_insert_with(|| {
-                    Arc::new(expression.prepare_admitted(env, &norn_expr::Type::Bool))
-                }),
-        )
-    }
-
-    fn derive_base_expression_environment(&self) -> Result<norn_expr::ZenTypeEnv, String> {
-        norn_ir::counters::bump(norn_ir::counters::Counter::ExpressionEnvironmentBuilds);
-        let objects: Vec<_> = self.types.values().cloned().collect();
-        let interfaces: Vec<_> = self.interfaces.values().map(|d| (*d).clone()).collect();
-        let extensions: Vec<_> = self.extensions.iter().map(|d| (*d).clone()).collect();
-        let definitions = norn_expr::EntityDefinitions {
-            property_types: self.property_types,
-            object_types: &objects,
-            interfaces: &interfaces,
-            extensions: &extensions,
-        };
-        norn_expr::ZenTypeEnv::from_artifact_set_for_checking(
-            &definitions,
-            &BTreeSet::new(),
-            norn_expr::EnvOptions::default(),
-        )
-        .map_err(|errors| {
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        })
     }
 
     /// Materialize declared defaults without filling other absent properties
@@ -815,7 +763,7 @@ impl<'a> TypeCatalog<'a> {
                 let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
                     return Err(ObjectTypeName(interface_name.as_str().to_owned()));
                 };
-                let lineage = norn_expr::env::interface_lineage(interface, |name| {
+                let lineage = object_index::interface_lineage(interface, |name| {
                     self.interfaces.get(name.as_str()).copied()
                 })
                 .map_err(|name| ObjectTypeName(name.0))?;
@@ -883,7 +831,7 @@ impl<'a> TypeCatalog<'a> {
             .get(name)
             .copied()
             .ok_or_else(|| ObjectTypeName(name.to_owned()))?;
-        let lineage = norn_expr::env::interface_lineage(interface, |parent| {
+        let lineage = object_index::interface_lineage(interface, |parent| {
             self.interfaces.get(parent.as_str()).copied()
         })
         .map_err(|missing| ObjectTypeName(missing.0))?;
@@ -1124,7 +1072,7 @@ impl<'a> TypeCatalog<'a> {
                 let Some(interface) = self.interfaces.get(interface_name.as_str()).copied() else {
                     return Some(interface_name.clone());
                 };
-                if let Err(missing) = norn_expr::env::interface_lineage(interface, |name| {
+                if let Err(missing) = object_index::interface_lineage(interface, |name| {
                     self.interfaces.get(name.as_str()).copied()
                 }) {
                     return Some(missing);
@@ -2997,64 +2945,6 @@ pub(crate) fn fact_key(change: &FactChange) -> FactKey {
     }
 }
 
-/// The identity a `set` or `transition` writes: `key` itself, or, when the
-/// decision read no object under it, the one existing object in its read
-/// slice with the same key whose concrete type is a subtype of `key`'s type
-/// . Single-object and list-entry reads can both resolve to concrete
-/// subtype identities while a decision names a declared supertype; only an
-/// existing read identity authorizes that alias. Writes retain the version
-/// read, so compare-and-swap is unchanged.
-/// Evaluates one guard; `Ok` only for a boolean result.
-pub(crate) fn guard_holds(
-    source: &str,
-    context: &ExprValue,
-    fuel: &mut TurnFuel,
-    transition_budget: &mut u64,
-) -> Result<bool, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
-    let attempt = fuel.spend(|budget| {
-        let lent = EvaluationBudget::new(budget.units().min(*transition_budget));
-        let mut attempt = expression.evaluate_metered(context, lent);
-        attempt.units_used = attempt.units_used.min(lent.units());
-        attempt
-    });
-    *transition_budget = transition_budget.saturating_sub(attempt.units_used);
-    let evaluation = attempt.result.map_err(|error| error.to_string())?;
-    match evaluation.value() {
-        ExprValue::Bool(holds) => Ok(*holds),
-        other @ (ExprValue::Null
-        | ExprValue::Number(_)
-        | ExprValue::String(_)
-        | ExprValue::Array(_)
-        | ExprValue::Object(_)) => Err(format!("the guard evaluated to {other:?}, not a boolean")),
-    }
-}
-
-/// An object value as a typed `norn-expr` value. Numbers convert exactly or
-/// not at all.
-pub(crate) fn expr_value(value: &JsonValue) -> Result<ExprValue, String> {
-    Ok(match value {
-        JsonValue::Null => ExprValue::Null,
-        JsonValue::Bool(flag) => ExprValue::Bool(*flag),
-        JsonValue::Number(number) => ExprValue::Number(
-            number
-                .to_string()
-                .parse()
-                .map_err(|error: norn_expr::ExprError| error.to_string())?,
-        ),
-        JsonValue::String(text) => ExprValue::String(text.clone()),
-        JsonValue::Array(items) => {
-            ExprValue::Array(items.iter().map(expr_value).collect::<Result<_, _>>()?)
-        }
-        JsonValue::Object(entries) => ExprValue::Object(
-            entries
-                .iter()
-                .map(|(name, item)| expr_value(item).map(|item| (name.clone(), item)))
-                .collect::<Result<_, _>>()?,
-        ),
-    })
-}
-
 /// Each command record as one `perform` effect with turn-derived identity.
 fn commands(turn: &DecisionTurn, records: &[JsonObject]) -> Vec<Effect<JsonObject, JsonObject>> {
     records
@@ -3119,7 +3009,6 @@ mod field_authority_tests {
         FactKey, FactSlice, FactVersion, JsonObject, JsonValue, ObjectTypeDef, ObjectTypeName,
         TurnFuel, TypeCatalog, Working, fact_change::apply_change,
     };
-
     fn counter() -> ObjectTypeDef {
         serde_json::from_value(serde_json::json!({
             "name": "test.Counter", "properties": [{ "id": "total",
@@ -3127,7 +3016,6 @@ mod field_authority_tests {
         }))
         .unwrap()
     }
-
     fn working(key: &FactKey, values: &JsonObject) -> BTreeMap<FactKey, Working> {
         BTreeMap::from([(
             key.clone(),
@@ -3138,7 +3026,6 @@ mod field_authority_tests {
             },
         )])
     }
-
     fn apply(
         catalog: &TypeCatalog<'_>,
         working: &mut BTreeMap<FactKey, Working>,
@@ -3157,114 +3044,8 @@ mod field_authority_tests {
             &mut TurnFuel::default(),
         )
     }
-
     #[test]
     fn protected_and_refused_effective_view_rules_table() {
-        let obj = counter();
-        let cat = TypeCatalog::new([&obj]);
-        let key = FactKey::new("test.Counter", "one");
-        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
-        for origin in [
-            AdmissionOrigin::Command,
-            AdmissionOrigin::Observation,
-            AdmissionOrigin::OwnedRows,
-        ] {
-            let mut w = working(&key, &vals);
-            for (c, code) in [
-                (&ch[0], "decision.invalid_output"),
-                (&ch[4], "decision.object_exists"),
-            ] {
-                assert_eq!(
-                    apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
-                    code
-                );
-                let e = w.get(&key).unwrap();
-                assert!(e.values.as_ref() == Some(&vals) && !e.written);
-            }
-        }
-        let ref_cat = refused_catalog(&obj);
-        assert!(ref_cat.effective_view_refused(&obj.name));
-        for c in &ch[..4] {
-            let mut w = working(&key, &vals);
-            assert_eq!(
-                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
-                    .unwrap_err()
-                    .code(),
-                "decision.invalid_output"
-            );
-            let e = w.get(&key).unwrap();
-            assert!(e.values.as_ref() == Some(&vals) && !e.written);
-        }
-    }
-
-    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
-        let catalog = TypeCatalog::new([object]);
-        assert!(catalog.refuse_effective_view_for_test());
-        catalog
-    }
-
-    /// ACTOR-STAMP-1: a creator stamp admits exactly its own create, of its
-    /// own protected property, with its own principal, on the command path.
-    /// Every other protected write keeps refusing (FA-PROTECT-1).
-    #[test]
-    fn creator_stamp_admits_only_its_principal_on_its_own_create() {
-        let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-            "name": "test.Note", "properties": [{ "id": "owner",
-                "type": { "kind": "text" }, "protected": true }]
-        }))
-        .unwrap();
-        let catalog = TypeCatalog::new([&object]);
-        let key = FactKey::new("test.Note", "one");
-        let stamp = super::CreatorStamp {
-            key: key.clone(),
-            properties: BTreeSet::from(["owner".to_owned()]),
-            principal: "person:creator".to_owned(),
-        };
-        let create = |key: &FactKey, owner: &str| FactChange::Create {
-            object_type: key.object_type.clone(),
-            key: key.key.clone(),
-            values: JsonObject::from([("owner".to_owned(), JsonValue::String(owner.into()))]),
-        };
-        let command = AdmissionOrigin::Command;
-        let principal = stamp.principal.as_str();
-        let mut empty = BTreeMap::new();
-        assert!(
-            apply(
-                &catalog,
-                &mut empty,
-                &create(&key, principal),
-                command,
-                Some(&stamp)
-            )
-            .is_ok()
-        );
-        let other = FactKey::new("test.Note", "two");
-        for (target, owner, origin, stamp) in [
-            (&key, principal, command, None),
-            (&key, "person:spoofed", command, Some(&stamp)),
-            (&other, principal, command, Some(&stamp)),
-            (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
-        ] {
-            let change = create(target, owner);
-            let error = apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
-            assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
-        }
-        let values = JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
-        let mut working = working(&key, &values);
-        let overwrite = FactChange::Set {
-            object_type: key.object_type.clone(),
-            key: key.key.clone(),
-            property: norn_ir::PropertyId("owner".into()),
-            value: JsonValue::String("person:creator".into()),
-        };
-        let error = apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
-        assert_eq!(error.code(), "decision.invalid_output");
-        assert!(!working.get(&key).unwrap().written);
-    }
-
-    #[test]
-    fn refused_effective_view_keeps_the_implicit_checks() {
         let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
             "name": "test.Counter", "properties": [{ "id": "total",
                 "type": { "kind": "integer" } }]
@@ -3291,5 +3072,115 @@ mod field_authority_tests {
         let unknown = ObjectTypeName("test.Missing".to_owned());
         assert!(!refused.effective_view_refused(&unknown));
         assert!(!refused.has_invariants(&unknown).unwrap());
+        let obj = counter();
+        let cat = TypeCatalog::new([&obj]);
+        let key = FactKey::new("test.Counter", "one");
+        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
+        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let total = tc.draw(norn_testkit::hegel::generators::integers::<i64>());
+            let vals = JsonObject::from([("total".into(), JsonValue::from(total))]);
+            let origin =
+                match tc.draw(norn_testkit::hegel::generators::integers::<u8>().max_value(2)) {
+                    0 => AdmissionOrigin::Command,
+                    1 => AdmissionOrigin::Observation,
+                    _ => AdmissionOrigin::OwnedRows,
+                };
+            let mut w = working(&key, &vals);
+            for (c, code) in [
+                (&ch[0], "decision.invalid_output"),
+                (&ch[4], "decision.object_exists"),
+            ] {
+                assert_eq!(
+                    apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
+                    code
+                );
+                let e = w.get(&key).unwrap();
+                assert!(e.values.as_ref() == Some(&vals) && !e.written);
+            }
+        })
+        .run();
+        let ref_cat = refused_catalog(&obj);
+        assert!(ref_cat.effective_view_refused(&obj.name));
+        for c in &ch[..4] {
+            let mut w = working(&key, &vals);
+            assert_eq!(
+                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
+                    .unwrap_err()
+                    .code(),
+                "decision.invalid_output"
+            );
+            let e = w.get(&key).unwrap();
+            assert!(e.values.as_ref() == Some(&vals) && !e.written);
+        }
+    }
+    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
+        let catalog = TypeCatalog::new([object]);
+        assert!(catalog.refuse_effective_view_for_test());
+        catalog
+    }
+    #[test]
+    fn creator_stamp_admits_only_its_principal_on_its_own_create() {
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let creator = format!(
+                "person:{}",
+                tc.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
+            let object: ObjectTypeDef = serde_json::from_value(serde_json::json!({
+                "name": "test.Note", "properties": [{ "id": "owner",
+                    "type": { "kind": "text" }, "protected": true }]
+            }))
+            .unwrap();
+            let catalog = TypeCatalog::new([&object]);
+            let key = FactKey::new("test.Note", "one");
+            let stamp = super::CreatorStamp {
+                key: key.clone(),
+                properties: BTreeSet::from(["owner".to_owned()]),
+                principal: creator.clone(),
+            };
+            let create = |key: &FactKey, owner: &str| FactChange::Create {
+                object_type: key.object_type.clone(),
+                key: key.key.clone(),
+                values: JsonObject::from([("owner".to_owned(), JsonValue::String(owner.into()))]),
+            };
+            let command = AdmissionOrigin::Command;
+            let principal = stamp.principal.as_str();
+            let mut empty = BTreeMap::new();
+            assert!(
+                apply(
+                    &catalog,
+                    &mut empty,
+                    &create(&key, principal),
+                    command,
+                    Some(&stamp)
+                )
+                .is_ok()
+            );
+            let other = FactKey::new("test.Note", "two");
+            for (target, owner, origin, stamp) in [
+                (&key, principal, command, None),
+                (&key, "person:spoofed", command, Some(&stamp)),
+                (&other, principal, command, Some(&stamp)),
+                (&key, principal, AdmissionOrigin::Observation, Some(&stamp)),
+            ] {
+                let change = create(target, owner);
+                let error =
+                    apply(&catalog, &mut BTreeMap::new(), &change, origin, stamp).unwrap_err();
+                assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
+            }
+            let values = JsonObject::from([("owner".into(), JsonValue::String(principal.into()))]);
+            let mut working = working(&key, &values);
+            let overwrite = FactChange::Set {
+                object_type: key.object_type.clone(),
+                key: key.key.clone(),
+                property: norn_ir::PropertyId("owner".into()),
+                value: JsonValue::String(creator),
+            };
+            let error =
+                apply(&catalog, &mut working, &overwrite, command, Some(&stamp)).unwrap_err();
+            assert_eq!(error.code(), "decision.invalid_output");
+            assert!(!working.get(&key).unwrap().written);
+        })
+        .run();
     }
 }

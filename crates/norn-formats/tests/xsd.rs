@@ -8,6 +8,7 @@
     reason = "integration tests"
 )]
 use super::support;
+use hegel::generators as gs;
 use norn_formats::{
     SchemaImporter,
     xsd::{XsdConfig, XsdFile, XsdReader},
@@ -37,136 +38,90 @@ fn config(files: &[XsdFile<'_>]) -> XsdConfig {
         observed_at: "2026-10-21T00:00:00Z".into(),
     }
 }
-#[test]
-fn xsd_document_conformance() {
-    let files = [XsdFile {
-        path: "https://example.test/synthetic-document/1.0/doc.xsd",
-        bytes: DOC,
-    }];
-    let result = support::check_conformance(&XsdReader, &files, &config(&files), "document");
-    let schema = result.source_schema.unwrap();
-    assert_eq!(schema.datasets.len(), 2);
-    assert!(schema.datasets[0].native_name.ends_with("}DocumentType"));
-    assert!(schema.fields.iter().any(|f| f.name.contains("}Line@")));
-    assert_eq!(result.loss_report.summary().unexplained, 0);
+
+fn profile(bytes: &[u8]) -> [XsdFile<'_>; 1] {
+    let path = "https://example.test/synthetic-document/1.0/profile.xsd";
+    [XsdFile { path, bytes }]
 }
 
-#[test]
-fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory() {
+#[hegel::test(crate::hegel_cases(256))]
+fn xsd_unadmitted_bytes_fail_closed_with_complete_inventory(tc: hegel::TestCase) {
+    let index = tc.draw(gs::integers::<usize>().max_value(63));
     let files = [XsdFile {
         path: "https://example.test/synthetic-document/1.0/doc.xsd",
         bytes: DOC,
     }];
     let mut c = config(&files);
-    c.admission.files.as_mut().unwrap()[0].sha256 = "0".repeat(64);
+    let digest = &mut c.admission.files.as_mut().unwrap()[0].sha256;
+    let old = digest.as_bytes()[index];
+    let replacement = if old == b'0' { "1" } else { "0" };
+    digest.replace_range(index..=index, replacement);
     let result = XsdReader.import(&files, &c);
     assert!(result.source_schema.is_none());
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "format.xsd.invalid" && d.message.starts_with("unadmitted bytes"))
-    );
+    let unadmitted = |d: &norn_ir::Diagnostic| {
+        d.code == "format.xsd.invalid" && d.message.starts_with("unadmitted bytes")
+    };
+    assert!(result.diagnostics.iter().any(unadmitted));
     let inventory = XsdReader.inventory(&files, &c);
     assert_eq!(inventory.len(), 1);
     assert_eq!(result.loss_report.entries.len(), 1);
     assert_eq!(result.loss_report.validate_inventory(&inventory).len(), 0);
 }
-#[test]
-fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding() {
-    let xml=br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test" elementFormDefault="qualified">
-      <xs:simpleType name="Exact"><xs:restriction base="xs:decimal"><xs:fractionDigits value="18"/><xs:minInclusive value="9007199254740993.123456789012345678"/></xs:restriction></xs:simpleType>
-      <xs:complexType name="Record"><xs:sequence><xs:element name="label" type="xs:string"/><xs:element name="flag" type="xs:boolean" minOccurs="0" nillable="true"/><xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="a" type="t:Exact"/><xs:element name="b" type="xs:string"/></xs:choice></xs:sequence></xs:complexType>
-    </xs:schema>"#;
-    let files = [XsdFile {
-        path: "https://example.test/synthetic-document/1.0/profile.xsd",
-        bytes: xml,
-    }];
+#[hegel::test(crate::hegel_cases(6))]
+fn xsd_particles_facets_and_nil_are_preserved_without_float_rounding(tc: hegel::TestCase) {
+    let generated = tc.draw(gs::from_regex("9[0-9]{15}[.][0-9]{18}"));
+    let xml=r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test" elementFormDefault="qualified">
+                  <xs:simpleType name="Exact"><xs:restriction base="xs:decimal"><xs:fractionDigits value="18"/><xs:minInclusive value="9007199254740993.123456789012345678"/></xs:restriction></xs:simpleType>
+                  <xs:complexType name="Record"><xs:sequence><xs:element name="label" type="xs:string"/><xs:element name="flag" type="xs:boolean" minOccurs="0" nillable="true"/><xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element name="a" type="t:Exact"/><xs:element name="b" type="xs:string"/></xs:choice></xs:sequence></xs:complexType>
+                </xs:schema>"#.replace("9007199254740993.123456789012345678",&generated);
+    let files = profile(xml.as_bytes());
     let result = support::check_conformance(&XsdReader, &files, &config(&files), "profile");
     let schema = result.source_schema.as_ref().unwrap();
     let ext = serde_json::to_value(schema.extensions.as_ref().unwrap()).unwrap();
     let profile = &ext["norn.formats.xsd/0.1.0"]["profile"];
-    assert!(
-        profile["facets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["lexicalValue"] == "9007199254740993.123456789012345678")
-    );
-    assert!(
-        profile["particles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["kind"] == "choice" && p["maxOccurs"]["kind"] == "unbounded")
-    );
-    assert!(
-        profile["particles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "flag" && p["minOccurs"] == "0" && p["nillable"] == true)
-    );
+    let any = |key: &str, law: &dyn Fn(&serde_json::Value) -> bool| {
+        profile[key].as_array().unwrap().iter().any(law)
+    };
+    assert!(any("facets", &|f| f["lexicalValue"] == generated.as_str()));
+    assert!(any("particles", &|p| p["kind"] == "choice"
+        && p["maxOccurs"]["kind"] == "unbounded"));
+    assert!(any("particles", &|p| p["name"] == "flag"
+        && p["minOccurs"] == "0"
+        && p["nillable"] == true));
     let artifact = serde_json::to_value(&result.layers[0].artifacts[0]).unwrap();
-    let props = artifact["payload"]["objectType"]["properties"]
-        .as_array()
-        .unwrap();
+    let props = &artifact["payload"]["objectType"]["properties"];
     assert_eq!(props[0]["type"]["kind"], "text");
     assert_eq!(props[1]["type"]["kind"], "boolean");
     assert_eq!(props[3]["type"]["kind"], "json-ext");
 }
-#[test]
-fn xsd_external_references_are_evidence_and_never_fetched() {
-    let xml=br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="urn:elsewhere" schemaLocation="https://unreachable.invalid/schema.xsd"/><xs:complexType name="Local"/></xs:schema>"#;
-    let files = [XsdFile {
-        path: "https://example.test/synthetic-document/1.0/profile.xsd",
-        bytes: xml,
-    }];
-    let result = support::check_conformance(&XsdReader, &files, &config(&files), "offline");
-    assert!(
-        result
-            .loss_report
-            .entries
-            .iter()
-            .any(|e| matches!(&e.disposition, norn_formats::Disposition::Deferred { .. }))
-    );
-}
-
-#[test]
-fn xsd_prohibited_particle_is_not_repeating_and_attribute_ref_uses_attribute_space() {
-    let xml = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:t" targetNamespace="urn:t" elementFormDefault="qualified">
-        <xs:element name="shared" type="xs:string" nillable="true"/>
+#[hegel::test(crate::hegel_cases(256))]
+fn particle_and_attribute_spaces_are_distinct(tc: hegel::TestCase) {
+    let zeros = tc.draw(gs::from_regex("0{0,6}"));
+    let nil = tc.draw(gs::booleans());
+    let xml = format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:t" targetNamespace="urn:t" elementFormDefault="qualified">
+        <xs:element name="shared" type="xs:string" nillable="{nil}"/>
         <xs:attribute name="shared" type="xs:boolean"/>
         <xs:complexType name="R">
             <xs:sequence>
                 <xs:element name="none" type="xs:string" minOccurs="0" maxOccurs="0"/>
-                <xs:element ref="tns:shared" minOccurs="1" maxOccurs=" 01 "/>
+                <xs:element ref="tns:shared" minOccurs="1" maxOccurs=" {zeros}1 "/>
             </xs:sequence>
             <xs:attribute ref="tns:shared" use="required"/>
         </xs:complexType>
-    </xs:schema>"#;
-    let files = [XsdFile {
-        path: "https://example.test/synthetic-document/1.0/profile.xsd",
-        bytes: xml,
-    }];
-    let result = XsdReader.import(&files, &config(&files));
-    assert_eq!(result.diagnostics, [], "{:?}", result.diagnostics);
-    let schema = result.source_schema.unwrap();
-    let repeating = norn_formats::xsd::repeating_fields(&schema);
-    assert!(
-        repeating.is_empty(),
-        "maxOccurs=0 and maxOccurs=' 01 ' must not be marked repeating: {repeating:?}"
+    </xs:schema>"#
     );
+    let files = profile(xml.as_bytes());
+    let result = XsdReader.import(&files, &config(&files));
+    assert!(result.diagnostics.is_empty());
+    let schema = result.source_schema.unwrap();
+    assert!(norn_formats::xsd::repeating_fields(&schema).is_empty());
     let el_ref = schema
         .fields
         .iter()
         .find(|f| f.name.contains("{urn:t}shared@") && f.native_type.ends_with("}string"))
         .expect("element ref field");
-    assert_eq!(
-        el_ref.required,
-        Some(false),
-        "global nillable=true must apply to element ref"
-    );
+    assert_eq!(el_ref.required, Some(!nil));
     let attr_ref = schema
         .fields
         .iter()

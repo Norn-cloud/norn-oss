@@ -13,9 +13,7 @@ use super::def_helpers::{
     DefinitionCompiler, INTERFACES, LoweredDef, Members, OBJECT_TYPES, PENDING_SOURCE_SHA256,
     SOURCE_SCHEMA,
 };
-use super::types::{
-    CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked, is_string_literal_like,
-};
+use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::ExpansionBudget;
 
 type ArtifactPin = (String, String);
@@ -255,12 +253,9 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
-    ) -> Result<String, CompileError> {
-        let e = self.deref(checker, input)?;
-        if is_string_literal_like(e) {
-            return self.string(checker, e);
-        }
-        self.zen(checker, expansion, input, "input")
+        require_boolean: bool,
+    ) -> Result<Value, CompileError> {
+        self.core_expr(checker, expansion, input, "input", require_boolean)
     }
 
     fn compile_object_map(
@@ -324,24 +319,26 @@ impl DefinitionCompiler<'_> {
         if let Some(w) = m.get("when") {
             obj.insert(
                 "when".to_owned(),
-                Value::String(self.zen(checker, expansion, w, "input")?),
+                self.mapping_expression(checker, expansion, w, true)?,
             );
         }
         obj.insert(
             "subject".to_owned(),
-            Value::String(self.mapping_expression(
+            self.mapping_expression(
                 checker,
                 expansion,
                 Self::member(&m, "subject", item)?,
-            )?),
+                false,
+            )?,
         );
         obj.insert(
             "sourceRecord".to_owned(),
-            Value::String(self.mapping_expression(
+            self.mapping_expression(
                 checker,
                 expansion,
                 Self::member(&m, "sourceRecord", item)?,
-            )?),
+                false,
+            )?,
         );
         self.append_object_map_tables(checker, expansion, &m, &mut obj)?;
         Ok((
@@ -393,7 +390,7 @@ impl DefinitionCompiler<'_> {
         for (key, allowed, required) in [
             (
                 "properties",
-                ["property", "value"].as_slice(),
+                ["property", "value", "nested"].as_slice(),
                 ["property", "value"].as_slice(),
             ),
             (
@@ -424,28 +421,60 @@ impl DefinitionCompiler<'_> {
                     let mut row = Map::new();
                     for &field in allowed {
                         if let Some(v_node) = rec.get(field) {
-                            let val = if key == "properties" && field == "value" {
-                                self.mapping_expression(checker, expansion, v_node)?
-                            } else {
-                                self.string(checker, v_node)?
+                            let val = match (key, field) {
+                                ("properties", "value")
+                                | ("links", "key")
+                                | ("lifecycles", "state" | "transition") => {
+                                    self.mapping_expression(checker, expansion, v_node, false)?
+                                }
+                                ("properties", "nested") => {
+                                    let nm = self.closed_record(
+                                        checker,
+                                        v_node,
+                                        &["field", "where"],
+                                        &["field", "where"],
+                                    )?;
+                                    let mut nested_obj = Map::new();
+                                    nested_obj.insert(
+                                        "field".to_owned(),
+                                        Value::String(self.string(
+                                            checker,
+                                            Self::member(&nm, "field", v_node)?,
+                                        )?),
+                                    );
+                                    nested_obj.insert(
+                                        "where".to_owned(),
+                                        self.mapping_expression(
+                                            checker,
+                                            expansion,
+                                            Self::member(&nm, "where", v_node)?,
+                                            true,
+                                        )?,
+                                    );
+                                    Value::Object(nested_obj)
+                                }
+                                _ => {
+                                    let text = self.string(checker, v_node)?;
+                                    if key == "gaps"
+                                        && field == "reason"
+                                        && !matches!(
+                                            text.as_str(),
+                                            "not_in_source"
+                                                | "defaulted"
+                                                | "deferred"
+                                                | "derived_elsewhere"
+                                        )
+                                    {
+                                        return Err(CompileError::new(
+                                            "NORN-FLOW-LITERAL",
+                                            "a gap reason is not_in_source, defaulted, deferred, or derived_elsewhere",
+                                            list_node,
+                                        ));
+                                    }
+                                    Value::String(text)
+                                }
                             };
-                            if key == "gaps"
-                                && field == "reason"
-                                && !matches!(
-                                    val.as_str(),
-                                    "not_in_source"
-                                        | "defaulted"
-                                        | "deferred"
-                                        | "derived_elsewhere"
-                                )
-                            {
-                                return Err(CompileError::new(
-                                    "NORN-FLOW-LITERAL",
-                                    "a gap reason is not_in_source, defaulted, deferred, or derived_elsewhere",
-                                    list_node,
-                                ));
-                            }
-                            row.insert(field.to_owned(), Value::String(val));
+                            row.insert(field.to_owned(), val);
                         }
                     }
                     rows.push(Value::Object(row));

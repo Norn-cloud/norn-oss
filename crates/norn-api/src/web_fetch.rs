@@ -2,19 +2,19 @@
 //! page per call, decided here and fetched by a host's egress client, never
 //! by the kernel.
 //!
-//! [`WebFetchPolicy`] fails closed: an empty or unlisted domain, a scheme
+//! `WebFetchPolicy` fails closed: an empty or unlisted domain, a scheme
 //! other than HTTPS, credentials in the URL, an IP literal and an internal
 //! host name are refused before a connection opens, and the body is refused
 //! once it passes the byte cap. The host's transport resolves the admitted
 //! name itself and refuses any internal address (loopback, private,
 //! link-local, cloud metadata) it resolves to, with no proxy or redirect, as
 //! `norn-cell-rivet`'s pinned egress client does. A
-//! [`WebFetchReach::LocalStub`] policy admits plain HTTP and loopback for
+//! `WebFetchReach::LocalStub` policy admits plain HTTP and loopback for
 //! deterministic local test stubs only.
 //!
-//! [`receipt`] turns an admitted response into clean text with a SHA-256
+//! `receipt` turns an admitted response into clean text with a SHA-256
 //! evidence digest of the exact bytes read, stamped
-//! [`IntegrityLevel::Untrusted`] under the [`UNTRUSTED_WEB_MARKING`] marking:
+//! `IntegrityLevel::Untrusted` under the `UNTRUSTED_WEB_MARKING` marking:
 //! a host that keeps fetched content records it under that marking, so every
 //! value read from it is untrusted and reaches governed state only through an
 //! approved `Norn.endorse`.
@@ -582,32 +582,46 @@ fn tidy(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use hegel::generators as gs;
     use norn_ir::v2::label::IntegrityLevel::Untrusted;
 
     use super::{WebFetchDomains as D, tool_result};
     use super::{WebFetchPolicy, html_to_text, receipt};
     use serde_json::json;
 
-    #[test]
-    fn the_policy_fails_closed_and_pages_become_untrusted_text() {
+    #[hegel::test(crate::hegel_cases(64))]
+    fn the_policy_fails_closed_and_pages_become_untrusted_text(tc: hegel::TestCase) {
+        let scheme = tc.draw(gs::from_regex("https|http|ftp"));
+        let credentials = tc.draw(gs::booleans());
+        let host = tc.draw(gs::from_regex(
+            r"([a-z]{1,4}[.]){0,2}(docs[.]example[.]com|example[.]org|example[.]com)|localhost|metadata|169[.]254[.]169[.]254|\[fd00::1\]",
+        ));
         let policy = WebFetchPolicy::new(["docs.example.com", "*.example.org"]).expect("policy");
-        let refused = |url: &str| policy.admit(url).err().map(|e| format!("{e:?}"));
-        for (url, want) in [
-            ("https://docs.example.com/a", ""),
-            ("https://a.b.example.org/", ""),
-            ("https://example.org/", "NotAllowlisted"),
-            ("https://docs.example.com.evil.com/", "NotAllowlisted"),
-            ("http://docs.example.com/", "Scheme"),
-            ("file:///etc/passwd", "Scheme"),
-            ("https://u:p@docs.example.com/", "Credentials"),
-            ("https://169.254.169.254/latest", "IpLiteral"),
-            ("https://[fd00::1]/", "IpLiteral"),
-            ("https://localhost/", "InternalHost"),
-            ("https://metadata/", "InternalHost"),
-        ] {
-            let got = refused(url).unwrap_or_default();
-            assert_eq!(got.split(' ').next(), Some(want), "{url}");
-        }
+        let userinfo = if credentials { "u:p@" } else { "" };
+        let url = format!("{scheme}://{userinfo}{host}/p");
+        let got = policy.admit(&url).err().map(|e| format!("{e:?}"));
+        let listed = host == "docs.example.com"
+            || host
+                .strip_suffix(".example.org")
+                .is_some_and(|head| !head.is_empty());
+        let want = if scheme != "https" {
+            "Scheme"
+        } else if credentials {
+            "Credentials"
+        } else if host.starts_with(['1', '[']) {
+            "IpLiteral"
+        } else if matches!(host.as_str(), "localhost" | "metadata") {
+            "InternalHost"
+        } else if listed {
+            ""
+        } else {
+            "NotAllowlisted"
+        };
+        assert_eq!(
+            got.unwrap_or_default().split([' ', '{']).next(),
+            Some(want),
+            "{url}"
+        );
         let none = WebFetchPolicy::new([""; 0]).expect("empty");
         assert!(none.admit("https://x.org/").is_err() && WebFetchPolicy::new(["x/"]).is_err());
         let url = policy.admit("https://docs.example.com/a").expect("url");

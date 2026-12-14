@@ -19,13 +19,13 @@
 use std::convert::Infallible;
 use std::fmt;
 
+use hegel::TestCase;
 use norn_kernel::{
     Command, CommandId, Decider, Decision, DecisionOf, Effect, Observations, Timer, TimerId, step,
 };
-use proptest::prelude::*;
-use proptest::test_runner::TestCaseError;
 
-use crate::laws::{Checkable, EffectOf, Trace, drive};
+use crate::draw;
+use crate::laws::{Checkable, EffectOf, Trace, drive, law_eq};
 use crate::model::{DeciderModel, EventOf, InputOf, Prediction, StateOf, Turn};
 
 /// A value from the left or the right component.
@@ -224,12 +224,12 @@ where
         (MA::initial_model(), MB::initial_model())
     }
 
-    fn inputs(model: &Self::Model) -> BoxedStrategy<InputOf<Self>> {
-        prop_oneof![
-            MA::inputs(&model.0).prop_map(Either::Left),
-            MB::inputs(&model.1).prop_map(Either::Right),
-        ]
-        .boxed()
+    fn inputs(model: &Self::Model, tc: &TestCase) -> InputOf<Self> {
+        if draw::pick(tc, &[1, 1]) == 0 {
+            Either::Left(MA::inputs(&model.0, tc))
+        } else {
+            Either::Right(MB::inputs(&model.1, tc))
+        }
     }
 
     fn predict(
@@ -333,7 +333,7 @@ pub fn product_is_interleaving<A, B, P>(
     b: &B,
     initial: &(A::State, B::State),
     turns: &[Turn<Either<A::Input, B::Input>>],
-) -> Result<(), TestCaseError>
+) -> Result<(), String>
 where
     A: Checkable,
     B: Checkable,
@@ -383,7 +383,7 @@ where
                 component.accepted
             }),
         };
-        prop_assert_eq!(
+        law_eq!(
             Some(record.accepted),
             component,
             "law violated (composition): the product and its component disagree on turn {} ({:?})",
@@ -393,7 +393,7 @@ where
 
         let (left_state, left_ledger) = component_prefix(&left, left_done);
         let (right_state, right_ledger) = component_prefix(&right, right_done);
-        prop_assert_eq!(
+        law_eq!(
             state,
             &(left_state.clone(), right_state.clone()),
             "law violated (composition): after turn {} the product's state is not the pair of component states ({:?})",
@@ -403,19 +403,19 @@ where
         let ledger = whole.ledger.get(..record.ledger_len).unwrap_or_default();
         let ledger_left: Vec<_> = ledger.iter().cloned().filter_map(Either::left).collect();
         let ledger_right: Vec<_> = ledger.iter().cloned().filter_map(Either::right).collect();
-        prop_assert_eq!(
+        law_eq!(
             ledger_left.as_slice(),
             left_ledger,
             "law violated (composition): after turn {} the product's left ledger differs from the left component's",
             ix
         );
-        prop_assert_eq!(
+        law_eq!(
             ledger_right.as_slice(),
             right_ledger,
             "law violated (composition): after turn {} the product's right ledger differs from the right component's",
             ix
         );
-        prop_assert_eq!(
+        law_eq!(
             whole.effects.get(..record.effects_len).unwrap_or_default(),
             expected_effects.as_slice(),
             "law violated (composition): after turn {} the product's effects are not the components' re-tagged effects",

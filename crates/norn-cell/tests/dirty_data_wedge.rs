@@ -1,12 +1,13 @@
-//! Multi-source mapping, disagreement, quarantine, and query parity on SQLite.
 #![cfg(feature = "native")]
 use super::common::AllowAll;
 use super::{builders::install_input, governed_create::action_request};
+use crate::core_builders;
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};
 use norn_cell::mapping_bundle::MappingInput;
 use norn_cell::{
-    AdmittedDefinitions, CellError, CellStore, InstalledDefinitionInput, KnowledgeCutoff,
+    AdmittedDefinitions, CellError, HostStore, InstalledDefinitionInput, KnowledgeCutoff,
     MAIN_WORLD, MappingOutcome, Model, SourceDisagreement, SourceDisagreementCount,
     SourceDisagreementCounts, SqliteCell, StoreOptions,
 };
@@ -20,7 +21,6 @@ use norn_kernel::{
     CellCommit, CellHost, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LinkKey,
     LinkMutation, LinkWrite, LogicalTime, ObservationEvent, ObservationId, Observed,
 };
-use norn_testkit::insta;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,7 +85,7 @@ fn install(artifacts: &[ArtifactEnvelope], label: &str, time: u64) -> InstalledD
 
 fn cell(path: &Path, artifacts: &[ArtifactEnvelope], label: &str) -> Cell {
     let model = model(artifacts);
-    let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+    let mut store = HostStore::open(path, model.clone(), StoreOptions::default()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(model, install(artifacts, label, CLOCK), None, SCOPE)
@@ -231,7 +231,7 @@ fn snapshot(system: &str) -> Value {
     read(registry().join(format!("packs/{system}/synthetic.json")))
 }
 fn commits(cell: &Cell) -> u64 {
-    cell.store().export_commit_count().expect("commit count")
+    cell.owner().export_commit_count().expect("commit count")
 }
 fn advance(cell: &mut Cell) {
     cell.advance_to(LogicalTime::from_millis(CLOCK.saturating_add(
@@ -279,7 +279,7 @@ fn load(cell: &mut Cell, system: &str) {
 
 fn write(cell: &mut Cell, kind: &str, key: &str, version: u64, mutation: FactMutation) {
     let links = if matches!(mutation, FactMutation::Delete) {
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .links_touching(MAIN_WORLD, kind, key)
             .expect("attached links")
@@ -323,7 +323,7 @@ fn write(cell: &mut Cell, kind: &str, key: &str, version: u64, mutation: FactMut
 }
 
 fn disagreement(cell: &Cell, key: &str, property: &str) -> Vec<SourceDisagreement> {
-    cell.store()
+    cell.owner()
         .read()
         .source_disagreements(MAIN_WORLD, HOLDING, key, None)
         .expect("disagreements")
@@ -360,14 +360,15 @@ fn quarantine(outcome: MappingOutcome, code: &str, field: Option<&str>) {
     }
 }
 
-#[test]
-fn mapping_gap_walkback_stops_at_tombstones() {
+#[hegel::test(cases(5))]
+fn mapping_gap_walkback_stops_at_tombstones(tc: TestCase) {
+    let event = draw(&tc, "source-[a-z]{3,24}");
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = three_systems(&dir.path().join("tombstone.sqlite"), true);
     load(&mut cell, "erpnext");
     write(&mut cell, HOLDING, NORTH, 1, FactMutation::Delete);
     for (key, shop_event, odoo_event) in [
-        (NORTH, "recreate-shopify", "odoo-1"),
+        (NORTH, event.as_str(), "odoo-1"),
         (SOUTH, "shopify-south-gap", "odoo-south"),
     ] {
         assert_eq!(
@@ -375,7 +376,7 @@ fn mapping_gap_walkback_stops_at_tombstones() {
             MappingOutcome::Landed
         );
         if key == NORTH {
-            let reader = cell.store().read();
+            let reader = cell.owner().read();
             let row = reader
                 .object(MAIN_WORLD, HOLDING, key)
                 .expect("read")
@@ -462,7 +463,7 @@ struct Stock {
     context: QueryContext,
 }
 impl Stock {
-    fn new(store: &CellStore) -> Self {
+    fn new(store: &HostStore) -> Self {
         let plan = stock_plan();
         let context = context(CLOCK.saturating_add(86_400_000));
         let view = IncrementalQuestion::rebuild(store, &plan, context.clone(), |_| Ok(true))
@@ -474,7 +475,7 @@ impl Stock {
         }
     }
 
-    fn exact(&self, store: &CellStore) -> QueryResult {
+    fn exact(&self, store: &HostStore) -> QueryResult {
         let mut result = store
             .evaluate_question(&self.plan, self.context.clone(), |_| Ok(true))
             .expect("recompute");
@@ -485,25 +486,26 @@ impl Stock {
     fn check(&mut self, cell: &Cell) -> QueryResult {
         let result = self
             .view
-            .advance(cell.store(), self.context.clone(), |_| Ok(true))
+            .advance(cell.owner(), self.context.clone(), |_| Ok(true))
             .expect("advance")
             .clone();
         assert!(!self.view.was_rebuilt());
-        assert_eq!(result, self.exact(cell.store()));
+        assert_eq!(result, self.exact(cell.owner()));
         result
     }
 }
 
-#[test]
-fn source_flips_and_steward_reviews_stay_incremental_across_reopen() {
+#[hegel::test(cases(5))]
+fn source_flips_and_steward_reviews_stay_incremental_across_reopen(tc: TestCase) {
+    let event = draw(&tc, "source-[a-z]{3,24}");
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("reviews.sqlite");
     let mut cell = three_systems(&path, false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
     assert_eq!(stock.view.result().source_disagreements, None);
     assert_eq!(
-        SHOP.land(&mut cell, "shop-flip", "1", &SHOP.row(NORTH, json!({}))),
+        SHOP.land(&mut cell, event.as_str(), "1", &SHOP.row(NORTH, json!({}))),
         MappingOutcome::Landed
     );
     let disputed = SourceDisagreementCounts {
@@ -536,25 +538,26 @@ fn source_flips_and_steward_reviews_stay_incremental_across_reopen() {
         );
         assert_eq!(stock.check(&cell).source_disagreements, expected);
     }
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     drop(cell);
-    let reopened = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
+    let reopened = HostStore::open(&path, model, StoreOptions::default()).expect("reopen");
     let view =
         IncrementalQuestion::rebuild(&reopened, &stock.plan, stock.context.clone(), |_| Ok(true))
             .expect("rebuild");
     assert_eq!(view.result(), &stock.exact(&reopened));
 }
 
-#[test]
-fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
+#[hegel::test(cases(5))]
+fn duplicates_conflicts_and_non_nfc_identity_do_not_publish(tc: TestCase) {
+    let event = draw(&tc, "source-[a-z]{3,24}");
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = three_systems(&dir.path().join("inbox.sqlite"), false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
     let input = ERP.input("snapshot");
     let mut row = ERP.row(NORTH, json!({"modified":"2026-11-04T09:00:00Z"}));
     let alias = alias(&row);
-    let original = raw(ERP.0, &alias, ("ev-redeliver", "1", 50_000), &row);
+    let original = raw(ERP.0, &alias, (event.as_str(), "1", 50_000), &row);
     for (fresh, expected) in [
         (true, MappingOutcome::Landed),
         (false, MappingOutcome::AlreadyLanded),
@@ -565,7 +568,7 @@ fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
     stock.check(&cell);
     let before = commits(&cell);
     row["quantity"] = json!("999");
-    let conflict = raw(ERP.0, &alias, ("ev-redeliver", "1", 51_000), &row);
+    let conflict = raw(ERP.0, &alias, (event.as_str(), "1", 51_000), &row);
     let (id, fresh, outcome) = ingest(&mut cell, &conflict, &input);
     assert!(fresh && id.starts_with("mapping-conflict:"));
     assert!(matches!(outcome, MappingOutcome::Quarantined(_)));
@@ -589,7 +592,7 @@ fn duplicates_conflicts_and_non_nfc_identity_do_not_publish() {
         MappingOutcome::Quarantined(_)
     ));
     assert!(
-        cell.store()
+        cell.owner()
             .read()
             .object(MAIN_WORLD, HOLDING, west)
             .expect("row")
@@ -605,14 +608,16 @@ fn weeks(result: &QueryResult, week: &str, on_hand: bool) -> Option<String> {
         .map(|(_, row)| row.totals[0].canonical())
 }
 
-#[test]
-fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
+#[hegel::test(cases(5))]
+fn out_of_order_snapshots_and_late_corrections_obey_both_clocks(tc: TestCase) {
+    let newer = draw(&tc, 100u32..200);
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = three_systems(&dir.path().join("out-of-order.sqlite"), false);
     load(&mut cell, "erpnext");
-    let mut stock = Stock::new(cell.store());
+    let mut stock = Stock::new(cell.owner());
+    let value = newer.to_string();
     for (event, version, time, quantity) in [
-        ("ooo-new", "20", "2026-11-10T10:00:00Z", "140"),
+        ("ooo-new", "20", "2026-11-10T10:00:00Z", value.as_str()),
         ("ooo-old", "10", "2026-10-20T10:00:00Z", "250"),
     ] {
         let row = ERP.row(NORTH, json!({"quantity":quantity,"modified":time}));
@@ -625,16 +630,19 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
     let result = stock.view.result();
     let totals =
         ["2026-10-19", "2026-11-09"].map(|week| weeks(result, week, true).expect("week total"));
-    insta::assert_snapshot!(format!("{totals:?}"), @r#"["250", "340"]"#);
+    assert_eq!(
+        totals,
+        ["250".to_owned(), newer.saturating_add(200).to_string()]
+    );
 
     let mut cell = three_systems(&dir.path().join("knowledge.sqlite"), false);
     load(&mut cell, "erpnext");
     let cutoff = |cell: &Cell| KnowledgeCutoff {
         recorded_at: cell.now(),
-        frontier: cell.store().verified_head().expect("head").commits,
+        frontier: cell.owner().verified_head().expect("head").commits,
     };
     let answer = |cell: &Cell, cutoff: KnowledgeCutoff| {
-        cell.store().evaluate_question_known_at(
+        cell.owner().evaluate_question_known_at(
             &stock.plan,
             context(cutoff.recorded_at.as_millis()),
             cutoff,
@@ -673,7 +681,7 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
 }
 
 fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
-    cell.store()
+    cell.owner()
         .read()
         .authoritative_object(MAIN_WORLD, kind, key)
         .expect("authoritative")
@@ -681,7 +689,7 @@ fn authoritative(cell: &Cell, kind: &str, key: &str) -> bool {
 }
 
 fn findings(cell: &Cell, kind: &str, key: &str) -> Vec<DataQualityFinding> {
-    cell.store()
+    cell.owner()
         .read()
         .observation_findings(MAIN_WORLD, kind, key)
         .expect("findings")
@@ -733,27 +741,46 @@ fn account_feed(system: &str, name: &str, kind: &str) -> [ArtifactEnvelope; 2] {
     let interface = format!("{INTERFACE}.interface");
     let dependency =
         |id: &str, kind| json!({"artifactId":id,"kind":kind,"required":true,"version":"0.1.0"});
-    let properties = [
-        ("id", "id"),
-        ("display_name", "name"),
-        ("credit_limit", "credit_limit"),
+    let mut properties = vec![
+        core_builders::property_map("id", core_builders::read_input_text("id")),
+        core_builders::property_map("display_name", core_builders::read_input_text("name")),
     ];
-    let properties = properties[..length]
-        .iter()
-        .map(|(property, field)| json!({"property":property,"value":format!("input.{field}")}))
-        .collect::<Vec<_>>();
+    if system == "billing" {
+        properties.push(core_builders::property_map(
+            "credit_limit",
+            core_builders::read_input_decimal("credit_limit", 2),
+        ));
+    }
+    let map_id = if system == "billing" {
+        "enterprise_account"
+    } else {
+        "account"
+    };
+    let mapping_ir = core_builders::generic_mapping(
+        norn_ir::mapping::SourceBinding {
+            schema_id: pin.artifact_id,
+            version: pin.version,
+            sha256: pin.sha256,
+        },
+        vec![interface.clone()],
+        vec![core_builders::object_map(
+            map_id,
+            name,
+            (&entity, &interface),
+            (
+                core_builders::read_input_text("id"),
+                core_builders::prefix_input_text(&format!("{system}/demo/{name}/"), "id"),
+            ),
+            properties,
+            Vec::new(),
+        )],
+    );
     let mapping = envelope(
         &format!("{system}.feed.mapping"),
         "mapping",
-        json!({
-            "format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},
-            "source":{"schemaId":pin.artifact_id,"version":pin.version,"sha256":pin.sha256},"interfaces":[interface],
-            "maps":[{"id":if system == "billing" {"enterprise_account"} else {"account"},
-                "source":{"dataset":name},"target":{"entity":entity,"interface":interface},
-                "subject":"input.id","sourceRecord":format!("'{system}/demo/{name}/' + input.id"),"properties":properties}]
-        }),
+        serde_json::to_value(&mapping_ir).expect("account feed mapping"),
         json!([
-            dependency(pin.artifact_id.as_str(), "source_schema"),
+            dependency(mapping_ir.source.schema_id.as_str(), "source_schema"),
             dependency(&entity, "entity"),
             dependency(&interface, "entity")
         ]),
@@ -776,7 +803,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         envelope("crm.Accountable.interface", "entity", json!({"entityVersion":"2.0","interface":{"name":INTERFACE,"properties":fields}}), json!([])),
         envelope("crm.Account.entity", "entity", json!({"entityVersion":"2.0","objectType":{"name":ACCOUNT,"implements":[INTERFACE],"properties":fields}}), json!([])),
     ]);
-    let law = |id, owner, subject, expression, rationale, dependencies| {
+    let law = |id, owner, subject, expression: serde_json::Value, rationale, dependencies| {
         envelope(
             &format!("{id}.law"),
             "law",
@@ -789,14 +816,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         )
     };
     if base_feed {
-        artifacts.push(law(
-            "crm.account_named",
-            "crm",
-            ACCOUNT,
-            "self.display_name != \"INVALID\"",
-            "Account display names must be valid.",
-            json!([]),
-        ));
+        artifacts.push(law("crm.account_named", "crm", ACCOUNT, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"display_name"}}},{"id":1,"ty":{"kind":"text","maxBytes":7},"op":{"kind":"const","value":{"kind":"text","value":"INVALID"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"), "Account display names must be valid.", json!([])));
         artifacts.extend(account_feed("crm", "Account", ACCOUNT));
     }
     if billing {
@@ -804,7 +824,7 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
             "entityVersion":"2.0","objectType":{"name":ENTERPRISE,"extends":ACCOUNT,"properties":[
                 {"id":"credit_limit","type":{"kind":"decimal","scale":2,"additivity":{"kind":"semi_additive"}}}]}
         }), json!([])));
-        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, "self.credit_limit >= 0",
+        artifacts.push(law("billing.credit_non_negative", "billing", ENTERPRISE, serde_json::from_str(r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"credit_limit"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}"#).expect("law"),
             "Enterprise account credit limits must be non-negative.",
             json!([{"artifactId":"billing.EnterpriseAccount.entity","kind":"entity","required":true,"version":"0.1.0"}])));
         artifacts.extend(account_feed("billing", "EnterpriseAccount", ENTERPRISE));
@@ -822,15 +842,16 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
     ordered(artifacts)
 }
 
-#[test]
-fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
+#[hegel::test(cases(5))]
+fn subtype_observations_are_held_and_governed_writes_refuse_atomically(tc: TestCase) {
+    let event = draw(&tc, "source-[a-z]{3,24}");
     let artifacts = accounts(false, true);
     let dir = tempfile::tempdir().expect("directory");
     let mut cell = cell(&dir.path().join("observed.sqlite"), &artifacts, "wedge7");
     let raw = raw(
         "billing",
         "ACCT-1",
-        ("ev-bad", "1", 1_000),
+        (event.as_str(), "1", 1_000),
         &json!({"id":"ACCT-1","name":"Acme Corp","credit_limit":"-100.00"}),
     );
     let input = mapping("billing.feed.mapping", "EnterpriseAccount", "default", DAY3);
@@ -856,7 +877,7 @@ fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
         |_| BTreeMap::new(),
     )
     .expect("action cell");
-    let before = cell.store().read().dump().expect("before");
+    let before = cell.owner().read().dump().expect("before");
     let action = definitions
         .action("billing.account.upsert")
         .expect("action");
@@ -868,15 +889,16 @@ fn subtype_observations_are_held_and_governed_writes_refuse_atomically() {
         LogicalTime::from_millis(CLOCK.saturating_add(2_000)),
         decode(json!({"id":"ACCT-1","display_name":"Acme Corp","credit_limit":"-100.00"})),
     );
-    request.turn.world = cell.store().world();
+    request.turn.world = cell.owner().world();
     let err = norn_kernel::commit_action(&mut cell, &definitions.catalog(), &request, &AllowAll)
         .expect_err("governing law");
     assert_eq!(err.code(), "core.laws.violated", "{err}");
-    assert_eq!(cell.store().read().dump().expect("after"), before);
+    assert_eq!(cell.owner().read().dump().expect("after"), before);
 }
 
-#[test]
-fn ancestor_finding_survives_subtype_install_then_resolves() {
+#[hegel::test(cases(5))]
+fn ancestor_finding_survives_subtype_install_then_resolves(tc: TestCase) {
+    let event = draw(&tc, "source-[a-z]{3,24}");
     let dir = tempfile::tempdir().expect("directory");
     let key = "ACCT-MIG";
     let mut cell = cell(
@@ -888,7 +910,7 @@ fn ancestor_finding_survives_subtype_install_then_resolves() {
     let base = raw(
         "crm",
         key,
-        ("ev-base-bad", "1", 1_000),
+        (event.as_str(), "1", 1_000),
         &json!({"id":key,"name":"INVALID"}),
     );
     assert_eq!(ingest(&mut cell, &base, &input).2, MappingOutcome::Landed);
@@ -940,7 +962,7 @@ fn ancestor_finding_survives_subtype_install_then_resolves() {
             "{found:#?}"
         );
         let record = cell
-            .store()
+            .owner()
             .read()
             .authoritative_object(MAIN_WORLD, ENTERPRISE, key)
             .expect("authoritative");

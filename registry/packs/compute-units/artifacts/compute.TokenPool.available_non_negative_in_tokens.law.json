@@ -26,7 +26,258 @@
     },
     "rationale": "A compute.TokenPool is denominated strictly in {token} with non-negative available token balance.",
     "response": {
-      "expression": "((self.unit == '{token}') and (self.currency == null)) and (self.available >= (self.available - self.available))",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "unit"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "text",
+                  "value": "{token}"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 7
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "currency"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "kind": "text",
+                          "maxBytes": 65536
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "arg": 3,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "arg": 4,
+                        "fun": "not",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 14,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 13,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 13
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "available"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "{token}",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "available"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "{token}",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "available"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "{token}",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "op": {
+                        "fun": "sub",
+                        "kind": "bin",
+                        "lhs": 9,
+                        "rhs": 10
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950335",
+                          "lo": "-79228162514264337593543950335",
+                          "scale": 0
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "{token}",
+                          "system": "ucum"
+                        }
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "fun": "ge",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 11
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 12
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 14
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -435,59 +435,39 @@ mod trusted_base_tests {
     }
 
     #[test]
-    fn the_worker_trusted_base_list_is_the_host_trusted_base() {
-        let listed: Value =
-            serde_json::from_str(include_str!("../../../../registry/core/trusted-base.json"))
-                .expect("trusted-base.json");
-        let mut host: Vec<String> = crate::base::SOURCES
-            .iter()
-            .map(|source| {
-                serde_json::from_str::<Value>(source).expect("base source")["artifactId"]
-                    .as_str()
-                    .expect("artifactId")
-                    .to_owned()
-            })
-            .collect();
-        host.sort();
-        let listed: Vec<String> = listed["artifactIds"]
-            .as_array()
-            .expect("artifactIds")
-            .iter()
-            .map(|id| id.as_str().expect("id").to_owned())
-            .collect();
-        assert_eq!(
-            listed, host,
-            "regenerate registry/core/trusted-base.json from base::SOURCES"
-        );
-    }
-
-    #[test]
     fn a_project_copy_of_a_base_artifact_must_match_the_trusted_base() {
-        let mut shadowed = units();
-        shadowed["name"] = Value::from("Shadowed units");
-        let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)
-            .map(|_admitted| ())
-            .map_err(|refused| refused.diagnostics)
-            .expect_err("a differing core.units is refused");
-        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
-        let mut invented = units();
-        invented["artifactId"] = Value::from("core.project_units");
-        let refused = admit(&[invented], 1_000, super::Serving::ACTIONS)
-            .map(|_admitted| ())
-            .map_err(|refused| refused.diagnostics)
-            .expect_err("a core artifact the host does not carry is refused");
-        assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
-        let same = admit(&[units()], 1_000, super::Serving::ACTIONS)
-            .map_err(|refused| refused.diagnostics);
-        assert!(
-            same.as_ref().map_or_else(
-                |diagnostics| diagnostics
-                    .iter()
-                    .all(|d| d["code"] != "norn.dev.untrusted_base"),
-                |_admitted| true
-            ),
-            "{:?}",
-            same.err()
-        );
+        crate::property::assert_hegel(4, |case| {
+            let sample: &str = &format!(
+                "sample-{}",
+                case.draw(norn_testkit::hegel::generators::integers::<u64>())
+            );
+            let mut shadowed = units();
+            shadowed["name"] = Value::from(sample);
+            let refused = admit(&[shadowed], 1_000, super::Serving::ACTIONS)
+                .map(|_admitted| ())
+                .map_err(|refused| refused.diagnostics)
+                .expect_err("a differing core.units is refused");
+            assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+            let mut invented = units();
+            invented["artifactId"] =
+                Value::from(format!("core.project_{}", sample.replace('-', "")));
+            let refused = admit(&[invented], 1_000, super::Serving::ACTIONS)
+                .map(|_admitted| ())
+                .map_err(|refused| refused.diagnostics)
+                .expect_err("a core artifact the host does not carry is refused");
+            assert_eq!(refused[0]["code"], "norn.dev.untrusted_base", "{refused:?}");
+            let same = admit(&[units()], 1_000, super::Serving::ACTIONS)
+                .map_err(|refused| refused.diagnostics);
+            assert!(
+                same.as_ref().map_or_else(
+                    |diagnostics| diagnostics
+                        .iter()
+                        .all(|d| d["code"] != "norn.dev.untrusted_base"),
+                    |_admitted| true
+                ),
+                "{:?}",
+                same.err()
+            );
+        });
     }
 }

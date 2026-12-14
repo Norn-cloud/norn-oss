@@ -59,7 +59,7 @@ export const RegisterParcel = Norn.action({
   // The registrar is whoever calls: the server sets it, a caller never sends it.
   fromCaller: ["registered_by"],
   // Derived when the caller leaves it out.
-  derive: [{ field: "label", inputRequired: false, expression: Norn.unsafeZen('input.label ?? input.parcel_id') }],
+  derive: [{ field: "label", inputRequired: false, expression: (ctx) => ctx.input.label ?? ctx.input.parcel_id }],
   writes: [{ type: Parcel, change: "created" }, { type: Parcel, change: "modified" }],
   effect: { kind: "upsert_input_object", type: Parcel, objectIdField: "parcel_id" },
 })

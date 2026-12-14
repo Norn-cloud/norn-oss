@@ -1,13 +1,14 @@
-use norn_expr::{Expression, Type, ZenTypeEnv, check_expression_with_root_bounds};
-use norn_ir::{ResourceLimitProfile, ZenExpression};
+use norn_expr::{Type, ZenTypeEnv};
+use norn_ir::ResourceLimitProfile;
+use norn_ir::v2::core::CoreProgram;
 
-use super::{ACTION_CODE, action_expression_root_bounds};
-use crate::envelope::invalid_diagnostic;
+use super::ACTION_CODE;
+use crate::core_expr::admit_program_against_env;
 use crate::expression_diagnostics::ExpressionDiagnostics;
 
-/// Compile and type-check a command expression, recording the expression-profile findings.
+/// Admit a typed Core command program, recording admission and budget findings.
 pub(super) fn check_action_command_expression(
-    source: &ZenExpression,
+    program: &CoreProgram,
     expected: &Type,
     environment: &ZenTypeEnv,
     path: &str,
@@ -16,12 +17,12 @@ pub(super) fn check_action_command_expression(
     artifact_id: Option<&str>,
 ) -> bool {
     check_action_expression_with_cost(
-        source,
+        program,
         expected,
         environment,
         ActionExpressionSite {
             path,
-            label,
+            command_label: Some(label),
             limits: &ResourceLimitProfile::norn_limits_v1(),
         },
         diagnostics,
@@ -33,13 +34,14 @@ pub(super) fn check_action_command_expression(
 #[derive(Clone, Copy)]
 pub(super) struct ActionExpressionSite<'a> {
     pub(super) path: &'a str,
-    pub(super) label: &'a str,
+    pub(super) command_label: Option<&'a str>,
     pub(super) limits: &'a ResourceLimitProfile,
 }
 
-/// VAL-UNIT: retain informational unit inference at the action admission boundary.
+/// Admit an action [`CoreProgram`] against `environment`, `expected`, and `site.limits`,
+/// returning its static worst-case fuel bound on success.
 pub(super) fn check_action_expression_with_cost(
-    source: &ZenExpression,
+    program: &CoreProgram,
     expected: &Type,
     environment: &ZenTypeEnv,
     site: ActionExpressionSite<'_>,
@@ -48,49 +50,22 @@ pub(super) fn check_action_expression_with_cost(
 ) -> Option<u64> {
     let ActionExpressionSite {
         path,
-        label,
+        command_label,
         limits,
     } = site;
-    let expression = match Expression::compile(source.as_str()) {
-        Ok(expression) => expression,
-        Err(error) => {
-            diagnostics.push(invalid_diagnostic(
-                ACTION_CODE,
-                format!(
-                    "{label} expression {:?} does not compile: {error}",
-                    source.as_str()
-                ),
-                path,
-                artifact_id,
-            ));
-            return None;
-        }
+    let budget = limits.turn.fuel_units;
+    let label = command_label.unwrap_or("precondition");
+    let admission = if command_label.is_none() {
+        crate::core_expr::admit_precondition(program, environment, budget)
+    } else if matches!(expected, Type::Json) {
+        crate::core_expr::admit_program_against_env_any(program, environment, budget)
+    } else {
+        admit_program_against_env(program, environment, expected, budget)
     };
-    match check_expression_with_root_bounds(
-        &expression,
-        environment,
-        expected,
-        limits,
-        &action_expression_root_bounds(environment),
-    ) {
-        Ok(checked) => {
-            for note in checked.notes() {
-                let mut diagnostic =
-                    invalid_diagnostic(note.code, note.message.clone(), path, artifact_id);
-                diagnostic.severity = norn_ir::DiagnosticSeverity::Info;
-                diagnostics.push(diagnostic);
-            }
-            Some(checked.cost().units())
-        }
-        Err(findings) => {
-            diagnostics.push_findings(
-                findings,
-                source.as_str(),
-                path,
-                label,
-                ACTION_CODE,
-                artifact_id,
-            );
+    match admission {
+        Ok(admitted) => Some(admitted.report().cost_bound),
+        Err(error) => {
+            diagnostics.push_core_error(&error, path, label, ACTION_CODE, artifact_id);
             None
         }
     }

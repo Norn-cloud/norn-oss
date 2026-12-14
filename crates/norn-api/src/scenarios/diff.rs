@@ -225,7 +225,7 @@ impl Candidates {
 
     fn touched<E: SqlEngine>(&mut self, host: &DevHost<E>, since: u64) -> Result<bool, Refusal> {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let mut after = since;
         let mut scanned = 0usize;
         loop {
@@ -272,7 +272,7 @@ fn seen<E: SqlEngine>(
 ) -> Result<Seen, Refusal> {
     let exists = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader.model().has_type(object_type)
             && reader
                 .object(MAIN_WORLD, object_type, id)

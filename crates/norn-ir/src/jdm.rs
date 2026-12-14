@@ -1,38 +1,24 @@
-//! RuleIR v2 decision graph: the GoRules JSON Decision Model (JDM) under the
-//! Norn profile ().
+//! RuleIR v2 uses the GoRules JSON Decision Model (JDM).
 //!
-//! These are the wire types only. They mirror the JDM model of the pinned
-//! `the ZEN fork` tag (`core/types/src/decision/mod.rs`: `DecisionNode`,
-//! `DecisionNodeKind`, `DecisionEdge`, and the per-node content structs) so a
-//! graph authored in `jdm-editor` decodes here and reaches `zen-engine`
-//! unchanged, but they are closed: every struct denies unknown members, so a
-//! graph that `zen-engine` would silently accept with an extra member is a
-//! decode diagnostic in `norn-checker` instead.
-//!
-//! The Norn profile admits `inputNode`, `outputNode`, `expressionNode`,
-//! `decisionTableNode`, `switchNode`, and `decisionNode` (sub-decision).
-//! `functionNode` () and `customNode`
-//! compute boundary; decided v1: no inline custom node) are still
-//! *decodable* — [`JdmNode::FunctionNode`] and [`JdmNode::CustomNode`] — so the
-//! checker rejects them with a stable diagnostic at the node's path instead of
-//! failing the whole graph decode. The admission policy (which node types the
-//! Norn profile admits) lives only in `norn-checker`; `norn-ir` does not
-//! validate.
-//! No `zen-*` type crosses this boundary and `norn-ir` never depends on
-//! `zen-engine`.
+//! These closed wire types decode graphs from `jdm-editor`. Unknown members
+//! produce diagnostics in `norn-checker` before `norn_expr::decision`
+//! evaluates the graph. The profile admits input, output, expression,
+//! decision table, switch and sub-decision nodes. Function and custom nodes
+//! decode so the checker can reject them at their own paths.
 
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::JsonValue;
 use crate::members::present_non_null;
-use crate::{JsonValue, ZenExpression};
+use crate::v2::core::CoreProgram;
 
 /// The JDM `contentType` emitted by `jdm-editor`.
 pub const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
 
-/// A JDM decision graph (`GraphContent` in `zen-engine`).
+/// A JDM decision graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JdmGraph {
@@ -41,7 +27,7 @@ pub struct JdmGraph {
     pub content_type: Option<String>,
     pub nodes: Vec<JdmNode>,
     pub edges: Vec<JdmEdge>,
-    /// Graph imports. In `zen-engine` an import names a policy document (a
+    /// Graph imports. A JDM import names a policy document (a
     /// dictionary of output-column types). Norn has no such artifact: value
     /// types come from `EntityIR` v2, so no import resolves and the Norn
     /// profile rejects every one; the evaluator never loads one.
@@ -155,7 +141,7 @@ pub enum JdmNode {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<JdmPosition>,
-        /// Opaque: `zen-engine` accepts a source string (v1) or `{ "source" }` (v2).
+        /// Opaque JDM source, either a source string (v1) or `{ "source" }` (v2).
         content: JsonValue,
     },
     /// Custom (adapter-evaluated) node. Outside the Norn profile (v1):
@@ -325,6 +311,14 @@ pub struct JdmDecisionTableContent {
     pub pass_through: Option<bool>,
 }
 
+impl JdmDecisionTableContent {
+    /// Blank keys and row metadata cannot identify an executable column.
+    #[must_use]
+    pub fn reserved_column(id: &str) -> bool {
+        matches!(id.trim(), "" | "_id" | "_description")
+    }
+}
+
 /// A decision-table input column (`DecisionTableInputField`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -363,8 +357,12 @@ pub struct JdmTableOutput {
 }
 
 /// One decision-table row: a stable `_id`, an optional `_description`, and one
-/// ZEN Expression cell per column id (unary tests for inputs, expressions for
-/// outputs). An empty cell matches anything.
+/// typed Core program cell per present column id.
+///
+/// An absent input cell is a wildcard matching any value. For unary input cells
+/// (columns declaring `field`), the subject is `Op::Param` index 0 named `"$"`
+/// of the declared column type, bound exclusively by the evaluator; malformed
+/// present cells are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JdmTableRow {
     #[serde(rename = "_id")]
@@ -378,7 +376,7 @@ pub struct JdmTableRow {
     #[schemars(with = "String")]
     pub description: Option<String>,
     #[serde(flatten)]
-    pub cells: BTreeMap<String, ZenExpression>,
+    pub cells: BTreeMap<String, CoreProgram>,
 }
 
 /// Expression-node content (`ExpressionNodeContent`).
@@ -412,14 +410,14 @@ pub struct JdmExpressionContent {
 pub struct JdmExpression {
     pub id: String,
     pub key: String,
-    pub value: ZenExpression,
+    pub value: CoreProgram,
 }
 
 /// Switch-node content (`SwitchNodeContent`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JdmSwitchContent {
-    /// Absent means `first` (the `zen-engine` default).
+    /// Absent means `first`.
     #[serde(
         default,
         deserialize_with = "present_non_null",
@@ -435,10 +433,9 @@ pub struct JdmSwitchContent {
 #[serde(deny_unknown_fields)]
 pub struct JdmSwitchStatement {
     pub id: String,
-    /// Boolean ZEN Expression; empty means the default branch.
-    pub condition: ZenExpression,
-    /// Editor default-branch marker. Evaluation treats an empty `condition`
-    /// as the default branch; this flag is editor metadata.
+    /// Boolean Core program condition for this switch branch.
+    pub condition: CoreProgram,
+    /// Editor default-branch marker.
     #[serde(rename = "isDefault", default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
 }
@@ -504,8 +501,8 @@ pub struct OrderedFold {
     pub item_schema: crate::rule::JsonObject,
     /// Closed schema of the initial and every subsequent accumulator.
     pub accumulator_schema: crate::rule::JsonObject,
-    /// Exact expression evaluated once against the node input.
-    pub initial: crate::ZenExpression,
+    /// Exact Core program evaluated once against the node input.
+    pub initial: CoreProgram,
     #[serde(deserialize_with = "crate::members::deserialize_u32")]
     pub max_items: u32,
     /// Canonical encoded byte bound, checked initially and after every step.

@@ -82,7 +82,7 @@ impl StepAttempt {
     /// generation with no result recorded.
     pub(crate) fn waiting<E: SqlEngine>(
         &self,
-        store: &norn_cell::CellStore<E>,
+        store: &norn_cell::HostStore<E>,
     ) -> Result<bool, Refusal> {
         Ok(store
             .read()

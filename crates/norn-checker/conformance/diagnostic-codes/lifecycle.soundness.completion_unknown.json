@@ -1,7 +1,0 @@
-{
-  "code": "lifecycle.soundness.completion_unknown",
-  "message": "a lifecycle ending is reachable from a state only through a guarded transition: {detail}",
-  "severity": "info",
-  "since": "0.2.0",
-  "tier": "T2"
-}

@@ -1,0 +1,12 @@
+{
+  "bindingRevision": "mapping-1",
+  "separations": [
+    {
+      "requirementId": "payment",
+      "assertionId": "settlement",
+      "triggerActorKey": "reporter",
+      "effectActorKey": "collector"
+    }
+  ],
+  "decisions": []
+}

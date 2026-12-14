@@ -1,7 +1,125 @@
 [
-  { "file": "accepted.ts", "golden": "accepted.json" },
-  { "file": "forgery.ts", "golden": "forgery.json" },
-  { "file": "refused.ts", "golden": "refused.json" },
+  {
+    "file": "accepted.ts",
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/definitions/0/binding": "closeLot",
+      "/definitions/0/kind": "affine",
+      "/definitions/0/payload/actionId": "inventory.close_lot",
+      "/definitions/0/payload/actionVersion": "2",
+      "/definitions/0/payload/bindings/0/mode": "consume",
+      "/definitions/0/payload/bindings/0/objectType": "inventory.Lot",
+      "/definitions/0/payload/bindings/1/mode": "produce",
+      "/definitions/0/payload/bindings/2/mode": "pin",
+      "/definitions/0/payload/bindings/3": null,
+      "/definitions/1/binding": "lateFee",
+      "/definitions/1/kind": "rule",
+      "/definitions/1/payload/ruleId": "lending.late_fee",
+      "/definitions/1/payload/output/rounding": "half_even",
+      "/definitions/1/payload/output/scale": 2,
+      "/definitions/1/payload/slice/0/objectType": "lending.Loan",
+      "/corePrograms/lending.late_fee/body/lets/1/op/value/value": "0.05",
+      "/corePrograms/lending.late_fee/body/lets/2/op/fun": "mul",
+      "/corePrograms/lending.late_fee/body/lets/4/op/kind": "div",
+      "/corePrograms/lending.late_fee/body/lets/4/op/rounding": "half_even",
+      "/corePrograms/lending.late_fee/body/lets/4/op/scale": 2,
+      "/definitions/2/binding": "dueAfterTerm",
+      "/definitions/2/kind": "law",
+      "/definitions/2/payload/ruleId": "lending.due_after_term",
+      "/corePrograms/lending.due_after_term/body/lets/3/op/kind": "date-add-months",
+      "/corePrograms/lending.due_after_term/body/lets/3/op/mode": "clamp",
+      "/corePrograms/lending.due_after_term/body/lets/4/op/fun": "ge",
+      "/definitions/3/binding": "bureauBand",
+      "/definitions/3/kind": "rule",
+      "/definitions/3/payload/ruleId": "lending.bureau_band",
+      "/corePrograms/lending.bureau_band/body/lets/1/op/kind": "declassify",
+      "/corePrograms/lending.bureau_band/body/lets/1/op/rule": "credit.bureau/underwriting",
+      "/corePrograms/lending.bureau_band/body/lets/3/op/fun": "gt",
+      "/definitions/4": null,
+      "/origins/accepted.ts#closeLot/line": 3,
+      "/origins/accepted.ts#lateFee/line": 10,
+      "/origins/accepted.ts#dueAfterTerm/line": 18,
+      "/origins/accepted.ts#bureauBand/line": 24
+    }
+  },
+  { "file": "core-collections.ts", "probes": {
+    "/corePrograms/shop.build_rows/body/lets/2/op": {"kind":"record","fields":{"amount":0,"active":1}},
+    "/corePrograms/shop.build_rows/body/lets/3/op": {"kind":"list","items":[2]},
+    "/corePrograms/shop.build_rows/body/result": 3,
+    "/corePrograms/shop.empty_rows/body/lets/0/op": {"kind":"list","items":[]},
+    "/diagnostics/0": null
+  } },
+  { "file": "core-names.ts", "probes": {
+    "/corePrograms/shop.enabled/params/0/name": "and",
+    "/corePrograms/shop.enabled/params/1/name": "false",
+    "/corePrograms/shop.enabled/params/2/name": "in",
+    "/corePrograms/shop.enabled/params/3/name": "not",
+    "/corePrograms/shop.enabled/params/4/name": "null",
+    "/corePrograms/shop.enabled/params/5/name": "or",
+    "/corePrograms/shop.enabled/params/6/name": "record",
+    "/corePrograms/shop.enabled/params/7/name": "true",
+    "/corePrograms/shop.enabled/params/6/ty/members/and/kind": "bool",
+    "/corePrograms/shop.enabled/body/lets/0/op": {"kind": "param", "param": 7},
+    "/corePrograms/shop.enabled/body/result": 0
+  } },
+  { "file": "core-names-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-NAME",
+    "/diagnostics/1/code": "NORN-V2-NAME",
+    "/diagnostics/2/code": "NORN-V2-NAME",
+    "/diagnostics/3": null
+  } },
+  { "file": "core-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-LITERAL",
+    "/diagnostics/1/code": "NORN-V2-LITERAL",
+    "/diagnostics/2/code": "NORN-V2-NAME",
+    "/diagnostics/3/code": "NORN-V2-DECLASSIFY",
+    "/diagnostics/4/code": "NORN-V2-TYPE",
+    "/diagnostics/5": null
+  } },
+  { "file": "dx/catalog.ts", "probes": {
+    "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/catalog/qa": {"tier":"config","action":"ops.save","fields":{"name":"QA","active":true}},
+    "/definitions/2/payload/catalog": null
+  } },
+  { "file": "dx/catalog-refused.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-LITERAL", "/diagnostics/1/code": "NORN-V2-LITERAL", "/diagnostics/2/code": "NORN-V2-LITERAL"
+  } },
+  {
+    "file": "invalid/forgery.ts",
+    "probes": {
+      "/outcome": "err",
+      "/diagnostics/0/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/0/start/line": 5,
+      "/diagnostics/1/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/1/start/line": 6,
+      "/diagnostics/2/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/2/start/line": 7,
+      "/diagnostics/3/code": "NORN-V2-ANY",
+      "/diagnostics/3/start/line": 8,
+      "/diagnostics/4/code": "NORN-V2-SUPPRESS",
+      "/diagnostics/4/start/line": 9,
+      "/diagnostics/5": null
+    }
+  },
+  {
+    "file": "refused.ts",
+    "probes": {
+      "/outcome": "err",
+      "/diagnostics/0/code": "NORN-V2-NUMERIC",
+      "/diagnostics/0/start/line": 7,
+      "/diagnostics/1/code": "NORN-V2-ROUNDING",
+      "/diagnostics/1/start/line": 14,
+      "/diagnostics/2/code": "NORN-V2-LITERAL",
+      "/diagnostics/2/start/line": 19,
+      "/diagnostics/3/code": "NORN-V2-DECLASSIFY",
+      "/diagnostics/3/start/line": 28,
+      "/diagnostics/4/code": "NORN-V2-OVERFLOW-MODE",
+      "/diagnostics/4/start/line": 34,
+      "/diagnostics/5/code": "NORN-V2-LITERAL",
+      "/diagnostics/5/start/line": 37,
+      "/diagnostics/6": null
+    }
+  },
   {
     "file": "../../../../../fixtures/authoring_v2/treasury/treasury.ts",
     "golden": "../../../../../fixtures/authoring_v2/treasury/compiled.json",
@@ -97,7 +215,9 @@
       "/definitions/4/payload/writes/0/rule/program/body/lets/5/op/value/value": 1,
       "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/kind": "div",
       "/definitions/4/payload/writes/0/rule/program/body/lets/6/op/scale": 2,
-      "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/invariants/0/onUnknown": "refuse",
+      "/envelopes/0/payload/extensions/norn.v2~11.0.0/object/invariants": null,
+      "/envelopes/0/payload/objectType/invariants/0/rule/onUnknown": "refuse",
+      "/base/bank.Account/invariants/0/ruleId": "nonnegative",
       "/definitions/5/payload/onUnknown": "require_approval",
       "/envelopes/0/payload/extensions/norn.v2~11.0.0/laws/0/onUnknown": "require_approval",
       "/definitions/5/payload/program/body/lets/1/op/value/value": 10,
@@ -361,6 +481,36 @@
       "/envelopes/0/payload/objectType/implements": null,
       "/corePrograms/ops.tag_branch.refuse.bad_code/body/lets/0/ty/kind": "text",
       "/corePrograms/ops.tag_branch.write.branch.region/body/lets/0/ty/kind": "text"
+    }
+  },
+  {
+    "file": "dx/lexicon.ts",
+    "probes": {
+      "/outcome": "ok",
+      "/diagnostics/0": null,
+      "/definitions/3/kind": "lexicon",
+      "/envelopes/2/kind": "labels",
+      "/envelopes/2/artifactId": "sales.base_labels.labels",
+      "/envelopes/2/payload/labelsVersion": "0.1",
+      "/envelopes/2/payload/extensions/norn.v2~11.0.0/layer": "base",
+      "/envelopes/2/payload/entries/0/target/kind": "objectType",
+      "/envelopes/2/payload/entries/0/plural/ar-EG/few": "{count} فواتير",
+      "/envelopes/2/payload/entries/0/review/en": "needs_review",
+      "/envelopes/2/payload/entries/1/target/kind": "uiString",
+      "/envelopes/2/payload/glossary/0/mode/kind": "do_not_translate",
+      "/envelopes/2/payload/glossary/1/mode/kind": "fixed",
+      "/envelopes/3/artifactId": "tenant.ar_eg.labels",
+      "/envelopes/3/version": "0.2.0",
+      "/envelopes/3/payload/extensions/norn.v2~11.0.0/layer": "tenant",
+      "/envelopes/4": null
+    }
+  },
+  {
+    "file": "dx/lexicon_bad.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-LITERAL",
+      "/diagnostics/1/code": "NORN-V2-LITERAL",
+      "/diagnostics/2": null
     }
   }
 ]

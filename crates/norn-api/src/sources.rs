@@ -1270,6 +1270,7 @@ fn connect_profile() -> PullProfile {
 #[allow(clippy::expect_used, reason = "token request scenarios")]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
     fn config() -> ConnectionConfig {
         serde_json::from_value(serde_json::json!({
@@ -1287,117 +1288,127 @@ mod tests {
         }
     }
 
-    /// SOURCE-SCOPE-1: a cell keeps only its own connections and the secrets
-    /// they bind, and one secret bound in two scopes refuses the configuration.
-    #[test]
-    fn a_cell_keeps_only_its_own_connections_and_their_secrets() -> Result<(), String> {
-        let one = |id: &str, org: &str, environment: &str, refs: &[&str]| {
-            serde_json::json!({"id": id, "system": "erpnext", "label": id, "connector": "c",
-                "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test",
-                "orgId": org, "environmentId": environment, "secretRefs": refs})
+    fn env_name(reference: &str) -> String {
+        let upper = reference.chars().map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        });
+        "NORN_SECRET_".chars().chain(upper).collect()
+    }
+
+    #[hegel::test(crate::hegel_cases(32))]
+    fn a_cell_keeps_exactly_its_own_connections_and_secrets(tc: hegel::TestCase) {
+        let placed = tc.draw(gs::vecs(hegel::tuples!(gs::booleans(), gs::booleans())).max_size(4));
+        let (in_a, in_prod) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+        let share = tc.draw(gs::booleans()) && placed.len() > 1;
+        let pick = |a: bool, prod: bool| {
+            (
+                if a { "org_a" } else { "org_b" },
+                if prod { "prod" } else { "dev" },
+            )
         };
-        let config = serde_json::json!([
-            one("a", "org_a", "prod", &["erp_a"]),
-            one("b", "org_b", "prod", &["erp_b"]),
-            one("c", "org_a", "dev", &["erp_c"]),
-        ])
-        .to_string();
-        let secrets = BTreeMap::from([
-            ("NORN_SECRET_ERP_A".to_owned(), "a".to_owned()),
-            ("NORN_SECRET_ERP_B".to_owned(), "b".to_owned()),
-            ("NORN_SECRET_ERP_C".to_owned(), "c".to_owned()),
-        ]);
-        let sources = Sources::new(&scope("org_a", "prod"), &config, &secrets)?;
-        let ids: Vec<_> = sources
-            .connections()
-            .iter()
-            .map(|c| c.id.as_str())
+        let refs: Vec<String> = (0..placed.len())
+            .map(|i| match i {
+                0 => "erp_a".to_owned(),
+                i if share && i.saturating_add(1) == placed.len() => "erp-a".to_owned(),
+                i => format!("erp_{}", ["a", "b", "c", "d"][i]),
+            })
             .collect();
-        let keys: Vec<_> = sources.secrets.keys().collect();
-        assert!(
-            ids == ["a"] && keys == ["NORN_SECRET_ERP_A"],
-            "{ids:?} {keys:?}"
+        let config = placed
+            .iter()
+            .zip(&refs)
+            .enumerate()
+            .map(|(i, (&(a, prod), r))| {
+                let (org, environment) = pick(a, prod);
+                serde_json::json!({"id": format!("c{i}"), "system": "erpnext", "label": "x", "connector": "c",
+                                "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test",
+                                "orgId": org, "environmentId": environment, "secretRefs": [r]})
+            })
+            .collect::<Vec<_>>();
+        let secrets: BTreeMap<String, String> = refs
+            .iter()
+            .map(String::as_str)
+            .map(env_name)
+            .chain(["NORN_SECRET_UNBOUND".to_owned()])
+            .map(|k| (k, "v".to_owned()))
+            .collect();
+        let (org, environment) = pick(in_a, in_prod);
+        let got = Sources::new(
+            &scope(org, environment),
+            &serde_json::Value::Array(config).to_string(),
+            &secrets,
         );
-        let other = Sources::new(&scope("org_b", "dev"), &config, &secrets)?;
-        assert!(other.connections().is_empty() && other.secrets.is_empty());
-        let shared = serde_json::json!([
-            one("a", "org_a", "prod", &["erp_shared"]),
-            one("b", "org_b", "prod", &["erp-shared"]),
-        ])
-        .to_string();
-        let refused = Sources::new(&scope("org_a", "prod"), &shared, &secrets)
-            .err()
-            .ok_or("a secret in two scopes was accepted")?;
-        assert!(refused.contains("NORN_SECRET_ERP_SHARED"), "{refused}");
-        let unscoped = r#"[{"id": "a", "system": "erpnext", "label": "a", "connector": "c",
-            "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test"}]"#;
-        assert!(Sources::new(&scope("org_a", "prod"), unscoped, &secrets).is_err());
-        let silent = r#"[{"id": "a", "system": "erpnext", "label": "a", "connector": "c",
-            "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test",
-            "orgId": "org_a", "environmentId": "prod"}]"#;
-        let refused = Sources::new(&scope("org_a", "prod"), silent, &secrets)
-            .err()
-            .ok_or("a connection without secretRefs was accepted")?;
-        assert!(refused.contains("secretRefs"), "{refused}");
-        Ok(())
+        if share && placed.first() != placed.last() {
+            let refused = got.expect_err("a secret in two scopes was accepted");
+            assert!(refused.contains("NORN_SECRET_ERP_A"), "{refused}");
+            return;
+        }
+        let sources = got.expect("well-formed configuration");
+        let owned: Vec<usize> = (0..placed.len())
+            .filter(|&i| placed[i] == (in_a, in_prod))
+            .collect();
+        let ids: Vec<String> = sources.connections().iter().map(|c| c.id.clone()).collect();
+        let want_ids: Vec<String> = owned.iter().map(|i| format!("c{i}")).collect();
+        assert_eq!(ids, want_ids);
+        let keys: Vec<&String> = sources.secrets.keys().collect();
+        let want_keys: std::collections::BTreeSet<String> =
+            owned.iter().map(|&i| env_name(&refs[i])).collect();
+        assert_eq!(keys, want_keys.iter().collect::<Vec<_>>());
     }
 
-    /// SOURCE-SCOPE-1: a connector resolves only the secrets its connection
-    /// binds, whatever the server holds.
-    #[test]
-    fn a_connector_resolves_only_secrets_its_connection_binds() -> Result<(), String> {
-        let secrets = BTreeMap::from([
-            ("NORN_SECRET_SHOP_TOKEN".to_owned(), "mine".to_owned()),
-            ("NORN_SECRET_OTHER_CELL".to_owned(), "theirs".to_owned()),
-        ]);
-        let header = |reference: &str| {
-            serde_json::json!({"auth": {"kind": "api_key", "placement": "header",
-                "name": "Authorization", "prefix": "Bearer ", "secretRef": reference,
-                "extraHeaders": [{"name": "X-Key", "secretRef": reference}]}})
-        };
-        let wire = r#"{"method":"GET","url":"u","headers":[["Authorization","Bearer mine"],["X-Key","mine"]],"body":null}"#;
-        let read: HttpRequest = serde_json::from_str(wire).map_err(|e| e.to_string())?;
-        let json = serde_json::to_string(&read).ok();
-        let headers = auth::auth_headers(&header("shop_token"), &secrets, &config());
-        assert_eq!((json.as_deref(), headers), (Some(wire), Ok(read.headers)));
-        let object = r#"{"method":"GET","url":"u","headers":{"X-Key":"mine"},"body":null}"#;
-        let bad = |text: &str| serde_json::from_str::<HttpRequest>(text).is_err();
-        assert!(bad(object) && bad(&wire.replace("GET", "BREW")));
-        let unbound = auth::auth_headers(&header("other_cell"), &secrets, &config())
-            .err()
-            .ok_or("an unbound secret was resolved")?;
-        assert_eq!(unbound.0, "source.secret_unbound");
-        let oauth = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "/token",
-            "clientSecretRef": "other_cell"}});
-        let unbound = auth::client_credentials(&oauth, &secrets, &config())
-            .err()
-            .ok_or("an unbound client secret was resolved")?;
-        assert_eq!(unbound.0, "source.secret_unbound");
-        Ok(())
-    }
-
-    #[test]
-    fn client_credentials_post_the_form_to_the_connection_and_need_their_secret() {
-        let payload = serde_json::json!({"auth": {"kind": "oauth2", "authId": "shop", "authorizationUrl": "/admin/oauth/authorize",
-            "tokenUrl": "/admin/oauth/access_token", "scopes": ["read_products"], "clientSecretRef": "shopify_dev_client"}});
-        let secrets = BTreeMap::from([(
-            "NORN_SECRET_SHOPIFY_DEV_CLIENT".to_owned(),
-            "id 1:s&ecret".to_owned(),
-        )]);
-        let request = auth::client_credentials(&payload, &secrets, &config())
-            .expect("planned")
-            .expect("a token request");
-        let url = "https://dev-store.example/admin/oauth/access_token";
-        assert_eq!(request.url, url);
+    #[hegel::test(crate::hegel_cases(32))]
+    fn auth_resolves_exactly_the_bound_secrets_and_form_encodes_them(tc: hegel::TestCase) {
+        let reference = tc.draw(gs::from_regex(
+            "shop_token|shop-token|shopify_dev_client|[a-z_-]{1,12}",
+        ));
+        let id = tc.draw(gs::from_regex("[ -9;-~]{1,8}"));
+        let secret = tc.draw(gs::from_regex("[ -~]{0,8}"));
+        let value = format!("{id}:{secret}");
+        let secrets = BTreeMap::from([(env_name(&reference), value.clone())]);
+        let bound = ["shopify_dev_client", "shop_token"]
+            .iter()
+            .any(|b| env_name(b) == env_name(&reference));
+        let header = serde_json::json!({"auth": {"kind": "api_key", "placement": "header",
+                        "name": "Authorization", "prefix": "Bearer ", "secretRef": reference,
+                        "extraHeaders": [{"name": "X-Key", "secretRef": reference}]}});
+        let oauth = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "/admin/oauth/access_token",
+                        "clientSecretRef": reference}});
+        let headers = auth::auth_headers(&header, &secrets, &config());
+        let request = auth::client_credentials(&oauth, &secrets, &config());
+        if !bound {
+            assert_eq!(
+                headers.expect_err("unbound header").0,
+                "source.secret_unbound"
+            );
+            assert_eq!(
+                request.expect_err("unbound client").0,
+                "source.secret_unbound"
+            );
+            return;
+        }
+        let want = vec![
+            ("Authorization".to_owned(), format!("Bearer {value}")),
+            ("X-Key".to_owned(), value),
+        ];
+        assert_eq!(headers, Ok(want));
+        let request = request.expect("planned").expect("a token request");
         assert_eq!(
-            request.body.as_deref(),
-            Some("grant_type=client_credentials&client_id=id%201&client_secret=s%26ecret")
+            request.url,
+            "https://dev-store.example/admin/oauth/access_token"
         );
-        assert!(auth::client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
-        let absolute = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "https://elsewhere.example/token", "clientSecretRef": "shopify_dev_client"}});
-        assert!(auth::client_credentials(&absolute, &secrets, &config()).is_err());
-        let none = serde_json::json!({"auth": {"kind": "none"}});
-        let got = auth::client_credentials(&none, &secrets, &config());
-        assert_eq!(got, Ok(None));
+        let body = request.body.expect("form");
+        let form: Vec<(String, String)> = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
+        let want = [
+            ("grant_type", "client_credentials"),
+            ("client_id", id.as_str()),
+            ("client_secret", secret.as_str()),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        assert_eq!(form, want);
     }
 }

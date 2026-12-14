@@ -28,12 +28,67 @@ impl LocalCell {
         clock_ms: u64,
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
+        Self::open_wal_with_policy(db_path, scope, clock_ms, packs, None)
+    }
+
+    /// Enforce an operator seal before provisioning and on every subsequent install.
+    /// The initial base must contain the protected release. Supply the policy on
+    /// every writer and reopen. A prior authorized deviation survives restart.
+    ///
+    /// # Errors
+    /// As [`Self::open_wal_file`], including refusal of a mismatched base.
+    pub fn open_sealed_wal_file(
+        db_path: &Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        policy: crate::host::PackSeal,
+    ) -> Result<Self, Refusal> {
+        Self::open_wal_with_policy(db_path, scope, clock_ms, packs, Some(policy))
+    }
+
+    /// Prepare operator review bytes for an independently admitted canonical
+    /// set. No signing key is needed and the cell remains unchanged.
+    /// # Errors
+    /// See [`crate::host::DevHost::pack_seal_review_bytes`].
+    pub fn pack_seal_review_bytes(
+        &self,
+        expected_version: u64,
+        proposed: &str,
+        reason: &str,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.host
+            .pack_seal_review_bytes(expected_version, proposed, reason)
+    }
+
+    /// Protected IDs diverging from the configured baseline, or no seal.
+    /// # Errors
+    /// Missing or unreadable installed definitions.
+    pub fn pack_seal_deviations(&self) -> Result<Option<Vec<String>>, Refusal> {
+        self.host.pack_seal_deviations()
+    }
+
+    /// Audit one retained definition revision using the mounted seal. Returns
+    /// the signed rationale only when this transition changed protected content.
+    /// # Errors
+    /// Missing policy, unavailable history or an invalid override receipt.
+    pub fn audit_pack_seal(&self, version: u64) -> Result<Option<String>, Refusal> {
+        self.host.audit_pack_seal(version)
+    }
+
+    fn open_wal_with_policy(
+        db_path: &Path,
+        scope: CellScope,
+        clock_ms: u64,
+        packs: &LocalCellPacks<'_>,
+        policy: Option<crate::host::PackSeal>,
+    ) -> Result<Self, Refusal> {
         let options = StoreOptions {
             journal_mode: JournalMode::Wal,
             ..StoreOptions::default()
         };
         let engine = NativeEngine::open(db_path, options).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false, policy)
     }
 
     /// Serve one `/v1/definitions:stage*` request through the shared governed
@@ -99,7 +154,7 @@ impl LocalCell {
     pub fn checkpoint_wal(&self) -> Result<(), Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let cell = self.host.cell()?;
-        cell.store().checkpoint_wal().map_err(Refusal::host)
+        cell.owner().checkpoint_wal().map_err(Refusal::host)
     }
 
     /// Copy the committed state of the cell file at `src` to a standalone

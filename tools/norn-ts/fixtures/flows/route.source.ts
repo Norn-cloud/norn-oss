@@ -11,7 +11,7 @@ export default Norn.flow(
       case "draft": return { outcome: "not-issued" }
       case "open": break
     }
-    if (invoice.overdue === true && invoice.amountMinor > 0) {
+    if (invoice.overdue === true && (invoice.amountMinor ?? 0) > 0) {
       yield* Norn.perform("remind", notify, { invoiceId: invoice.id, outcome: "overdue" })
     }
     return { outcome: "open" }

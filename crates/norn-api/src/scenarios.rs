@@ -12,7 +12,7 @@ use http::StatusCode;
 use norn_cell::compute::lineage::keyed_revision_handle;
 use norn_cell::engine::SqlEngine;
 use norn_cell::system::GENESIS_HASH;
-use norn_cell::{CellError, CellStore, ForkEngine, ForkPin, LedgerHead};
+use norn_cell::{CellError, ForkEngine, ForkPin, HostStore, LedgerHead};
 use norn_kernel::LogicalTime;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -34,12 +34,12 @@ pub use paths::{
 };
 pub use remote::{Forwarded, RemoteWorlds};
 
-pub type ForkFn<E> = fn(&CellStore<E>, &str, &LedgerHead) -> Result<CellStore<E>, CellError>;
+pub type ForkFn<E> = fn(&HostStore<E>, &str, &LedgerHead) -> Result<HostStore<E>, CellError>;
 
 pub struct Forker<E: SqlEngine> {
     pub fork: ForkFn<E>,
-    pub bytes: fn(&CellStore<E>) -> Result<u64, CellError>,
-    pub cap: fn(&CellStore<E>, u64) -> Result<(), CellError>,
+    pub bytes: fn(&HostStore<E>) -> Result<u64, CellError>,
+    pub cap: fn(&HostStore<E>, u64) -> Result<(), CellError>,
 }
 
 impl<E: SqlEngine> Clone for Forker<E> {
@@ -54,9 +54,9 @@ impl<E: ForkEngine> Forker<E> {
     #[must_use]
     pub fn copying() -> Self {
         Self {
-            fork: CellStore::fork,
-            bytes: CellStore::fork_bytes,
-            cap: CellStore::cap_fork_bytes,
+            fork: HostStore::fork,
+            bytes: HostStore::fork_bytes,
+            cap: HostStore::cap_fork_bytes,
         }
     }
 }
@@ -235,7 +235,7 @@ impl HeadView {
         };
         let key = crate::question_routes::handle_key(runtime)?.to_vec();
         let cell = host.cell()?;
-        let raw = crate::question_routes::world_values(host, runtime, cell.store(), actor);
+        let raw = crate::question_routes::world_values(host, runtime, cell.owner(), actor);
         Ok(Self {
             raw,
             key: Some(key),
@@ -751,7 +751,7 @@ pub fn fork_scenario<E: SqlEngine>(
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
         let head = cell
-            .store()
+            .owner()
             .verified_head()
             .map_err(|error| Refusal::from_cell_error(&error))?;
         if request.at_commit.is_some_and(|at| at != head.commits) {
@@ -775,7 +775,7 @@ pub fn fork_scenario<E: SqlEngine>(
         };
         let world = match (forker, remote) {
             (Some(forker), _remote) => {
-                let bytes = (forker.bytes)(cell.store())
+                let bytes = (forker.bytes)(cell.owner())
                     .map_err(Refusal::from_compute)?
                     .saturating_add(FORK_GROWTH_BYTES);
                 let reservation = host
@@ -783,9 +783,9 @@ pub fn fork_scenario<E: SqlEngine>(
                     .reserve(bytes)
                     .ok_or_else(fork_budget_exhausted)?;
                 let host = host.scenario_host(
-                    &cell.store().read(),
+                    &cell.owner().read(),
                     || {
-                        let store = (forker.fork)(cell.store(), &id, &head).map_err(stale)?;
+                        let store = (forker.fork)(cell.owner(), &id, &head).map_err(stale)?;
                         (forker.cap)(&store, bytes).map_err(Refusal::from_compute)?;
                         Ok(store)
                     },
@@ -797,7 +797,7 @@ pub fn fork_scenario<E: SqlEngine>(
                 }
             }
             (None, Some(remote)) => {
-                let pin = cell.store().fork_pin_for(&id, &head).map_err(stale)?;
+                let pin = cell.owner().fork_pin_for(&id, &head).map_err(stale)?;
                 if let Some(managed) = managed {
                     managed.stage_fork(&pin, &record)?;
                     return Ok(record.document(ScenarioState::Open, &head_view));

@@ -20,7 +20,72 @@
   "name": "Open holds against a resource never exceed its available quantity",
   "namespace": "core",
   "payload": {
-    "condition": "len(self.holds) > 0",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "holds"
+              }
+            },
+            "ty": {
+              "elem": {
+                "kind": "record",
+                "members": {}
+              },
+              "kind": "list",
+              "maxLen": 1000
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "arg": 0,
+              "fun": "len",
+              "kind": "un"
+            },
+            "ty": {
+              "hi": 1000,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            },
+            "ty": {
+              "hi": 0,
+              "kind": "int",
+              "lo": 0
+            }
+          },
+          {
+            "id": 3,
+            "op": {
+              "fun": "gt",
+              "kind": "bin",
+              "lhs": 1,
+              "rhs": 2
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 3
+      },
+      "params": []
+    },
     "id": "core.HoldableResource.open_holds_within_quantity",
     "lawVersion": "0.1",
     "modality": {
@@ -33,7 +98,101 @@
     },
     "rationale": "The sum of open hold quantities against a holdable resource may never exceed the resource's quantity (core.law.escrow_non_negative).",
     "response": {
-      "expression": "sum(map(self.holds, #.status == 'open' ? #.quantity : 0)) <= self.quantity",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "holds"
+                }
+              },
+              "ty": {
+                "elem": {
+                  "kind": "record",
+                  "members": {
+                    "quantity": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    },
+                    "status": {
+                      "kind": "enum",
+                      "values": [
+                        "consumed",
+                        "expired",
+                        "open",
+                        "released"
+                      ]
+                    }
+                  }
+                },
+                "kind": "list",
+                "maxLen": 1000
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "quantity"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "open"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "open"
+                ]
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "filter": {
+                  "cmp": "equal",
+                  "field": "status",
+                  "rhs": 2
+                },
+                "kind": "tally",
+                "list": 0,
+                "measure": {
+                  "cmp": "less-or-equal",
+                  "field": "quantity",
+                  "kind": "sum-compare",
+                  "rhs": 1
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 3
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

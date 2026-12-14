@@ -61,11 +61,11 @@ wasm-bindgen = "=0.2.129"
 js-sys = "=0.3.106"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-proptest = "1.11.0"
 sha2 = "0.10.9"
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-core = { path = "../norn-core" }
 norn-testkit = { path = "../norn-testkit" }
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 # This crate's own tests use the fault-injecting engine.
 norn-cell = { path = ".", features = ["fault-injection", "counters"] }
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }

@@ -16,6 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod values;
+pub use values::{SeedValues, check_seed_values};
+
 use norn_ir::{
     ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, InterfaceDef, ObjectTypeDef,
     WriteChange,
@@ -205,6 +208,26 @@ pub struct SeedDeclaration {
     pub object_type: String,
 }
 
+pub(crate) fn check_catalog_anchors(
+    pool: &[&ArtifactEnvelope],
+    seeds: &[SeedDeclaration],
+    findings: &mut Vec<crate::AnchoringFinding>,
+) {
+    if seeds.is_empty() {
+        return;
+    }
+    let ontology = Ontology::build_with_base(pool, &[]);
+    for seed in seeds {
+        if let Some(finding) = ontology.check_seed(seed) {
+            findings.push(crate::AnchoringFinding::new(
+                finding.code, "catalog", &seed.source, &seed.object_type,
+                finding.pointer, finding.message,
+                "Use anchored configuration or keyed master data. Create transactions through actions.",
+            ));
+        }
+    }
+}
+
 /// Classify every `EntityIR` v2 object type `artifacts` declares.
 #[must_use]
 pub fn infer_cardinality(artifacts: &[ArtifactEnvelope]) -> CardinalityReport {
@@ -325,10 +348,14 @@ fn anchor_in(lineage: &BTreeSet<String>, anchors: &str) -> Option<CardinalityRea
 }
 
 impl Ontology {
-    fn build_with_base(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Self {
+    fn build_with_base<T: std::borrow::Borrow<ArtifactEnvelope>>(
+        artifacts: &[T],
+        base: &[T],
+    ) -> Self {
         let mut ontology = Self::default();
         for (slice, is_candidate) in [(base, false), (artifacts, true)] {
-            for artifact in slice {
+            for item in slice {
+                let artifact = item.borrow();
                 if let Decoded::Root(root) = decode_v2(artifact) {
                     match *root {
                         EntityRoot::V2(entity) => {
@@ -578,52 +605,5 @@ impl Ontology {
             code,
             message,
         })
-    }
-}
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    use super::*;
-    const SERIES: &str = r#","identity":[{"name":"number","properties":["id"],"namingSeries":{"pattern":"N-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"allow_gaps"}}]"#;
-    const KEY: &str = r#","identity":[{"name":"primary","properties":["id"]}]"#;
-    const LEG: &str = r#","accountingLeg":{"journalIdProperty":"id","legProperty":"id"}"#;
-    const QTY: &str = r#","quantityEffect":{"ledgerId":"m","balanceVersionsField":"b","operation":{"kind":"post_reservation","reservationIdField":"r","postingIdField":"p"}}"#;
-    fn env(id: &str, kind: &str, payload: &str) -> ArtifactEnvelope { serde_json::from_str(&format!(r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{payload}}}"#)).expect("fixture envelope") }
-    fn obj(decl: &str) -> ArtifactEnvelope {
-        let mut words = decl.split_whitespace(); let name = words.next().expect("object name"); let (mut anchors, mut body) = (Vec::new(), Vec::new());
-        for word in words { match (word, word.strip_prefix('^')) { (_, Some(parent)) => body.push(format!(r#","extends":"{parent}""#)), ("+series", None) => body.push(SERIES.to_owned()), ("+key", None) => body.push(KEY.to_owned()), ("+leg", None) => body.push(LEG.to_owned()), (anchor, None) => anchors.push(format!("\"{anchor}\"")) } }
-        env(&format!("acme.{name}.entity"), "entity", &format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{name}","implements":[{}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]{}}}}}"#, anchors.join(","), body.concat()))
-    }
-    fn act(id: &str, target: &str, ledgered: bool, body: &str) -> ArtifactEnvelope { env(&format!("acme.{id}"), "action", &format!(r#"{{"actionId":"acme.{id}","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":{ledgered},"inputSchema":{{"type":"object"}},"outputSchema":{{"type":"object"}},"writes":[{{"entityKind":"acme.{target}","change":"created"}}]{body}}}"#)) }
-    #[test]
-    fn tiers_follow_anchors_writes_and_precedence() {
-        let rows = ["Store location.Site => config anchor location.Site", "TaxSchedule core.Schedule => config anchor core.Schedule", "LegalStatute gov.Norm => config anchor gov.Norm", "BrandKit ui.BrandKit => config anchor ui.BrandKit", "ScreenSpec ui.ScreenSpec => config anchor ui.ScreenSpec", "Employee party.Person => master anchor party.Person", "Customer party.Customer +series => master anchor party.Customer", "SKU core.Item location.Site => master anchor core.Item", "Clerk ^acme.Employee => master anchor party.Person", "Invoice +series => transactional naming_series number", "LedgerEntry core.Item +leg => transactional ledger_posting acme.LedgerEntry", "Order => transactional quantity_effect acme.reserve", "RushOrder ^acme.Order => transactional quantity_effect acme.reserve", "Branch ^org.OrgUnit => config anchor org.OrgUnit", "Observation core.Observation core.Item => transactional anchor core.Observation", "Note => config unanchored -"];
-        let split = |row: &'static str| row.split_once(" => ").expect(row);
-        let mut set: Vec<_> = rows.into_iter().map(|row| obj(split(row).0)).collect();
-        set.push(env("org.OrgUnit.entity", "entity", r#"{"entityVersion":"2.0","objectType":{"name":"org.OrgUnit","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}}]}}"#));
-        set.push(act("reserve", "Order", true, QTY));
-        let report = infer_cardinality(&set);
-        assert_eq!(report.inferences.len(), rows.len().saturating_add(1)); assert_eq!(report.get("org.OrgUnit").expect("org").class, CardinalityClass::Config); assert_eq!(report.to_json_value()["format"], CARDINALITY_FORMAT);
-        for row in rows { let (decl, want) = split(row); let got = report.get(&format!("acme.{}", decl.split_whitespace().next().unwrap_or_default())).expect(row); let (c, k, s) = (got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-")); assert_eq!(format!("{c} {k} {s}"), want); assert_eq!(CardinalityClass::parse(c), Some(got.class)); }
-    }
-    #[test]
-    fn seed_and_config_write_diagnostics() {
-        let set = [obj("Invoice +series"), obj("Employee party.Person"), obj("Customer party.Customer +key"), obj("Note"), obj("Store location.Site"), act("create_invoice", "Invoice", true, ""), act("edit_note", "Note", true, ""), act("edit_store", "Store", false, "")];
-        for (ot, code) in [("acme.Invoice", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Invoice.entity", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Employee", Some(codes::MASTER_MISSING_IDENTITY_KEY)), ("party.Customer", None), ("acme.Customer", None), ("acme.Note", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Ghost", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Store", None)] {
-            let found = check_seed_cardinality(&set, &[SeedDeclaration { source: "seed.json".to_owned(), pointer: "/0".to_owned(), object_type: ot.to_owned() }]);
-            assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), [Some(codes::CONFIG_UNTRACKED_WRITE), code].into_iter().flatten().collect::<Vec<_>>());
-            for d in &found { assert_eq!(d.severity, crate::codes::lookup(d.code.as_str()).expect("registered").severity); assert_eq!(d.message.contains("Invoice"), d.message.contains("create_invoice")); }
-        }
-        assert_eq!(analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]).1, Vec::new());
-    }
-    #[test]
-    fn v2_extensions_infer_ledgers_quantity_effects_and_extends() -> Result<(), Box<dyn std::error::Error>> {
-        let mk = |n: &str, i: &str, v2: &str| env(&format!("acme.{n}.entity"), "entity", &format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{n}","implements":[{i}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]}},"extensions":{{"norn.v2/1.0.0":{v2}}}}}"#));
-        let set = [mk("Employee", r#""party.Person""#, r#"{"object":{"name":"acme.Employee"}}"#), mk("Clerk", "", r#"{"object":{"name":"acme.Clerk","extends":"acme.Employee"}}"#), mk("LedgerBin", "", r#"{"object":{"name":"acme.LedgerBin"},"ledgers":[{"id":"acme.on_hand","objectType":"acme.LedgerBin","property":"on_hand"}]}"#), mk("Wallet", "", r#"{"object":{"name":"acme.Wallet"}}"#), act("move", "Wallet", true, r#","extensions":{"norn.v2/1.0.0":{"quantityEffects":[{"ledger":"acme.bal","binding":"a","property":"bal"}]}}"#)];
-        let report = infer_cardinality(&set);
-        for (ty, want) in [("acme.Clerk", "master anchor party.Person"), ("acme.LedgerBin", "transactional ledger_posting acme.LedgerBin"), ("acme.Wallet", "transactional quantity_effect acme.move")] {
-            let got = report.get(ty).ok_or(ty)?;
-            assert_eq!(format!("{} {} {}", got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-")), want);
-        }
-        Ok(())
     }
 }

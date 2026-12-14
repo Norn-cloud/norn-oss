@@ -11,16 +11,17 @@
 //! Reopened cells prove each creation against the definition set its commit pins.
 
 use super::builders::{install_input, put_row};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use norn_cell::test_door::{
     BatchBudgets, BatchFallbacks, BatchStatements, EVIDENCE_ROW_BYTES, RECORD_READ_EVIDENCE_BYTES,
     TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
 };
 use norn_cell::{
-    CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD as W, Model,
-    ObjectRecord as Row, RestoreError, StoreOptions, StoreReader as Rd,
+    CellError, CommitBatch, HostReader as Rd, HostStore, InstalledDefinitionInput, MAIN_WORLD as W,
+    Model, ObjectRecord as Row, RestoreError, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue as Value};
-use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::hegel::{Hegel, Settings};
 use serde_json::{Value as J, json};
 use std::{collections::BTreeMap, path::Path};
 
@@ -32,15 +33,15 @@ const EMPTY_DIFF: &str = r#"{"added":[],"removed":[],"changed":[],"narrowing":[]
 fn j(s: &str) -> J {
     serde_json::from_str(s).expect("json")
 }
-fn open(path: &Path, model: Model) -> CellStore {
-    CellStore::open(path, model, StoreOptions::default()).expect("store")
+fn open(path: &Path, model: Model) -> HostStore {
+    HostStore::open(path, model, StoreOptions::default()).expect("store")
 }
-fn install(store: &mut CellStore, model: &Model, set: &str, at: u64, prev: u64) {
+fn install(store: &mut HostStore, model: &Model, set: &str, at: u64, prev: u64) {
     store
         .install_definitions(model.clone(), input(set, at), Some(prev), SCOPE)
         .expect("install definitions");
 }
-fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> CellStore {
+fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> HostStore {
     let mut store = open(path, model.clone());
     store.bind("scope", SCOPE).expect("bind");
     install(&mut store, model, set, at, 0);
@@ -134,8 +135,9 @@ fn defaulted(grade: &str) -> [J; 2] {
     ]
 }
 
-#[test]
-fn migrated_rows_remain_proven_under_their_writing_contract() {
+#[hegel::test(cases(5))]
+fn migrated_rows_remain_proven_under_their_writing_contract(tc: TestCase) {
+    let grade = draw(&tc, "standard[a-z]{1,10}");
     let cases = [
         (
             vec![j(
@@ -150,9 +152,9 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
             vec![("remark", Value::Null)],
         ),
         (
-            defaulted("standard").to_vec(),
+            defaulted(grade.as_str()).to_vec(),
             vec![
-                ("grade", Value::from("standard")),
+                ("grade", Value::from(grade.as_str())),
                 ("weight", Value::from(3_i64)),
             ],
         ),
@@ -180,7 +182,7 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
     }
 }
 
-fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
+fn assert_proven_migrated_rows(store: &HostStore, values: &[(&str, Value)]) {
     let read = store.read();
     for key in ["a", "b"] {
         let row = item_row(&read, key);
@@ -207,7 +209,7 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
     }
 }
 
-fn definitions_with_law(def: &J, law_id: &str, expr: &str) -> (Model, String) {
+fn definitions_with_law(def: &J, law_id: &str, expected_code: &str) -> (Model, String) {
     let typed: ObjectTypeDef = serde_json::from_value(def.clone()).expect("typed");
     let mut law = j(
         r#"{"irVersion":"0.1","kind":"law","namespace":"install","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"install.Item.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","owner":"install.controls","severity":"error","rationale":"Observation integrity law","provenance":{"source":"authoring_sdk"},"subject":"install.Item","scope":{"root":{"kind":"entity","id":"install.Item"},"objectTypes":["install.Item"]},"modality":{"kind":"always"},"response":{"kind":"predicate"}}}"#,
@@ -215,7 +217,7 @@ fn definitions_with_law(def: &J, law_id: &str, expr: &str) -> (Model, String) {
     law["artifactId"] = json!(format!("install.{law_id}.law"));
     law["name"] = json!(law_id);
     law["payload"]["id"] = json!(law_id);
-    law["payload"]["response"]["expression"] = json!(expr);
+    law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65_536},"op":{"kind":"read","path":{"alias":"self","property":"code"}}},{"id":1,"ty":{"kind":"text","maxBytes":expected_code.len()},"op":{"kind":"const","value":{"kind":"text","value":expected_code}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}});
     let arts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_value(json!([entity(def), law])).expect("artifacts");
     let model = Model::from_definitions(&[typed], &[])
@@ -256,7 +258,7 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
     };
     assert!(cell.inject(&obs).expect("capture"));
     let pending = cell.observe().expect("observe").expect("pending");
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let cat = TypeCatalog::new(model.object_types()).with_governing_laws(model.law_artifacts());
     let fk = FactKey::new(ITEM, key);
     let slice = load_slice(cell, [fk.clone()]).expect("slice");
@@ -276,8 +278,9 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
 }
 
 /// Edits to migrated columns cannot clear quarantine.
-#[test]
-fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits() {
+#[hegel::test(cases(5))]
+fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(tc: TestCase) {
+    let delivery = draw(&tc, "obs-[a-z]{1,16}");
     let cases: [(&str, J, Option<J>, &str); 3] = [
         (
             "v2 default tampered to v3 default",
@@ -301,14 +304,14 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
     for (label, v2_def, v3_def, tamper_sql) in cases {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("cell.sqlite");
-        let law = "self.code == \"ok\"";
+        let law = "ok";
         let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
         let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
         let store = seeded(&path, &first, &first_set, 10);
         let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
-        capture_observed_item(&mut cell, "obs-1", "a", "bad");
+        capture_observed_item(&mut cell, delivery.as_str(), "a", "bad");
         assert!(
-            cell.store()
+            cell.owner()
                 .read()
                 .authoritative_object(W, ITEM, "a")
                 .expect("a")
@@ -326,7 +329,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
             second
         };
         {
-            let read = cell.store().read();
+            let read = cell.owner().read();
             let row = item_row(&read, "a");
             assert_eq!(
                 read.observations_quarantined_batch(W, &[&row])
@@ -495,8 +498,22 @@ fn assert_interleaved_history(steps: Vec<Step>) {
 }
 
 /// Diagnosis and restore preserve the proven prefix across corruption and truncated logs.
-#[tokio::test]
-async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
+#[test]
+fn restore_damaged_prefixes_with_substituted_receipt_times() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(4, |tc| {
+        let time = draw(&tc, 23u64..100_000);
+        runtime.block_on(a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix(time));
+    });
+}
+
+async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix(time: u64) {
+    let tampered = format!(
+        r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":{time}') WHERE commit_seq = 4"#
+    );
     let cases = [
         (
             "snapshot",
@@ -516,12 +533,7 @@ async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
             3,
             true,
         ),
-        (
-            "altered-receipt",
-            r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#,
-            3,
-            true,
-        ),
+        ("altered-receipt", tampered.as_str(), 3, true),
         (
             "ledger-tail",
             "DELETE FROM _norn_ledger WHERE commit_seq = 4",
@@ -563,10 +575,10 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
     raw.execute_batch(stmt).expect("damage");
     drop(raw);
     if damage == "snapshot" {
-        assert!(CellStore::open(&path, model.clone(), StoreOptions::default()).is_err());
+        assert!(HostStore::open(&path, model.clone(), StoreOptions::default()).is_err());
     }
     let before = std::fs::read(&path).expect("source bytes");
-    let diag = CellStore::diagnose_history(&path).expect("diagnosis");
+    let diag = HostStore::diagnose_history(&path).expect("diagnosis");
     assert_eq!(diag.head_commit, 4, "{damage}");
     assert_eq!(diag.proven_through, 3, "{damage}");
     assert_eq!(diag.journal_commits, journal_commits, "{damage}");
@@ -582,7 +594,7 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
         dir.path().join("staging"),
     );
     for through in [None, Some(4), Some(2)] {
-        let r = CellStore::restore_proven_prefix(
+        let r = HostStore::restore_proven_prefix(
             &path,
             &target,
             &staging,
@@ -602,7 +614,7 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
         );
     }
     assert!(!target.exists() && !staging.exists(), "{damage}");
-    let restored = CellStore::restore_proven_prefix(
+    let restored = HostStore::restore_proven_prefix(
         &path,
         &target,
         &staging,
@@ -636,7 +648,7 @@ type ItemCell = norn_cell::SqliteCell<
 >;
 
 fn quarantine_mix(path: &Path) -> ItemCell {
-    let (model, set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
+    let (model, set) = definitions_with_law(&item(&[]), "code_ok", "ok");
     let store = seeded(path, &model, &set, 10);
     let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
     let (large, larger) = ("x".repeat(4096), "y".repeat(8192));
@@ -706,13 +718,14 @@ fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
 }
 
 /// Batch results match point reads across every evidence and receipt budget threshold.
-#[test]
-fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() {
+#[hegel::test(cases(5))]
+fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks(tc: TestCase) {
+    let limit = draw(&tc, 16usize..128);
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
-    let read = cell.store().read();
-    let listed = read.list(W, ITEM, 16).expect("rows");
+    let read = cell.owner().read();
+    let listed = read.list(W, ITEM, limit).expect("rows");
     assert_eq!(listed.len(), 6);
     let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
     let point: Vec<bool> = rows
@@ -748,8 +761,9 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
 }
 
 /// A missing or altered emitting receipt fails closed on every batch path.
-#[test]
-fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
+#[hegel::test(cases(5))]
+fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt(tc: TestCase) {
+    let limit = draw(&tc, 16usize..128);
     let skipped = BatchFallbacks {
         receipt_point_reads: 1,
         ..BatchFallbacks::default()
@@ -783,8 +797,8 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
             "{damage}"
         );
         drop(raw);
-        let read = cell.store().read();
-        let listed = read.list(W, ITEM, 16).expect("rows");
+        let read = cell.owner().read();
+        let listed = read.list(W, ITEM, limit).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
         assert_eq!(rows[0].id, "k0");
         let refused = read

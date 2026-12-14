@@ -1,3 +1,7 @@
+import { currentProcess } from "./runtime-process.ts"
+import { Effect, Result } from "effect"
+import { ValidationError } from "./validation.ts"
+import { environment } from "./environment.ts"
 /**
  * Native Rust authoring compiler bridge (`norn` CLI).
  *
@@ -6,7 +10,7 @@
  * binary. The TypeScript frontend only expands authoring shorthand.
  */
 import { prepareAuthoringInput } from "./authoring-input.ts"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "./file-system.ts"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import type { SourceLocation } from "./builder/diagnostics.ts"
@@ -164,27 +168,30 @@ const REPO_ROOT = resolve(TOOL_ROOT, "..", "..")
 
 /** Locate the native Rust `norn` CLI binary. */
 export function resolveNornBin(): string {
-  const candidates: Array<string | undefined> = [
-    process.env.NORN_BIN,
-    process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "debug", "norn") : undefined,
-    process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "release", "norn") : undefined,
-    join(REPO_ROOT, "target", "debug", "norn"),
-    join(REPO_ROOT, "target", "release", "norn"),
-  ]
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate) && statSync(candidate).isFile()) return candidate
-  }
-  const onPath = Bun.which("norn")
-  if (onPath) return onPath
-  throw new Error(
-    "native `norn` binary not found; set NORN_BIN or build with `cargo build -p norn-cli --bin norn`",
-  )
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const env = environment("NORN_BIN", "CARGO_TARGET_DIR")
+    const candidates: Array<string | undefined> = [
+      env.NORN_BIN,
+      env.CARGO_TARGET_DIR ? join(env.CARGO_TARGET_DIR, "debug", "norn") : undefined,
+      env.CARGO_TARGET_DIR ? join(env.CARGO_TARGET_DIR, "release", "norn") : undefined,
+      join(REPO_ROOT, "target", "debug", "norn"),
+      join(REPO_ROOT, "target", "release", "norn"),
+    ]
+    for (const candidate of candidates) {
+      if (candidate && existsSync(candidate) && statSync(candidate).isFile()) return candidate
+    }
+    const onPath = Bun.which("norn")
+    if (onPath) return onPath
+    return yield* Result.fail(new ValidationError(
+      "native `norn` binary not found; set NORN_BIN or build with `cargo build -p norn-cli --bin norn`",
+    ))
+  }), error => error)
 }
 
-function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
+export function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode: number; readonly stdout: string; readonly stderr: string } {
   const bin = resolveNornBin()
   const result = Bun.spawnSync([bin, ...args], {
-    cwd: cwd ?? process.cwd(),
+    cwd: cwd ?? currentProcess().cwd(),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -196,7 +203,7 @@ function runNorn(args: ReadonlyArray<string>, cwd?: string): { readonly exitCode
 }
 
 function commonParentDir(paths: ReadonlyArray<string>): string {
-  if (paths.length === 0) return process.cwd()
+  if (paths.length === 0) return currentProcess().cwd()
   const dirs = paths.map((file) => resolve(dirname(file)).split(sep))
   let prefix = dirs[0]!
   for (const parts of dirs.slice(1)) {
@@ -243,40 +250,40 @@ export function runNativeCompilePackJson(input: NativeCompilePackArgs): NativePa
     return map ? { ...value, at: { ...value.at, ...map.originalPosition({ line: value.at.line, column: value.at.column ?? 1 }) } } : value
   })
   let manifestDir: string | undefined
-  try {
-    const args: string[] = ["compile", options.target, "--pack-json", "--tool-root", TOOL_ROOT]
-    if (options.root) args.push("--root", resolve(options.root))
-    if (options.registry) {
-      args.push("--registry", options.registry)
-    } else if (options.scope?.orgId && options.scope?.environmentId) {
-      args.push("--org", options.scope.orgId, "--env", options.scope.environmentId)
-    }
-    if (options.sourcePath) args.push("--source-path", options.sourcePath)
-    if (options.forbidUnsafeZen) args.push("--forbid-unsafe-zen")
-    if (options.allowEmpty) args.push("--allow-empty")
-    if (options.maxExpansionWork !== undefined) args.push("--max-expansion-work", String(options.maxExpansionWork))
-    if (options.modules) {
-      manifestDir = mkdtempSync(join(tmpdir(), "norn-modules-"))
-      const manifestPath = join(manifestDir, "modules.json")
-      writeFileSync(manifestPath, JSON.stringify(options.modules), { mode: 0o600 })
-      args.push("--modules", manifestPath)
-    }
-    const run = runNorn(args)
-    if (run.exitCode !== 0 && run.exitCode !== 1) {
-      throw new Error(`norn compile failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
-    }
-    const output = parseArtifactJson(run.stdout) as NativePackOutput
-    if (!prepared.positions.size) return output
-    const modules = output.modules.map((module) => module.ok
-      ? { ...module, sourceMap: sourceMap(module.sourceMap), warnings: diagnostics(module.file, module.warnings) }
-      : { ...module, diagnostics: diagnostics(module.file, module.diagnostics) })
-    return output.ok
-      ? { ...output, modules, sourceMap: sourceMap(output.sourceMap), warnings: output.warnings.map((warning) => ({ ...diagnostics(warning.file, [warning])[0]!, file: warning.file })) }
-      : { ...output, modules, failures: output.failures.map((failure) => ({ ...failure, diagnostics: diagnostics(failure.file, failure.diagnostics) })) }
-  } finally {
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => Result.getOrThrowWith(Result.gen(function* () {
+      const args: string[] = ["compile", options.target, "--pack-json", "--tool-root", TOOL_ROOT]
+      if (options.root) args.push("--root", resolve(options.root))
+      if (options.registry) {
+        args.push("--registry", options.registry)
+      } else if (options.scope?.orgId && options.scope?.environmentId) {
+        args.push("--org", options.scope.orgId, "--env", options.scope.environmentId)
+      }
+      if (options.sourcePath) args.push("--source-path", options.sourcePath)
+      if (options.forbidUnsafeZen) args.push("--forbid-unsafe-zen")
+      if (options.allowEmpty) args.push("--allow-empty")
+      if (options.maxExpansionWork !== undefined) args.push("--max-expansion-work", String(options.maxExpansionWork))
+      if (options.modules) {
+        manifestDir = mkdtempSync(join(tmpdir(), "norn-modules-"))
+        const manifestPath = join(manifestDir, "modules.json")
+        writeFileSync(manifestPath, JSON.stringify(options.modules), { mode: 0o600 })
+        args.push("--modules", manifestPath)
+      }
+      const run = runNorn(args)
+      if (run.exitCode !== 0 && run.exitCode !== 1) {
+        return yield* Result.fail(new ValidationError(`norn compile failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`))
+      }
+      const output = parseArtifactJson(run.stdout) as NativePackOutput
+      if (!prepared.positions.size) return output
+      const modules = output.modules.map((module) => module.ok
+        ? { ...module, sourceMap: sourceMap(module.sourceMap), warnings: diagnostics(module.file, module.warnings) }
+        : { ...module, diagnostics: diagnostics(module.file, module.diagnostics) })
+      return output.ok
+        ? { ...output, modules, sourceMap: sourceMap(output.sourceMap), warnings: output.warnings.map((warning) => ({ ...diagnostics(warning.file, [warning])[0]!, file: warning.file })) }
+        : { ...output, modules, failures: output.failures.map((failure) => ({ ...failure, diagnostics: diagnostics(failure.file, failure.diagnostics) })) }
+    }), error => error)), Effect.sync(() => {
     if (manifestDir) rmSync(manifestDir, { recursive: true, force: true })
     prepared.close()
-  }
+  })))
 }
 
 /** Compile one or more TypeScript definition modules in a single native `AuthoringProgram`. */
@@ -416,18 +423,18 @@ function runSourceCommand(
 ) {
   const prepared = prepareAuthoringInput({ target: resolve(file) })
   if (!prepared.ok) return { ok: false as const, diagnostics: [prepared.diagnostic] }
-  try {
-    const run = runNorn([command, prepared.input.target, "--tool-root", TOOL_ROOT, ...flags])
-    if (run.exitCode !== 0 && run.exitCode !== 1) {
-      throw new Error(`norn ${command} failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
-    }
-    const map = prepared.positions.get(posix(relative(process.cwd(), resolve(file))))
-    return {
-      ok: true as const, ...run,
-      diagnostics: (values: ReadonlyArray<Diagnostic>) => map
-        ? values.map((value) => ({ ...value, start: map.originalPosition(value.start), end: map.originalPosition(value.end) })) : values,
-    }
-  } finally { prepared.close() }
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => Result.getOrThrowWith(Result.gen(function* () {
+      const run = runNorn([command, prepared.input.target, "--tool-root", TOOL_ROOT, ...flags])
+      if (run.exitCode !== 0 && run.exitCode !== 1) {
+        return yield* Result.fail(new ValidationError(`norn ${command} failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`))
+      }
+      const map = prepared.positions.get(posix(relative(currentProcess().cwd(), resolve(file))))
+      return {
+        ok: true as const, ...run,
+        diagnostics: (values: ReadonlyArray<Diagnostic>) => map
+          ? values.map((value) => ({ ...value, start: map.originalPosition(value.start), end: map.originalPosition(value.end) })) : values,
+      }
+    }), error => error)), Effect.sync(() => { prepared.close() })))
 }
 
 /** Compile standalone `Norn.question` declarations via native `norn question`. */
@@ -454,45 +461,45 @@ export class ProfileChecker {
   }
 
   check(files: ReadonlyArray<string>): FileReport[] {
-    return files.map((file) => {
-      const abs = resolve(file)
-      const display = posix(relative(TOOL_ROOT, abs))
-      const run = runSourceCommand("profile", abs)
-      if (!run.ok) return { file: display, profile: this.profile.profile, diagnostics: run.diagnostics, uses: [] }
-      const [report] = JSON.parse(run.stdout) as ReadonlyArray<FileReport>
-      if (!report) throw new Error(`norn profile returned no report for ${file}`)
-      return {
-        file: display,
-        profile: report.profile,
-        diagnostics: run.diagnostics(report.diagnostics).map(({ code, start, end, construct, message }) => ({
-          code,
-          start: { line: start.line, column: start.column },
-          end: { line: end.line, column: end.column },
-          construct,
-          message,
-        })),
-        uses: report.uses.map(({ at, symbol, row }) => ({ at, symbol, row })),
-      }
-    })
+    return files.map((file) => Result.getOrThrowWith(Result.gen(this, function* () {
+        const abs = resolve(file)
+        const display = posix(relative(TOOL_ROOT, abs))
+        const run = runSourceCommand("profile", abs)
+        if (!run.ok) return { file: display, profile: this.profile.profile, diagnostics: run.diagnostics, uses: [] }
+        const [report] = JSON.parse(run.stdout) as ReadonlyArray<FileReport>
+        if (!report) return yield* Result.fail(new ValidationError(`norn profile returned no report for ${file}`))
+        return {
+          file: display,
+          profile: report.profile,
+          diagnostics: run.diagnostics(report.diagnostics).map(({ code, start, end, construct, message }) => ({
+            code,
+            start: { line: start.line, column: start.column },
+            end: { line: end.line, column: end.column },
+            construct,
+            message,
+          })),
+          uses: report.uses.map(({ at, symbol, row }) => ({ at, symbol, row })),
+        }
+      }), error => error))
   }
 }
 
 /** Format a single TypeScript source string via native `norn fmt`. */
 export function formatSourceNative(file: string, text: string): string {
   const dir = mkdtempSync(join(tmpdir(), "norn-fmt-"))
-  try {
-    const name = basename(file)
-    const targetName = name.endsWith(".ts") || name.endsWith(".tsx") ? name : `${name}.ts`
-    const target = join(dir, targetName)
-    writeFileSync(target, text, { mode: 0o600 })
-    const run = runNorn(["fmt", target])
-    if (run.exitCode !== 0) {
-      throw new Error(`norn fmt failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
-    }
-    return readFileSync(target, "utf8")
-  } finally {
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => Result.getOrThrowWith(Result.gen(function* () {
+      const name = basename(file)
+      const targetName = name.endsWith(".ts") || name.endsWith(".tsx") ? name : `${name}.ts`
+      const target = join(dir, targetName)
+      writeFileSync(target, text, { mode: 0o600 })
+      const run = runNorn(["fmt", target])
+      if (run.exitCode !== 0) {
+        return yield* Result.fail(new ValidationError(`norn fmt failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`))
+      }
+      return readFileSync(target, "utf8")
+    }), error => error)), Effect.sync(() => {
     rmSync(dir, { recursive: true, force: true })
-  }
+  })))
 }
 
 const MAX_INLINE_MODULE_BYTES = 1_048_576
@@ -548,7 +555,7 @@ export function compileModule(
     }
   }
   const dir = mkdtempSync(join(tmpdir(), "norn-authoring-"))
-  try {
+  return Effect.runSync(Effect.ensuring(Effect.sync(() => {
     const file = join(dir, "module.ts")
     writeFileSync(file, source, { mode: 0o600 })
     const output = runNativeCompilePackJson({
@@ -590,7 +597,7 @@ export function compileModule(
       sourceMap: mod.sourceMap.map((s) => ({ ...s, at: { ...s.at, file: "module.ts" } })),
       warnings: output.ok ? output.warnings : mod.warnings,
     }
-  } finally {
+  }), Effect.sync(() => {
     rmSync(dir, { recursive: true, force: true })
-  }
+  })))
 }

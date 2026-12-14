@@ -1,0 +1,87 @@
+[
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": [
+      "reserve@1",
+      "confirm@1"
+    ],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "inventory",
+        "assertionId": "reserve",
+        "kind": "original",
+        "causalLinksComplete": true
+      }
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": [
+      "release@1",
+      "cancel-confirmed@1"
+    ],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "inventory",
+        "assertionId": "release",
+        "kind": "original",
+        "causalLinksComplete": true
+      }
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": [
+      "hold@1",
+      "report@1"
+    ],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "payment",
+        "assertionId": "hold",
+        "kind": "decision",
+        "causalLinksComplete": true
+      }
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": [
+      "settle@1",
+      "report@1"
+    ],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "payment",
+        "assertionId": "settlement",
+        "kind": "original",
+        "causalLinksComplete": true
+      }
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": [
+      "balance@1",
+      "settle@1"
+    ],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "payment",
+        "assertionId": "measure",
+        "kind": "point",
+        "causalLinksComplete": true
+      }
+    ]
+  }
+]

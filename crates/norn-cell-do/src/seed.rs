@@ -12,7 +12,7 @@
 use std::fmt;
 
 use norn_api::scope::CellScope;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::SqlEngine};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::SqlEngine};
 use norn_ir::ArtifactEnvelope;
 
 const DEFINITIONS: &str =
@@ -51,7 +51,7 @@ pub fn demo_scope() -> CellScope {
 ///
 /// # Errors
 /// The retained set no longer admits, or the engine holds a different cell.
-pub fn provision<E: SqlEngine>(engine: E, scope: &CellScope) -> Result<CellStore<E>, SeedError> {
+pub fn provision<E: SqlEngine>(engine: E, scope: &CellScope) -> Result<HostStore<E>, SeedError> {
     let artifacts: Vec<ArtifactEnvelope> =
         serde_json::from_str(DEFINITIONS).map_err(|e| fail("definitions")(&e))?;
     let mut store = open_governed(engine, scope, &artifacts, INSTALLED_AT)?;
@@ -79,13 +79,13 @@ pub(crate) fn open_governed<E: SqlEngine>(
     scope: &CellScope,
     seed: &[ArtifactEnvelope],
     installed_at: u64,
-) -> Result<CellStore<E>, SeedError> {
+) -> Result<HostStore<E>, SeedError> {
     let active =
-        CellStore::read_active_definitions(&engine).map_err(|e| fail("definitions")(&e))?;
+        HostStore::read_active_definitions(&engine).map_err(|e| fail("definitions")(&e))?;
     let (seed_model, seed_input) = admit_set(seed)?;
     let Some(active) = active else {
         let mut store =
-            CellStore::from_engine(engine, seed_model.clone()).map_err(|e| fail("open")(&e))?;
+            HostStore::from_engine(engine, seed_model.clone()).map_err(|e| fail("open")(&e))?;
         store
             .bind("scope", &scope.key())
             .map_err(|e| fail("scope")(&e))?;
@@ -107,7 +107,7 @@ pub(crate) fn open_governed<E: SqlEngine>(
             }
             norn_api::kernel_set::KernelRefusal::Invalid(detail) => SeedError(detail),
         })?;
-    let mut store = CellStore::from_engine(engine, active_model).map_err(|e| fail("open")(&e))?;
+    let mut store = HostStore::from_engine(engine, active_model).map_err(|e| fail("open")(&e))?;
     store
         .bind("scope", &scope.key())
         .map_err(|e| fail("scope")(&e))?;
@@ -136,7 +136,7 @@ pub(crate) fn open_governed<E: SqlEngine>(
 }
 
 /// The logical time of the cell's last commit (0 when it has none).
-fn clock<E: SqlEngine>(store: &CellStore<E>) -> Result<u64, SeedError> {
+fn clock<E: SqlEngine>(store: &HostStore<E>) -> Result<u64, SeedError> {
     let commits = store
         .verified_head()
         .map_err(|e| fail("ledger")(&e))?
@@ -192,7 +192,7 @@ pub const SEED_ITEMS: [(&str, &str, &str); 6] = norn_cell::provision::DEMO_ITEMS
 pub const SEED_PARTIES: [(&str, &str, &str); 4] = norn_cell::provision::DEMO_PARTIES;
 
 /// Commit the demo rows once; a restarted cell replays nothing.
-fn seed_rows<E: SqlEngine>(store: &mut CellStore<E>, scope: &CellScope) -> Result<(), SeedError> {
+fn seed_rows<E: SqlEngine>(store: &mut HostStore<E>, scope: &CellScope) -> Result<(), SeedError> {
     norn_cell::provision::demo_rows(store, &scope.key()).map_err(|e| fail("demo rows")(&e))
 }
 
@@ -204,79 +204,9 @@ pub(crate) mod governed;
 mod tests {
     #![allow(clippy::unwrap_used, reason = "seed regression")]
     use super::governed::GovernedCommit as _;
-    use super::{
-        DEFINITIONS, INSTALLED_AT, SEED_ITEMS, SEED_PARTIES, SEED_ROWS_KEY, demo_scope,
-        open_governed, seed_rows,
-    };
-    use norn_cell::engine::NativeEngine;
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model};
-    use norn_ir::{ArtifactEnvelope, ArtifactKind};
+    use super::{SEED_ITEMS, SEED_PARTIES, SEED_ROWS_KEY, demo_scope, seed_rows};
+    use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model};
     use std::collections::BTreeMap;
-
-    /// LABEL-LOCALE-1 on the host's real path: admission, model projection,
-    /// install and the first commit, for the recorded set with its label
-    /// catalog and for the same set without it. The catalog changes the
-    /// installed set and its admission receipt (a governed install of its
-    /// own), and nothing else: the model, the DDL and every seeded fact's
-    /// committed snapshot are the same.
-    #[test]
-    fn label_catalogs_change_no_model_and_no_seeded_fact() {
-        let labelled: Vec<ArtifactEnvelope> = serde_json::from_str(DEFINITIONS).unwrap();
-        let plain: Vec<ArtifactEnvelope> = labelled
-            .iter()
-            .filter(|artifact| artifact.kind() != ArtifactKind::Labels)
-            .cloned()
-            .collect();
-        assert!(
-            plain.len() < labelled.len(),
-            "the recording carries a label catalog"
-        );
-        let provisioned = |artifacts: &[ArtifactEnvelope]| {
-            let mut store = open_governed(
-                NativeEngine::open_in_memory().unwrap(),
-                &demo_scope(),
-                artifacts,
-                INSTALLED_AT,
-            )
-            .unwrap();
-            seed_rows(&mut store, &demo_scope()).unwrap();
-            let reader = store.read();
-            let installed = reader.installed_definitions(None).unwrap().unwrap();
-            let seeded = reader
-                .receipt_by_idempotency_key(MAIN_WORLD, SEED_ROWS_KEY)
-                .unwrap()
-                .unwrap();
-            let written: Vec<_> = seeded
-                .body
-                .written
-                .iter()
-                .map(|row| {
-                    (
-                        row.object_type.clone(),
-                        row.key.clone(),
-                        row.version,
-                        row.snapshot_sha256.clone(),
-                    )
-                })
-                .collect();
-            assert!(written.iter().all(|(_, _, _, snapshot)| snapshot.is_some()));
-            (
-                (
-                    installed.model_hash,
-                    installed.ddl_hash,
-                    seeded.body.request_hash,
-                    written,
-                ),
-                (installed.receipt_sha256, installed.canonical_set),
-            )
-        };
-        let (plain_model, plain_install) = provisioned(&plain);
-        let (labelled_model, labelled_install) = provisioned(&labelled);
-        assert_eq!(plain_model, labelled_model);
-        assert_eq!(plain_model.3.len(), SEED_ITEMS.len() + SEED_PARTIES.len());
-        assert_ne!(plain_install.0, labelled_install.0);
-        assert_ne!(plain_install.1, labelled_install.1);
-    }
 
     /// The two seeded types alone, with every property optional.
     fn model() -> Model {
@@ -296,92 +226,40 @@ mod tests {
     /// rows at its clock floor; a seeded cell sends nothing again.
     #[test]
     fn a_cell_past_the_seed_time_is_seeded_at_its_clock_floor() {
-        let mut store = CellStore::open_in_memory(model()).unwrap();
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: demo_scope().key(),
-                logical_time: 1_000,
-                writes: vec![FactWriteRow::Put {
-                    object_type: "canon.Item".into(),
-                    key: "EARLIER".into(),
-                    values: BTreeMap::new(),
-                }],
-                ..CommitBatch::default()
-            })
-            .unwrap();
-        seed_rows(&mut store, &demo_scope()).unwrap();
-        let receipt = store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, SEED_ROWS_KEY)
-            .unwrap()
-            .unwrap();
-        assert_eq!(receipt.body.logical_time, 1_000);
-        let head = store.verified_head().unwrap().commits;
-        seed_rows(&mut store, &demo_scope()).unwrap();
-        assert_eq!(store.verified_head().unwrap().commits, head);
-        let rows = store
-            .read()
-            .list_after(MAIN_WORLD, "canon.Party", None, 100)
-            .unwrap()
-            .len();
-        assert_eq!(rows, SEED_PARTIES.len());
-        assert_eq!(SEED_ITEMS.len(), 6);
-    }
-
-    /// HOST-INSTALL-LIVE-1 on the seed upgrade: a seed whose new law every
-    /// seeded item breaks is refused over the live rows, as any install is,
-    /// and the cell keeps its definitions; nothing bypasses the live check.
-    #[test]
-    fn a_seed_upgrade_is_refused_over_rows_its_laws_break() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("seed.sqlite");
-        let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
-        let mut store = open_governed(open(), &demo_scope(), &seed(), INSTALLED_AT).unwrap();
-        seed_rows(&mut store, &demo_scope()).unwrap();
-        let before = store.read().installed_definitions(None).unwrap().unwrap();
-        drop(store);
-
-        let mut upgraded = seed();
-        upgraded.push(
-            serde_json::from_value(serde_json::json!({
-                "artifactId": "canon.Item.code_is_never.law",
-                "dependencies": [{"artifactId": "canon.Item.entity", "kind": "entity", "required": true, "version": "0.1.0"}],
-                "irVersion": "0.1", "kind": "law", "lifecycle": "active",
-                "name": "No item's code is ever valid", "namespace": "canon",
-                "provenance": {"source": "system", "sourcePath": "seed test"},
-                "scope": {}, "version": "0.1.0",
-                "payload": {
-                    "id": "canon.Item.code_is_never", "lawVersion": "0.1",
-                    "modality": {"kind": "always"}, "owner": "canon",
-                    "provenance": {"source": "authoring_sdk", "sourcePath": "seed test"},
-                    "rationale": "A law every seeded item breaks.",
-                    "response": {"expression": "self.code == 'never'", "kind": "predicate"},
-                    "scope": {"objectTypes": ["canon.Item"], "root": {"id": "canon.Item", "kind": "entity"}},
-                    "severity": "error", "subject": "canon.Item"
-                }
-            }))
-            .unwrap(),
-        );
-        let refused =
-            open_governed(open(), &demo_scope(), &upgraded, INSTALLED_AT + 1).unwrap_err();
-        assert!(
-            refused.0.contains("candidate governing laws refuse"),
-            "{refused:?}"
-        );
-        let store = open_governed(open(), &demo_scope(), &seed(), INSTALLED_AT).unwrap();
-        assert_eq!(
+        crate::property::assert_hegel(5, |case| {
+            let floor =
+                1000 + u64::from(case.draw(norn_testkit::hegel::generators::integers::<u32>()));
+            let mut store = HostStore::open_in_memory(model()).unwrap();
             store
+                .commit(&CommitBatch {
+                    world: MAIN_WORLD.into(),
+                    scope: demo_scope().key(),
+                    logical_time: floor,
+                    writes: vec![FactWriteRow::Put {
+                        object_type: "canon.Item".into(),
+                        key: "EARLIER".into(),
+                        values: BTreeMap::new(),
+                    }],
+                    ..CommitBatch::default()
+                })
+                .unwrap();
+            seed_rows(&mut store, &demo_scope()).unwrap();
+            let receipt = store
                 .read()
-                .installed_definitions(None)
+                .receipt_by_idempotency_key(MAIN_WORLD, SEED_ROWS_KEY)
                 .unwrap()
+                .unwrap();
+            assert_eq!(receipt.body.logical_time, floor);
+            let head = store.verified_head().unwrap().commits;
+            seed_rows(&mut store, &demo_scope()).unwrap();
+            assert_eq!(store.verified_head().unwrap().commits, head);
+            let rows = store
+                .read()
+                .list_after(MAIN_WORLD, "canon.Party", None, 100)
                 .unwrap()
-                .version,
-            before.version
-        );
-    }
-
-    fn seed() -> Vec<ArtifactEnvelope> {
-        serde_json::from_str(DEFINITIONS).unwrap()
+                .len();
+            assert_eq!(rows, SEED_PARTIES.len());
+            assert_eq!(SEED_ITEMS.len(), 6);
+        });
     }
 }

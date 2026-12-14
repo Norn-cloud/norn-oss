@@ -3,9 +3,11 @@
 //! A commit names, for each object it reads and then each object it writes,
 //! the version the turn observed. [`first_conflict`] reads the current version
 //! of each in that order and reports the first that differs; nothing after it
-//! is read. The host lookup is the [`CurrentVersion`] parameter. This file
-//! depends on `core` alone, so the proof tools extract this production file
-//! itself (`scripts/verify-kernel-commit-aeneas.sh`).
+//! is read. The host lookup is the [`CurrentVersion`] parameter. Verus checks each observed result.
+//! The caller owns lookup order and short-circuiting.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// The current committed version of a key, read from the host.
 pub(crate) trait CurrentVersion<K, E> {
@@ -20,6 +22,47 @@ pub(crate) trait CurrentVersion<K, E> {
 /// A stale expectation: the key, the version the turn read, and the version
 /// now current.
 pub(crate) type Conflict<K> = (K, u64, u64);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn observation<K, E>(
+        key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,
+    ) -> bool {
+        match observed {
+            Err(error) => result == Err(error),
+            Ok(current) => if current == expected {
+                result == Ok(None)
+            } else {
+                result == Ok(Some((key, expected, current)))
+            },
+        }
+    }
+
+    #[verifier::verify]
+    proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)
+        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),
+    {
+        match observed {
+            Err(_) => {},
+            Ok(_) => {},
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    observation(key, expected, observed, r),
+))]
+fn compare_version<K, E>(
+    key: K,
+    expected: u64,
+    observed: Result<u64, E>,
+) -> Result<Option<Conflict<K>>, E> {
+    match observed {
+        Err(error) => Err(error),
+        Ok(current) if current != expected => Ok(Some((key, expected, current))),
+        Ok(_) => Ok(None),
+    }
+}
 
 /// The first expectation in `reads`, then in `writes`, whose current version
 /// differs from the version the turn read. Each current version is read once,
@@ -45,9 +88,9 @@ fn first_conflict_in<K: Copy, E, C: CurrentVersion<K, E>>(
 ) -> Result<Option<Conflict<K>>, E> {
     let mut index: usize = 0;
     while let Some(expectation) = expectations.get(index) {
-        let current = versions.current(&expectation.0)?;
-        if current != expectation.1 {
-            return Ok(Some((expectation.0, expectation.1, current)));
+        let observed = versions.current(&expectation.0);
+        if let Some(conflict) = compare_version(expectation.0, expectation.1, observed)? {
+            return Ok(Some(conflict));
         }
         let Some(next) = index.checked_add(1) else {
             break;

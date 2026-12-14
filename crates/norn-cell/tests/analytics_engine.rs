@@ -1,6 +1,6 @@
-//! QUERY-ENGINE-1: frontier parity, bulk typing and staged dataset publication.
 use super::analytics_backend::{self, Engine, Settings};
 use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
+use crate::hegel_support::{TestCase, cases, draw};
 const WORLD: &str = norn_cell::MAIN_WORLD;
 
 fn main_context() -> QueryContext {
@@ -18,12 +18,12 @@ use norn_cell::analytics::{
 use norn_cell::compute::{Engine as Answered, QueryContext, QueryResult};
 use norn_cell::dataset_manifest::ManifestPins;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange, Model,
+    CellError, CommitBatch, FactWriteRow, HostStore, KnowledgeCutoff, LinkChange, Model,
 };
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, RuntimeValue as V};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -111,8 +111,8 @@ fn plan(
     admit(template.definitions(), &question, &view, bound).expect("plan")
 }
 
-fn cell(objects: &[ObjectTypeDef]) -> CellStore {
-    CellStore::open_in_memory(Model::from_definitions(objects, &[]).expect("model")).expect("cell")
+fn cell(objects: &[ObjectTypeDef]) -> HostStore {
+    HostStore::open_in_memory(Model::from_definitions(objects, &[]).expect("model")).expect("cell")
 }
 
 fn metal_plan(bound: u32) -> QuestionPlan {
@@ -153,7 +153,7 @@ fn row(
     )
 }
 
-fn apply(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
+fn apply(store: &mut HostStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec<LinkChange>) {
     #[rustfmt::skip]
     let batch = CommitBatch {
         world: WORLD.into(), scope: SCOPE.into(), logical_time: CLOCK.saturating_add(tick),
@@ -162,7 +162,7 @@ fn apply(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Vec
     store.commit(&batch).expect("commit");
 }
 
-fn sync(store: &CellStore, engine: &Engine, world: &str) {
+fn sync(store: &HostStore, engine: &Engine, world: &str) {
     let tables = store.analytics_frontier(&tenant(), world).expect("schemas");
     let mut after = engine.frontier(&tables).expect("frontier").frontier;
     loop {
@@ -198,7 +198,7 @@ fn response(engine: &Engine, request: &EvaluateRequest) -> Result<EvaluateRespon
 }
 
 fn parity(
-    store: &CellStore,
+    store: &HostStore,
     engine: &Engine,
     plan: &QuestionPlan,
     ctx: &QueryContext,
@@ -223,7 +223,7 @@ fn parity(
 }
 
 fn known_at(
-    store: &CellStore,
+    store: &HostStore,
     engine: &Engine,
     plan: &QuestionPlan,
     ctx: &QueryContext,
@@ -254,7 +254,7 @@ fn known_at(
     exact
 }
 
-fn consider<T>(result: Result<T, String>) {
+fn check_refusal<T>(result: Result<T, String>) {
     if let Err(code) = result {
         assert!(code.starts_with("core.compute."), "{code}");
     }
@@ -300,14 +300,14 @@ fn mirror_histories_match_live_and_historical_envelopes() {
             };
             apply(&mut store, tick, vec![fact], Vec::new());
             commits += 1;
-            consider(parity(&store, &engine, &query(), &ctx));
+            check_refusal(parity(&store, &engine, &query(), &ctx));
             cutoffs.push(KnowledgeCutoff {
                 recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK.saturating_add(tick)),
                 frontier: commits,
             });
         }
         for cutoff in cutoffs {
-            consider(known_at(&store, &engine, &query(), &ctx, cutoff));
+            check_refusal(known_at(&store, &engine, &query(), &ctx, cutoff));
         }
         if let Some(segments) = analytics_backend::mirror_segments(dir.path(), &tenant(), TYPE) {
             assert!(segments <= 9, "{segments} segments");
@@ -315,8 +315,9 @@ fn mirror_histories_match_live_and_historical_envelopes() {
     }).settings(property_settings(24)).run();
 }
 
-#[test]
-fn original_yield_tracks_correction_and_retraction() {
+#[hegel::test(cases(5))]
+fn original_yield_tracks_correction_and_retraction(tc: TestCase) {
+    let corrected = draw(&tc, 68_000i64..75_000);
     let (_dir, engine) = engine();
     let (mut original, question, mut ctx) = fixture();
     ctx.world = WORLD.into();
@@ -325,7 +326,7 @@ fn original_yield_tracks_correction_and_retraction() {
     original.commit(&initial).expect("yield population");
     parity(&original, &engine, &question, &ctx).expect("initial yield");
     let key = "SYN-MELT-15-1";
-    let fix = row(key, (75_000, Some(72_000)), TIMES[0], "gold", [3, 3]);
+    let fix = row(key, (75_000, Some(corrected)), TIMES[0], "gold", [3, 3]);
     for fact in [fix, delete_row(TYPE, key)] {
         apply(&mut original, 0, vec![fact], Vec::new());
         parity(&original, &engine, &question, &ctx).expect("corrected yield");
@@ -339,16 +340,17 @@ fn profile(source: Source, column: &str, model_pin: String) -> ProfileRequest {
     request
 }
 
-#[test]
-fn mirror_refusals_preserve_the_last_visible_generation() {
+#[hegel::test(cases(5))]
+fn mirror_refusals_preserve_the_last_visible_generation(tc: TestCase) {
+    let recovered = draw(&tc, 1i64..1000);
     let (dir, engine) = engine();
     let plan = metal_plan(100);
     let mut store = cell(&[conversion([3, 3])]);
     let ctx = main_context();
-    let fact = |key| row(key, (1000, Some(400)), TIMES[0], "gold", [3, 3]);
+    let fact = |key| row(key, (1000, Some(recovered)), TIMES[0], "gold", [3, 3]);
     apply(&mut store, 0, vec![fact("a")], Vec::new());
     sync(&store, &engine, WORLD);
-    let prepare = |store: &CellStore| {
+    let prepare = |store: &HostStore| {
         let prepared = store
             .analytics_prepare(&plan, ctx.clone(), &tenant())
             .expect("prepared");
@@ -365,18 +367,18 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     apply(&mut store, 1, changes, Vec::new());
     let delta = store.analytics_delta(&tenant(), WORLD, visible.frontier, 10);
     let mut update = delta.expect("delta").request;
-    let mut report = String::new();
+
     #[rustfmt::skip]
-    let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
-        ("skipped", |r| r.after = r.after.saturating_add(5)),
-        ("missing schemas", |r| r.schema_pins.clear()),
-        ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
-        ("cast", |r| {
-            let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
-                .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
-            *number = analytics::Value::Number("invalid".into());
-        }),
-    ];
+       let cases: [(_, fn(&mut analytics::SyncRequest)); 4] = [
+           ("skipped", |r| r.after = r.after.saturating_add(5)),
+           ("missing schemas", |r| r.schema_pins.clear()),
+           ("changed schema", |r| r.schema_pins.values_mut().for_each(|pin| pin.push('x'))),
+           ("cast", |r| {
+               let number = r.rows.iter_mut().filter_map(|row| row.values.as_mut()).flatten()
+                   .find(|v| matches!(v, analytics::Value::Number(_))).expect("numeric column");
+               *number = analytics::Value::Number("invalid".into());
+           }),
+       ];
     for (name, change) in cases {
         let mut request = update.clone();
         change(&mut request);
@@ -386,7 +388,12 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
         } else {
             &error.code
         };
-        writeln!(report, "{name} {refusal}").expect("report");
+        let expected = match name {
+            "skipped" => "analytics.frontier_moved",
+            "cast" => "refused",
+            _ => "core.compute.stale_input",
+        };
+        assert_eq!(refusal, expected, "{name}");
         assert_eq!(engine.frontier(&frontier).expect("frontier"), visible);
         assert_eq!(rows(), count);
         let unchanged = response(&engine, &saved).expect("saved");
@@ -399,7 +406,11 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
             .code
     };
     let future = prepare(&store);
-    writeln!(report, "future {}", evaluate_code(&future)).expect("report");
+    assert_eq!(
+        evaluate_code(&future),
+        "analytics.frontier_behind",
+        "future"
+    );
     sync(&store, &engine, WORLD);
     let earlier = response(&engine, &saved).expect("earlier frontier");
     assert_eq!(earlier.buckets, first.buckets);
@@ -414,15 +425,23 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     };
     *scope = "foreign".into();
     assert_eq!(evaluate_code(&bad), STALE);
-    writeln!(report, "scope {}", profile_code(&bad)).expect("report");
+    assert_eq!(profile_code(&bad), "core.compute.stale_input", "scope");
     if let Source::Mirror { scope, model, .. } = &mut bad.source {
         *scope = SCOPE.into();
         *model = Some("foreign".into());
     }
-    writeln!(report, "profile model {}", profile_code(&bad)).expect("report");
+    assert_eq!(
+        profile_code(&bad),
+        "core.compute.unsupported_engine",
+        "profile model"
+    );
     bad.source = future.source;
     bad.model_pin = "foreign".into();
-    writeln!(report, "evaluation pin {}", evaluate_code(&bad)).expect("report");
+    assert_eq!(
+        evaluate_code(&bad),
+        "core.compute.stale_input",
+        "evaluation pin"
+    );
 
     let mut reset = frontier;
     reset.model_pin = "foreign".into();
@@ -432,16 +451,6 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     assert_eq!(engine.frontier(&reset).expect("frontier"), other);
     drop(engine);
     assert_eq!(rows(), 0);
-    insta::assert_snapshot!(report, @r#"
-        skipped analytics.frontier_moved
-        missing schemas core.compute.stale_input
-        changed schema core.compute.stale_input
-        cast refused
-        future analytics.frontier_behind
-        scope core.compute.stale_input
-        profile model core.compute.unsupported_engine
-        evaluation pin core.compute.stale_input
-    "#);
 }
 
 fn bucket_key(group: &GroupKey) -> String {
@@ -462,10 +471,11 @@ fn bucket_matches(bucket: &analytics::BucketTotals, expected: &QueryResult) {
     assert_eq!(usize::try_from(bucket.count).ok(), Some(row.members.len()));
 }
 
-#[test]
-fn overflow_pages_reconstruct_member_digests() {
+#[hegel::test(cases(5))]
+fn overflow_pages_reconstruct_member_digests(tc: TestCase) {
+    let limit = draw(&tc, 20u32..200);
     let (_dir, engine) = engine();
-    let (narrow, wide) = (metal_plan(3), metal_plan(100));
+    let (narrow, wide) = (metal_plan(3), metal_plan(limit));
     let mut store = cell(&[conversion([3, 3])]);
     let ctx = main_context();
     let writes = (0..9)
@@ -497,10 +507,10 @@ fn overflow_pages_reconstruct_member_digests() {
         let query = prepared.request();
         loop {
             #[rustfmt::skip]
-            let request = MembersRequest {
-                tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
-                group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
-            };
+                let request = MembersRequest {
+                    tenant: tenant(), source: query.source.clone(), query: query.query.clone(),
+                    group: bucket.group.clone(), after, limit: 2, model_pin: Some(query.model_pin.clone()),
+                };
             let page = engine.members(&request).expect("members");
             let Some(last) = page.members.last() else {
                 break;
@@ -561,8 +571,9 @@ const SILVER: &str = "silver,2026-10-21T08:00:00+02:00,2,1,0";
 const BAD_TIME: &str = "gold,not-a-time,1,1,0";
 const BAD_DECIMAL: &str = "gold,2026-10-23T12:00:00Z,abc,1,0";
 
-#[test]
-fn csv_typing_and_atomic_publication() {
+#[hegel::test(cases(5))]
+fn csv_typing_and_atomic_publication(tc: TestCase) {
+    let invalid = draw(&tc, "[a-f0-9]{64}");
     let (dir, engine) = engine();
     let plan = metal_plan(100);
     let bytes = format!(
@@ -580,11 +591,23 @@ fn csv_typing_and_atomic_publication() {
             _ => continue,
         };
     }
-    let mut report = String::new();
+
     for request in [&base, &lawful] {
         let got = engine.load(request, file.path()).expect("typed load");
         let (id, rows, held, reasons) = (&request.load, got.rows, got.rejected, got.reasons);
-        writeln!(report, "{id} {rows} {held} {reasons:?}").expect("report");
+        let lawful = id == "laws";
+        assert_eq!((rows, held), if lawful { (1, 6) } else { (2, 5) });
+        let mut expected = std::collections::BTreeMap::from([
+            ("bulk.not_decimal".to_owned(), 1),
+            ("bulk.required".to_owned(), 1),
+            ("bulk.scale_exceeded".to_owned(), 1),
+        ]);
+        if lawful {
+            expected.insert("bulk.below_min".to_owned(), 3);
+        } else {
+            expected.insert("bulk.not_timestamp".to_owned(), 2);
+        }
+        assert_eq!(reasons, expected);
     }
     for name in ["unchecked", "digest"] {
         let mut request = base.clone();
@@ -592,17 +615,19 @@ fn csv_typing_and_atomic_publication() {
         if name == "unchecked" {
             request.table.columns[0].laws = vec![analytics::PointLaw::Unchecked];
         } else {
-            request.file.sha256 = "0".repeat(64);
+            request.file.sha256 = invalid.clone();
         }
         let fault = engine.load(&request, file.path()).expect_err(name);
-        writeln!(report, "{name} {}", fault.code).expect("report");
+        assert_eq!(
+            fault.code,
+            if name == "unchecked" {
+                "bulk.unsupported_law"
+            } else {
+                "bulk.digest_mismatch"
+            }
+        );
     }
-    insta::assert_snapshot!(report, @r#"
-        base 2 5 {"bulk.not_decimal": 1, "bulk.not_timestamp": 2, "bulk.required": 1, "bulk.scale_exceeded": 1}
-        laws 1 6 {"bulk.below_min": 3, "bulk.not_decimal": 1, "bulk.required": 1, "bulk.scale_exceeded": 1}
-        unchecked bulk.unsupported_law
-        digest bulk.digest_mismatch
-    "#);
+
     let (quoted, sha) = csv(
         &engine,
         &format!(
@@ -808,20 +833,21 @@ fn stored_object(file: &analytics::LandedFile) -> StoredObject {
     }
 }
 
-#[test]
-fn landing_cache_and_replay_bind_the_original_attempt() {
+#[hegel::test(cases(5))]
+fn landing_cache_and_replay_bind_the_original_attempt(tc: TestCase) {
+    let page = draw(&tc, 8u32..128);
     let (dir, engine) = engine();
     let plan = metal_plan(100);
     let bytes = format!("{HEADER}\n{GOOD}\n{SILVER}\n{BAD_TIME}\n{BAD_DECIMAL}\n");
     #[rustfmt::skip]
-    let request = LandRequest {
-        load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
-        pins: ManifestPins {
-            definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
-            mapping: "synthetic.mapping".into(), laws: "l".into(),
-        },
-        landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: 100,
-    };
+        let request = LandRequest {
+            load: load_request(&plan, "landing", analytics::hex_digest(bytes.as_bytes())),
+            pins: ManifestPins {
+                definitions_version: 1, model_hash: "m".into(), binding: "b".into(),
+                mapping: "synthetic.mapping".into(), laws: "l".into(),
+            },
+            landing: "first".into(), attempt: String::new(), checks: Vec::new(), residue_page: page,
+        };
     let mut named = request.clone();
     named.attempt = "unissued".into();
     let land_named = engine.land(&named, |_| panic!("unexpected fetch"));
@@ -870,9 +896,9 @@ fn landing_cache_and_replay_bind_the_original_attempt() {
     let mut leg = request;
     leg.attempt.clone_from(&landed.attempt);
     #[rustfmt::skip]
-    let honest = StoreRequest {
-        land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
-    };
+        let honest = StoreRequest {
+            land: leg, landed: landed.clone(), data: stored_object(data), held: stored_object(held),
+        };
     let replay = |body: &StoreRequest| engine.store(body, |_, _| panic!("unexpected upload"));
     let mut edited = honest.clone();
     edited.landed.load.rows = 99;
@@ -881,13 +907,13 @@ fn landing_cache_and_replay_bind_the_original_attempt() {
     assert_eq!(committed.stored.as_deref(), Some(cache.as_str()));
     assert!(!tenant_dir.join("scratch").join(&landed.attempt).exists());
     #[rustfmt::skip]
-    let edits: [(_, fn(&mut StoreRequest)); 5] = [
-        (STALE, |r| r.landed.load.rows = 1000),
-        (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
-        (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
-        (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
-        (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
-    ];
+        let edits: [(_, fn(&mut StoreRequest)); 5] = [
+            (STALE, |r| r.landed.load.rows = 1000),
+            (STALE, |r| { r.land.landing = "other".into(); r.landed.landing = "other".into(); }),
+            (STALE, |r| { r.land.load.load = "other".into(); r.landed.load.load = "other".into(); }),
+            (STALE, |r| r.data.uri = "s3://synthetic/other.parquet".into()),
+            (analytics_backend::ATTEMPT_UNKNOWN, |r| { r.land.attempt = "unissued".into(); r.landed.attempt = "unissued".into(); }),
+        ];
     for (refusal, edit) in edits {
         let mut body = honest.clone();
         edit(&mut body);

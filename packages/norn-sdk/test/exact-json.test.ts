@@ -1,33 +1,37 @@
-import { expect, test } from "bun:test"
+import { Result } from "effect"
+import { test } from "bun:test"
+import assert from "node:assert/strict"
 import { parseExactJson } from "../src/exact-json.ts"
+import { Arbitrary, Effect, Schema, checkOracle, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
 
-test("EXACT-JSON-1: numbers stay their source text; everything else reads as JSON.parse reads it", () => {
-  expect(parseExactJson('{"a":9007199254740993,"b":[12.500,-0.10,1e400,0],"c":{"d":"x\\"y\\u00e9","e":true,"f":null}}')).toEqual({
-    a: "9007199254740993", b: ["12.500", "-0.10", "1e400", "0"], c: { d: "x\"yé", e: true, f: null },
-  })
-  const same: ReadonlyArray<readonly [string, unknown]> = [
-    ['"\\u2028 \\/ \\b"', "\u2028 / \b"], ["[]", []], ["{}", {}], ["  [ 1 , { } ]  ", ["1", {}]], ["true", true], ["null", null], ['"\\ud83d\\ude00"', "\u{1F600}"],
-  ]
-  for (const [text, expected] of same) expect([text, parseExactJson(text)] as unknown[]).toEqual([text, expected])
-})
+const sourceNumbers = (wire: string) => {
+  const model = Result.try(() => JSON.parse(wire, (_key: string, value: unknown, ctx: { source?: string }) => typeof value === "number" ? ctx.source : value))
+  if (Result.isFailure(model)) assert(model.failure instanceof SyntaxError)
+  return Result.isSuccess(model) ? model.success : undefined
+}
 
-test("EXACT-JSON-2: a `__proto__` key is an own member, never the object's prototype", () => {
-  const value = parseExactJson('{"__proto__":{"polluted":"1"},"constructor":"x"}') as Record<string, unknown>
-  expect(Object.hasOwn(value, "__proto__")).toBe(true)
-  expect(Object.getPrototypeOf(value)).toBe(Object.prototype)
-  expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined()
-})
+const token = Arbitrary.map(Arbitrary.all({
+  sign: literals(["", "-", "+"]),
+  integer: oneOf(literals(["0", "01", "9007199254740993"]), matching(/^[0-9]{1,24}$/)),
+  fraction: oneOf(literals(["", ".", ".500"]), matching(/^\.[0-9]{1,20}$/)),
+  exponent: oneOf(literals(["", "e", "e400", "E-5"]), matching(/^[eE][+-]?[0-9]{1,4}$/)),
+}), ({ sign, integer, fraction, exponent }) => sign + integer + fraction + exponent)
 
-test("EXACT-JSON-3: anything that is not JSON reads as undefined", () => {
-  for (const text of ["", "{", "[1,]", "{\"a\":1,}", "01", "1.", ".5", "+1", "NaN", "'x'", "\"\u0001\"", "\"\\x\"", "tru", "[1] 2", "{a:1}", "[".repeat(100_000)]) {
-    expect([text.slice(0, 20), parseExactJson(text)]).toEqual([text.slice(0, 20), undefined])
-  }
-})
+const documents = Arbitrary.map(Arbitrary.all({
+  key: oneOf(literals(["__proto__", "constructor", "n", "é", "quoted\"key"]), Arbitrary.schema(Schema.String)),
+  token,
+  json: Arbitrary.schema(Schema.Json),
+}), ({ key, token, json }) => ({ key, wire: `{${JSON.stringify(key)}:[${token},null,true,{"text":${JSON.stringify(token)}},${JSON.stringify(json)}]}` }))
 
-test("EXACT-JSON-4: strings are scanned in one pass, so hostile escapes stay linear", () => {
-  const hostile = `"${"\\\"".repeat(200_000)}`
-  const start = performance.now()
-  expect(parseExactJson(hostile)).toBeUndefined()
-  expect(parseExactJson(`${hostile}"`)).toBe("\"".repeat(200_000))
-  expect(performance.now() - start).toBeLessThan(1000)
-})
+test("exact documents follow JSON.parse with source-preserving numeric leaves", () => Effect.runPromise(checkOracle(
+  "parseExactJson equals JSON.parse with a source-text reviver and builds own plain-object keys",
+  documents,
+  {
+    oracle: ({ wire }) => Effect.sync(() => ({ value: sourceNumbers(wire), own: true })),
+    subject: ({ key, wire }) => Effect.sync(() => {
+      const value = parseExactJson(wire)
+      return { value, own: value === undefined || (typeof value === "object" && value !== null && Object.hasOwn(value, key) && Object.getPrototypeOf(value) === Object.prototype) }
+    }),
+  },
+  { runs: 400 },
+)))

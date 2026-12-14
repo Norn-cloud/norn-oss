@@ -1,5 +1,5 @@
-//! The canonical result of one `decide` graph evaluation.
-//! §3: `decide(slice, event) -> { facts: [FactChange], links?: [LinkChange], commands, timers }`).
+//! The canonical result of one `decide` graph evaluation:
+//! `decide(slice, event) -> { facts, links?, commands, timers }`.
 //!
 //! [`DecisionOutput`] is the hand-off between `norn_expr::decision`, which produces
 //! it from an admitted graph, and `norn-kernel`, which applies it

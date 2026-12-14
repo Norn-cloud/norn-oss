@@ -14,7 +14,52 @@
   "name": "An event marked as a reversal must link to its original",
   "namespace": "core",
   "payload": {
-    "condition": "self.is_reversal == true",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "is_reversal"
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "eq",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      },
+      "params": []
+    },
     "id": "core.ReversibleEvent.reversal_flag_requires_link",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +72,27 @@
     },
     "rationale": "Setting `is_reversal == true` requires an explicit `reverses` link to the posted original event.",
     "response": {
-      "expression": "self.reverses != null",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "exists",
+                "path": {
+                  "alias": "self",
+                  "property": "reverses"
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 0
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

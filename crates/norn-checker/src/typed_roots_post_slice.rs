@@ -2,18 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EnvOptions, Expression, Type, ZenTypeEnv, check_expression_with_root_bounds};
+use norn_expr::{EnvOptions, Type, ZenTypeEnv};
 use norn_ir::{
     ActionEffectProgram, ActionInputDerivation, ActionRoot, Diagnostic, JsonObject, JsonValue,
     ResourceLimitProfile, SliceKey,
 };
 
+use crate::core_expr::{
+    first_slice_derivation_index, first_slice_derivation_index_for, refined_derivation_type,
+};
 use crate::envelope::invalid_diagnostic;
 use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
 use crate::typed_roots::{
-    ACTION_CODE, action_derivation_target_type, action_expression_root_bounds,
-    action_input_field_type, action_post_derivation_fields_prefix, bind_flat_input_aliases, codes,
-    refined_derivation_type,
+    ACTION_CODE, action_derivation_target_type, action_input_field_type,
+    action_post_derivation_fields_prefix, admit_action_derivation, bind_flat_input_aliases, codes,
 };
 
 fn post_slice_key_cycle_findings(
@@ -95,11 +97,7 @@ pub(crate) fn local_derivation_limit(
         .get("aggregates")
         .and_then(JsonValue::as_array)
         .map_or(0, <[JsonValue]>::len);
-    norn_expr::schema::first_slice_derivation_index_for(
-        derive,
-        norn_expr::schema::PostSliceRoots::from_counts(slice_len, aggregates_len),
-    )
-    .unwrap_or(derive.len())
+    first_slice_derivation_index_for(derive, slice_len, aggregates_len).unwrap_or(derive.len())
 }
 
 /// ACTION-SLICE-DERIVE-1: type-check post-slice action derivations (steps from
@@ -113,7 +111,7 @@ pub(crate) fn check_action_slice_derivations(
     artifact_id: Option<&str>,
     locations: &mut ExpressionLocations,
 ) -> Vec<Diagnostic> {
-    let Some(split) = norn_expr::schema::first_slice_derivation_index(root) else {
+    let Some(split) = first_slice_derivation_index(root) else {
         return Vec::new();
     };
     let schema = JsonValue::Object(root.input_schema.clone());
@@ -132,9 +130,7 @@ pub(crate) fn check_action_slice_derivations(
         .enumerate()
     {
         let index = split.saturating_add(offset);
-        if action_input_field_type(Some(&schema), &derivation.field).is_none()
-            || derivation.expression.as_str().trim().is_empty()
-        {
+        if action_input_field_type(Some(&schema), &derivation.field).is_none() {
             continue;
         }
         let Some(expected) = action_derivation_target_type(Some(&schema), &derivation.field) else {
@@ -202,41 +198,14 @@ fn check_single_post_slice_step(
     diagnostics: &mut ExpressionDiagnostics<'_>,
 ) -> Option<(Type, u64)> {
     let path = format!("payload.derive[{index}].expression");
-    let expression = match Expression::compile(derivation.expression.as_str()) {
-        Ok(expression) => expression,
-        Err(error) => {
-            diagnostics.push(invalid_diagnostic(
-                ACTION_CODE,
-                format!(
-                    "derivation expression {:?} does not compile: {error}",
-                    derivation.expression.as_str()
-                ),
-                path,
-                artifact_id,
-            ));
-            return None;
-        }
-    };
-    match check_expression_with_root_bounds(
-        &expression,
-        environment,
-        expected,
-        &ResourceLimitProfile::norn_limits_v1(),
-        &action_expression_root_bounds(environment),
-    ) {
-        Ok(checked) => Some((
-            refined_derivation_type(expected.clone(), checked.inferred()),
-            checked.cost().units(),
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
+    match admit_action_derivation(derivation, environment, expected, budget) {
+        Ok(admitted) => Some((
+            refined_derivation_type(expected.clone(), admitted.range()),
+            admitted.report().cost_bound,
         )),
-        Err(findings) => {
-            diagnostics.push_findings(
-                findings,
-                derivation.expression.as_str(),
-                &path,
-                "derivation",
-                ACTION_CODE,
-                artifact_id,
-            );
+        Err(error) => {
+            diagnostics.push_core_error(&error, &path, "derivation", ACTION_CODE, artifact_id);
             None
         }
     }
@@ -280,10 +249,11 @@ pub(crate) fn post_slice_fields_and_cost(
     slice_fields: &BTreeMap<String, Type>,
     aggregate_fields: &BTreeMap<String, Type>,
 ) -> Option<(BTreeMap<String, Type>, u64)> {
-    let split = norn_expr::schema::first_slice_derivation_index(root).unwrap_or(root.derive.len());
+    let split = first_slice_derivation_index(root).unwrap_or(root.derive.len());
     let (mut fields, mut total_cost) =
         action_post_derivation_fields_prefix(input_schema, &root.derive, split)?;
     let declares_aggregates = !root.aggregates.is_empty();
+    let budget = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
     for step in root.derive.get(split..).unwrap_or_default() {
         let environment = action_slice_derivation_env(
             records,
@@ -293,19 +263,11 @@ pub(crate) fn post_slice_fields_and_cost(
             fields.clone(),
         )?;
         let expected = action_input_field_type(Some(input_schema), &step.field)?;
-        let expression = Expression::compile(step.expression.as_str()).ok()?;
-        let checked = check_expression_with_root_bounds(
-            &expression,
-            &environment,
-            &expected,
-            &ResourceLimitProfile::norn_limits_v1(),
-            &action_expression_root_bounds(&environment),
-        )
-        .ok()?;
-        total_cost = total_cost.saturating_add(checked.cost().units());
+        let admitted = admit_action_derivation(step, &environment, &expected, budget).ok()?;
+        total_cost = total_cost.saturating_add(admitted.report().cost_bound);
         fields.insert(
             step.field.clone(),
-            refined_derivation_type(expected, checked.inferred()),
+            refined_derivation_type(expected, admitted.range()),
         );
     }
     Some((fields, total_cost))
@@ -324,11 +286,8 @@ pub(crate) fn action_input_fields_with_post_slice(
         .get("aggregates")
         .and_then(JsonValue::as_array)
         .map_or(0, <[JsonValue]>::len);
-    let split = norn_expr::schema::first_slice_derivation_index_for(
-        derivations,
-        norn_expr::schema::PostSliceRoots::from_counts(slice_len, aggregates_len),
-    )
-    .unwrap_or(derivations.len());
+    let split = first_slice_derivation_index_for(derivations, slice_len, aggregates_len)
+        .unwrap_or(derivations.len());
     let (mut fields, _) = action_post_derivation_fields_prefix(schema, derivations, split)?;
     for step in derivations.get(split..).unwrap_or_default() {
         let expected = action_input_field_type(Some(schema), &step.field)?;

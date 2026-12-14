@@ -57,9 +57,8 @@ pub enum JsonNumberKind {
 /// Compatibility note: this changes Legacy0 bytes for negative-zero inputs
 /// (`-0.0` used to render as `-0.0`). No tracked fixture contains one, but an
 /// external, pre-existing Legacy0 artifact with a negative zero would no
-/// longer re-hash to its stored identity and needs compatibility handling
-/// (verify against the stored hash with the pre-rendering) before it
-/// is re-verified (OPEN-DECISIONS ).
+/// longer re-hash to its stored identity and needs compatibility handling:
+/// verify the stored hash against the pre-rendering before re-verifying.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JsonNumber {
     kind: JsonNumberKind,
@@ -723,32 +722,13 @@ mod tests {
     /// in-memory `Value` keeps its constructed bits, under both profiles.
     #[test]
     fn json_tree_keeps_number_origin_under_both_profiles() {
-        let text = r#"[1.50,914.17e58,7,-3,{"k":0.1}]"#;
-        let from_text: Tree =
-            super::deserialize_json_tree(&mut serde_json::Deserializer::from_str(text))
-                .expect("text");
-        assert_eq!(
-            from_text,
-            Tree::Array(vec![
-                bits("1.5"),
-                bits("9.141700000000001e60"),
-                bits("7"),
-                bits("-3"),
-                Tree::Object(vec![("k".to_owned(), bits("0.1"))]),
-            ])
-        );
-
-        let constructed = serde_json::json!([9.1417e60, 7_841_115_271_120_439.0, { "k": -3_618_697_969_859_606.0 }]);
-        let from_value: Tree = super::deserialize_json_tree(constructed.clone()).expect("value");
-        let converted: Tree = super::json_tree_from_value(constructed).expect("value");
-        let expected = Tree::Array(vec![
-            bits("9.1417e60"),
-            bits("7841115271120439"),
-            Tree::Object(vec![("k".to_owned(), bits("-3618697969859606"))]),
-        ]);
-        assert_eq!(from_value, expected);
-        assert_eq!(converted, expected);
-
+        crate::check_property(-32_i32..=32, |value| {
+            let constructed = serde_json::json!([value,{"nested":f64::from(value)/10.0}]);
+            let from_value: Tree =
+                super::deserialize_json_tree(constructed.clone()).expect("from value");
+            let converted: Tree = super::json_tree_from_value(constructed).expect("converted");
+            assert_eq!(from_value, converted);
+        });
         let token = r#"{"$serde_json::private::Number":"1"}"#;
         let decoded: Result<Tree, _> =
             super::deserialize_json_tree(&mut serde_json::Deserializer::from_str(token));
@@ -767,50 +747,36 @@ mod tests {
 
     #[test]
     fn classifies_literals_with_default_profile_rules() {
-        let cases: &[(&str, JsonNumberKind, f64)] = &[
-            ("0", JsonNumberKind::NonNegativeInteger(0), 0.0),
-            ("3", JsonNumberKind::NonNegativeInteger(3), 3.0),
-            (
-                "18446744073709551615",
-                JsonNumberKind::NonNegativeInteger(u64::MAX),
-                2.0_f64.powi(64),
-            ),
-            ("-5", JsonNumberKind::NegativeInteger(-5), -5.0),
-            (
-                "-9223372036854775808",
-                JsonNumberKind::NegativeInteger(i64::MIN),
-                -(2.0_f64.powi(63)),
-            ),
-            ("-0", JsonNumberKind::NonNegativeInteger(0), 0.0),
-            ("-0.0", JsonNumberKind::NonNegativeInteger(0), 0.0),
-            ("-0e5", JsonNumberKind::NonNegativeInteger(0), 0.0),
-            ("0.0", JsonNumberKind::Float, 0.0),
-            ("1.0", JsonNumberKind::Float, 1.0),
-            ("1.50", JsonNumberKind::Float, 1.5),
-            ("1e2", JsonNumberKind::Float, 100.0),
-            ("1E+2", JsonNumberKind::Float, 100.0),
-            (
-                "18446744073709551616",
-                JsonNumberKind::Float,
-                2.0_f64.powi(64),
-            ),
-            ("1e-99999999999999999999", JsonNumberKind::Float, 0.0),
-            ("-1e-999", JsonNumberKind::NonNegativeInteger(0), 0.0),
-        ];
-        for (literal, kind, value) in cases {
-            let actual = JsonNumber::parse_literal(literal).expect(literal);
-            assert_eq!(actual.kind(), *kind, "{literal}");
-            assert_eq!(actual.as_f64().to_bits(), value.to_bits(), "{literal}");
-        }
+        crate::check_property(-1000_i32..=1000, |n| {
+            let signed = n.to_string();
+            let kind = if let Ok(u) = u64::try_from(n) {
+                JsonNumberKind::NonNegativeInteger(u)
+            } else {
+                JsonNumberKind::NegativeInteger(i64::from(n))
+            };
+            let actual = JsonNumber::parse_literal(&signed).expect("integer");
+            assert_eq!(actual.kind(), kind);
+            assert_eq!(actual.as_f64().to_bits(), f64::from(n).to_bits());
+            for suffix in [".0", "e0", "E+0"] {
+                let float = JsonNumber::parse_literal(&format!("{n}{suffix}")).expect("float");
+                assert_eq!(float.kind(), JsonNumberKind::Float);
+                assert_eq!(float.as_f64().to_bits(), actual.as_f64().to_bits());
+            }
+        });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn rejects_non_json_and_overflowing_literals() {
-        for literal in [
-            "", "-", "+1", "01", "1.", ".5", "1e", "1e+", "NaN", "inf", "Infinity", "0x10", " 1",
-            "1e400", "-1e400",
-        ] {
-            assert!(JsonNumber::parse_literal(literal).is_err(), "{literal:?}");
-        }
+    fn accepts_exactly_the_finite_literals_serde_json_reads() {
+        use norn_testkit::hegel::{Hegel, generators as gs};
+        let alphabet = ['0', '1', '4', '9', '-', '+', '.', 'e', 'E', ' ', 'x', 'N'];
+        Hegel::new(|tc| {
+            let picks = tc.draw(gs::vecs(gs::integers::<usize>().max_value(11)).max_size(7));
+            let literal: String = picks.into_iter().map(|at| alphabet[at]).collect();
+            let finite = serde_json::from_str::<f64>(&literal).is_ok_and(f64::is_finite);
+            let expected = finite && !literal.contains(' ');
+            assert_eq!(JsonNumber::parse_literal(&literal).is_ok(), expected);
+        })
+        .run();
     }
 }

@@ -2,7 +2,6 @@
 //! specialisation (`specialisation-projected/1`).
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::expression_reads;
 use norn_ir::mapping::MappingDocument;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, EntityRoot, LawIR,
@@ -575,29 +574,28 @@ pub(super) fn law_footprint(
         named_types.insert(state.object_type.clone());
     }
 
-    let mut expressions: Vec<String> = Vec::new();
+    let mut programs: Vec<&norn_ir::v2::core::CoreProgram> = Vec::new();
     if let Some(cond) = &law.condition {
-        expressions.push(cond.as_str().to_owned());
+        programs.push(cond);
     }
     for exception in &law.exceptions {
-        expressions.push(exception.condition.as_str().to_owned());
+        programs.push(&exception.condition);
     }
     let mut conservative_links_required = false;
+    let mut invariant_fields = BTreeSet::new();
     match &law.response {
         LawResponse::Predicate { expression } => {
-            expressions.push(expression.as_str().to_owned());
+            programs.push(expression);
         }
         LawResponse::Invariant {
             object_type,
             invariant_id,
         } => {
             named_types.insert(object_type.clone());
-            let found =
-                collect_invariant_expressions(pool, &index.catalog, object_type, invariant_id);
-            if found.is_empty() {
-                conservative_links_required = true;
+            if let Some(fields) = invariant_reads(pool, &index.catalog, object_type, invariant_id) {
+                invariant_fields = fields;
             } else {
-                expressions.extend(found);
+                conservative_links_required = true;
             }
         }
         LawResponse::Transition { object_type, .. } => {
@@ -619,7 +617,8 @@ pub(super) fn law_footprint(
 
     let linked_types = collect_linked_footprint_types(
         &concrete_types,
-        &expressions,
+        &programs,
+        &invariant_fields,
         conservative_links_required,
         index,
         work,
@@ -647,7 +646,8 @@ pub(super) fn law_footprint(
 
 fn collect_linked_footprint_types(
     concrete_types: &BTreeSet<String>,
-    expressions: &[String],
+    programs: &[&norn_ir::v2::core::CoreProgram],
+    invariant_fields: &BTreeSet<String>,
     conservative_links_required: bool,
     index: &CatalogIndex,
     work: &mut usize,
@@ -658,9 +658,13 @@ fn collect_linked_footprint_types(
         charge_work(work, 1)?;
         let obj = index.catalog.object_type_named(concrete)?.ok()?;
         let direct_only = !conservative_links_required
-            && expressions
+            && invariant_fields.iter().all(|field| {
+                obj.property(field)
+                    .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
+            })
+            && programs
                 .iter()
-                .all(|expr| reads_only_direct_stored_properties(expr, obj));
+                .all(|prog| reads_only_direct_stored_properties(prog, obj));
         if !direct_only && visited.insert(concrete.clone()) {
             pending.push(concrete.clone());
         }
@@ -686,26 +690,28 @@ fn collect_linked_footprint_types(
     Some(linked_types)
 }
 
-fn reads_only_direct_stored_properties(expression: &str, object: &EffectiveObjectType) -> bool {
-    let Ok(reads) = expression_reads(expression, "self") else {
+fn reads_only_direct_stored_properties(
+    program: &norn_ir::v2::core::CoreProgram,
+    object: &EffectiveObjectType,
+) -> bool {
+    let Ok(admitted) = crate::lifecycle_guard::admit(program) else {
         return false;
     };
-    if reads.whole_root {
-        return false;
-    }
-    reads.fields.iter().all(|field| {
-        object
-            .property(field)
-            .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
+    admitted.read_types().keys().all(|path| {
+        path.alias == "self"
+            && path.hops.is_empty()
+            && object
+                .property(path.property.as_str())
+                .is_some_and(|prop| !prop.is_computed() && prop.unsupported().is_none())
     })
 }
 
-fn collect_invariant_expressions(
+fn invariant_reads(
     pool: &[ArtifactEnvelope],
     catalog: &EffectiveCatalog,
     object_type: &str,
     invariant_id: &str,
-) -> Vec<String> {
+) -> Option<BTreeSet<String>> {
     let mut owners = BTreeSet::from([object_type.to_owned()]);
     if let Some(Ok(obj)) = catalog.object_type_named(object_type) {
         for ancestor in &obj.lineage {
@@ -715,34 +721,38 @@ fn collect_invariant_expressions(
             owners.insert(iface.as_str().to_owned());
         }
     }
-    let mut out = Vec::new();
+    let mut found = false;
+    let mut fields = BTreeSet::new();
     for artifact in pool {
-        if let Decoded::Root(root) = decode_v2(artifact) {
-            match *root {
-                EntityRoot::V2(entity) if owners.contains(entity.object_type.name.as_str()) => {
-                    for inv in &entity.object_type.invariants {
-                        if inv.id.as_str() == invariant_id {
-                            out.push(inv.expression.as_str().to_owned());
-                        }
-                    }
-                }
-                EntityRoot::V2Interface(iface)
-                    if owners.contains(iface.interface.name.as_str()) =>
-                {
-                    for inv in &iface.interface.invariants {
-                        if inv.id.as_str() == invariant_id {
-                            out.push(inv.expression.as_str().to_owned());
-                        }
-                    }
-                }
-                EntityRoot::V2(_)
-                | EntityRoot::V2Interface(_)
-                | EntityRoot::V2Extension(_)
-                | EntityRoot::V2PropertyTypes(_)
-                | EntityRoot::V2Markings(_)
-                | EntityRoot::V1(_) => {}
+        let Decoded::Root(root) = decode_v2(artifact) else {
+            continue;
+        };
+        let invariants = match root.as_ref() {
+            EntityRoot::V2(entity) if owners.contains(entity.object_type.name.as_str()) => {
+                &entity.object_type.invariants
             }
+            EntityRoot::V2Interface(iface) if owners.contains(iface.interface.name.as_str()) => {
+                &iface.interface.invariants
+            }
+            EntityRoot::V2(_)
+            | EntityRoot::V2Interface(_)
+            | EntityRoot::V2Extension(_)
+            | EntityRoot::V2PropertyTypes(_)
+            | EntityRoot::V2Markings(_)
+            | EntityRoot::V1(_) => continue,
+        };
+        for invariant in invariants
+            .iter()
+            .filter(|inv| inv.id.as_str() == invariant_id)
+        {
+            let core = crate::lifecycle_guard::admit(&invariant.rule.program).ok()?;
+            fields.extend(
+                core.read_types()
+                    .keys()
+                    .map(|path| path.property.as_str().to_owned()),
+            );
+            found = true;
         }
     }
-    out
+    found.then_some(fields)
 }

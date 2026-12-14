@@ -1,13 +1,10 @@
-//! The registry's core, canon and connector packs installed in a cell, for
-//! tests that map the packs' synthetic source rows (OBS-LINK, OBS-PAGE,
-//! OBS-LINK-DISPUTE-1).
 #![allow(
     dead_code,
     clippy::expect_used,
     reason = "shared test fixture; each user takes what it needs"
 )]
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, StoreOptions};
 use norn_ir::{ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyTypeDef};
 use serde_json::json;
 use std::{
@@ -16,12 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The repository root.
 pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The core, canon, erpnext, shopify and odoo artifacts these tests install.
 pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
     let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
     for dir in [
@@ -59,12 +54,10 @@ pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
     artifacts
 }
 
-/// A store at `path` with the artifacts installed after `edit`, its scope bound.
-pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> CellStore {
+pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> HostStore {
     Fixture::new(edit).open(path)
 }
 
-/// Admitted definitions shared by tests that build the same catalog.
 pub(crate) struct Fixture {
     model: Model,
     input: InstalledDefinitionInput,
@@ -143,17 +136,17 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn open(&self, path: &Path) -> CellStore {
+    pub(crate) fn open(&self, path: &Path) -> HostStore {
         self.open_with(path, |path, model| {
-            CellStore::open(path, model, StoreOptions::default()).expect("store")
+            HostStore::open(path, model, StoreOptions::default()).expect("store")
         })
     }
 
     pub(crate) fn open_with(
         &self,
         path: &Path,
-        open: impl FnOnce(&Path, Model) -> CellStore,
-    ) -> CellStore {
+        open: impl FnOnce(&Path, Model) -> HostStore,
+    ) -> HostStore {
         let mut store = open(path, self.model.clone());
         store.bind("scope", "org_demo/dev").expect("scope");
         store

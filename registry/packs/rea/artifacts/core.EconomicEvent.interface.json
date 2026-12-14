@@ -25,14 +25,218 @@
       "description": "A posted change of resources. A transfer moves ownership or custody from provider to receiver; a transformation consumes inputs and produces outputs. Posted events are immutable; a correction is a new event that reverses its original.",
       "invariants": [
         {
-          "expression": "self.quantity > 0",
+          "classification": "integrity",
           "id": "positive_quantity",
-          "message": "An economic event quantity must be strictly positive."
+          "message": "An economic event quantity must be strictly positive.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "decimal",
+                        "value": "0"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              },
+              "params": []
+            },
+            "ruleId": "positive_quantity",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.EconomicEvent"
+              }
+            ]
+          }
         },
         {
-          "expression": "((self.unit != null) and (self.currency == null)) or ((self.unit == null) and (self.currency != null))",
+          "classification": "integrity",
           "id": "single_measure",
-          "message": "An economic event must carry either a unit or a currency, never both or neither."
+          "message": "An economic event must carry either a unit or a currency, never both or neither.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 256
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 560
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "arg": 2,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "arg": 1,
+                      "fun": "not",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "arg": 3,
+                      "fun": "not",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 5
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 7,
+                    "op": {
+                      "fun": "and",
+                      "kind": "bin",
+                      "lhs": 4,
+                      "rhs": 3
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 8,
+                    "op": {
+                      "fun": "or",
+                      "kind": "bin",
+                      "lhs": 6,
+                      "rhs": 7
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 8
+              },
+              "params": []
+            },
+            "ruleId": "single_measure",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.EconomicEvent"
+              }
+            ]
+          }
         }
       ],
       "links": [

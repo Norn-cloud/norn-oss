@@ -1,0 +1,17 @@
+{
+  "definition": "ops.gate",
+  "revision": 1,
+  "action": "ops.act",
+  "input": {
+    "title": "café"
+  },
+  "idempotencyKey": "k1",
+  "requester": {
+    "subject": "user:a",
+    "actorKind": "user",
+    "roles": [],
+    "roleTable": "fixtures/1",
+    "accountablePerson": "a"
+  },
+  "exactInput": null
+}

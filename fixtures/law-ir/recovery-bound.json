@@ -1,0 +1,79 @@
+[
+  {
+    "id": "recovery_bound",
+    "classification": "integrity",
+    "rule": {
+      "ruleId": "recovery_bound",
+      "ruleVersion": "3",
+      "params": {},
+      "output": {
+        "kind": "bool"
+      },
+      "program": {
+        "params": [],
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "ty": {
+                "kind": "quantity",
+                "amount": {
+                  "scale": 3,
+                  "lo": "-79228162514264337593543950.335",
+                  "hi": "79228162514264337593543950.335"
+                },
+                "unit": {
+                  "system": "ucum",
+                  "code": "g"
+                }
+              },
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "recovered"
+                }
+              }
+            },
+            {
+              "id": 1,
+              "ty": {
+                "kind": "quantity",
+                "amount": {
+                  "scale": 3,
+                  "lo": "-79228162514264337593543950.335",
+                  "hi": "79228162514264337593543950.335"
+                },
+                "unit": {
+                  "system": "ucum",
+                  "code": "g"
+                }
+              },
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "input"
+                }
+              }
+            },
+            {
+              "id": 2,
+              "ty": {
+                "kind": "bool"
+              },
+              "op": {
+                "kind": "bin",
+                "fun": "le",
+                "lhs": 0,
+                "rhs": 1
+              }
+            }
+          ],
+          "result": 2
+        }
+      }
+    },
+    "message": "Recovered mass exceeds source input"
+  }
+]

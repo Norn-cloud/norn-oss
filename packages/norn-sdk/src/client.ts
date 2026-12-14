@@ -1,3 +1,4 @@
+import { Data, Effect, Option, Schema, Result } from "effect"
 /**
  * The generic governed-action client: the catalog a cell offers this caller, and one call.
  * It knows the wire contract and nothing about any domain; `norn codegen --ts` emits the
@@ -160,16 +161,16 @@ export const NO_HOST_ERROR = "No Norn host is connected to this deployment."
  * key, never a fresh one, so the cell replays it instead of applying it twice; a read can simply
  * be repeated.
  */
-export class NornUnavailable extends Error {
+export class NornUnavailable extends Data.TaggedError("NornUnavailable")<{ message: string; cause?: unknown }> {
   readonly status: number
   readonly notServed: boolean
   readonly outcome: "not-applied" | "unknown"
   /** `options.notServed` defaults to a 404; the client sets it for the no-host 503, which it tells by its body (`answeredUnavailable`). */
   constructor(status: number, message?: string, options?: { readonly cause?: unknown; readonly notServed?: boolean }) {
     const notApplied = status === 404
-    super(message ?? (notApplied
+    super({ message: message ?? (notApplied
       ? "The cell does not serve this route; nothing was read or saved."
-      : `The cell's answer (${status === 0 ? "none arrived" : status}) could not be read, so the outcome is unknown: the request may have been applied. Retry a write with its original idempotency key, never a new one.`), options)
+      : `The cell's answer (${status === 0 ? "none arrived" : status}) could not be read, so the outcome is unknown: the request may have been applied. Retry a write with its original idempotency key, never a new one.`), ...options })
     this.name = "NornUnavailable"
     this.status = status
     this.notServed = options?.notServed ?? notApplied
@@ -189,11 +190,13 @@ export class NornUnexpectedResponse extends NornUnavailable {
 }
 
 /** A fresh idempotency key for one user intent: a random UUID, well inside the cell's 256-byte bound. */
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
 export const createIntentKey = (): string => crypto.randomUUID()
 
 /** The parsed body, or null when the text is not JSON. */
 function parsed(text: string): unknown {
-  try { return JSON.parse(text) } catch { return null }
+  return Option.getOrNull(decodeJson(text))
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -286,8 +289,8 @@ export const FILE_MEDIA = {
   "/v1/objects/{type}:export": ["application/vnd.apache.parquet", "application/x-ndjson"],
 } as const satisfies { readonly [P in FileRoute]: readonly SuccessMedia<Operation<P, "get">>[] }
 type Unlisted = { [P in FileRoute]: Exclude<SuccessMedia<Operation<P, "get">>, (typeof FILE_MEDIA)[P][number]> }[FileRoute]
-const everyMediaListed: [Unlisted] extends [never] ? true : never = true
-void everyMediaListed
+type Exhaustive<T extends never> = T
+export type EveryMediaListed = Exhaustive<Unlisted>
 
 type Responses<O> = O extends { readonly responses: infer R } ? R : never
 type SuccessOf<O> = Extract<keyof Responses<O>, SuccessStatus>
@@ -311,8 +314,7 @@ export const EMPTY_SUCCESS = {
 type UnlistedEmpty<M extends Method, K extends keyof typeof EMPTY_SUCCESS = Uppercase<M>> = {
   [P in EmptyRoutes<M>]: Exclude<EmptySuccess<Operation<P, M>>, P extends keyof (typeof EMPTY_SUCCESS)[K] ? (typeof EMPTY_SUCCESS)[K][P] extends readonly (infer S)[] ? S : never : never>
 }[EmptyRoutes<M>]
-const everyEmptyListed: [{ [M in Method]: UnlistedEmpty<M> }[Method]] extends [never] ? true : never = true
-void everyEmptyListed
+export type EveryEmptyListed = Exhaustive<{ [M in Method]: UnlistedEmpty<M> }[Method]>
 
 type ParamsOf<O> = O extends { readonly parameters: infer X } ? X : never
 type Member<X, K extends string> = X extends { readonly [P in K]?: infer V } ? Defined<V> : never
@@ -349,18 +351,21 @@ export type FileResult =
 
 /** `route` with its `{name}` segments filled, each percent-encoded. One linear pass, no pattern. */
 function fillRoute(route: string, path: Readonly<Record<string, unknown>> | undefined): string {
-  let filled = ""
-  let at = 0
-  for (let open = route.indexOf("{"); open !== -1; open = route.indexOf("{", at)) {
-    const close = route.indexOf("}", open + 1)
-    if (close === -1) throw new TypeError(`${route} has an unclosed path parameter`)
-    const name = route.slice(open + 1, close)
-    const value = path?.[name]
-    if (value === undefined || value === null) throw new TypeError(`${route} needs the path parameter ${name}`)
-    filled += `${route.slice(at, open)}${encodeURIComponent(String(value))}`
-    at = close + 1
-  }
-  return filled + route.slice(at)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let filled = ""
+    let at = 0
+    for (let open = route.indexOf("{"); open !== -1; open = route.indexOf("{", at)) {
+      const close = route.indexOf("}", open + 1)
+      if (close === -1) return yield* Result.fail(new TypeError(`${route} has an unclosed path parameter`))
+      const name = route.slice(open + 1, close)
+      const value = path?.[name]
+      if (value === undefined || value === null) return yield* Result.fail(new TypeError(`${route} needs the path parameter ${name}`))
+      if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return yield* Result.fail(new TypeError(`${route} path parameter ${name} must be a string, number or boolean`))
+      filled += `${route.slice(at, open)}${encodeURIComponent(value)}`
+      at = close + 1
+    }
+    return filled + route.slice(at)
+  }), error => error)
 }
 
 /** The media type `contentType` names, parameters such as `charset` aside. */
@@ -438,11 +443,11 @@ export interface NornClient<M extends ActionMapShape<M> = UntypedActions, O exte
   path<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>): string
 }
 
-const json = (value: unknown, what = "action input"): string => {
-  const text = JSON.stringify(value)
-  if (text === undefined) throw new TypeError(`${what} is not JSON`)
-  return text
-}
+const json = (value: unknown, what = "action input"): string => Result.getOrThrowWith(Result.gen(function* () {
+    const text = JSON.stringify(value)
+    if (text === undefined) return yield* Result.fail(new TypeError(`${what} is not JSON`))
+    return text
+  }), error => error)
 
 /** A request's own query members, in order (the scope is added before them). */
 type Query = readonly (readonly [string, string])[]
@@ -481,7 +486,7 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
   const pin = options.definitionsVersion
   /** `path` with the scope, then its own query members: every request names the client's scope. */
   const scoped = (path: string, query: Query): string =>
-    `${path}?${new URLSearchParams([["orgId", options.scope.orgId], ["environmentId", options.scope.environmentId], ...query.map(([key, value]) => [key, value])])}`
+    `${path}?${new URLSearchParams([["orgId", options.scope.orgId], ["environmentId", options.scope.environmentId], ...query.map(([key, value]): [string, string] => [key, value])])}`
 
   /**
    * One request. A signal aborted before the request is sent throws its abort as is: nothing was
@@ -491,109 +496,115 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
    * error as its `cause`. A read's lost answer (`TypeError`) is `NornUnavailable` too; a read's
    * abort or host error passes through as is.
    */
-  async function exchange<T>(path: string, query: Query, init: RequestInit, write: boolean, read: (response: Response) => Promise<T>): Promise<T> {
-    const extra = options.headers === undefined ? {} : await options.headers()
-    init.signal?.throwIfAborted()
-    const lost = (error: unknown): never => {
-      if (write || (error instanceof TypeError && init.signal?.aborted !== true)) throw new NornUnavailable(0, undefined, { cause: error })
-      throw error
-    }
-    let response: Response
-    try {
-      response = await fetcher(`${base}${scoped(path, query)}`, { ...init, headers: { ...extra, ...init.headers as Record<string, string> } })
-    } catch (error) {
-      return lost(error)
-    }
-    try {
-      return await read(response)
-    } catch (error) {
-      return lost(error)
-    }
+  function exchange(path: string, query: Query, init: RequestInit, write: boolean) {
+    return Effect.gen(function* () {
+      const extra = options.headers === undefined ? {} : yield* Effect.promise(() => Promise.resolve(options.headers!()))
+      init.signal?.throwIfAborted()
+      const transport = <T>(run: () => Promise<T>) => Effect.catch(Effect.tryPromise(run), ({ cause }) =>
+        write || (cause instanceof TypeError && init.signal?.aborted !== true)
+          ? Effect.fail(new NornUnavailable(0, undefined, { cause }))
+          : Effect.die(cause))
+      const response = yield* transport(() => fetcher(`${base}${scoped(path, query)}`, {
+        ...init, headers: { ...extra, ...init.headers as Record<string, string> },
+      }))
+      return {
+        response,
+        text: transport(() => response.text()),
+        bytes: transport(() => response.arrayBuffer()),
+      }
+    })
   }
 
   const request = (path: string, query: Query, init: RequestInit, write: boolean) =>
-    exchange(path, query, init, write, async (response) => ({ status: response.status, ok: response.ok, text: await response.text() }))
+    Effect.flatMap(exchange(path, query, init, write), ({ response, text }) =>
+      Effect.map(text, body => ({ status: response.status, ok: response.ok, contentType: response.headers.get("content-type"), text: body })))
 
   /** A non-2xx answer: its refusal, else the route is not served (a 404, the no-host 503) or the cell did not answer. */
   function refusalOrThrow(status: number, text: string): Refusal {
-    // A 404 is the route's absence whatever its body (`route.not_found`). Any other status is a
-    // refusal only when it is a Refusal@2 document (`readRefusal`).
-    const refusal = status === 404 ? null : readRefusal(status, text)
-    if (refusal === null) throw answeredUnavailable(status, text)
-    return refusal
+    return Result.getOrThrowWith(Result.gen(function* () {
+      // A 404 is the route's absence whatever its body (`route.not_found`). Any other status is a
+      // refusal only when it is a Refusal@2 document (`readRefusal`).
+      const refusal = status === 404 ? null : readRefusal(status, text)
+      if (refusal === null) return yield* Result.fail(answeredUnavailable(status, text))
+      return refusal
+    }), error => error)
   }
 
   /** A route's non-2xx answer: its refusal (`routeRefusalOf`), else the route is not served (a 404, the no-host 503) or the cell did not answer. */
   function routeRefusal(status: number, text: string): Refusal {
-    const refusal = routeRefusalOf(status, parsed(text), () => parseExactJson(text))
-    if (refusal === null) throw answeredUnavailable(status, text)
-    return refusal
+    return Result.getOrThrowWith(Result.gen(function* () {
+      const refusal = routeRefusalOf(status, parsed(text), () => parseExactJson(text))
+      if (refusal === null) return yield* Result.fail(answeredUnavailable(status, text))
+      return refusal
+    }), error => error)
   }
 
-  async function routeDocument(method: Uppercase<Method>, template: string, call: LooseCall = {}): Promise<RouteResult<unknown>> {
-    const { path, query } = routeOf(template, call)
-    const body = call.body === undefined ? undefined : json(call.body, "the call's body")
-    const { status, ok, text, contentType } = await exchange(path, query, {
-      method,
-      headers: { accept: "application/json", ...body === undefined ? {} : { "content-type": "application/json" } },
-      ...body === undefined ? {} : { body },
-      ...call.signal === undefined ? {} : { signal: call.signal },
-    }, method !== "GET", async (response) => ({ status: response.status, ok: response.ok, contentType: response.headers.get("content-type"), text: await response.text() }))
-    if (!ok) return { kind: "refused", ...routeRefusal(status, text) }
-    // A file's bytes are never decoded as a document. Only a success the route declares without
-    // content (a `202` to a notification, `EMPTY_SUCCESS`) has no document; any other empty body,
-    // and a body that is no JSON object or array (every document the contract declares is one), is
-    // not the route's document.
-    if (!readsAsJson(contentType)) throw new NornUnexpectedResponse(status, "a JSON document")
-    if (text.trim() === "") {
-      const empty: readonly number[] = Object.hasOwn(EMPTY_SUCCESS[method], template) ? (EMPTY_SUCCESS[method] as { readonly [route: string]: readonly number[] })[template] ?? [] : []
-      if (empty.includes(status)) return { kind: "document", status, document: undefined }
-      throw new NornUnexpectedResponse(status, "a JSON document")
-    }
-    const document = readDocument(text, template)
-    if (document === undefined || document === null || typeof document !== "object") throw new NornUnexpectedResponse(status, "a JSON document")
-    return { kind: "document", status, document }
-  }
-
-  async function download(template: string, call: LooseCall = {}): Promise<FileResult> {
-    const declared: readonly string[] = Object.hasOwn(FILE_MEDIA, template) ? FILE_MEDIA[template as FileRoute] : []
-    const { path, query } = routeOf(template, call)
-    const answer = await exchange(path, query, { headers: { accept: "*/*" }, ...call.signal === undefined ? {} : { signal: call.signal } }, false, async (response) => {
-      if (!response.ok) return { ok: false, status: response.status, text: await response.text() } as const
-      const contentType = response.headers.get("content-type") ?? ""
-      // Only a media type the route declares is the file. A JSON document, no type, or a proxy's
-      // or sign-in page's `200 text/html` is not.
-      if (!declared.includes(mediaOf(contentType))) throw new NornUnexpectedResponse(response.status, declared.join(" or "))
-      return { ok: true, status: response.status, contentType, bytes: await response.arrayBuffer() } as const
-    })
-    if (!answer.ok) return { kind: "refused", ...routeRefusal(answer.status, answer.text) }
-    return { kind: "file", status: answer.status, contentType: answer.contentType, bytes: answer.bytes }
-  }
-
-  async function send(actionId: string, input: string, call: CallOptions): Promise<CallResult> {
-    const version = call.definitionsVersion ?? pin
-    const trace = call.trace === undefined ? "" : `,"trace":${JSON.stringify(call.trace)}`
-    const { status, ok, text } = await request(`/v1/actions/${encodeURIComponent(actionId)}`, version === undefined ? [] : [["version", String(version)]], {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: `{"input":${input},"idempotencyKey":${JSON.stringify(call.idempotencyKey)}${trace}}`,
-      ...call.signal === undefined ? {} : { signal: call.signal },
-    }, true)
-    if (status === 202) {
-      const pending = parsed(text)
-      const decision = isRecord(pending) ? pending["decision"] : undefined
-      if (isRecord(pending) && pending["outcome"] === "pending" && conforms("PendingDecision", decision)) {
-        const { id, expiresAtMs } = decision as PendingDecision
-        return { kind: "pending", decision: { id, expiresAtMs } }
+  function routeDocument(method: Uppercase<Method>, template: string, call: LooseCall = {}): Promise<RouteResult<unknown>> {
+    return Effect.runPromise(Effect.gen(function* () {
+      const { path, query } = routeOf(template, call)
+      const body = call.body === undefined ? undefined : json(call.body, "the call's body")
+      const { status, ok, text, contentType } = yield* request(path, query, {
+        method,
+        headers: { accept: "application/json", ...body === undefined ? {} : { "content-type": "application/json" } },
+        ...body === undefined ? {} : { body },
+        ...call.signal === undefined ? {} : { signal: call.signal },
+      }, method !== "GET")
+      if (!ok) return { kind: "refused" as const, ...routeRefusal(status, text) }
+      // A file's bytes are never decoded as a document. Only a success the route declares without
+      // content (a `202` to a notification, `EMPTY_SUCCESS`) has no document; any other empty body,
+      // and a body that is no JSON object or array (every document the contract declares is one), is
+      // not the route's document.
+      if (!readsAsJson(contentType)) return yield* new NornUnexpectedResponse(status, "a JSON document")
+      if (text.trim() === "") {
+        const empty: readonly number[] = Object.hasOwn(EMPTY_SUCCESS[method], template) ? (EMPTY_SUCCESS[method] as { readonly [route: string]: readonly number[] })[template] ?? [] : []
+        if (empty.includes(status)) return { kind: "document" as const, status, document: undefined }
+        return yield* new NornUnexpectedResponse(status, "a JSON document")
       }
-      throw new NornUnexpectedResponse(status, "a pending decision")
-    }
-    if (ok) {
-      const receipt = parsed(text)
-      if (!conforms("ActionReceipt", receipt)) throw new NornUnexpectedResponse(status, "an action receipt")
-      return { kind: "receipt", receipt: receipt as ActionReceipt }
-    }
-    return { kind: "refused", ...refusalOrThrow(status, text) }
+      const document = readDocument(text, template)
+      if (document === undefined || document === null || typeof document !== "object") return yield* new NornUnexpectedResponse(status, "a JSON document")
+      return { kind: "document" as const, status, document }
+    }))
+  }
+
+  function download(template: string, call: LooseCall = {}): Promise<FileResult> {
+    return Effect.runPromise(Effect.gen(function* () {
+      const declared: readonly string[] = Object.hasOwn(FILE_MEDIA, template) ? FILE_MEDIA[template as FileRoute] : []
+      const { path, query } = routeOf(template, call)
+      const { response, text, bytes } = yield* exchange(path, query, { headers: { accept: "*/*" }, ...call.signal === undefined ? {} : { signal: call.signal } }, false)
+      const status = response.status
+      if (!response.ok) return { kind: "refused" as const, ...routeRefusal(status, yield* text) }
+      const contentType = response.headers.get("content-type") ?? ""
+      if (!declared.includes(mediaOf(contentType))) return yield* new NornUnexpectedResponse(status, declared.join(" or "))
+      return { kind: "file" as const, status, contentType, bytes: yield* bytes }
+    }))
+  }
+
+  function send(actionId: string, input: string, call: CallOptions): Promise<CallResult> {
+    return Effect.runPromise(Effect.gen(function* () {
+      const version = call.definitionsVersion ?? pin
+      const trace = call.trace === undefined ? "" : `,"trace":${JSON.stringify(call.trace)}`
+      const { status, ok, text } = yield* request(`/v1/actions/${encodeURIComponent(actionId)}`, version === undefined ? [] : [["version", String(version)]], {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: `{"input":${input},"idempotencyKey":${JSON.stringify(call.idempotencyKey)}${trace}}`,
+        ...call.signal === undefined ? {} : { signal: call.signal },
+      }, true)
+      if (status === 202) {
+        const pending = parsed(text)
+        const decision = isRecord(pending) ? pending["decision"] : undefined
+        if (isRecord(pending) && pending["outcome"] === "pending" && conforms("PendingDecision", decision)) {
+          const { id, expiresAtMs } = decision as PendingDecision
+          return { kind: "pending" as const, decision: { id, expiresAtMs } }
+        }
+        return yield* new NornUnexpectedResponse(status, "a pending decision")
+      }
+      if (ok) {
+        const receipt = parsed(text)
+        if (!conforms("ActionReceipt", receipt)) return yield* new NornUnexpectedResponse(status, "an action receipt")
+        return { kind: "receipt" as const, receipt: receipt as ActionReceipt }
+      }
+      return { kind: "refused" as const, ...refusalOrThrow(status, text) }
+    }))
   }
 
   const routes = {
@@ -613,22 +624,24 @@ function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(op
     ...resources<O>(routes),
     get scenarios() { return scenarioClient },
     pinned: (version) => makeClient<M, O>({ ...options, definitionsVersion: version }),
-    async listActions(query = {}, signal) {
-      const params: [string, string][] = []
-      if (query.objectKind !== undefined) {
-        params.push(["objectKind", query.objectKind])
-        if (query.objectId !== undefined) params.push(["objectId", query.objectId])
-      }
-      const { status, ok, text } = await request("/v1/actions", params, { headers: { accept: "application/json" }, ...signal === undefined ? {} : { signal } }, false)
-      if (ok) {
-        const document = parsed(text)
-        if (!conforms("NornActionCatalog", document)) throw new NornUnexpectedResponse(status, "an action catalog")
-        const catalog = document as { readonly definitionsVersion: number; readonly items: readonly ActionSummary[] }
-        const served = catalog.definitionsVersion
-        if (pin !== undefined && served !== pin) return { kind: "stale", pinned: pin, served }
-        return { kind: "catalog", items: catalog.items, definitionsVersion: served }
-      }
-      return { kind: "refused", ...refusalOrThrow(status, text) }
+    listActions(query = {}, signal) {
+      return Effect.runPromise(Effect.gen(function* () {
+        const params: [string, string][] = []
+        if (query.objectKind !== undefined) {
+          params.push(["objectKind", query.objectKind])
+          if (query.objectId !== undefined) params.push(["objectId", query.objectId])
+        }
+        const { status, ok, text } = yield* request("/v1/actions", params, { headers: { accept: "application/json" }, ...signal === undefined ? {} : { signal } }, false)
+        if (ok) {
+          const document = parsed(text)
+          if (!conforms("NornActionCatalog", document)) return yield* new NornUnexpectedResponse(status, "an action catalog")
+          const catalog = document as { readonly definitionsVersion: number; readonly items: readonly ActionSummary[] }
+          const served = catalog.definitionsVersion
+          if (pin !== undefined && served !== pin) return { kind: "stale" as const, pinned: pin, served }
+          return { kind: "catalog" as const, items: catalog.items, definitionsVersion: served }
+        }
+        return { kind: "refused" as const, ...refusalOrThrow(status, text) }
+      }))
     },
     call(actionId, input, call) {
       return send(actionId, json(input), call)

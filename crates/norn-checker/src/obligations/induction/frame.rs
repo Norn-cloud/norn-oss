@@ -1,7 +1,6 @@
 //! Induction frame decision core: when a transition writer cannot affect a law.
 //!
-//! This file imports nothing from the crate, so the pinned Charon/Aeneas
-//! extract the production body standalone (`scripts/verify-checker-certificates-aeneas.sh`).
+//! This module has no crate imports so its decision logic can be extracted independently.
 //! `induction.rs` computes the law's direct field reads and asks this core
 //! whether a writer's preservation goal is discharged by its frame.
 #![allow(

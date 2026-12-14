@@ -1,4 +1,8 @@
 #!/usr/bin/env bun
+import { currentProcess, exit, spawnSync } from "./runtime-process.ts"
+import { ValidationError } from "./validation.ts"
+import { Clock, Data, Effect, Result } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * `norn setup`: download and verify prebuilt local runtime artifacts
  * (`norn-checker-wasm`, `norn-dev-host`, and `norn` CLI) from GitHub Releases
@@ -19,7 +23,6 @@
  *    re-reading `current` and preserving both recent and live generations so
  *    concurrent installers and readers are never stranded.
  */
-import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import {
   chmodSync,
@@ -35,7 +38,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
-} from "node:fs"
+} from "./file-system.ts"
 import { tmpdir } from "node:os"
 import { join, posix } from "node:path"
 import { gunzipSync } from "node:zlib"
@@ -110,7 +113,7 @@ const VALID_PLATFORMS = new Set(["linux-x64", "linux-arm64", "macos-arm64", "mac
  * without echoing any part of `rawUrl`.
  */
 export function sanitizeUrlForDiagnostic(rawUrl: string): string {
-  try {
+  const valueResult = Result.try(() => {
     const parsed = new URL(rawUrl)
     if (parsed.username !== "" || parsed.password !== "") {
       parsed.username = ""
@@ -122,9 +125,9 @@ export function sanitizeUrlForDiagnostic(rawUrl: string): string {
         : stripped
     }
     return parsed.toString()
-  } catch {
-    return "[malformed URL redacted]"
-  }
+  })
+  if (Result.isSuccess(valueResult)) return valueResult.success
+  return "[malformed URL redacted]"
 }
 
 /**
@@ -133,11 +136,10 @@ export function sanitizeUrlForDiagnostic(rawUrl: string): string {
  */
 export function isFetchableUrl(url: string): boolean {
   let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
+  const parsedResult = Result.try(() => new URL(url))
+  if (Result.isFailure(parsedResult)) {
     return false
-  }
+  } else { parsed = parsedResult.success }
   if (parsed.username !== "" || parsed.password !== "") {
     return false
   }
@@ -157,27 +159,29 @@ export function resolveReleaseBaseUrl(options: {
   readonly repo?: string
   readonly env?: Readonly<Record<string, string | undefined>>
 }): { readonly version: string; readonly baseUrl: string } {
-  const env = options.env ?? process.env
-  const version = options.version || env.NORN_VERSION || "latest"
-  const rawBase = options.baseUrl || env.NORN_BASE_URL
-  const repo = options.repo || env.NORN_REPO || DEFAULT_REPO
-  if (!rawBase) {
-    const parts = repo.split("/")
-    if (!VALID_REPO.test(repo) || parts.some((segment) => segment === "." || segment === "..")) {
-      throw new Error(`refusing invalid repository '${repo}': expected owner/name`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const env = options.env ?? runtimeEnvironment()
+    const version = options.version || env.NORN_VERSION || "latest"
+    const rawBase = options.baseUrl || env.NORN_BASE_URL
+    const repo = options.repo || env.NORN_REPO || DEFAULT_REPO
+    if (!rawBase) {
+      const parts = repo.split("/")
+      if (!VALID_REPO.test(repo) || parts.some((segment) => segment === "." || segment === "..")) {
+        return yield* Result.fail(new ValidationError(`refusing invalid repository '${repo}': expected owner/name`))
+      }
     }
-  }
-  const baseUrl = rawBase
-    ? rawBase.replace(/\/+$/, "")
-    : version === "latest"
-      ? `https://github.com/${repo}/releases/latest/download`
-      : `https://github.com/${repo}/releases/download/${encodeURIComponent(version)}`
-  if (!isFetchableUrl(baseUrl)) {
-    throw new Error(
-      `refusing unsafe or non-https release URL ${sanitizeUrlForDiagnostic(baseUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
-    )
-  }
-  return { version, baseUrl }
+    const baseUrl = rawBase
+      ? rawBase.replace(/\/+$/, "")
+      : version === "latest"
+        ? `https://github.com/${repo}/releases/latest/download`
+        : `https://github.com/${repo}/releases/download/${encodeURIComponent(version)}`
+    if (!isFetchableUrl(baseUrl)) {
+      return yield* Result.fail(new ValidationError(
+        `refusing unsafe or non-https release URL ${sanitizeUrlForDiagnostic(baseUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
+      ))
+    }
+    return { version, baseUrl }
+  }), error => error)
 }
 
 /**
@@ -188,18 +192,20 @@ export function resolveReleaseBaseUrl(options: {
  * or if a non-empty line is malformed.
  */
 export function parseSha256Sums(content: string): ReadonlyMap<string, string> {
-  const sums = new Map<string, string>()
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line) continue
-    const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line)
-    if (!match) throw new Error(`malformed SHA256SUMS line: ${line}`)
-    const digest = match[1]!
-    const name = match[2]!
-    if (sums.has(name)) throw new Error(`SHA256SUMS lists ${name} more than once`)
-    sums.set(name, digest)
-  }
-  return sums
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const sums = new Map<string, string>()
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line) continue
+      const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line)
+      if (!match) return yield* Result.fail(new ValidationError(`malformed SHA256SUMS line: ${line}`))
+      const digest = match[1]!
+      const name = match[2]!
+      if (sums.has(name)) return yield* Result.fail(new ValidationError(`SHA256SUMS lists ${name} more than once`))
+      sums.set(name, digest)
+    }
+    return sums
+  }), error => error)
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -212,118 +218,118 @@ function sha256Hex(bytes: Uint8Array): string {
  * `https:` -> `http:` downgrade (even to loopback), and re-validating every
  * redirect hop against `isFetchableUrl` before issuing the next request.
  */
-export async function fetchBounded(
+export function fetchBounded(
   url: string,
   limit: number,
   timeoutMs: number,
   fetchImpl: FetchLike = fetch,
 ): Promise<Uint8Array> {
-  if (!isFetchableUrl(url)) {
-    throw new Error(
-      `refusing unsafe or non-https URL ${sanitizeUrlForDiagnostic(url)} (userinfo is forbidden; plain http is allowed only on loopback)`,
-    )
-  }
-  const deadline = Date.now() + timeoutMs
-  let currentUrl = url
-  let redirects = 0
-  let response: Response
+  return Effect.runPromise(Effect.gen(function* () {
+    if (!isFetchableUrl(url)) {
+      return yield* new DownloadError(
+        `refusing unsafe or non-https URL ${sanitizeUrlForDiagnostic(url)} (userinfo is forbidden; plain http is allowed only on loopback)`,
+      )
+    }
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+    let currentUrl = url
+    let redirects = 0
+    let response: Response
 
-  for (;;) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) {
-      throw new Error(`timed out fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
-    }
-    response = await fetchImpl(currentUrl, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(remaining),
-    })
-    if (!REDIRECT_STATUSES.has(response.status)) break
+    for (;;) {
+      const remaining = deadline - (yield* Clock.currentTimeMillis)
+      if (remaining <= 0) {
+        return yield* new DownloadError(`timed out fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
+      }
+      response = yield* Effect.promise(() => fetchImpl(currentUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(remaining),
+      }))
+      if (!REDIRECT_STATUSES.has(response.status)) break
 
-    await response.body?.cancel()
-    if (redirects >= MAX_REDIRECTS) {
-      throw new Error(`too many redirects (>${MAX_REDIRECTS}) fetching ${sanitizeUrlForDiagnostic(url)}`)
+      if (response.body) yield* Effect.promise(() => response.body!.cancel())
+      if (redirects >= MAX_REDIRECTS) {
+        return yield* new DownloadError(`too many redirects (>${MAX_REDIRECTS}) fetching ${sanitizeUrlForDiagnostic(url)}`)
+      }
+      const location = response.headers.get("location")
+      if (!location) {
+        return yield* new DownloadError(
+          `HTTP ${response.status} redirect without Location header fetching ${sanitizeUrlForDiagnostic(currentUrl)}`,
+        )
+      }
+      const prevParsed = new URL(currentUrl)
+      const nextParsed = yield* Effect.try({
+        try: () => new URL(location, currentUrl),
+        catch: () => new DownloadError(`invalid redirect Location '${sanitizeUrlForDiagnostic(location)}' from ${sanitizeUrlForDiagnostic(currentUrl)}`),
+      })
+      const nextUrl = nextParsed.toString()
+      if (prevParsed.protocol === "https:" && nextParsed.protocol === "http:") {
+        return yield* new DownloadError(
+          `refusing redirect downgrade from https (${sanitizeUrlForDiagnostic(currentUrl)}) to http (${sanitizeUrlForDiagnostic(nextUrl)})`,
+        )
+      }
+      if (!isFetchableUrl(nextUrl)) {
+        return yield* new DownloadError(
+          `refusing redirect from ${sanitizeUrlForDiagnostic(currentUrl)} to unsafe or non-https URL ${sanitizeUrlForDiagnostic(nextUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
+        )
+      }
+      currentUrl = nextUrl
+      redirects++
     }
-    const location = response.headers.get("location")
-    if (!location) {
-      throw new Error(
-        `HTTP ${response.status} redirect without Location header fetching ${sanitizeUrlForDiagnostic(currentUrl)}`,
-      )
-    }
-    const prevParsed = new URL(currentUrl)
-    let nextParsed: URL
-    try {
-      nextParsed = new URL(location, currentUrl)
-    } catch {
-      throw new Error(
-        `invalid redirect Location '${sanitizeUrlForDiagnostic(location)}' from ${sanitizeUrlForDiagnostic(currentUrl)}`,
-      )
-    }
-    const nextUrl = nextParsed.toString()
-    if (prevParsed.protocol === "https:" && nextParsed.protocol === "http:") {
-      throw new Error(
-        `refusing redirect downgrade from https (${sanitizeUrlForDiagnostic(currentUrl)}) to http (${sanitizeUrlForDiagnostic(nextUrl)})`,
-      )
-    }
-    if (!isFetchableUrl(nextUrl)) {
-      throw new Error(
-        `refusing redirect from ${sanitizeUrlForDiagnostic(currentUrl)} to unsafe or non-https URL ${sanitizeUrlForDiagnostic(nextUrl)} (userinfo is forbidden; plain http is allowed only on loopback)`,
-      )
-    }
-    currentUrl = nextUrl
-    redirects++
-  }
 
-  if (!response.ok || !response.body) {
-    await response.body?.cancel()
-    throw new Error(`HTTP ${response.status} fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
-  }
-  const declared = Number(response.headers.get("content-length") ?? "NaN")
-  if (Number.isFinite(declared) && declared > limit) {
-    await response.body.cancel()
-    throw new Error(`${sanitizeUrlForDiagnostic(currentUrl)} exceeds size limit (${declared} > ${limit} bytes)`)
-  }
-  const chunks: Uint8Array[] = []
-  let size = 0
-  const reader = response.body.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > limit) {
-      await reader.cancel()
-      throw new Error(`${sanitizeUrlForDiagnostic(currentUrl)} exceeded size limit (${limit} bytes)`)
+    if (!response.ok || !response.body) {
+      if (response.body) yield* Effect.promise(() => response.body!.cancel())
+      return yield* new DownloadError(`HTTP ${response.status} fetching ${sanitizeUrlForDiagnostic(currentUrl)}`)
     }
-    chunks.push(value)
-  }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
+    const declared = Number(response.headers.get("content-length") ?? "NaN")
+    if (Number.isFinite(declared) && declared > limit) {
+      yield* Effect.promise(() => response.body!.cancel())
+      return yield* new DownloadError(`${sanitizeUrlForDiagnostic(currentUrl)} exceeds size limit (${declared} > ${limit} bytes)`)
+    }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    const reader = response.body.getReader()
+    for (;;) {
+      const { done, value } = yield* Effect.promise(() => reader.read())
+      if (done) break
+      size += value.byteLength
+      if (size > limit) {
+        yield* Effect.promise(() => reader.cancel())
+        return yield* new DownloadError(`${sanitizeUrlForDiagnostic(currentUrl)} exceeded size limit (${limit} bytes)`)
+      }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return bytes
+  }))
 }
 
 function assertSafeArchiveEntryPath(entryPath: string, isDirectory: boolean, assetName: string): void {
-  if (!entryPath || entryPath.includes("\0")) {
-    throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
-  }
-  if (entryPath.startsWith("/") || entryPath.includes("\\") || /^[A-Z]:/i.test(entryPath)) {
-    throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
-  }
-  const segments = entryPath.split("/")
-  for (const segment of segments) {
-    if (segment === "..") {
-      throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (!entryPath || entryPath.includes("\0")) {
+      return yield* Result.fail(new ValidationError(`refusing unsafe archive entry '${entryPath}' in ${assetName}`))
     }
-  }
-  const normalized = posix.normalize(entryPath)
-  if (normalized === ".." || normalized.startsWith("../") || normalized.startsWith("/")) {
-    throw new Error(`refusing unsafe archive entry '${entryPath}' in ${assetName}`)
-  }
-  if (!isDirectory && (normalized === "." || entryPath.endsWith("/"))) {
-    throw new Error(`refusing unsafe regular file entry '${entryPath}' in ${assetName}`)
-  }
+    if (entryPath.startsWith("/") || entryPath.includes("\\") || /^[A-Z]:/i.test(entryPath)) {
+      return yield* Result.fail(new ValidationError(`refusing unsafe archive entry '${entryPath}' in ${assetName}`))
+    }
+    const segments = entryPath.split("/")
+    for (const segment of segments) {
+      if (segment === "..") {
+        return yield* Result.fail(new ValidationError(`refusing unsafe archive entry '${entryPath}' in ${assetName}`))
+      }
+    }
+    const normalized = posix.normalize(entryPath)
+    if (normalized === ".." || normalized.startsWith("../") || normalized.startsWith("/")) {
+      return yield* Result.fail(new ValidationError(`refusing unsafe archive entry '${entryPath}' in ${assetName}`))
+    }
+    if (!isDirectory && (normalized === "." || entryPath.endsWith("/"))) {
+      return yield* Result.fail(new ValidationError(`refusing unsafe regular file entry '${entryPath}' in ${assetName}`))
+    }
+  }), error => error)
 }
 
 function readTarString(buf: Uint8Array, start: number, length: number): string {
@@ -401,45 +407,47 @@ function verifyTarChecksum(block: Uint8Array): boolean {
 }
 
 function parsePaxRecords(data: Uint8Array, assetName: string): Record<string, string> {
-  const records: Record<string, string> = Object.create(null)
-  let offset = 0
-  while (offset < data.length) {
-    let space = offset
-    while (space < data.length && data[space] !== 0x20) space++
-    if (space === offset || space >= data.length) {
-      throw new Error(`malformed PAX extended header in ${assetName}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const records: Record<string, string> = Object.create(null)
+    let offset = 0
+    while (offset < data.length) {
+      let space = offset
+      while (space < data.length && data[space] !== 0x20) space++
+      if (space === offset || space >= data.length) {
+        return yield* Result.fail(new ValidationError(`malformed PAX extended header in ${assetName}`))
+      }
+      const lenStr = UTF8_DECODER.decode(data.subarray(offset, space))
+      if (!/^\d+$/.test(lenStr)) {
+        return yield* Result.fail(new ValidationError(`malformed PAX record length '${lenStr}' in ${assetName}`))
+      }
+      const recordLen = Number.parseInt(lenStr, 10)
+      if (recordLen <= space - offset + 1 || offset + recordLen > data.length) {
+        return yield* Result.fail(new ValidationError(`truncated PAX extended header record in ${assetName}`))
+      }
+      if (data[offset + recordLen - 1] !== 0x0a) {
+        return yield* Result.fail(new ValidationError(`malformed PAX record terminator in ${assetName}`))
+      }
+      const payload = UTF8_DECODER.decode(data.subarray(space + 1, offset + recordLen - 1))
+      const eq = payload.indexOf("=")
+      if (eq <= 0) {
+        return yield* Result.fail(new ValidationError(`malformed PAX key/value record in ${assetName}`))
+      }
+      const key = payload.slice(0, eq)
+      const value = payload.slice(eq + 1)
+      if (key.startsWith("GNU.sparse.")) {
+        return yield* Result.fail(new ValidationError(`refusing sparse tar entry (${key}) in ${assetName}`))
+      }
+      if (key === "linkpath" && value.length > 0) {
+        return yield* Result.fail(new ValidationError(`refusing PAX linkpath '${value}' in ${assetName}`))
+      }
+      if ((key === "path" || key === "size" || key === "linkpath") && Object.hasOwn(records, key)) {
+        return yield* Result.fail(new ValidationError(`refusing duplicate PAX key '${key}' in ${assetName}`))
+      }
+      records[key] = value
+      offset += recordLen
     }
-    const lenStr = UTF8_DECODER.decode(data.subarray(offset, space))
-    if (!/^\d+$/.test(lenStr)) {
-      throw new Error(`malformed PAX record length '${lenStr}' in ${assetName}`)
-    }
-    const recordLen = Number.parseInt(lenStr, 10)
-    if (recordLen <= space - offset + 1 || offset + recordLen > data.length) {
-      throw new Error(`truncated PAX extended header record in ${assetName}`)
-    }
-    if (data[offset + recordLen - 1] !== 0x0a) {
-      throw new Error(`malformed PAX record terminator in ${assetName}`)
-    }
-    const payload = UTF8_DECODER.decode(data.subarray(space + 1, offset + recordLen - 1))
-    const eq = payload.indexOf("=")
-    if (eq <= 0) {
-      throw new Error(`malformed PAX key/value record in ${assetName}`)
-    }
-    const key = payload.slice(0, eq)
-    const value = payload.slice(eq + 1)
-    if (key.startsWith("GNU.sparse.")) {
-      throw new Error(`refusing sparse tar entry (${key}) in ${assetName}`)
-    }
-    if (key === "linkpath" && value.length > 0) {
-      throw new Error(`refusing PAX linkpath '${value}' in ${assetName}`)
-    }
-    if ((key === "path" || key === "size" || key === "linkpath") && Object.hasOwn(records, key)) {
-      throw new Error(`refusing duplicate PAX key '${key}' in ${assetName}`)
-    }
-    records[key] = value
-    offset += recordLen
-  }
-  return records
+    return records
+  }), error => error)
 }
 
 /**
@@ -456,216 +464,218 @@ export function inspectTarGzArchive(
   assetName: string,
   limits: ArchiveLimits = {},
 ): ArchiveSummary {
-  const maxExtractedBytes = limits.maxExtractedBytes ?? MAX_EXTRACTED_BYTES
-  const maxEntries = limits.maxEntries ?? MAX_ARCHIVE_ENTRIES
-  const maxTarStreamBytes = Math.min(
-    maxExtractedBytes + Math.max(64 * 1024, (maxEntries + 4) * 2048),
-    MAX_EXTRACTED_BYTES + 64 * 1024 * 1024,
-  )
-
-  const compressed = readFileSync(archivePath)
-  let tar: Uint8Array
-  try {
-    tar = gunzipSync(compressed, { maxOutputLength: maxTarStreamBytes })
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    if (code === "ERR_BUFFER_TOO_LARGE") {
-      throw new Error(`archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`)
-    }
-    throw new Error(
-      `failed to inspect archive ${assetName}: ${error instanceof Error ? error.message : String(error)}`,
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const maxExtractedBytes = limits.maxExtractedBytes ?? MAX_EXTRACTED_BYTES
+    const maxEntries = limits.maxEntries ?? MAX_ARCHIVE_ENTRIES
+    const maxTarStreamBytes = Math.min(
+      maxExtractedBytes + Math.max(64 * 1024, (maxEntries + 4) * 2048),
+      MAX_EXTRACTED_BYTES + 64 * 1024 * 1024,
     )
-  }
 
-  if (tar.length === 0) {
-    throw new Error(`archive ${assetName} is empty`)
-  }
-
-  let offset = 0
-  let consecutiveZeroBlocks = 0
-  let entryCount = 0
-  let totalBytes = 0
-  const globalPax: Record<string, string> = Object.create(null)
-  let nextPax: Record<string, string> | undefined
-  let nextGnuLongName: string | undefined
-
-  while (offset + 512 <= tar.length) {
-    const block = tar.subarray(offset, offset + 512)
-    let allZero = true
-    for (let i = 0; i < 512; i++) {
-      if (block[i] !== 0) {
-        allZero = false
-        break
+    const compressed = readFileSync(archivePath)
+    let tar: Uint8Array
+    const tarResult = Result.try(() => gunzipSync(compressed, { maxOutputLength: maxTarStreamBytes }))
+    if (Result.isFailure(tarResult)) {
+      const error = tarResult.failure
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === "ERR_BUFFER_TOO_LARGE") {
+        return yield* Result.fail(new ValidationError(`archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`))
       }
-    }
-    if (allZero) {
-      consecutiveZeroBlocks++
-      offset += 512
-      if (consecutiveZeroBlocks >= 2) break
-      continue
-    }
-    if (consecutiveZeroBlocks > 0) {
-      throw new Error(`refusing unexpected archive header after zero block in ${assetName}`)
-    }
-    consecutiveZeroBlocks = 0
+      return yield* Result.fail(new ValidationError(
+        `failed to inspect archive ${assetName}: ${error instanceof Error ? error.message : String(error)}`,
+      ))
+    } else { tar = tarResult.success }
 
-    if (!verifyTarChecksum(block)) {
-      throw new Error(`invalid tar header checksum in ${assetName}`)
+    if (tar.length === 0) {
+      return yield* Result.fail(new ValidationError(`archive ${assetName} is empty`))
     }
 
-    const rawName = readTarString(block, 0, 100)
-    const rawSize = parseTarSize(block, 124, 12)
-    if (rawSize === undefined) {
-      throw new Error(`invalid tar entry size for '${rawName}' in ${assetName}`)
-    }
-    const typeByte = block[156]!
-    const typeChar = typeByte === 0 ? "0" : String.fromCharCode(typeByte)
-    const rawLinkname = readTarString(block, 157, 100)
-    const magic = readTarString(block, 257, 6)
-    const rawPrefix = magic.startsWith("ustar") ? readTarString(block, 345, 155) : ""
+    let offset = 0
+    let consecutiveZeroBlocks = 0
+    let entryCount = 0
+    let totalBytes = 0
+    const globalPax: Record<string, string> = Object.create(null)
+    let nextPax: Record<string, string> | undefined
+    let nextGnuLongName: string | undefined
 
-    if (typeChar === "x" || typeChar === "g") {
-      if (rawSize > MAX_PAX_HEADER_BYTES) {
-        throw new Error(`oversized PAX header (${rawSize} bytes) in ${assetName}`)
-      }
-      const dataStart = offset + 512
-      const dataEnd = dataStart + rawSize
-      const paddedEnd = dataStart + Math.ceil(rawSize / 512) * 512
-      if (paddedEnd > tar.length) {
-        throw new Error(`truncated PAX header in ${assetName}`)
-      }
-      const parsed = parsePaxRecords(tar.subarray(dataStart, dataEnd), assetName)
-      if (typeChar === "g") {
-        if (nextPax !== undefined || nextGnuLongName !== undefined) {
-          throw new Error(`refusing global PAX header interrupting extended entry header in ${assetName}`)
+    while (offset + 512 <= tar.length) {
+      const block = tar.subarray(offset, offset + 512)
+      let allZero = true
+      for (let i = 0; i < 512; i++) {
+        if (block[i] !== 0) {
+          allZero = false
+          break
         }
-        for (const forbidden of ["path", "linkpath", "size"] as const) {
-          if (parsed[forbidden] !== undefined) {
-            throw new Error(`refusing global PAX ${forbidden} override in ${assetName}`)
+      }
+      if (allZero) {
+        consecutiveZeroBlocks++
+        offset += 512
+        if (consecutiveZeroBlocks >= 2) break
+        continue
+      }
+      if (consecutiveZeroBlocks > 0) {
+        return yield* Result.fail(new ValidationError(`refusing unexpected archive header after zero block in ${assetName}`))
+      }
+      consecutiveZeroBlocks = 0
+
+      if (!verifyTarChecksum(block)) {
+        return yield* Result.fail(new ValidationError(`invalid tar header checksum in ${assetName}`))
+      }
+
+      const rawName = readTarString(block, 0, 100)
+      const rawSize = parseTarSize(block, 124, 12)
+      if (rawSize === undefined) {
+        return yield* Result.fail(new ValidationError(`invalid tar entry size for '${rawName}' in ${assetName}`))
+      }
+      const typeByte = block[156]!
+      const typeChar = typeByte === 0 ? "0" : String.fromCharCode(typeByte)
+      const rawLinkname = readTarString(block, 157, 100)
+      const magic = readTarString(block, 257, 6)
+      const rawPrefix = magic.startsWith("ustar") ? readTarString(block, 345, 155) : ""
+
+      if (typeChar === "x" || typeChar === "g") {
+        if (rawSize > MAX_PAX_HEADER_BYTES) {
+          return yield* Result.fail(new ValidationError(`oversized PAX header (${rawSize} bytes) in ${assetName}`))
+        }
+        const dataStart = offset + 512
+        const dataEnd = dataStart + rawSize
+        const paddedEnd = dataStart + Math.ceil(rawSize / 512) * 512
+        if (paddedEnd > tar.length) {
+          return yield* Result.fail(new ValidationError(`truncated PAX header in ${assetName}`))
+        }
+        const parsed = parsePaxRecords(tar.subarray(dataStart, dataEnd), assetName)
+        if (typeChar === "g") {
+          if (nextPax !== undefined || nextGnuLongName !== undefined) {
+            return yield* Result.fail(new ValidationError(`refusing global PAX header interrupting extended entry header in ${assetName}`))
           }
+          for (const forbidden of ["path", "linkpath", "size"] as const) {
+            if (parsed[forbidden] !== undefined) {
+              return yield* Result.fail(new ValidationError(`refusing global PAX ${forbidden} override in ${assetName}`))
+            }
+          }
+          Object.assign(globalPax, parsed)
+        } else {
+          if (nextGnuLongName !== undefined) {
+            return yield* Result.fail(new ValidationError(`refusing ambiguous archive entry with both GNU longname and PAX header in ${assetName}`))
+          }
+          if (nextPax !== undefined) {
+            return yield* Result.fail(new ValidationError(`refusing duplicate PAX extended header in ${assetName}`))
+          }
+          nextPax = parsed
         }
-        Object.assign(globalPax, parsed)
-      } else {
-        if (nextGnuLongName !== undefined) {
-          throw new Error(`refusing ambiguous archive entry with both GNU longname and PAX header in ${assetName}`)
-        }
+        offset = paddedEnd
+        continue
+      }
+
+      if (typeChar === "L") {
         if (nextPax !== undefined) {
-          throw new Error(`refusing duplicate PAX extended header in ${assetName}`)
+          return yield* Result.fail(new ValidationError(`refusing ambiguous archive entry with both PAX header and GNU longname in ${assetName}`))
         }
-        nextPax = parsed
+        if (nextGnuLongName !== undefined) {
+          return yield* Result.fail(new ValidationError(`refusing duplicate GNU longname header in ${assetName}`))
+        }
+        if (rawSize > MAX_GNU_LONGNAME_BYTES) {
+          return yield* Result.fail(new ValidationError(`oversized GNU longname (${rawSize} bytes) in ${assetName}`))
+        }
+        const dataStart = offset + 512
+        const dataEnd = dataStart + rawSize
+        const paddedEnd = dataStart + Math.ceil(rawSize / 512) * 512
+        if (paddedEnd > tar.length) {
+          return yield* Result.fail(new ValidationError(`truncated GNU longname in ${assetName}`))
+        }
+        nextGnuLongName = UTF8_DECODER.decode(tar.subarray(dataStart, dataEnd)).replace(/\0+$/, "")
+        offset = paddedEnd
+        continue
       }
-      offset = paddedEnd
-      continue
-    }
 
-    if (typeChar === "L") {
-      if (nextPax !== undefined) {
-        throw new Error(`refusing ambiguous archive entry with both PAX header and GNU longname in ${assetName}`)
+      if (typeChar === "K") {
+        return yield* Result.fail(new ValidationError(`refusing GNU longlink entry in ${assetName}`))
       }
-      if (nextGnuLongName !== undefined) {
-        throw new Error(`refusing duplicate GNU longname header in ${assetName}`)
+
+      const pax = nextPax ? Object.assign(Object.create(null) as Record<string, string>, globalPax, nextPax) : globalPax
+      nextPax = undefined
+      const gnuLong = nextGnuLongName
+      nextGnuLongName = undefined
+
+      const rawPath = rawPrefix ? `${rawPrefix}/${rawName}` : rawName
+      const entryPath = pax.path ?? gnuLong ?? rawPath
+
+      let entrySize = rawSize
+      if (pax.size !== undefined) {
+        if (!/^\d+$/.test(pax.size)) {
+          return yield* Result.fail(new ValidationError(`invalid PAX size '${pax.size}' for '${entryPath}' in ${assetName}`))
+        }
+        const parsedSize = Number(pax.size)
+        if (!Number.isSafeInteger(parsedSize)) {
+          return yield* Result.fail(new ValidationError(`archive ${assetName} entry '${entryPath}' exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`))
+        }
+        if (rawSize !== 0 && rawSize !== parsedSize) {
+          return yield* Result.fail(new ValidationError(
+            `refusing conflicting PAX and USTAR entry sizes (${parsedSize} vs ${rawSize}) for '${entryPath}' in ${assetName}`,
+          ))
+        }
+        entrySize = parsedSize
       }
-      if (rawSize > MAX_GNU_LONGNAME_BYTES) {
-        throw new Error(`oversized GNU longname (${rawSize} bytes) in ${assetName}`)
+
+      if (typeChar === "1") {
+        return yield* Result.fail(new ValidationError(`refusing hard link '${entryPath}' in ${assetName}`))
       }
-      const dataStart = offset + 512
-      const dataEnd = dataStart + rawSize
-      const paddedEnd = dataStart + Math.ceil(rawSize / 512) * 512
-      if (paddedEnd > tar.length) {
-        throw new Error(`truncated GNU longname in ${assetName}`)
+      if (typeChar === "2") {
+        return yield* Result.fail(new ValidationError(`refusing symlink '${entryPath}' in ${assetName}`))
       }
-      nextGnuLongName = UTF8_DECODER.decode(tar.subarray(dataStart, dataEnd)).replace(/\0+$/, "")
-      offset = paddedEnd
-      continue
-    }
-
-    if (typeChar === "K") {
-      throw new Error(`refusing GNU longlink entry in ${assetName}`)
-    }
-
-    const pax = nextPax ? Object.assign(Object.create(null) as Record<string, string>, globalPax, nextPax) : globalPax
-    nextPax = undefined
-    const gnuLong = nextGnuLongName
-    nextGnuLongName = undefined
-
-    const rawPath = rawPrefix ? `${rawPrefix}/${rawName}` : rawName
-    const entryPath = pax.path ?? gnuLong ?? rawPath
-
-    let entrySize = rawSize
-    if (pax.size !== undefined) {
-      if (!/^\d+$/.test(pax.size)) {
-        throw new Error(`invalid PAX size '${pax.size}' for '${entryPath}' in ${assetName}`)
+      if (typeChar === "3") {
+        return yield* Result.fail(new ValidationError(`refusing character device '${entryPath}' in ${assetName}`))
       }
-      const parsedSize = Number(pax.size)
-      if (!Number.isSafeInteger(parsedSize)) {
-        throw new Error(`archive ${assetName} entry '${entryPath}' exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`)
+      if (typeChar === "4") {
+        return yield* Result.fail(new ValidationError(`refusing block device '${entryPath}' in ${assetName}`))
       }
-      if (rawSize !== 0 && rawSize !== parsedSize) {
-        throw new Error(
-          `refusing conflicting PAX and USTAR entry sizes (${parsedSize} vs ${rawSize}) for '${entryPath}' in ${assetName}`,
-        )
+      if (typeChar === "6") {
+        return yield* Result.fail(new ValidationError(`refusing FIFO '${entryPath}' in ${assetName}`))
       }
-      entrySize = parsedSize
+      if (typeChar !== "0" && typeChar !== "5") {
+        return yield* Result.fail(new ValidationError(`refusing unsupported archive entry type '${typeChar}' for '${entryPath}' in ${assetName}`))
+      }
+
+      if (rawLinkname.length > 0 || (pax.linkpath !== undefined && pax.linkpath.length > 0)) {
+        return yield* Result.fail(new ValidationError(`refusing link target on '${entryPath}' in ${assetName}`))
+      }
+
+      const isDir = typeChar === "5"
+      assertSafeArchiveEntryPath(entryPath, isDir, assetName)
+      if ((pax.path !== undefined || gnuLong !== undefined) && rawPath.length > 0) {
+        // Defense-in-depth against extractors that ignore extended path headers.
+        assertSafeArchiveEntryPath(rawPath, true, assetName)
+      }
+
+      entryCount++
+      if (entryCount > maxEntries) {
+        return yield* Result.fail(new ValidationError(`archive ${assetName} exceeds maximum entry count (${maxEntries})`))
+      }
+
+      if (isDir && entrySize !== 0) {
+        return yield* Result.fail(new ValidationError(`refusing directory '${entryPath}' with non-zero size in ${assetName}`))
+      }
+      totalBytes += entrySize
+      if (entrySize > maxExtractedBytes || totalBytes > maxExtractedBytes) {
+        return yield* Result.fail(new ValidationError(`archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`))
+      }
+
+      const paddedDataBytes = Math.ceil(entrySize / 512) * 512
+      const nextOffset = offset + 512 + paddedDataBytes
+      if (nextOffset > tar.length) {
+        return yield* Result.fail(new ValidationError(`truncated archive entry '${entryPath}' in ${assetName}`))
+      }
+      offset = nextOffset
     }
 
-    if (typeChar === "1") {
-      throw new Error(`refusing hard link '${entryPath}' in ${assetName}`)
+    if (nextPax !== undefined || nextGnuLongName !== undefined) {
+      return yield* Result.fail(new ValidationError(`refusing orphaned extended tar header at end of ${assetName}`))
     }
-    if (typeChar === "2") {
-      throw new Error(`refusing symlink '${entryPath}' in ${assetName}`)
+    if (entryCount === 0) {
+      return yield* Result.fail(new ValidationError(`archive ${assetName} contains no entries`))
     }
-    if (typeChar === "3") {
-      throw new Error(`refusing character device '${entryPath}' in ${assetName}`)
-    }
-    if (typeChar === "4") {
-      throw new Error(`refusing block device '${entryPath}' in ${assetName}`)
-    }
-    if (typeChar === "6") {
-      throw new Error(`refusing FIFO '${entryPath}' in ${assetName}`)
-    }
-    if (typeChar !== "0" && typeChar !== "5") {
-      throw new Error(`refusing unsupported archive entry type '${typeChar}' for '${entryPath}' in ${assetName}`)
-    }
-
-    if (rawLinkname.length > 0 || (pax.linkpath !== undefined && pax.linkpath.length > 0)) {
-      throw new Error(`refusing link target on '${entryPath}' in ${assetName}`)
-    }
-
-    const isDir = typeChar === "5"
-    assertSafeArchiveEntryPath(entryPath, isDir, assetName)
-    if ((pax.path !== undefined || gnuLong !== undefined) && rawPath.length > 0) {
-      // Defense-in-depth against extractors that ignore extended path headers.
-      assertSafeArchiveEntryPath(rawPath, true, assetName)
-    }
-
-    entryCount++
-    if (entryCount > maxEntries) {
-      throw new Error(`archive ${assetName} exceeds maximum entry count (${maxEntries})`)
-    }
-
-    if (isDir && entrySize !== 0) {
-      throw new Error(`refusing directory '${entryPath}' with non-zero size in ${assetName}`)
-    }
-    totalBytes += entrySize
-    if (entrySize > maxExtractedBytes || totalBytes > maxExtractedBytes) {
-      throw new Error(`archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`)
-    }
-
-    const paddedDataBytes = Math.ceil(entrySize / 512) * 512
-    const nextOffset = offset + 512 + paddedDataBytes
-    if (nextOffset > tar.length) {
-      throw new Error(`truncated archive entry '${entryPath}' in ${assetName}`)
-    }
-    offset = nextOffset
-  }
-
-  if (nextPax !== undefined || nextGnuLongName !== undefined) {
-    throw new Error(`refusing orphaned extended tar header at end of ${assetName}`)
-  }
-  if (entryCount === 0) {
-    throw new Error(`archive ${assetName} contains no entries`)
-  }
-  return { entries: entryCount, totalBytes }
+    return { entries: entryCount, totalBytes }
+  }), error => error)
 }
 
 /** Post-extraction defense-in-depth verification of extracted filesystem tree. */
@@ -679,32 +689,32 @@ function assertSafeExtractedTree(
   let entries = 0
   let totalBytes = 0
 
-  const walk = (current: string): void => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const full = join(current, entry.name)
-      const stat = lstatSync(full)
-      entries++
-      if (entries > maxEntries) {
-        throw new Error(`extracted archive ${assetName} exceeds maximum entry count (${maxEntries})`)
-      }
-      if (stat.isSymbolicLink()) {
-        throw new Error(`refusing symlink '${entry.name}' in ${assetName}`)
-      }
-      if (stat.isDirectory()) {
-        walk(full)
-      } else if (stat.isFile()) {
-        if (stat.nlink > 1) {
-          throw new Error(`refusing hard link '${entry.name}' in ${assetName}`)
+  const walk = (current: string): void => Result.getOrThrowWith(Result.gen(function* () {
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, entry.name)
+        const stat = lstatSync(full)
+        entries++
+        if (entries > maxEntries) {
+          return yield* Result.fail(new ValidationError(`extracted archive ${assetName} exceeds maximum entry count (${maxEntries})`))
         }
-        totalBytes += stat.size
-        if (totalBytes > maxExtractedBytes) {
-          throw new Error(`extracted archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`)
+        if (stat.isSymbolicLink()) {
+          return yield* Result.fail(new ValidationError(`refusing symlink '${entry.name}' in ${assetName}`))
         }
-      } else {
-        throw new Error(`refusing non-regular file '${entry.name}' in ${assetName}`)
+        if (stat.isDirectory()) {
+          walk(full)
+        } else if (stat.isFile()) {
+          if (stat.nlink > 1) {
+            return yield* Result.fail(new ValidationError(`refusing hard link '${entry.name}' in ${assetName}`))
+          }
+          totalBytes += stat.size
+          if (totalBytes > maxExtractedBytes) {
+            return yield* Result.fail(new ValidationError(`extracted archive ${assetName} exceeds maximum uncompressed size (${maxExtractedBytes} bytes)`))
+          }
+        } else {
+          return yield* Result.fail(new ValidationError(`refusing non-regular file '${entry.name}' in ${assetName}`))
+        }
       }
-    }
-  }
+    }), error => error)
   walk(dir)
 }
 
@@ -714,15 +724,17 @@ function extractVerifiedArchive(
   assetName: string,
   limits: ArchiveLimits = {},
 ): void {
-  mkdirSync(destDir, { recursive: true })
-  const run = spawnSync("tar", ["-xzf", archivePath, "-C", destDir], { encoding: "utf8" })
-  if (run.error) {
-    throw new Error(`failed to extract ${assetName}: ${run.error.message}`)
-  }
-  if (run.status !== 0) {
-    throw new Error(`failed to extract ${assetName}: ${(run.stderr ?? "").trim() || "tar exited non-zero"}`)
-  }
-  assertSafeExtractedTree(destDir, assetName, limits)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    mkdirSync(destDir, { recursive: true })
+    const run = spawnSync("tar", ["-xzf", archivePath, "-C", destDir], { encoding: "utf8" })
+    if (run.error) {
+      return yield* Result.fail(new ValidationError(`failed to extract ${assetName}: ${run.error.message}`))
+    }
+    if (run.status !== 0) {
+      return yield* Result.fail(new ValidationError(`failed to extract ${assetName}: ${(run.stderr ?? "").trim() || "tar exited non-zero"}`))
+    }
+    assertSafeExtractedTree(destDir, assetName, limits)
+  }), error => error)
 }
 
 export function extractArchive(
@@ -736,12 +748,20 @@ export function extractArchive(
 }
 
 function assertRegularFile(path: string, label: string): void {
-  if (!existsSync(path)) throw new Error(`${label} is missing from the extracted archive`)
-  if (!lstatSync(path).isFile()) throw new Error(`${label} is not a regular file`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (!existsSync(path)) return yield* Result.fail(new ValidationError(`${label} is missing from the extracted archive`))
+    if (!lstatSync(path).isFile()) return yield* Result.fail(new ValidationError(`${label} is not a regular file`))
+  }), error => error)
 }
 
 const FLOCK_LOCK_EX = 2
 const FLOCK_LOCK_NB = 4
+class DownloadError extends Data.TaggedError("DownloadError")<{ message: string }> {
+  constructor(message: string) { super({ message }) }
+}
+
+class PublishError extends Data.TaggedError("PublishError")<{ message: string }> {}
+
 const FLOCK_LOCK_UN = 8
 const POSIX_EINTR = 4
 
@@ -753,14 +773,14 @@ interface FlockBinding {
 
 let cachedFlockBinding: FlockBinding | undefined
 
-async function loadFlockBinding(): Promise<FlockBinding> {
+const loadFlockBinding = Effect.gen(function* () {
   if (cachedFlockBinding) return cachedFlockBinding
-  const isDarwin = process.platform === "darwin"
-  const isLinux = process.platform === "linux"
+  const isDarwin = currentProcess().platform === "darwin"
+  const isLinux = currentProcess().platform === "linux"
   if (!isLinux && !isDarwin) {
-    throw new Error(`kernel flock(2) publish lock is unsupported on ${process.platform} (Linux and macOS only)`)
+    return yield* new PublishError({ message: `kernel flock(2) publish lock is unsupported on ${currentProcess().platform} (Linux and macOS only)` })
   }
-  const { dlopen, FFIType, read } = await import("bun:ffi")
+  const { dlopen, FFIType, read } = yield* Effect.promise(() => import("bun:ffi"))
   const candidates = isDarwin
     ? [{ lib: "libSystem.B.dylib", errnoSym: "__error" as const }]
     : [
@@ -770,7 +790,7 @@ async function loadFlockBinding(): Promise<FlockBinding> {
 
   let lastError: unknown
   for (const candidate of candidates) {
-    try {
+    const binding = Result.try(() => {
       const opened = dlopen(candidate.lib, {
         flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
         [candidate.errnoSym]: { args: [], returns: FFIType.ptr },
@@ -786,14 +806,12 @@ async function loadFlockBinding(): Promise<FlockBinding> {
         ewouldblock: isDarwin ? 35 : 11,
       }
       return cachedFlockBinding
-    } catch (error) {
-      lastError = error
-    }
+    })
+    if (Result.isSuccess(binding)) return binding.success
+    lastError = binding.failure
   }
-  throw new Error(
-    `failed to load libc flock(2) binding: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-  )
-}
+  return yield* new PublishError({ message: `failed to load libc flock(2) binding: ${lastError instanceof Error ? lastError.message : String(lastError)}` })
+})
 
 /**
  * Acquire an OS kernel advisory lock (`flock(2)` `LOCK_EX | LOCK_NB`) on a
@@ -805,51 +823,32 @@ async function loadFlockBinding(): Promise<FlockBinding> {
  * lock atomically in the kernel with zero stale-lock inspection and zero
  * unlink TOCTOU race.
  */
-export async function withPublishLock<T>(
+export function withPublishLock<T>(
   runtimeDir: string,
   fn: () => Promise<T> | T,
   options: { readonly timeoutMs?: number } = {},
 ): Promise<T> {
-  const binding = await loadFlockBinding()
-  const lockPath = join(runtimeDir, ".publish.lock")
-  const timeoutMs = options.timeoutMs ?? PUBLISH_LOCK_TIMEOUT_MS
-  const deadline = Date.now() + timeoutMs
-  let backoffMs = 10
-
-  const fd = openSync(lockPath, "a", 0o600)
-  let locked = false
-  try {
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const binding = yield* loadFlockBinding
+    const lockPath = join(runtimeDir, ".publish.lock")
+    const deadline = (yield* Clock.currentTimeMillis) + (options.timeoutMs ?? PUBLISH_LOCK_TIMEOUT_MS)
+    let backoffMs = 10
+    const fd = yield* Effect.acquireRelease(Effect.sync(() => openSync(lockPath, "a", 0o600)),
+      descriptor => Effect.sync(() => closeSync(descriptor)))
     for (;;) {
-      const rc = binding.flock(fd, FLOCK_LOCK_EX | FLOCK_LOCK_NB)
-      if (rc === 0) {
-        locked = true
-        break
-      }
+      if (binding.flock(fd, FLOCK_LOCK_EX | FLOCK_LOCK_NB) === 0) break
       const err = binding.errno()
       if (err === POSIX_EINTR) continue
-      if (err === binding.ewouldblock) {
-        if (Date.now() >= deadline) {
-          throw new Error(`timed out waiting for runtime publish lock ${lockPath}`)
-        }
-        await new Promise<void>((wake) => {
-          setTimeout(wake, backoffMs)
-        })
-        backoffMs = Math.min(backoffMs * 2, 100)
-        continue
+      if (err !== binding.ewouldblock) return yield* new PublishError({ message: `flock(2) failed on ${lockPath} (errno ${err})` })
+      if ((yield* Clock.currentTimeMillis) >= deadline) {
+        return yield* new PublishError({ message: `timed out waiting for runtime publish lock ${lockPath}` })
       }
-      throw new Error(`flock(2) failed on ${lockPath} (errno ${err})`)
+      yield* Effect.sleep(backoffMs)
+      backoffMs = Math.min(backoffMs * 2, 100)
     }
-    return await fn()
-  } finally {
-    if (locked) {
-      try {
-        binding.flock(fd, FLOCK_LOCK_UN)
-      } catch {
-        // Closing the fd below also releases the kernel flock.
-      }
-    }
-    closeSync(fd)
-  }
+    return yield* Effect.ensuring(Effect.promise(() => Promise.resolve(fn())),
+      Effect.ignore(Effect.try(() => binding.flock(fd, FLOCK_LOCK_UN))))
+  })))
 }
 
 /**
@@ -875,10 +874,10 @@ function pruneOldGenerations(
   const completed: Array<{ readonly name: string; readonly mtimeMs: number }> = []
   for (const name of readdirSync(generationsDir)) {
     if (name.startsWith(".staging.")) continue
-    try {
+    Result.try(() => {
       const stat = lstatSync(join(generationsDir, name))
       completed.push({ name, mtimeMs: stat.mtimeMs })
-    } catch { /* ignored */ }
+    })
   }
   completed.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name))
   for (const recent of completed.slice(0, KEEP_RECENT_GENERATIONS)) {
@@ -888,9 +887,9 @@ function pruneOldGenerations(
   for (const entry of completed) {
     if (protectedIds.has(entry.name)) continue
     if (nowMs - entry.mtimeMs < graceMs) continue
-    try {
+    Result.try(() => {
       rmSync(join(generationsDir, entry.name), { recursive: true, force: true })
-    } catch { /* ignored */ }
+    })
   }
 }
 
@@ -905,11 +904,15 @@ function pruneOldGenerations(
  * before extracting ANY archive onto disk and without touching an existing
  * active generation.
  */
-export async function setupLocalRuntime(options: SetupOptions = {}): Promise<SetupResult> {
-  const env = options.env ?? process.env
+export function setupLocalRuntime(options: SetupOptions = {}): Promise<SetupResult> {
+  return Effect.runPromise(Effect.scoped(installRuntime(options)))
+}
+
+const installRuntime = Effect.fnUntraced(function* (options: SetupOptions) {
+  const env = options.env ?? runtimeEnvironment()
   const platform = options.platform ?? detectPlatform()
   if (!VALID_PLATFORMS.has(platform)) {
-    throw new Error(`unsupported platform '${platform}': expected one of ${[...VALID_PLATFORMS].join(", ")}`)
+    return yield* new DownloadError(`unsupported platform '${platform}': expected one of ${[...VALID_PLATFORMS].join(", ")}`)
   }
   const { version, baseUrl } = resolveReleaseBaseUrl({
     ...(options.version !== undefined ? { version: options.version } : {}),
@@ -927,98 +930,100 @@ export async function setupLocalRuntime(options: SetupOptions = {}): Promise<Set
   const cliAsset = `norn-${platform}.tar.gz`
   const assets = [wasmAsset, devHostAsset, cliAsset] as const
 
-  const workDir = mkdtempSync(join(tmpdir(), "norn-setup-"))
-  try {
-    const sumsBytes = await fetchBounded(`${baseUrl}/SHA256SUMS`, MAX_SUMS_BYTES, timeoutMs, fetchImpl)
-    const sums = parseSha256Sums(UTF8_DECODER.decode(sumsBytes))
+  const workDir = yield* Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-setup-"))),
+    directory => Effect.sync(() => rmSync(directory, { recursive: true, force: true })),
+  )
+  const sumsBytes = yield* Effect.promise(() => fetchBounded(`${baseUrl}/SHA256SUMS`, MAX_SUMS_BYTES, timeoutMs, fetchImpl))
+  const sums = parseSha256Sums(UTF8_DECODER.decode(sumsBytes))
 
-    const expectedDigests: Record<string, string> = {}
-    for (const asset of assets) {
-      const want = sums.get(asset)
-      if (!want) {
-        throw new Error(`SHA256SUMS has no checksum entry for ${asset}`)
-      }
-      expectedDigests[asset] = want
+  const expectedDigests: Record<string, string> = {}
+  for (const asset of assets) {
+    const want = sums.get(asset)
+    if (!want) {
+      return yield* new DownloadError(`SHA256SUMS has no checksum entry for ${asset}`)
     }
+    expectedDigests[asset] = want
+  }
 
-    const downloaded = new Map<string, string>()
-    for (const asset of assets) {
-      const bytes = await fetchBounded(`${baseUrl}/${asset}`, MAX_ARCHIVE_BYTES, timeoutMs, fetchImpl)
-      const actual = sha256Hex(bytes)
-      const expected = expectedDigests[asset]!
-      if (actual !== expected) {
-        throw new Error(
-          `checksum mismatch for ${asset}: expected ${expected}, got ${actual}; cache was not modified`,
-        )
-      }
-      const archivePath = join(workDir, asset)
-      writeFileSync(archivePath, bytes)
-      downloaded.set(asset, archivePath)
-    }
-
-    for (const asset of assets) {
-      inspectTarGzArchive(downloaded.get(asset)!, asset)
-    }
-
-    const wasmExtract = join(workDir, "extract-wasm")
-    const devHostExtract = join(workDir, "extract-dev-host")
-    const cliExtract = join(workDir, "extract-cli")
-
-    extractImpl(downloaded.get(wasmAsset)!, wasmExtract, wasmAsset)
-    assertRegularFile(join(wasmExtract, "norn_checker_wasm.js"), `${wasmAsset}: norn_checker_wasm.js`)
-    assertRegularFile(join(wasmExtract, "norn_checker_wasm_bg.wasm"), `${wasmAsset}: norn_checker_wasm_bg.wasm`)
-
-    extractImpl(downloaded.get(devHostAsset)!, devHostExtract, devHostAsset)
-    assertRegularFile(join(devHostExtract, "norn-dev-host"), `${devHostAsset}: norn-dev-host`)
-
-    extractImpl(downloaded.get(cliAsset)!, cliExtract, cliAsset)
-    assertRegularFile(join(cliExtract, "norn"), `${cliAsset}: norn`)
-
-    const runtimeDir = join(cacheRoot, "runtime")
-    const generationsDir = join(runtimeDir, "generations")
-    mkdirSync(generationsDir, { recursive: true })
-
-    const generationId = `${Date.now()}-${process.pid}-${randomBytes(4).toString("hex")}`
-    const stagingDir = join(generationsDir, `.staging.${generationId}`)
-    const generationDir = join(generationsDir, generationId)
-    const pointerPath = join(runtimeDir, "current")
-    const pointerTmp = join(runtimeDir, `.current.${process.pid}.${randomBytes(4).toString("hex")}.tmp`)
-
-    let committed = false
-    try {
-      mkdirSync(join(stagingDir, "checker-wasm"), { recursive: true })
-      mkdirSync(join(stagingDir, "bin"), { recursive: true })
-
-      cpSync(wasmExtract, join(stagingDir, "checker-wasm"), { recursive: true })
-      const stagedDevHost = join(stagingDir, "bin", "norn-dev-host")
-      const stagedCli = join(stagingDir, "bin", "norn")
-      cpSync(join(devHostExtract, "norn-dev-host"), stagedDevHost)
-      chmodSync(stagedDevHost, 0o755)
-      cpSync(join(cliExtract, "norn"), stagedCli)
-      chmodSync(stagedCli, 0o755)
-
-      writeFileSync(
-        join(stagingDir, "manifest.json"),
-        `${JSON.stringify(
-          {
-            format: RUNTIME_MANIFEST_FORMAT,
-            version,
-            platform,
-            baseUrl,
-            sha256: expectedDigests,
-          },
-          null,
-          2,
-        )}\n`,
+  const downloaded = new Map<string, string>()
+  for (const asset of assets) {
+    const bytes = yield* Effect.promise(() => fetchBounded(`${baseUrl}/${asset}`, MAX_ARCHIVE_BYTES, timeoutMs, fetchImpl))
+    const actual = sha256Hex(bytes)
+    const expected = expectedDigests[asset]!
+    if (actual !== expected) {
+      return yield* new DownloadError(
+        `checksum mismatch for ${asset}: expected ${expected}, got ${actual}; cache was not modified`,
       )
+    }
+    const archivePath = join(workDir, asset)
+    writeFileSync(archivePath, bytes)
+    downloaded.set(asset, archivePath)
+  }
 
-      // Serialize promotion, `current` pointer swap, and old-generation pruning
-      // under an exclusive filesystem lock so no concurrent publisher/pruner can
-      // interleave between promoting `generationDir` and switching `current`.
-      await withPublishLock(runtimeDir, () => {
+  for (const asset of assets) {
+    inspectTarGzArchive(downloaded.get(asset)!, asset)
+  }
+
+  const wasmExtract = join(workDir, "extract-wasm")
+  const devHostExtract = join(workDir, "extract-dev-host")
+  const cliExtract = join(workDir, "extract-cli")
+
+  extractImpl(downloaded.get(wasmAsset)!, wasmExtract, wasmAsset)
+  assertRegularFile(join(wasmExtract, "norn_checker_wasm.js"), `${wasmAsset}: norn_checker_wasm.js`)
+  assertRegularFile(join(wasmExtract, "norn_checker_wasm_bg.wasm"), `${wasmAsset}: norn_checker_wasm_bg.wasm`)
+
+  extractImpl(downloaded.get(devHostAsset)!, devHostExtract, devHostAsset)
+  assertRegularFile(join(devHostExtract, "norn-dev-host"), `${devHostAsset}: norn-dev-host`)
+
+  extractImpl(downloaded.get(cliAsset)!, cliExtract, cliAsset)
+  assertRegularFile(join(cliExtract, "norn"), `${cliAsset}: norn`)
+
+  const runtimeDir = join(cacheRoot, "runtime")
+  const generationsDir = join(runtimeDir, "generations")
+  mkdirSync(generationsDir, { recursive: true })
+
+  const generationId = `${yield* Clock.currentTimeMillis}-${currentProcess().pid}-${randomBytes(4).toString("hex")}`
+  const stagingDir = join(generationsDir, `.staging.${generationId}`)
+  const generationDir = join(generationsDir, generationId)
+  const pointerPath = join(runtimeDir, "current")
+  const pointerTmp = join(runtimeDir, `.current.${currentProcess().pid}.${randomBytes(4).toString("hex")}.tmp`)
+
+  let committed = false
+  yield* Effect.gen(function* () {
+    mkdirSync(join(stagingDir, "checker-wasm"), { recursive: true })
+    mkdirSync(join(stagingDir, "bin"), { recursive: true })
+
+    cpSync(wasmExtract, join(stagingDir, "checker-wasm"), { recursive: true })
+    const stagedDevHost = join(stagingDir, "bin", "norn-dev-host")
+    const stagedCli = join(stagingDir, "bin", "norn")
+    cpSync(join(devHostExtract, "norn-dev-host"), stagedDevHost)
+    chmodSync(stagedDevHost, 0o755)
+    cpSync(join(cliExtract, "norn"), stagedCli)
+    chmodSync(stagedCli, 0o755)
+
+    writeFileSync(
+      join(stagingDir, "manifest.json"),
+      `${JSON.stringify(
+        {
+          format: RUNTIME_MANIFEST_FORMAT,
+          version,
+          platform,
+          baseUrl,
+          sha256: expectedDigests,
+        },
+        null,
+        2,
+      )}\n`,
+    )
+
+    // Serialize promotion, `current` pointer swap, and old-generation pruning
+    // under an exclusive filesystem lock so no concurrent publisher/pruner can
+    // interleave between promoting `generationDir` and switching `current`.
+    yield* Effect.promise(() => withPublishLock(runtimeDir, () => Result.getOrThrowWith(Result.gen(function* () {
         renameSync(stagingDir, generationDir)
         if (!existsSync(generationDir)) {
-          throw new Error(`staged runtime generation ${generationDir} vanished before pointer swap`)
+          return yield* Result.fail(new ValidationError(`staged runtime generation ${generationDir} vanished before pointer swap`))
         }
         writeFileSync(pointerTmp, `${generationId}\n`)
         renameSync(pointerTmp, pointerPath)
@@ -1031,29 +1036,25 @@ export async function setupLocalRuntime(options: SetupOptions = {}): Promise<Set
             rmSync(legacyPath, { recursive: true, force: true })
           }
         }
-      })
-    } catch (error) {
-      rmSync(pointerTmp, { force: true })
-      rmSync(stagingDir, { recursive: true, force: true })
-      if (!committed) rmSync(generationDir, { recursive: true, force: true })
-      throw error
-    }
+      }), error => error)))
+  }).pipe(Effect.onError(() => Effect.sync(() => {
+    rmSync(pointerTmp, { force: true })
+    rmSync(stagingDir, { recursive: true, force: true })
+    if (!committed) rmSync(generationDir, { recursive: true, force: true })
+  })))
 
-    return {
-      version,
-      platform,
-      baseUrl,
-      generationId,
-      runtimeDir: generationDir,
-      checkerWasmDir: join(generationDir, "checker-wasm"),
-      devHostBin: join(generationDir, "bin", "norn-dev-host"),
-      cliBin: join(generationDir, "bin", "norn"),
-      sha256: expectedDigests,
-    }
-  } finally {
-    rmSync(workDir, { recursive: true, force: true })
+  return {
+    version,
+    platform,
+    baseUrl,
+    generationId,
+    runtimeDir: generationDir,
+    checkerWasmDir: join(generationDir, "checker-wasm"),
+    devHostBin: join(generationDir, "bin", "norn-dev-host"),
+    cliBin: join(generationDir, "bin", "norn"),
+    sha256: expectedDigests,
   }
-}
+})
 
 const USAGE = "usage: norn-ts setup [--version TAG] [--base-url URL] [--cache-dir DIR] [--repo OWNER/REPO]\n"
 
@@ -1064,44 +1065,46 @@ function parseSetupArgs(args: readonly string[]): { readonly help: true } | {
   readonly cacheDir?: string
   readonly repo?: string
 } {
-  let version: string | undefined
-  let baseUrl: string | undefined
-  let cacheDir: string | undefined
-  let repo: string | undefined
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]
-    if (arg === "--help" || arg === "-h") return { help: true }
-    const next = args[i + 1]
-    if (arg === "--version") {
-      if (!next || next.startsWith("-")) throw new Error("--version requires a tag")
-      version = next
-      i++
-    } else if (arg === "--base-url") {
-      if (!next || next.startsWith("-")) throw new Error("--base-url requires a URL")
-      baseUrl = next
-      i++
-    } else if (arg === "--cache-dir") {
-      if (!next || next.startsWith("-")) throw new Error("--cache-dir requires a directory path")
-      cacheDir = next
-      i++
-    } else if (arg === "--repo") {
-      if (!next || next.startsWith("-")) throw new Error("--repo requires owner/name")
-      repo = next
-      i++
-    } else {
-      throw new Error(`unknown option: ${arg}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    let version: string | undefined
+    let baseUrl: string | undefined
+    let cacheDir: string | undefined
+    let repo: string | undefined
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]
+      if (arg === "--help" || arg === "-h") return { help: true }
+      const next = args[i + 1]
+      if (arg === "--version") {
+        if (!next || next.startsWith("-")) return yield* Result.fail(new ValidationError("--version requires a tag"))
+        version = next
+        i++
+      } else if (arg === "--base-url") {
+        if (!next || next.startsWith("-")) return yield* Result.fail(new ValidationError("--base-url requires a URL"))
+        baseUrl = next
+        i++
+      } else if (arg === "--cache-dir") {
+        if (!next || next.startsWith("-")) return yield* Result.fail(new ValidationError("--cache-dir requires a directory path"))
+        cacheDir = next
+        i++
+      } else if (arg === "--repo") {
+        if (!next || next.startsWith("-")) return yield* Result.fail(new ValidationError("--repo requires owner/name"))
+        repo = next
+        i++
+      } else {
+        return yield* Result.fail(new ValidationError(`unknown option: ${arg}`))
+      }
     }
-  }
-  return {
-    help: false,
-    ...(version !== undefined ? { version } : {}),
-    ...(baseUrl !== undefined ? { baseUrl } : {}),
-    ...(cacheDir !== undefined ? { cacheDir } : {}),
-    ...(repo !== undefined ? { repo } : {}),
-  }
+    return {
+      help: false,
+      ...(version !== undefined ? { version } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(cacheDir !== undefined ? { cacheDir } : {}),
+      ...(repo !== undefined ? { repo } : {}),
+    }
+  }), error => error)
 }
 
-export async function setupCli(
+export function setupCli(
   args: readonly string[],
   io: {
     readonly env?: Readonly<Record<string, string | undefined>>
@@ -1109,27 +1112,30 @@ export async function setupCli(
     readonly stderr?: (text: string) => void
   } = {},
 ): Promise<number> {
-  const stdout = io.stdout ?? ((text: string) => { process.stdout.write(text) })
-  const stderr = io.stderr ?? ((text: string) => { process.stderr.write(text) })
-  let parsed: ReturnType<typeof parseSetupArgs>
-  try {
-    parsed = parseSetupArgs(args)
-  } catch (error) {
-    stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n${USAGE}`)
-    return 2
-  }
-  if (parsed.help) {
-    stdout(USAGE)
-    return 0
-  }
-  try {
-    const result = await setupLocalRuntime({
-      ...(parsed.version !== undefined ? { version: parsed.version } : {}),
-      ...(parsed.baseUrl !== undefined ? { baseUrl: parsed.baseUrl } : {}),
-      ...(parsed.cacheDir !== undefined ? { cacheDir: parsed.cacheDir } : {}),
-      ...(parsed.repo !== undefined ? { repo: parsed.repo } : {}),
+  const stdout = io.stdout ?? ((text: string) => { currentProcess().stdout.write(text) })
+  const stderr = io.stderr ?? ((text: string) => { currentProcess().stderr.write(text) })
+  return Effect.runPromise(Effect.gen(function* () {
+    const options = Result.try(() => parseSetupArgs(args))
+    if (Result.isFailure(options)) {
+      const error = options.failure
+      stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n${USAGE}`)
+      return 2
+    }
+    const parsed = options.success
+    if (parsed.help) {
+      stdout(USAGE)
+      return 0
+    }
+    const installed = yield* Effect.result(Effect.tryPromise(() => setupLocalRuntime({
+      ...parsed,
       ...(io.env !== undefined ? { env: io.env } : {}),
-    })
+    })))
+    if (Result.isFailure(installed)) {
+      const error = installed.failure.cause
+      stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+    const result = installed.success
     stdout(
       `norn setup: installed ${result.platform} runtime (${result.version})\n`
       + `  checker-wasm: ${result.checkerWasmDir}\n`
@@ -1137,12 +1143,9 @@ export async function setupCli(
       + `  norn: ${result.cliBin}\n`,
     )
     return 0
-  } catch (error) {
-    stderr(`norn setup: ${error instanceof Error ? error.message : String(error)}\n`)
-    return 1
-  }
+  }))
 }
 
 if (import.meta.main) {
-  process.exit(await setupCli(process.argv.slice(2)))
+  exit(await setupCli(currentProcess().argv.slice(2)))
 }

@@ -17,7 +17,8 @@ use norn_ir::{ObjectTypeName, RuntimeValue, SliceKey};
 
 use super::v2_exec::V2Policy;
 use super::v2_exec::effects::{settings, today, today_in};
-use super::v2_exec::values::{core, present};
+use super::v2_exec::values::present;
+use norn_core::persisted::core;
 
 const FUEL_BUDGET: u64 = 10_000;
 
@@ -60,11 +61,8 @@ impl<'p> RowSettings<'p> {
 /// Whether any of `laws` reads a reviewed setting.
 #[must_use]
 pub fn reads_settings(laws: &[RulePayloadV3]) -> bool {
-    laws.iter().any(|law| {
-        law.program
-            .as_ref()
-            .is_some_and(|program| block_reads_settings(&program.body, program))
-    })
+    laws.iter()
+        .any(|law| block_reads_settings(&law.program.body, &law.program))
 }
 
 /// Whether `block` (or a block it nests) reads a setting.
@@ -95,8 +93,22 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         | Op::Un { .. }
         | Op::Bin { .. }
         | Op::Div { .. }
+        | Op::ScaledBinary { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
+        | Op::Tally { .. }
         | Op::Field { .. } => false,
     })
 }
@@ -130,17 +142,14 @@ fn evaluate(
     at: &RowSettings<'_>,
 ) -> Result<bool, String> {
     let id = &law.rule_id;
-    let program = law
-        .program
-        .clone()
-        .ok_or_else(|| format!("{id} carries no compiled program"))?;
+    let program = &law.program;
     let mut paths = BTreeMap::new();
-    footprint(&program.body, &program, &mut paths);
+    footprint(&program.body, program, &mut paths);
     let env = CoreEnv {
         aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
         budget: FUEL_BUDGET,
     };
-    let facts = ProgramFacts::admit(program, &env).map_err(|e| format!("{id}: {e}"))?;
+    let facts = ProgramFacts::admit_rule(law, &env).map_err(|e| format!("{id}: {e}"))?;
     let admitted = facts.admitted();
     if !admitted.program().params.is_empty() {
         return Err(format!("{id} takes parameters a stored row cannot supply"));
@@ -219,9 +228,23 @@ fn footprint(
             | Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }
+            | Op::ScaledBinary { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
             | Op::ReadSetting { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::ListConcat { .. }
+            | Op::Tally { .. }
             | Op::Field { .. } => {}
         }
     }

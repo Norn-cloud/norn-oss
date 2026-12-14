@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::DisclosureError;
 use crate::classification::ClassificationLabel;
 use crate::engine::SqlEngine;
-use crate::{CellStore, MAIN_WORLD, MarkingDeclassification};
+use crate::{HostStore, MAIN_WORLD, MarkingDeclassification};
 
 /// A disclosure operation authorized by the Cell host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,7 +69,7 @@ pub struct CallerAuthority {
 }
 
 /// Convert a host's resolved grants into a capability scoped to this handle.
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Issue authority from already authenticated and authorized host grants.
     #[must_use]
     pub fn issue_caller_authority(&self, grants: AuthorityGrants) -> CallerAuthority {
@@ -83,7 +83,7 @@ impl<E: SqlEngine> CellStore<E> {
 impl CallerAuthority {
     pub(super) fn check<E: SqlEngine>(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         role: DisclosureRole,
     ) -> Result<(), DisclosureError> {
         if Arc::ptr_eq(&self.cell, &store.instance_identity)
@@ -137,7 +137,7 @@ impl<E, C, I, S: SqlEngine> crate::SqliteCell<E, C, I, S> {
         idempotency_key: &str,
         change: MarkingDeclassification,
     ) -> Result<(), DisclosureError> {
-        let store = self.store();
+        let store = self.owner();
         authority.check(store, DisclosureRole::Declassify)?;
         if idempotency_key.trim().is_empty() || !authority.permits_declassification(&change) {
             return Err(DisclosureError::Unavailable);

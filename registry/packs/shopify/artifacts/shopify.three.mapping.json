@@ -129,22 +129,154 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.metafield_norn_ref"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "metafield_norn_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "code",
-            "value": "input.code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "label",
-            "value": "input.label"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "label"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "ProductVariant"
         },
-        "sourceRecord": "'shopify/demo/ProductVariant/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/ProductVariant/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 28
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65564
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Item.entity",
           "interface": "canon.Catalog.interface"
@@ -166,17 +298,80 @@
         "id": "holding",
         "links": [
           {
-            "key": "input.item_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "item_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "item",
             "targetMap": "item"
           },
           {
-            "key": "input.owner_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "owner_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "owner",
             "targetMap": "party"
           },
           {
-            "key": "input.custodian_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "custodian_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "custodian",
             "targetMap": "party"
           }
@@ -184,42 +379,286 @@
         "properties": [
           {
             "property": "resource_code",
-            "value": "input.resource_code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "resource_code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "quantity",
-            "value": "input.quantity"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "observed_at",
-            "value": "timestamp(input.updated_at)"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "updated_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "unit",
-            "value": "input.unit"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "g"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valuation_method",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "location",
-            "value": "input.location"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "location"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "quantity_basis",
-            "value": "'available'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "available"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 9
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "InventoryLevel"
         },
-        "sourceRecord": "'shopify/demo/InventoryLevel/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/InventoryLevel/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 28
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65564
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Holding.entity",
           "interface": "core.Resource.interface"
@@ -236,18 +675,129 @@
         "properties": [
           {
             "property": "display_name",
-            "value": "input.label"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "label"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "kind",
-            "value": "'organization'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "organization"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 12
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Customer"
         },
-        "sourceRecord": "'shopify/demo/Customer/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/Customer/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 22
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65558
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Party.entity",
           "interface": "core.Agent.interface"
@@ -270,7 +820,28 @@
         ],
         "links": [
           {
-            "key": "input.metafield_norn_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "metafield_norn_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "agent",
             "targetMap": "party"
           }
@@ -278,22 +849,212 @@
         "properties": [
           {
             "property": "role",
-            "value": "input.role"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "role"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valid_from",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valid_to",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Customer"
         },
-        "sourceRecord": "'shopify/demo/Customer/' + input.id",
-        "subject": "input.metafield_norn_ref + '/role/' + input.role",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/Customer/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 22
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65558
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "/role/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 6
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65542
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "role"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 4,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 2,
+                  "rhs": 3
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 131078
+                }
+              }
+            ],
+            "result": 4
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.PartyRole.entity",
           "interface": "core.AgentRole.interface"
@@ -304,22 +1065,106 @@
         "lifecycles": [
           {
             "property": "status",
-            "state": "'promised'"
+            "state": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "promised"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 8
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "links": [
           {
-            "key": "input.provider_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "provider_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "provider",
             "targetMap": "party"
           },
           {
-            "key": "input.receiver_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "receiver_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "receiver",
             "targetMap": "party"
           },
           {
-            "key": "input.holding_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "holding_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "resource",
             "targetMap": "holding"
           }
@@ -327,26 +1172,184 @@
         "properties": [
           {
             "property": "quantity",
-            "value": "input.quantity"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "unit",
-            "value": "input.unit"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "g"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "due_at",
-            "value": "timestamp(input.due_at)"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "due_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "OrderLine"
         },
-        "sourceRecord": "'shopify/demo/OrderLine/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/OrderLine/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 23
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65559
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.OrderLine.entity",
           "interface": "core.Commitment.interface"
@@ -369,22 +1372,106 @@
         ],
         "links": [
           {
-            "key": "input.provider_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "provider_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "provider",
             "targetMap": "party"
           },
           {
-            "key": "input.receiver_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "receiver_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "receiver",
             "targetMap": "party"
           },
           {
-            "key": "input.holding_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "holding_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "resource",
             "targetMap": "holding"
           },
           {
-            "key": "input.order_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "order_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "fulfils",
             "targetMap": "order"
           }
@@ -392,30 +1479,209 @@
         "properties": [
           {
             "property": "quantity",
-            "value": "input.quantity"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "unit",
-            "value": "input.unit"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "g"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "action",
-            "value": "'transfer_ownership'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "transfer_ownership"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 18
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "occurred_at",
-            "value": "timestamp(input.occurred_at)"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "occurred_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "FulfillmentLine"
         },
-        "sourceRecord": "'shopify/demo/FulfillmentLine/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/FulfillmentLine/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 29
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65565
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Delivery.entity",
           "interface": "core.EconomicEvent.interface"
@@ -432,12 +1698,54 @@
         "id": "settlement",
         "links": [
           {
-            "key": "input.payer_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "payer_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "payer",
             "targetMap": "party"
           },
           {
-            "key": "input.payee_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "payee_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "payee",
             "targetMap": "party"
           }
@@ -445,22 +1753,336 @@
         "properties": [
           {
             "property": "amount",
-            "value": "input.amount"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "input.currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "AED",
+                        "AFN",
+                        "ALL",
+                        "AMD",
+                        "AOA",
+                        "ARS",
+                        "AUD",
+                        "AWG",
+                        "AZN",
+                        "BAM",
+                        "BBD",
+                        "BDT",
+                        "BHD",
+                        "BIF",
+                        "BMD",
+                        "BND",
+                        "BOB",
+                        "BOV",
+                        "BRL",
+                        "BSD",
+                        "BTN",
+                        "BWP",
+                        "BYN",
+                        "BZD",
+                        "CAD",
+                        "CDF",
+                        "CHE",
+                        "CHF",
+                        "CHW",
+                        "CLF",
+                        "CLP",
+                        "CNY",
+                        "COP",
+                        "COU",
+                        "CRC",
+                        "CUP",
+                        "CVE",
+                        "CZK",
+                        "DJF",
+                        "DKK",
+                        "DOP",
+                        "DZD",
+                        "EGP",
+                        "ERN",
+                        "ETB",
+                        "EUR",
+                        "FJD",
+                        "FKP",
+                        "GBP",
+                        "GEL",
+                        "GHS",
+                        "GIP",
+                        "GMD",
+                        "GNF",
+                        "GTQ",
+                        "GYD",
+                        "HKD",
+                        "HNL",
+                        "HTG",
+                        "HUF",
+                        "IDR",
+                        "ILS",
+                        "INR",
+                        "IQD",
+                        "IRR",
+                        "ISK",
+                        "JMD",
+                        "JOD",
+                        "JPY",
+                        "KES",
+                        "KGS",
+                        "KHR",
+                        "KMF",
+                        "KPW",
+                        "KRW",
+                        "KWD",
+                        "KYD",
+                        "KZT",
+                        "LAK",
+                        "LBP",
+                        "LKR",
+                        "LRD",
+                        "LSL",
+                        "LYD",
+                        "MAD",
+                        "MDL",
+                        "MGA",
+                        "MKD",
+                        "MMK",
+                        "MNT",
+                        "MOP",
+                        "MRU",
+                        "MUR",
+                        "MVR",
+                        "MWK",
+                        "MXN",
+                        "MXV",
+                        "MYR",
+                        "MZN",
+                        "NAD",
+                        "NGN",
+                        "NIO",
+                        "NOK",
+                        "NPR",
+                        "NZD",
+                        "OMR",
+                        "PAB",
+                        "PEN",
+                        "PGK",
+                        "PHP",
+                        "PKR",
+                        "PLN",
+                        "PYG",
+                        "QAR",
+                        "RON",
+                        "RSD",
+                        "RUB",
+                        "RWF",
+                        "SAR",
+                        "SBD",
+                        "SCR",
+                        "SDG",
+                        "SEK",
+                        "SGD",
+                        "SHP",
+                        "SLE",
+                        "SOS",
+                        "SRD",
+                        "SSP",
+                        "STN",
+                        "SVC",
+                        "SYP",
+                        "SZL",
+                        "THB",
+                        "TJS",
+                        "TMT",
+                        "TND",
+                        "TOP",
+                        "TRY",
+                        "TTD",
+                        "TWD",
+                        "TZS",
+                        "UAH",
+                        "UGX",
+                        "USD",
+                        "USN",
+                        "UYI",
+                        "UYU",
+                        "UYW",
+                        "UZS",
+                        "VED",
+                        "VES",
+                        "VND",
+                        "VUV",
+                        "WST",
+                        "XAD",
+                        "XAF",
+                        "XAG",
+                        "XAU",
+                        "XBA",
+                        "XBB",
+                        "XBC",
+                        "XBD",
+                        "XCD",
+                        "XCG",
+                        "XDR",
+                        "XOF",
+                        "XPD",
+                        "XPF",
+                        "XPT",
+                        "XSU",
+                        "XUA",
+                        "YER",
+                        "ZAR",
+                        "ZMW",
+                        "ZWG"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "kind",
-            "value": "input.kind"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "kind"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "payment",
+                        "refund"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Transaction"
         },
-        "sourceRecord": "'shopify/demo/Transaction/' + input.id",
-        "subject": "input.metafield_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "shopify/demo/Transaction/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 25
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65561
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "metafield_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.SettlementObservation.entity",
           "interface": "canon.Settlement.interface"

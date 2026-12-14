@@ -1,7 +1,7 @@
 //! GRAPH-META-1: ordinary bounded, kernel-authorized reads of virtual catalog rows.
 use crate::engine::SqlEngine;
 use crate::reactive::{ReactiveLimits, SliceItem, SliceQuery, SliceResult};
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 use norn_ir::definition_catalog::{CatalogRow, DefinitionCatalog};
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, RuntimeValue};
 use norn_kernel::authz::{self, AccessRequest, Pdp, ResourceInput, ScopeKey};
@@ -30,7 +30,7 @@ impl CatalogSnapshot {
     /// # Errors
     /// Missing/corrupt definitions or a concurrent commit.
     pub fn read_active<E: SqlEngine>(
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         registry: &BTreeSet<PropertyTypeName>,
     ) -> Result<Self, CatalogReadError> {
         let head = store.verified_head()?;

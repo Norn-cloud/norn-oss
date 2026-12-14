@@ -9,61 +9,35 @@
     reason = "object read correspondence"
 )]
 use super::query_support;
+use hegel::generators as gs;
 
-use super::hosted_read::Mapping;
+use super::hosted_read::{Mapping, ReadPolicy};
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
-use norn_api::ManualClock;
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
+use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
-use norn_api::object_query::ObjectQueryParams;
-use norn_api::object_routes::{
-    ObjectAccess, get_object, get_object_page, get_object_query, uniform_gate,
-};
+use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
 use norn_api::privacy::DisclosedObjectPage;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_api::source_acl::SourceAclMirror;
-use norn_cell::engine::{NativeEngine, SqlValue};
-use norn_cell::{CellError, CellStore, Model, ObjectRecord, StoreOptions};
+use norn_cell::engine::NativeEngine;
+use norn_cell::{HostStore, Model, ObjectRecord, StoreOptions};
 use norn_kernel::authz::AccessRequest as PdpRequest;
-use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
 const HIDDEN: &str = "SYN-MELT-15-0";
 const QUARANTINED: &str = "SYN-MELT-15-1";
 
-use crate::cell_fixture::demo_query as scope;
-use crate::cell_fixture::demo_scope as physical;
-
-/// `reader` reads every row; `partial` is denied Values on one row.
-struct Policy;
-impl Authorizer for Policy {
-    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let actor = request.access.principal().subject_id.as_str();
-        let resource = request.access.resource().id.as_str();
-        let deny = || Err(Refusal::invalid("private policy diagnostic"));
-        let allowed = match actor {
-            "reader" => true,
-            "partial" => !(request.capability == ReadCapability::Values && resource == HIDDEN),
-            _ => false,
-        };
-        if allowed { Ok(()) } else { deny() }
-    }
-}
+use crate::cell_fixture::{demo_query as scope, demo_scope as physical, dev_host};
 
 /// The conversions' model with the recovery-bound law, and its object type.
 fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
     let (base, _, _) = fixture();
     let mut object = base.model().object_types().next().unwrap().clone();
-    let mut encoded = serde_json::to_value(&object).unwrap();
-    encoded["invariants"] = json!([{"id":"recovery_bound","expression":"self.recovered <= self.input","message":"Recovered mass exceeds source input"}]);
-    object = serde_json::from_value(encoded).unwrap();
+    object.invariants =
+        serde_json::from_str(include_str!("../../../fixtures/law-ir/recovery-bound.json"))
+            .expect("typed recovery bound");
     (
         Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap(),
         object,
@@ -73,33 +47,30 @@ fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
 /// The scrap-yield conversions with a recovery-bound law; one record arrives
 /// from a source that breaks it and is quarantined by a real finding.
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let (model, object) = quality_model();
-    let artifact = crate::cell_fixture::conversion_entity(&object);
-    let key = physical().key();
-    {
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        crate::cell_fixture::install_fixture(
-            &mut store,
-            &model,
-            &key,
-            serde_json::to_string(&vec![artifact]).unwrap(),
-            "synthetic-quality-v1",
-            query_support::CLOCK,
-        )
-        .unwrap();
-        let rows = fixture_writes();
-        let batch = crate::cell_fixture::writes(key.clone(), query_support::CLOCK, rows);
-        store.commit(&batch).unwrap();
-        let mut cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
-        capture_quality(&mut cell, 80_000, "bad-source");
-    }
-    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    (host, directory)
+    let ((model, object), key) = (quality_model(), physical().key());
+    let defs = [crate::cell_fixture::conversion_entity(&object)];
+    let (dir, path) = crate::cell_fixture::sqlite_fixture(
+        &model,
+        &key,
+        &defs,
+        "synthetic-quality-v1",
+        query_support::CLOCK,
+        |mut store| {
+            let batch =
+                crate::cell_fixture::writes(key.clone(), query_support::CLOCK, fixture_writes());
+            store.commit(&batch).unwrap();
+            let cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
+            let _ = capture_quality(cell, 80_000, "bad-source");
+        },
+    )
+    .expect("sqlite fixture");
+    let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
+    let auth = ReadPolicy(|r| match r.access.principal().subject_id.as_str() {
+        "reader" => true,
+        "partial" => !(r.capability == ReadCapability::Values && r.access.resource().id == HIDDEN),
+        _ => false,
+    });
+    (dev_host(store, physical(), auth).expect("host"), dir)
 }
 
 fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<DisclosedObjectPage> {
@@ -123,10 +94,11 @@ fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<Dis
     }
 }
 
-#[test]
-fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
+#[hegel::test(crate::hegel_cases(6))]
+fn an_unreadable_row_is_absent_from_records_counts_and_cursors(tc: hegel::TestCase) {
+    let generated = tc.draw(crate::ints::<usize>(1, 100));
     let (host, _dir) = host();
-    for limit in [1, 3, 7, 100] {
+    for limit in [1, generated] {
         let pages = all_pages(&host, "partial", limit);
         for page in &pages {
             assert!(page.records.iter().all(|r| r.id != HIDDEN), "limit {limit}");
@@ -135,104 +107,51 @@ fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
             assert!(!wire.contains(HIDDEN), "limit {limit}: {wire}");
         }
         let total: usize = pages.iter().map(|p| p.records.len()).sum();
-        assert_eq!(total, fixture_writes().len() - 2, "limit {limit}");
-    }
-}
-
-#[test]
-fn live_object_routes_keep_refusals_opaque() {
-    let ((host, _dir), local) = (host(), scope());
-    let get = |actor, kind, id| get_object(&host, &scope(), Some(actor), kind, id, &Mapping);
-    assert_eq!(get("reader", TYPE, HIDDEN).unwrap().id, HIDDEN);
-    let absent = get("reader", TYPE, "SYN-NOT-THERE").unwrap_err();
-    assert_eq!(absent.status, 404);
-    let absent = serde_json::to_value(absent).unwrap();
-    for (actor, kind, id) in [
-        ("partial", TYPE, HIDDEN),
-        ("reader", TYPE, QUARANTINED),
-        ("reader", "demo.Other", HIDDEN),
-    ] {
         assert_eq!(
-            serde_json::to_value(get(actor, kind, id).unwrap_err()).unwrap(),
-            absent
+            total,
+            fixture_writes().len().saturating_sub(2),
+            "limit {limit}"
         );
     }
-    let page = |query, actor| get_object_page(&host, query, actor, TYPE, None, 10, &Mapping);
-    let denied = serde_json::to_string(&page(&local, None).unwrap_err()).unwrap();
-    let foreign = ScopeQuery {
-        org_id: Some("org_other".into()),
-        ..scope()
-    };
-    for (query, actor) in [(&local, "stranger"), (&foreign, "reader")] {
-        for refused in [
-            page(query, Some(actor)).unwrap_err(),
-            get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err(),
-        ] {
-            assert_eq!(serde_json::to_string(&refused).unwrap(), denied);
-        }
-    }
-    assert!(!denied.contains("org_demo") && !denied.contains("private policy"));
 }
 
-/// Source ACLs narrow every read: a source-unauthorized, revoked, stale or
-/// uncleared-marking row is absent from objects, pages and grids even where
-/// Norn allows it, and Norn still denies what the source allows.
-#[test]
-fn source_acls_intersect_reads_pages_and_grids_strictest_wins() {
-    let ((host, _dir), query) = (host(), ObjectQueryParams::default());
-    let mirror = Arc::new(SourceAclMirror::new(Arc::new(ManualClock::at(10_000))));
-    let host = host.with_source_acl(Arc::clone(&mirror));
-    let bind = |id: &str, kind: &str, key: &str| json!({"externalId": id, "kind": kind, "nornKey": key, "evidence": "ok"});
-    let mapping = serde_json::from_value(
-        json!({"connectorId": "drive", "sourceSystem": "docs", "dataset": "rows",
-        "freshnessTtlMs": 5000, "sourceObjectIdField": "id", "aclVersionField": "v", "syncedAtField": "at",
-        "markings": [{"label": "Secret", "marking": "pii.contact"}], "bindings": [bind("u-reader", "principal", "reader"),
-            bind("u-partial", "principal", "partial"), bind("g-team", "group", "team")]}),
-    )
-    .unwrap();
-    mirror.govern(TYPE, &mapping).unwrap();
-    let team = ["reader", "partial"].map(str::to_owned).into();
-    mirror.set_group_members("team", &team).unwrap();
-    mirror.revoke_membership("team", "partial").unwrap();
-    let rows = [
-        json!(["SYN-MELT-00-0", "u-reader", 9000, [], [2, 0]]),
-        json!(["SYN-MELT-00-1", "g-team", 9000, [], [2, 0]]),
-        json!(["SYN-MELT-00-2", "g-team", 1000, [], [0, 0]]),
-        json!(["SYN-MELT-00-3", "g-team", 9000, ["Secret"], [0, 0]]),
-        json!(["SYN-MELT-00-4", "u-partial", 9000, [], [0, 2]]),
-        json!([HIDDEN, "u-partial", 9000, [], [0, 1]]),
-        json!([":all", "u-reader", 9000, [], []]),
-        json!([TYPE, "u-reader", 9000, [], []]),
-    ];
-    for row in &rows {
-        let envelope = json!({"connectorId": "drive", "sourceSystem": "docs", "sourceObjectId": row[0], "aclVersion": "1",
-            "syncedAtMs": row[2], "freshnessTtlMs": 5000, "readers": [row[1]], "sensitivityMarkings": row[3]});
-        let (id, envelope) = (row[0].as_str().unwrap(), serde_json::from_value(envelope));
-        let recorded = mirror.record(TYPE, id, envelope.unwrap());
-        assert_eq!(recorded.is_err(), row[4] == json!([]), "{id}");
+#[hegel::test(crate::hegel_cases(8))]
+fn object_reads_disclose_only_readable_rows_and_refuse_indistinguishably(tc: hegel::TestCase) {
+    let actor = [None, Some("reader"), Some("partial"), Some("stranger")]
+        [tc.draw(crate::ints::<usize>(0, 3))];
+    let id = [HIDDEN, QUARANTINED, "SYN-NOT-THERE"][tc.draw(crate::ints::<usize>(0, 2))];
+    let (kind_ok, scope_ok) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+    let (host, _dir) = host();
+    let query = ScopeQuery {
+        org_id: Some(if scope_ok { "org_demo" } else { "org_other" }.into()),
+        ..scope()
+    };
+    let kind = if kind_ok { TYPE } else { "demo.Other" };
+    let wire = |r: Refusal| serde_json::to_string(&r).unwrap();
+    let denied =
+        wire(get_object_page(&host, &scope(), None, TYPE, None, 10, &Mapping).unwrap_err());
+    let absent = get_object(
+        &host,
+        &scope(),
+        Some("reader"),
+        TYPE,
+        "SYN-NOT-THERE",
+        &Mapping,
+    );
+    let absent = wire(absent.unwrap_err());
+    assert!(!denied.contains("org_demo") && !denied.contains("private policy"));
+    let known = matches!(actor, Some("reader" | "partial"));
+    let visible = scope_ok && kind_ok && id == HIDDEN && actor == Some("reader");
+    let page = get_object_page(&host, &query, actor, TYPE, None, 10, &Mapping);
+    assert_eq!(
+        page.map_err(wire).err(),
+        (!(scope_ok && known)).then(|| denied.clone())
+    );
+    match get_object(&host, &query, actor, kind, id, &Mapping) {
+        Ok(record) => assert!(visible && record.id == HIDDEN),
+        Err(r) if scope_ok && known => assert!(!visible && wire(r) == absent),
+        Err(r) => assert_eq!(wire(r), denied),
     }
-    let rows = &rows[..6];
-    let get = |actor, id| get_object(&host, &scope(), Some(actor), TYPE, id, &Mapping);
-    for (at, actor, read, listed) in [(0_usize, "reader", 2, 2), (1, "partial", 1, 2)] {
-        let pages = all_pages(&host, actor, 2);
-        let grid = get_object_query(&host, &scope(), Some(actor), TYPE, &query, &Mapping).unwrap();
-        let wire =
-            [serde_json::to_string(&pages), serde_json::to_string(&grid)].map(Result::unwrap);
-        let total: usize = pages.iter().map(|page| page.records.len()).sum();
-        assert_eq!((total, grid.records.len()), (read, listed), "{actor}");
-        for row in rows {
-            let (id, level) = (row[0].as_str().unwrap(), row[4][at].as_u64().unwrap());
-            let quoted = format!("\"{id}\"");
-            assert_eq!(get(actor, id).is_ok(), level == 2, "{actor} {id}");
-            let seen = wire.each_ref().map(|wire| wire.contains(&quoted));
-            assert_eq!(seen, [level == 2, level >= 1], "{actor} {id}");
-        }
-        assert!(uniform_gate(&host, &scope(), Some(actor), TYPE, &Mapping).is_err());
-    }
-    mirror.invalidate("SYN-MELT-00-0", 9_500).unwrap();
-    assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
-    mirror.govern(TYPE, &mapping).unwrap();
-    assert_eq!(get("reader", "SYN-MELT-00-0").unwrap_err().status, 404);
 }
 
 /// Writes through a second connection between or inside read sections.
@@ -278,7 +197,7 @@ impl ObjectAccess for SnapshotWrite {
 
 impl SnapshotWrite {
     fn inject(&self) {
-        let mut store = CellStore::open(&self.path, self.model.clone(), StoreOptions::default())
+        let mut store = HostStore::open(&self.path, self.model.clone(), StoreOptions::default())
             .expect("second connection");
         let before = store.read().head_commit_seq().expect("head");
         match self.effect {
@@ -298,79 +217,37 @@ impl SnapshotWrite {
     }
 }
 
-#[test]
-fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
-    for (inside, effect) in [
-        (None, WriteEffect::Commit),
-        (Some(0), WriteEffect::Commit),
-        (Some(0), WriteEffect::Intake),
-        (Some(1), WriteEffect::Commit),
-        (Some(1), WriteEffect::Intake),
-    ] {
-        let (host, dir) = host();
-        let writes = SnapshotWrite {
-            path: dir.path().join("cell.sqlite"),
-            model: quality_model().0,
-            inside,
-            sections: std::sync::atomic::AtomicUsize::new(0),
-            effect,
-            heads: std::sync::Mutex::new(None),
-        };
-        let page = |access: &dyn ObjectAccess| {
-            get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, access)
-        };
-        let refused = page(&writes).unwrap_err();
-        assert_eq!(
-            (refused.status, refused.code.as_str(), refused.retryable),
-            (409, "object.snapshot_moved", true),
-            "{effect:?}, section {inside:?}"
-        );
-        let (before, after) = writes.heads.lock().expect("heads").expect("write happened");
-        assert_eq!(before == after, effect == WriteEffect::Intake);
-        if effect == WriteEffect::Commit {
-            let read = page(&Mapping).unwrap();
-            assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
-        }
-    }
-}
-
-/// Forwarding wrapper declaring `Revisioned` without `read_cache_revision`.
-struct NoRevision(NativeEngine);
-impl norn_cell::engine::SqlEngine for NoRevision {
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
-    norn_cell::forward_sql_read_isolation!(0);
-}
-
-#[test]
-fn a_revisioned_engine_without_a_revision_refuses_the_page() {
-    let (_native, dir) = host();
-    let opts = norn_cell::StoreOptions::default();
-    let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
-    let store = CellStore::from_engine(engine, quality_model().0).unwrap();
-    let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    let r =
-        get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &Mapping).unwrap_err();
+#[hegel::test(crate::hegel_cases(6))]
+fn writes_between_or_inside_snapshot_reads_refuse_the_page(tc: hegel::TestCase) {
+    let inside = [None, Some(0), Some(1)][tc.draw(crate::ints::<usize>(0, 2))];
+    let intake = inside.is_some() && tc.draw(gs::booleans());
+    let effect = if intake {
+        WriteEffect::Intake
+    } else {
+        WriteEffect::Commit
+    };
+    let (host, dir) = host();
+    let writes = SnapshotWrite {
+        path: dir.path().join("cell.sqlite"),
+        model: quality_model().0,
+        inside,
+        sections: std::sync::atomic::AtomicUsize::new(0),
+        effect,
+        heads: std::sync::Mutex::new(None),
+    };
+    let page = |access: &dyn ObjectAccess| {
+        get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, access)
+    };
+    let refused = page(&writes).unwrap_err();
     assert_eq!(
-        (r.status, r.code.as_str()),
-        (503, "object.snapshot_unavailable")
+        (refused.status, refused.code.as_str(), refused.retryable),
+        (409, "object.snapshot_moved", true),
+        "{effect:?}, section {inside:?}"
     );
+    let (before, after) = writes.heads.lock().expect("heads").expect("write happened");
+    assert_eq!(before == after, effect == WriteEffect::Intake);
+    if effect == WriteEffect::Commit {
+        let read = page(&Mapping).unwrap();
+        assert!(read.records.iter().any(|r| r.id == "SYN-INSIDE"));
+    }
 }

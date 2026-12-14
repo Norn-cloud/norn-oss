@@ -394,8 +394,8 @@ pub(crate) fn check_first_write_lifecycles(
 ///   satisfy a transition guard without writing that value;
 /// - any other property the commit changes without recording it is a write
 ///   after the recorded ones, so it is refused when the replayed row holds an
-///   immutable state ([`LifecycleInitRefusal::ImmutableState`]), as a
-///   decision `set` there is.
+///   immutable state ([`LifecycleInitRefusal::ImmutableState`]), just as a
+///   decision `set` on a property in that state is refused.
 ///
 /// A row whose update changes nothing a lifecycle governs is admitted as
 /// before: properties outside lifecycles remain freely writable in a mutable
@@ -807,29 +807,18 @@ fn lifecycle_init_refusal(refusal: DecisionRefusal<Infallible>) -> LifecycleInit
 
 #[cfg(test)]
 mod stamped_replay_tests {
-    //! ACTOR-STAMP-1 in the first-write replay itself, with no
-    //! [`crate::creator_stamp::check_protected`] in front of it: the replay
-    //! alone admits a protected creation value only as the kernel's stamp.
-
-    use std::collections::BTreeSet;
-
-    use norn_ir::ObjectTypeDef;
-    use serde_json::json;
-
     use super::{
         CreatorStamp, FactEvent, FactKey, JsonObject, KernelTrust, LifecycleInitRefusal,
         TypeCatalog, check_first_write_lifecycles,
     };
-
+    use norn_ir::ObjectTypeDef;
+    use serde_json::json;
+    use std::collections::BTreeSet;
     const PRINCIPAL: &str = "person:author";
-
     #[allow(clippy::expect_used, clippy::unwrap_in_result, reason = "test fixture")]
     fn values(value: serde_json::Value) -> JsonObject {
         serde_json::from_value(value).expect("values")
     }
-
-    /// Replay a first write of `key` whose one recorded creation holds
-    /// exactly the written `row`, under `trust`.
     #[allow(clippy::expect_used, clippy::unwrap_in_result, reason = "test fixture")]
     fn replay(
         key: &str,
@@ -837,15 +826,12 @@ mod stamped_replay_tests {
         trust: KernelTrust<'_>,
     ) -> Result<(), LifecycleInitRefusal> {
         let definition: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "test.Note",
-            "properties": [
-                { "id": "state", "default": "open",
-                  "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] } },
-                { "id": "written_by", "protected": true, "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                { "id": "checked_by", "protected": true, "type": { "kind": "text" }, "constraints": { "nullable": true } }
-            ],
-            "lifecycles": [{ "property": "state", "initial": ["open"], "terminal": ["closed"],
-                "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }] }]
+            "name": "test.Note", "properties": [ { "id": "state", "default": "open",
+            "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] } },
+            { "id": "written_by", "protected": true, "type": { "kind": "text" }, "constraints": { "nullable": true } },
+            { "id": "checked_by", "protected": true, "type": { "kind": "text" }, "constraints": { "nullable": true } }
+            ], "lifecycles": [{ "property": "state", "initial": ["open"], "terminal": ["closed"],
+            "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }] }]
         }))
         .expect("definition decodes");
         let key = FactKey::new("test.Note", key);
@@ -861,111 +847,95 @@ mod stamped_replay_tests {
         let fuel = &mut super::TurnFuel::default();
         check_first_write_lifecycles(&catalog, &key, &written, &[&created], trust, None, fuel)
     }
-
     #[test]
     fn the_stamp_admits_exactly_the_stamped_value_on_the_stamped_object() {
-        let stamp = CreatorStamp {
-            key: FactKey::new("test.Note", "N-1"),
-            properties: BTreeSet::from(["written_by".to_owned()]),
-            principal: PRINCIPAL.to_owned(),
-        };
-        let stamped = KernelTrust::Stamped(&stamp);
-        let row = json!({ "written_by": PRINCIPAL });
-        assert_eq!(replay("N-1", row.clone(), stamped), Ok(()));
-        for (key, row, trust, property) in [
-            ("N-1", row.clone(), KernelTrust::Plain, "written_by"),
-            (
-                "N-1",
-                json!({ "written_by": "person:other" }),
-                stamped,
-                "written_by",
-            ),
-            (
-                "N-1",
-                json!({ "written_by": PRINCIPAL, "checked_by": PRINCIPAL }),
-                stamped,
-                "checked_by",
-            ),
-            ("N-2", row, stamped, "written_by"),
-        ] {
-            assert!(
-                matches!(
-                    replay(key, row, trust),
-                    Err(LifecycleInitRefusal::UnrecordedChange { reason })
-                        if reason == format!("{property} is writable only by rules")
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let impostor = tc.draw(norn_testkit::hegel::generators::from_regex(
+                "person:[a-z]{0,5}",
+            ));
+            let stamp = CreatorStamp {
+                key: FactKey::new("test.Note", "N-1"),
+                properties: BTreeSet::from(["written_by".to_owned()]),
+                principal: PRINCIPAL.to_owned(),
+            };
+            let stamped = KernelTrust::Stamped(&stamp);
+            let row = json!({ "written_by": PRINCIPAL });
+            assert_eq!(replay("N-1", row.clone(), stamped), Ok(()));
+            for (key, row, trust, property) in [
+                ("N-1", row.clone(), KernelTrust::Plain, "written_by"),
+                (
+                    "N-1",
+                    json!({ "written_by": impostor }),
+                    stamped,
+                    "written_by",
                 ),
-                "{key} {property}"
-            );
-        }
+                (
+                    "N-1",
+                    json!({ "written_by": PRINCIPAL, "checked_by": PRINCIPAL }),
+                    stamped,
+                    "checked_by",
+                ),
+                ("N-2", row, stamped, "written_by"),
+            ] {
+                assert!(
+                    matches!(
+                        replay(key, row, trust),
+                        Err(LifecycleInitRefusal::UnrecordedChange { reason })
+                            if reason == format!("{property} is writable only by rules")
+                    ),
+                    "{key} {property}"
+                );
+            }
+        })
+        .run();
     }
 }
 
 #[cfg(test)]
 mod update_replay_tests {
-    //! Direct `check_commit` regression tests for existing-object lifecycle
-    //! updates: delete+recreate resets (B2), unresolved lifecycles
-    //! (B3), and forged `Set`s satisfying transition guards.
-
-    use std::convert::Infallible;
-
-    use norn_ir::{ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId};
-    use serde_json::json;
-
+    use super::LifecycleInitRefusal;
     use crate::cell_host::{
         CellCommit, CommitError, CommitModel, CommitView, Consumed, FactKey, FactMutation,
         FactVersion, FactWrite, JsonObject, JsonValue, LinkKey,
     };
     use crate::commit_check::check_commit;
     use crate::decision_commit::{FactEvent, TypeCatalog};
-
-    use super::LifecycleInitRefusal;
-
-    /// A minimal in-memory pre-state holding one stored object at version 1.
+    use norn_ir::{ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId};
+    use serde_json::json;
+    use std::convert::Infallible;
     struct StoredRowView {
         key: FactKey,
         values: JsonObject,
     }
-
     impl CommitView for StoredRowView {
         type Error = Infallible;
-
         fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
             Ok(false)
         }
-
         fn version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
             Ok(FactVersion(u64::from(*key == self.key)))
         }
-
         fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
             Ok((*key == self.key).then(|| self.key.object_type.clone()))
         }
-
         fn link_version(&self, _: &LinkKey) -> Result<FactVersion, Infallible> {
             Ok(FactVersion::ABSENT)
         }
-
         fn links_of(&self, _: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
             Ok(Vec::new())
         }
-
         fn object_values(&self, key: &FactKey) -> Result<Option<JsonObject>, Infallible> {
             Ok((*key == self.key).then(|| self.values.clone()))
         }
     }
-
     #[allow(clippy::expect_used, clippy::unwrap_in_result, reason = "test fixture")]
     fn decode_type(value: serde_json::Value) -> ObjectTypeDef {
         serde_json::from_value(value).expect("object type decodes")
     }
-
     #[allow(clippy::expect_used, clippy::unwrap_in_result, reason = "test fixture")]
     fn values(value: serde_json::Value) -> JsonObject {
         serde_json::from_value(value).expect("values decode")
     }
-
-    /// `check_commit` of a version-1 `put` of `written` with `events` over
-    /// `stored`; the lifecycle refusal of that same key, if any.
     fn check(
         definition: &ObjectTypeDef,
         stored: serde_json::Value,
@@ -1001,27 +971,17 @@ mod update_replay_tests {
             Err(_) => (false, None),
         }
     }
-
-    /// B2: `[Deleted, Created]` (or `[Created]` alone) cannot reset an existing
-    /// terminal or immutable object through `check_commit`.
     #[test]
     fn deleted_then_created_cannot_reset_existing_terminal_or_immutable_object() {
         let definition = decode_type(json!({
-            "name": "test.Document",
-            "properties": [
-                { "id": "status", "default": "draft", "type": { "kind": "enum", "values": [
-                    { "value": "draft" }, { "value": "submitted" }, { "value": "published" }
-                ] } },
-                { "id": "pages", "type": { "kind": "integer" } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["draft"], "terminal": ["published"],
-                "immutable": ["submitted", "published"],
-                "transitions": [
-                    { "id": "submit", "from": ["draft"], "to": "submitted" },
-                    { "id": "publish", "from": ["submitted"], "to": "published" }
-                ]
-            }]
+            "name": "test.Document", "properties": [
+            { "id": "status", "default": "draft", "type": { "kind": "enum", "values": [
+            { "value": "draft" }, { "value": "submitted" }, { "value": "published" } ] } },
+            { "id": "pages", "type": { "kind": "integer" } } ], "lifecycles": [{
+            "property": "status", "initial": ["draft"], "terminal": ["published"],
+            "immutable": ["submitted", "published"], "transitions": [
+            { "id": "submit", "from": ["draft"], "to": "submitted" },
+            { "id": "publish", "from": ["submitted"], "to": "published" } ] }]
         }));
         let key = FactKey::new("test.Document", "X-1");
         let draft = json!({ "status": "draft", "pages": 1 });
@@ -1029,98 +989,89 @@ mod update_replay_tests {
             key: key.clone(),
             values: values(draft.clone()),
         };
-        for state in ["published", "submitted"] {
+        norn_testkit::hegel::Hegel::new(|tc| {
+            let state = if tc.draw(norn_testkit::hegel::generators::booleans()) {
+                "published"
+            } else {
+                "submitted"
+            };
+            let pages = tc.draw(norn_testkit::hegel::generators::integers::<i64>());
             for events in [
                 vec![FactEvent::Deleted { key: key.clone() }, created.clone()],
                 vec![created.clone()],
             ] {
-                let stored = json!({ "status": state, "pages": 3 });
+                let stored = json!({ "status": state, "pages": pages });
                 let (_, refusal) = check(&definition, stored, draft.clone(), events);
                 assert!(
                     matches!(refusal, Some(LifecycleInitRefusal::UnrecordedChange { .. })),
                     "{state}: unexpected result {refusal:?}"
                 );
             }
-        }
+        })
+        .run();
     }
-
-    /// B3: an existing object whose lifecycle does not resolve to a state machine
-    /// fails closed with `Unresolved`, even when the lifecycle value is preserved.
     #[test]
     fn existing_object_with_unresolved_lifecycle_fails_closed() {
-        let definition = decode_type(json!({
-            "name": "test.Broken",
-            "properties": [
-                { "id": "status", "type": { "kind": "text" } },
-                { "id": "pages", "type": { "kind": "integer" } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["draft"], "terminal": ["closed"],
-                "immutable": ["closed"],
-                "transitions": [{ "id": "close", "from": ["draft"], "to": "closed" }]
-            }]
-        }));
-        let stored = json!({ "status": "closed", "pages": 3 });
-        let written = json!({ "status": "closed", "pages": 99 });
-        let unresolved = LifecycleInitRefusal::Unresolved {
-            lifecycle: "status".to_owned(),
-        };
-        assert_eq!(
-            check(&definition, stored, written, Vec::new()),
-            (false, Some(unresolved))
-        );
+        norn_testkit::finite::check_property(-8..=8, |pages| {
+            let definition = decode_type(json!({
+                "name": "test.Broken", "properties": [ { "id": "status", "type": { "kind": "text" } },
+                { "id": "pages", "type": { "kind": "integer" } } ], "lifecycles": [{
+                "property": "status", "initial": ["draft"], "terminal": ["closed"], "immutable": ["closed"],
+                "transitions": [{ "id": "close", "from": ["draft"], "to": "closed" }] }]
+            }));
+            let stored = json!({ "status": "closed", "pages": 3 });
+            let written = json!({ "status": "closed", "pages": pages });
+            let unresolved = LifecycleInitRefusal::Unresolved {
+                lifecycle: "status".to_owned(),
+            };
+            assert_eq!(
+                check(&definition, stored, written, Vec::new()),
+                (false, Some(unresolved))
+            );
+        });
     }
-
-    /// S1: a forged `Set` satisfying a guard while `written` differs is refused,
-    /// even into a mutable state; a truthful `Set` (with unrecorded non-lifecycle
-    /// edits in the mutable target state) is admitted.
     #[test]
     fn forged_set_satisfying_guard_without_matching_written_value_is_refused() {
-        let definition = decode_type(json!({
-            "name": "test.MutableTarget",
-            "properties": [
-                { "id": "status", "default": "draft",
-                  "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }] } },
+        norn_testkit::finite::check_property(-8..=0, |pages| {
+            let definition = decode_type(json!({
+                "name": "test.MutableTarget", "properties": [ { "id": "status", "default": "draft",
+                "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "active" }] } },
                 { "id": "pages", "type": { "kind": "integer" } },
-                { "id": "note", "type": { "kind": "text" }, "constraints": { "nullable": true } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["draft"],
-                "transitions": [{
-                    "id": "activate", "from": ["draft"], "to": "active", "guards": ["self.pages > 0"]
-                }]
-            }]
-        }));
-        let key = FactKey::new("test.MutableTarget", "X-1");
-        let stored = json!({ "status": "draft", "pages": 0, "note": null });
-        let events = vec![
-            FactEvent::Set {
-                key: key.clone(),
-                property: PropertyId("pages".into()),
-                value: JsonValue::from(5_i64),
-            },
-            FactEvent::Transitioned {
-                key,
-                lifecycle: PropertyId("status".into()),
-                transition: TransitionId("activate".into()),
-                from: "draft".into(),
-                to: "active".into(),
-            },
-        ];
-        let forged = json!({ "status": "active", "pages": 0, "note": null });
-        let (_, refusal) = check(&definition, stored.clone(), forged, events.clone());
-        assert!(
-            matches!(
-                &refusal,
-                Some(LifecycleInitRefusal::UnrecordedChange { reason }) if reason.contains("pages")
-            ),
-            "unexpected result {refusal:?}"
-        );
-
-        let truthful = json!({ "status": "active", "pages": 5, "note": "updated" });
-        assert!(
-            check(&definition, stored, truthful, events).0,
-            "truthful Set plus unrecorded mutable-state edit must be admitted"
-        );
+                { "id": "note", "type": { "kind": "text" }, "constraints": { "nullable": true } } ], "lifecycles": [{
+                "property": "status", "initial": ["draft"], "transitions": [{
+                "id": "activate", "from": ["draft"], "to": "active", "guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"pages"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}]
+                }] }]
+            }));
+            let key = FactKey::new("test.MutableTarget", "X-1");
+            let stored = json!({ "status": "draft", "pages": pages, "note": null });
+            let events = vec![
+                FactEvent::Set {
+                    key: key.clone(),
+                    property: PropertyId("pages".into()),
+                    value: JsonValue::from(5_i64),
+                },
+                FactEvent::Transitioned {
+                    key,
+                    lifecycle: PropertyId("status".into()),
+                    transition: TransitionId("activate".into()),
+                    from: "draft".into(),
+                    to: "active".into(),
+                },
+            ];
+            let forged = json!({ "status": "active", "pages": pages, "note": null });
+            let (_, refusal) = check(&definition, stored.clone(), forged, events.clone());
+            assert!(
+                matches!(
+                    &refusal,
+                    Some(LifecycleInitRefusal::UnrecordedChange { reason }) if reason.contains("pages")
+                ),
+                "unexpected result {refusal:?}"
+            );
+            let truthful = json!({ "status": "active", "pages": 5, "note": "updated" });
+            assert!(
+                check(&definition, stored, truthful, events).0,
+                "truthful Set plus unrecorded mutable-state edit must be admitted"
+            );
+        });
     }
 }

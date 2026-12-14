@@ -55,7 +55,7 @@ const ObservationInput = Schema.Struct({
   id: Schema.String,
   source_system: Schema.String,
   source_ref: Schema.String,
-  observed_at: Schema.String,
+  observed_at: Norn.timestamp("utc"),
   metric_code: Schema.String,
   subject_code: Schema.String,
   numeric_value: Norn.decimal(6),
@@ -70,7 +70,7 @@ const ObservationInput = Schema.Struct({
   knowledge_frontier: Schema.Int,
   digest: Schema.String,
   accepted_at: Schema.Int,
-  recorded_at: Schema.String,
+  recorded_at: Norn.timestamp("utc"),
 })
 
 export const RecordMarketObservation = Norn.action({
@@ -82,7 +82,7 @@ export const RecordMarketObservation = Norn.action({
     { field: "source_record", inputRequired: false, expression: Norn.expression(ObservationInput, input => input.source_ref) },
     { field: "digest", inputRequired: false, expression: Norn.expression(ObservationInput, input => input.evidence_digest) },
     { field: "result_time", inputRequired: false,
-      expression: Norn.expression(ObservationInput, input => Norn.secondsBetween("1970-01-01T00:00:00Z", input.observed_at) * 1000) },
+      expression: Norn.expression(ObservationInput, input => Norn.floor(Norn.secondsBetween("1970-01-01T00:00:00Z", input.observed_at) * 1000)) },
     { field: "knowledge_frontier", inputRequired: false, expression: Norn.commitTimeMillis() },
     { field: "accepted_at", inputRequired: false, expression: Norn.commitTimeMillis() },
     { field: "recorded_at", inputRequired: false, expression: Norn.commitTime() },

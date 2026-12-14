@@ -1005,6 +1005,7 @@ pub use fault::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch};
 #[cfg(all(test, feature = "native"))]
 mod retained_writes {
     #![allow(clippy::expect_used, reason = "test")]
+    use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 
     use super::{NativeEngine, SqlEngine as _};
 
@@ -1013,7 +1014,7 @@ mod retained_writes {
     /// cascades into a retained receipt table, and a retained table the
     /// editor created under a mixed-case name (SQLite reports the name as
     /// stored), which a trigger writes.
-    fn edited() -> (tempfile::TempDir, NativeEngine) {
+    fn edited(table: &str) -> (tempfile::TempDir, NativeEngine) {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
         let engine =
@@ -1021,7 +1022,7 @@ mod retained_writes {
         rusqlite::Connection::open(&path)
             .expect("editor connection")
             .execute_batch(
-                r#"CREATE TABLE "editor_parent" ("id" INTEGER PRIMARY KEY);
+                &r#"CREATE TABLE "editor_parent" ("id" INTEGER PRIMARY KEY);
                 CREATE TABLE "editor_log" ("id" INTEGER PRIMARY KEY);
                 CREATE TABLE "_norn_definition_admission_receipt" (
                   "version" INTEGER PRIMARY KEY,
@@ -1034,7 +1035,8 @@ mod retained_writes {
                 INSERT INTO "_NORN_Retained_Definition" VALUES ('kept');
                 CREATE TRIGGER "editor_rewrite" AFTER INSERT ON "editor_log" BEGIN
                   DELETE FROM "_norn_retained_definition";
-                END;"#,
+                END;"#
+                    .replace("_NORN_Retained_Definition", table),
             )
             .expect("editor schema");
         (dir, engine)
@@ -1050,9 +1052,21 @@ mod retained_writes {
             .expect("count")
     }
 
-    #[test]
-    fn a_foreign_key_cascade_into_a_retained_table_is_refused() {
-        let (_dir, engine) = edited();
+    #[hegel::test(cases(16))]
+    fn retained_rows_survive_cascades_and_aliases(tc: TestCase) {
+        let mask = draw(&tc, Gen(gs::integers::<u32>()));
+        let table = "_norn_retained_definition"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if mask & (1u32 << i) == 0 {
+                    c
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect::<String>();
+        let (_dir, engine) = edited(&table);
         assert!(
             engine
                 .execute(r#"DELETE FROM "editor_parent""#, &[])
@@ -1060,11 +1074,6 @@ mod retained_writes {
             "the cascade would delete a retained receipt on this connection"
         );
         assert_eq!(receipts(&engine), 1);
-    }
-
-    #[test]
-    fn a_retained_table_named_in_another_case_is_refused() {
-        let (_dir, engine) = edited();
         assert!(
             engine
                 .execute(r#"INSERT INTO "editor_log" VALUES (1)"#, &[])
@@ -1091,89 +1100,88 @@ mod retained_writes {
 #[cfg(all(test, feature = "native"))]
 mod definition_writes {
     #![allow(clippy::expect_used, reason = "test")]
+    use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 
     use super::{NativeEngine, SqlEngine as _, SqlValue};
 
-    #[test]
-    fn only_a_definition_writes_scope_writes_and_its_statements_are_not_reused() {
+    #[hegel::test(cases(32))]
+    fn protected_writes_match_scope_lifetime(tc: TestCase) {
+        let steps = draw(&tc, VecOf(0u8..4, 1..32));
         let engine = NativeEngine::open_in_memory().expect("engine");
-        engine
-            .execute_batch(
-                r#"CREATE TABLE "_norn_definition_active" ("id" INTEGER PRIMARY KEY, "version" INTEGER NOT NULL)"#,
-            )
-            .expect("table");
-        let write = r#"INSERT INTO "_norn_definition_active" ("id", "version") VALUES (?1, 1)"#;
-        assert!(engine.execute(write, &[SqlValue::Integer(1)]).is_err());
-        engine
-            .definition_writes(|| engine.execute(write, &[SqlValue::Integer(1)]))
-            .expect("an install writes");
-        assert!(engine.execute(write, &[SqlValue::Integer(2)]).is_err());
-        assert!(
-            engine
-                .definition_writes(|| engine.definition_writes(|| Ok(())))
-                .is_err(),
-            "scopes do not nest"
-        );
-        assert!(engine.execute(write, &[SqlValue::Integer(3)]).is_err());
-        let rows: i64 = engine
-            .query_row(
-                r#"SELECT COUNT(*) FROM "_norn_definition_active""#,
-                &[],
-                |row| row.get(0),
-            )
-            .expect("count");
-        assert_eq!(rows, 1);
-    }
-
-    #[test]
-    fn definition_writes_clears_target_on_drop_and_runs_returning_batch() {
-        let engine = NativeEngine::open_in_memory().expect("engine");
-        engine
-            .execute_batch(
-                r#"CREATE TABLE "_norn_definition_active" ("id" INTEGER PRIMARY KEY, "version" INTEGER NOT NULL)"#,
-            )
-            .expect("table");
-        engine
-            .definition_writes(|| {
+        engine.execute_batch("CREATE TABLE _norn_definition_active (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)").expect("schema");
+        let mut rows = 0i64;
+        for step in steps {
+            let write = || {
                 engine.execute(
-                    r#"INSERT INTO "_norn_definition_active" ("id", "version") VALUES (1, 1)"#,
-                    &[],
-                )?;
-                assert!(engine.target.lock().expect("target").is_some());
-                Ok(())
-            })
-            .expect("single write succeeds");
-        assert!(engine.target.lock().expect("target").is_none());
-        engine
-            .definition_writes(|| {
-                engine.execute_batch(
-                    r#"INSERT INTO "_norn_definition_active" ("id", "version") VALUES (2, 1), (3, 1) RETURNING "id""#,
+                    "INSERT INTO _norn_definition_active VALUES (?1,1)",
+                    &[SqlValue::Integer(rows.saturating_add(1))],
                 )
-            })
-            .expect("multi-row batch succeeds");
-        assert!(engine.target.lock().expect("target").is_none());
-        let rows: i64 = engine
-            .query_row(
-                r#"SELECT COUNT(*) FROM "_norn_definition_active""#,
-                &[],
-                |row| row.get(0),
-            )
-            .expect("count");
-        assert_eq!(rows, 3);
+            };
+            assert!(write().is_err());
+            let result = engine.definition_writes(|| match step {
+                0 => {
+                    write()?;
+                    assert!(engine.target.lock().expect("target").is_some());
+                    Ok(())
+                }
+                1 => engine.execute_batch(
+                    "INSERT INTO _norn_definition_active(version) VALUES (1),(1) RETURNING id",
+                ),
+                2 => engine.definition_writes(|| Ok(())),
+                _ => Err(crate::CellError::Engine("interrupted".into())),
+            });
+            assert_eq!(result.is_ok(), step < 2);
+            assert!(engine.target.lock().expect("target").is_none());
+            rows = rows.saturating_add(match step {
+                0 => 1,
+                1 => 2,
+                _ => 0,
+            });
+            assert!(
+                engine
+                    .execute(
+                        "INSERT INTO _norn_definition_active VALUES (?1,1)",
+                        &[SqlValue::Integer(rows.saturating_add(1))]
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                engine
+                    .query_row("SELECT COUNT(*) FROM _norn_definition_active", &[], |row| {
+                        row.get::<i64>(0)
+                    })
+                    .expect("count"),
+                rows
+            );
+        }
     }
 
-    #[test]
-    fn read_only_sql_classification_handles_case_and_write_keywords() {
-        assert!(super::read_only("  select 1 ; "));
-        assert!(super::read_only("SELECT id FROM items WHERE name = 'ok'"));
-        assert!(!super::read_only("SELECT 1; SELECT 2"));
-        assert!(!super::read_only("SELECT * FROM t; DELETE FROM t"));
-        assert!(!super::read_only("INSERT INTO t VALUES (1)"));
-        assert!(!super::read_only(
-            "SELECT 1 WHERE EXISTS (UPDATE t SET a = 1)"
-        ));
-        assert!(!super::read_only("—SELECT 1"));
-        assert!(!super::read_only("a——"));
+    #[hegel::test(cases(32))]
+    fn read_only_classifier_rejects_embedded_writes(tc: TestCase) {
+        let keyword = draw(&tc, Gen(gs::sampled_from(super::WRITE_KEYWORDS)));
+        let mask = draw(&tc, Gen(gs::integers::<u16>()));
+        let ident = draw(&tc, "field_[a-z]{1,12}");
+        let mixed = |s: &str| {
+            s.chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if mask & (1u16 << i) == 0 {
+                        c
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                })
+                .collect::<String>()
+        };
+        let query = format!("  {} {ident} FROM items WHERE name = 'ok'", mixed("SELECT"));
+        assert!(super::read_only(&format!("{query} ; ")));
+        assert!(!super::read_only(&format!("{query}; SELECT 2")));
+        assert!(!super::read_only(&format!(
+            "{query} AND EXISTS ({} t)",
+            mixed(keyword)
+        )));
+        assert!(!super::read_only(&format!("—{query}")));
+        assert!(!super::read_only(&format!("{} t", mixed(keyword))));
     }
 }
 
@@ -1181,25 +1189,31 @@ mod definition_writes {
 mod fork_cap {
     use super::NativeEngine;
     use crate::fork::ForkEngine as _;
+    use crate::hegel_support::{assert_hegel, draw};
 
     #[test]
     #[allow(clippy::expect_used, reason = "test")]
     fn a_capped_fork_refuses_to_grow_past_its_reservation() {
-        let engine = NativeEngine::open_in_memory().expect("engine");
-        let size: i64 = engine
-            .conn
-            .query_row("PRAGMA page_size", [], |row| row.get(0))
-            .expect("page size");
-        let four = u64::try_from(size).expect("page size").saturating_mul(4);
-        engine.cap_bytes(four).expect("cap");
-        let pages: i64 = engine
-            .conn
-            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
-            .expect("max pages");
-        assert_eq!(pages, 4);
-        let grown = engine
-            .conn
-            .execute_batch("CREATE TABLE t (x BLOB); INSERT INTO t VALUES (zeroblob(1000000));");
-        assert!(grown.is_err());
+        assert_hegel(256, |tc| {
+            let reserved = draw(&tc, 3u32..32);
+            let engine = NativeEngine::open_in_memory().expect("engine");
+            let size: i64 = engine
+                .conn
+                .query_row("PRAGMA page_size", [], |row| row.get(0))
+                .expect("page size");
+            let bytes = u64::try_from(size)
+                .expect("page size")
+                .saturating_mul(u64::from(reserved));
+            engine.cap_bytes(bytes).expect("cap");
+            let pages: i64 = engine
+                .conn
+                .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+                .expect("max pages");
+            assert_eq!(pages, i64::from(reserved));
+            let grown = engine.conn.execute_batch(&format!(
+                "CREATE TABLE t (x BLOB); INSERT INTO t VALUES (zeroblob({bytes}));"
+            ));
+            assert!(grown.is_err());
+        });
     }
 }

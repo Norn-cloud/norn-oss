@@ -22,9 +22,86 @@
       ],
       "invariants": [
         {
-          "expression": "self.code_digest != ''",
+          "classification": "integrity",
           "id": "non_empty_code_digest",
-          "message": "code_digest must be non-empty."
+          "message": "code_digest must be non-empty.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "code_digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "len",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "int",
+                        "value": 0
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "fun": "gt",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 2
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 3
+              },
+              "params": []
+            },
+            "ruleId": "non_empty_code_digest",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "data.Activity"
+              }
+            ]
+          }
         }
       ],
       "links": [

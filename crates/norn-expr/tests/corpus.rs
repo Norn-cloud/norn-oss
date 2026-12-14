@@ -1,12 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::as_conversions, clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -17,178 +11,58 @@
     clippy::large_futures
 )]
 
-//! The zen-expression corpus against the `norn-expr/4` structural grammar in
-//! the `norn-zen/6` profile
-//! `tests/fixtures/zen_corpus.json` is the fork's own evaluation corpus
-//! (`standard.csv`, `date.csv`, `unary.csv`; provenance in the file). Every
-//! row gets a Norn verdict, pinned in `tests/golden/zen_corpus_verdicts.txt`
-//! (`NORN_BLESS=1` regenerates it; review the diff):
-//!
-//! - `ok`: the row is admitted, and evaluating it through `norn-expr`
-//!   reproduces the corpus output;
-//! - otherwise the stable codes it is rejected with. Every excluded construct
-//!   in the corpus (templates, slices, dates, conversions, `%`, `^`, regex,
-//!   `max`/`min`/`avg`/..., `rand`, assignments, ...) is thereby an explicit
-//!   rejection fixture.
-//!
-//! A unary row's subject type is derived from its `$` value; a standard row
-//! is checked against `json`.
+//! Typed Core evaluation corpus (`norn-core/1`). `tests/fixtures/zen_corpus.json`
+//! stays untouched pending integration migration of agreement tests.
 
-use super::support;
+use std::collections::BTreeMap;
 
-use std::fmt::Write as _;
-
-use norn_expr::check::codes;
-use norn_expr::{
-    EvaluationBudget, Expression, Number, Type, UnaryTest, Value, check_expression_with,
-    check_unary_with,
+use norn_core::{CoreEnv, ValidatedInputs, Value as CoreValue, admit_core};
+use norn_expr::{EvaluationBudget, ExprError, Value, evaluate_core_metered};
+use norn_ir::v2::core::{
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, UnOp,
 };
-use norn_ir::ResourceLimitProfile;
-use serde_json::Value as Json;
+use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{DecimalLiteral, Rounding};
 
-const GOLDEN: &str = "tests/golden/zen_corpus_verdicts.txt";
-
-fn to_value(json: &Json) -> Value {
-    match json {
-        Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => Value::Number(
-            n.to_string()
-                .parse::<Number>()
-                .unwrap_or_else(|err| panic!("corpus number {n}: {err}")),
-        ),
-        Json::String(s) => Value::String(s.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(to_value).collect()),
-        Json::Object(entries) => {
-            Value::object(entries.iter().map(|(k, v)| (k.clone(), to_value(v))))
-        }
-    }
-}
-
-/// The declared type a column holding `value` would have.
-fn subject_type(value: &Json) -> Type {
-    match value {
-        Json::Null => Type::Json,
-        Json::Bool(_) => Type::Bool,
-        Json::Number(_) => Type::Number,
-        Json::String(_) => Type::text(),
-        Json::Array(items) => items.first().map_or(Type::Json, subject_type).list(),
-        Json::Object(_) => Type::Json,
-    }
-}
-
-fn codes(diagnostics: &[norn_expr::Diagnostic]) -> String {
-    let mut codes: Vec<&str> = diagnostics.iter().map(|d| d.code).collect();
-    codes.sort_unstable();
-    codes.dedup();
-    codes.join(",")
-}
-
-fn limits() -> ResourceLimitProfile {
-    ResourceLimitProfile::norn_limits_v1()
-}
-
-/// Checks one corpus row; evaluates it when admitted, under a budget of
-/// exactly its static cost estimate. Returns the verdict.
-fn verdict(env: &norn_expr::ZenTypeEnv, case: &Json) -> String {
-    let source = case["expression"].as_str().expect("expression");
-    let input = &case["input"];
-    let output = to_value(&case["output"]);
-    match case["mode"].as_str().expect("mode") {
-        "standard" => {
-            let expr = match Expression::compile(source) {
-                Ok(expr) => expr,
-                Err(_) => return codes::SYNTAX.to_owned(),
-            };
-            match check_expression_with(&expr, env, &Type::Json, &limits()) {
-                Ok(checked) => {
-                    let context = if input.is_null() {
-                        Value::object::<String>([])
-                    } else {
-                        to_value(input)
-                    };
-                    let value = expr
-                        .evaluate(&context, EvaluationBudget::new(checked.cost().units()))
-                        .unwrap_or_else(|err| panic!("admitted `{source}` failed: {err}"))
-                        .into_value();
-                    assert_eq!(value, output, "admitted `{source}`");
-                    "ok".to_owned()
-                }
-                Err(diagnostics) => codes(&diagnostics),
-            }
-        }
-        "unary" => {
-            let test = match UnaryTest::compile(source) {
-                Ok(test) => test,
-                Err(_) => return codes::SYNTAX.to_owned(),
-            };
-            let subject = &input["$"];
-            match check_unary_with(&test, env, &subject_type(subject), &limits()) {
-                Ok(bound) => {
-                    let result = test
-                        .evaluate(
-                            &to_value(input),
-                            &to_value(subject),
-                            EvaluationBudget::new(bound.units()),
-                        )
-                        .unwrap_or_else(|err| panic!("admitted `{source}` failed: {err}"));
-                    assert_eq!(
-                        Value::Bool(result),
-                        output,
-                        "admitted `{source}` on {subject}"
-                    );
-                    "ok".to_owned()
-                }
-                Err(diagnostics) => codes(&diagnostics),
-            }
-        }
-        other => panic!("unknown mode {other}"),
-    }
+#[rustfmt::skip]
+const INT: CoreType = CoreType::Int(IntRange { lo: i64::MIN, hi: i64::MAX });
+#[rustfmt::skip]
+fn v(id: u32) -> ValueId { ValueId::from_raw(id) }
+#[rustfmt::skip]
+fn b(id: u32, ty: CoreType, op: Op) -> Let { Let { id: v(id), ty, op } }
+#[rustfmt::skip]
+fn ci(id: u32, n: i64) -> Let { b(id, INT, Op::Const { value: Literal::Int(n) }) }
+#[rustfmt::skip]
+fn dec2() -> CoreType { CoreType::Decimal(Box::new(DecimalTy { scale: 2, lo: DecimalLiteral("-999999.99".into()), hi: DecimalLiteral("999999.99".into()), rounding: None })) }
+#[rustfmt::skip]
+fn eval(lets: Vec<Let>, result: u32, params: Vec<(Param, CoreValue)>) -> Result<Value, ExprError> {
+    let fail = |e: String| ExprError::Evaluation { message: e };
+    let (mut pdefs, mut pvals) = (IdxVec::new(), Vec::with_capacity(params.len()));
+    for (p, val) in params { pdefs.push(p).map_err(|e| fail(e.to_string()))?; pvals.push(val); }
+    let core = admit_core(CoreProgram { params: pdefs, tables: IdxVec::new(), body: Block { lets, result: v(result) } }, &CoreEnv { aliases: BTreeMap::new(), budget: 10_000 }).map_err(|e| fail(e.to_string()))?;
+    let inputs = ValidatedInputs::new(&core, pvals, BTreeMap::new()).map_err(|e| fail(e.to_string()))?;
+    evaluate_core_metered(&core, &inputs, EvaluationBudget::new(10_000)).result.map(norn_expr::Evaluation::into_value)
 }
 
 #[test]
-fn zen_corpus_verdicts_are_pinned() {
-    let corpus: Json =
-        serde_json::from_str(include_str!("fixtures/zen_corpus.json")).expect("corpus decodes");
-    let env = support::Model::retail().env();
-    let mut actual = String::new();
-    let (mut admitted, mut rejected) = (0_usize, 0_usize);
-    for case in corpus["cases"].as_array().expect("cases") {
-        let verdict = verdict(&env, case);
-        if verdict == "ok" {
-            admitted += 1;
-        } else {
-            rejected += 1;
-        }
-        writeln!(
-            actual,
-            "{}\t{}\t{}\t{}",
-            case["file"].as_str().expect("file"),
-            case["expression"].as_str().expect("expression"),
-            case["input"],
-            verdict
-        )
-        .expect("write");
-    }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
-    if std::env::var_os("NORN_BLESS").is_some() {
-        std::fs::write(&path, &actual).expect("bless golden");
-    }
-    let expected = std::fs::read_to_string(&path).unwrap_or_default();
-    if actual != expected {
-        let stale: Vec<&str> = actual
-            .lines()
-            .zip(expected.lines().chain(std::iter::repeat("")))
-            .filter(|(now, pinned)| now != pinned)
-            .map(|(now, _)| now)
-            .collect();
-        panic!(
-            "{GOLDEN} is stale ({} of {} rows differ; set NORN_BLESS=1 to regenerate). Current verdicts of the differing rows:\n{}",
-            stale.len(),
-            actual.lines().count(),
-            stale.join("\n")
-        );
-    }
-    assert!(admitted > 200, "only {admitted} corpus rows admitted");
-    assert!(rejected > 100, "only {rejected} corpus rows rejected");
+#[rustfmt::skip]
+fn typed_core_arithmetic_div_date_text_and_option_corpus() {
+    crate::check_property([(BinOp::Add, 7_i64, 5_i64, 12_i64), (BinOp::Sub, 7, 5, 2), (BinOp::Mul, -3, 4, -12), (BinOp::Min, 7, 5, 5), (BinOp::Max, 7, 5, 7)], |(fun, x, y, want)| {
+        assert_eq!(eval(vec![ci(0, x), ci(1, y), b(2, INT, Op::Bin { fun, lhs: v(0), rhs: v(1) })], 2, Vec::new()).expect("arith"), Value::from(want));
+    });
+    crate::check_property([(Rounding::TowardZero, Some("0.33")), (Rounding::Floor, Some("0.33")), (Rounding::HalfEven, Some("0.33")), (Rounding::HalfAwayFromZero, Some("0.33")), (Rounding::Refuse, None)], |(rounding, want)| {
+        let res = eval(vec![ci(0, 1), ci(1, 3), b(2, dec2(), Op::Div { num: v(0), den: v(1), rounding, scale: 2 })], 2, Vec::new());
+        assert_eq!(res.ok(), want.map(|s| Value::Number(s.parse().expect("n"))));
+    });
+    crate::check_property([(DateOverflowMode::Clamp, true), (DateOverflowMode::Reject, false)], |(mode, ok)| {
+        let d = b(0, CoreType::Date, Op::Const { value: Literal::Date("2024-01-31".into()) });
+        let res = eval(vec![d, ci(1, 1), b(2, CoreType::Date, Op::DateAddMonths { date: v(0), months: v(1), mode })], 2, Vec::new());
+        assert_eq!(res.ok(), ok.then(|| Value::from("2024-02-29")));
+    });
+    let tty = CoreType::Text { max_bytes: 32 };
+    let ll = vec![b(0, tty.clone(), Op::Param { param: ParamId::from_raw(0) }), b(1, INT, Op::Un { fun: UnOp::Len, arg: v(0) })];
+    assert_eq!(eval(ll, 1, vec![(Param { name: "s".into(), ty: tty }, CoreValue::Text("hello".into()))]).expect("len"), Value::from(5_i64));
+    let ul = vec![b(0, CoreType::Option { inner: Box::new(INT) }, Op::Const { value: Literal::None }), b(1, INT, Op::Unwrap { value: v(0) })];
+    assert!(eval(ul, 1, Vec::new()).is_err());
 }

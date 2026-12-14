@@ -79,6 +79,8 @@ pub struct SealAnnotation {
     #[schemars(with = "bool")]
     pub allows_mutation: SealMutationPolicy,
     pub extension_point_ids: Vec<String>,
+    /// Capabilities granted for custom runtime access through an exposed
+    /// extension point. An empty list grants no access to a sealed node.
     pub scope_capabilities: Vec<String>,
 }
 
@@ -170,12 +172,20 @@ pub enum SealInput {
     },
     RuntimeCapabilityBackstop {
         requested_node_id: String,
+        /// Omitted for direct access. Sealed nodes require an explicit point.
+        #[serde(default)]
+        requested_extension_point_id: Option<String>,
+        /// The host supplies definitions from the same trusted revision as the seals.
+        #[serde(default)]
+        extension_points: Vec<ExtensionPointDefinition>,
         seals: Vec<SealAnnotation>,
         capabilities: Vec<String>,
     },
     SealUpgrade {
         previous_base_seals: Vec<SealAnnotation>,
         upgraded_base_seals: Vec<SealAnnotation>,
+        #[serde(default)]
+        previous_extension_points: Vec<ExtensionPointDefinition>,
         #[serde(default)]
         extension_points: Vec<ExtensionPointDefinition>,
         overlay_operations: Vec<CustomizationOverlayOperation>,

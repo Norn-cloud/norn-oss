@@ -1,17 +1,11 @@
 {
-  "irVersion": "0.1",
   "artifactId": "privacy.markings.entity",
-  "kind": "entity",
-  "namespace": "privacy",
-  "name": "Personal data markings",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/privacy/src/markings.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Personal data markings",
+  "namespace": "privacy",
   "payload": {
     "entityVersion": "2.0",
     "markings": [
@@ -62,5 +56,11 @@
         "severity": "critical"
       }
     ]
-  }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/privacy/src/markings.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }

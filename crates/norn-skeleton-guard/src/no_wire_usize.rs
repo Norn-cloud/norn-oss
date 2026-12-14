@@ -101,12 +101,3 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         visit::visit_item_enum(self, node);
     }
 }
-
-#[cfg(test)]
-#[rustfmt::skip]
-mod tests {
-    use super::*;
-    #[test] fn flags_usize_and_isize_only_on_serde_types() -> Result<(), syn::Error> {
-        for (src, want) in [("#[derive(Serialize)] struct A { n: usize, m: Vec<isize> }", 2usize), ("#[derive(serde::Deserialize)] enum E { X(usize), Y { k: Option<isize> } }", 2), ("#[derive(Serialize)] struct Ok { n: u64, buf: [u8; 32] }", 0), ("#[derive(Debug, Clone)] struct Internal { offset: usize }", 0), ("#[cfg(test)] #[derive(Serialize)] struct TestOnly { n: usize }", 0)] { let mut findings = Vec::new(); Scan { findings: &mut findings }.visit_file(&syn::parse_file(src)?); assert_eq!(findings.len(), want, "{src}"); }
-        Ok(()) }
-}

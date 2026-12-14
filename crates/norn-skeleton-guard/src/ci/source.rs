@@ -5,15 +5,15 @@ use std::path::{Path, PathBuf};
 
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind, strip_shebang};
 
+use crate::json_kinds::raw_bytes::{self, raw_json_byte_calls_parsed};
 use crate::lint_pin::{
     InnerLevels, LintPinCheck, check_lint_pin_with_current, current_pin_with_levels,
     inner_levels_json, measure_inner_levels,
 };
 use crate::loc_cap::{measure_loc, non_test_counts};
 use crate::ratchet::{RatchetCounts, count_ratchets};
-use crate::raw_json::{raw_json_byte_calls_parsed, raw_json_calls_in, read_raw_json_calls};
 use crate::test_loc::{TestLoc, count_rust_test_loc};
-use crate::{BaselineError, RAW_JSON_BYTES_OWNER, ScanError, Violation, violation};
+use crate::{BaselineError, ScanError, Violation, violation};
 
 pub(crate) struct CrateSource {
     pub(crate) text: String,
@@ -113,7 +113,7 @@ pub fn source_metrics(root: &Path) -> Result<SourceMetrics, ScanError> {
         rust_test: count_rust_test_loc(root, &loc)?,
         non_test: non_test_counts(loc),
         ratchets: count_ratchets(root, &sources)?,
-        raw_json_calls: workspace_raw_json_calls(root, &sources)?,
+        raw_json_calls: workspace_raw_json_calls(root, &sources),
         rust_comments: sources
             .iter()
             .flat_map(|(path, source)| rust_comments(path, &source.text))
@@ -179,81 +179,72 @@ fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
         .collect()
 }
 
-fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Result<Vec<String>, ScanError> {
-    let crates_dir = root.join("crates");
-    let entries =
-        std::fs::read_dir(&crates_dir).map_err(|err| ScanError::Io(crates_dir.clone(), err))?;
-    let mut calls = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| ScanError::Io(crates_dir.clone(), err))?;
-        let src = entry.path().join("src");
-        if entry.file_name() == RAW_JSON_BYTES_OWNER || !src.is_dir() {
-            continue;
-        }
-        calls.extend(raw_json_calls_in(&src, |path| {
-            let rel = path.strip_prefix(root).unwrap_or(path);
-            if let Some(source) = sources.get(rel) {
-                Ok(raw_json_byte_calls_parsed(&source.syntax))
-            } else {
-                read_raw_json_calls(path)
-            }
-        })?);
-    }
-    calls.sort();
-    Ok(calls)
+fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Vec<String> {
+    sources
+        .iter()
+        .flat_map(|(rel, source)| {
+            let calls = raw_json_byte_calls_parsed(&source.syntax);
+            raw_bytes::findings(root, rel, &calls).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     #[test]
-    fn reports_line_and_block_comments() {
-        let source = r"#!/usr/bin/env rust-script
-//! Module documentation.
-fn borrow<'a>(value: &'a str) -> &'a str {
-    let _ = value; // inline comment
-    /* outer
-       /* nested */ */
-    value
-}
-//// Four slashes.
-/*** Three stars. */
-/**/
-";
-        let path = Path::new("crates/example/src/lib.rs");
-        let diagnostics: Vec<_> = rust_comments(path, source)
-            .into_iter()
-            .map(|entry| entry.to_string())
-            .collect();
-        assert_eq!(
-            diagnostics,
-            [
-                "[non-doc-comment] crates/example/src/lib.rs:4: remove the non-doc line comment",
-                "[non-doc-comment] crates/example/src/lib.rs:5: remove the non-doc block comment",
-                "[non-doc-comment] crates/example/src/lib.rs:9: remove the non-doc line comment",
-                "[non-doc-comment] crates/example/src/lib.rs:10: remove the non-doc block comment",
-                "[non-doc-comment] crates/example/src/lib.rs:11: remove the non-doc block comment",
-            ],
-        );
-    }
-
-    #[test]
-    fn accepts_rustdoc_and_literal_contents() {
-        let source = r##"//! Module documentation with // and /* markers.
-/*! Inner block documentation. */
-/// Item documentation.
-/** Outer block documentation. */
-fn literals() {
-    let _ = "https://example.com/\"/*";
-    let _ = r#"raw "// /*"#;
-    let _ = b"// /*";
-    let _ = br#"// /*"#;
-    let _ = c"// /*";
-    let _ = cr#"// /*"#;
-    let _ = ('/', b'/', '\'');
-}
-"##;
-        assert_eq!(rust_comments(Path::new("example.rs"), source), []);
+    fn reports_non_doc_comments_and_ignores_docs_and_literals() {
+        Hegel::new(|tc| {
+            let (bom, shebang) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let item = hegel::tuples!(
+                gs::integers::<u8>().max_value(7),
+                gs::text().alphabet("ab ").min_size(1).max_size(3)
+            );
+            let (mut lines, mut want, mut ln) = (Vec::new(), Vec::new(), 1_usize);
+            if shebang {
+                lines.push("#!/usr/bin/env rust-script".to_owned());
+                ln = ln.saturating_add(1);
+            }
+            for (kind, s) in tc.draw(gs::vecs(item).max_size(8)) {
+                let (code, hit, span) = match kind {
+                    0 => (format!("let _ = 1; // {s}"), Some("line"), 1_usize),
+                    1 => (format!("//// {s}"), Some("line"), 1),
+                    2 => (format!("/* {s}\n /* nested */ */"), Some("block"), 2),
+                    3 => (format!("/*** {s} */"), Some("block"), 1),
+                    4 => ("/**/".to_owned(), Some("block"), 1),
+                    5 => (format!("/// doc // /* {s}\n//! {s}"), None, 2),
+                    6 => (format!("/** doc {s} */\n/*! {s} */"), None, 2),
+                    _ => (
+                        format!("let _ = (\"// /* {s}\", r#\"//\"#, b\"/*\", '/');"),
+                        None,
+                        1,
+                    ),
+                };
+                if let Some(k) = hit {
+                    want.push(format!(
+                        "[non-doc-comment] a.rs:{ln}: remove the non-doc {k} comment"
+                    ));
+                }
+                lines.push(code);
+                ln = ln.saturating_add(span);
+            }
+            let body = lines.join("\n");
+            let src = if bom { format!("\u{feff}{body}") } else { body };
+            let got: Vec<String> = rust_comments(Path::new("a.rs"), &src)
+                .into_iter()
+                .map(|v| v.to_string())
+                .collect();
+            assert_eq!(got, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

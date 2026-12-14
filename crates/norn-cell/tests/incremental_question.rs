@@ -8,14 +8,13 @@
 use super::builders::delete_row;
 use super::common::delegate_sql_engine;
 use super::query_support::*;
+use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use norn_cell::compute::{Engine, ivm::IncrementalQuestion};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, StoreOptions};
+use norn_cell::{CellError, CommitBatch, CommitOutcome, HostStore, StoreOptions};
 
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
-fn load(store: &mut norn_cell::CellStore) {
+fn load(store: &mut norn_cell::HostStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
 use std::{cell::Cell, rc::Rc};
@@ -39,7 +38,7 @@ impl SqlEngine for CountedEngine {
 fn measure_advance(members: usize, changed: bool) -> usize {
     let (base, plan, context) = fixture();
     let counts = Rc::new(Cell::new((0, 0)));
-    let mut store = CellStore::from_engine(
+    let mut store = HostStore::from_engine(
         CountedEngine(
             NativeEngine::open_in_memory().expect("engine"),
             Rc::clone(&counts),
@@ -104,36 +103,39 @@ fn measure_advance(members: usize, changed: bool) -> usize {
     findings
 }
 
-#[test]
-fn finding_lookups_are_limited_to_changed_receipt_members() {
-    assert_eq!(measure_advance(80, false), 0);
-    assert_eq!(measure_advance(80, true), 1);
+#[hegel::test(cases(6))]
+fn finding_lookups_are_limited_to_changed_receipt_members(tc: TestCase) {
+    let members = draw(&tc, 1usize..96);
+    assert_eq!(measure_advance(members, false), 0);
+    assert_eq!(measure_advance(members, true), 1);
 }
 
-#[test]
-fn unchanged_receipt_preserves_quarantine_without_rechecking_members() {
+#[hegel::test(cases(6))]
+fn unchanged_receipt_preserves_quarantine_without_rechecking_members(tc: TestCase) {
     use norn_kernel::{CellHost, cell_host::CellCommit};
-    let (mut host, plan, context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "invalid");
-    let mut view = IncrementalQuestion::rebuild(host.store(), &plan, context.clone(), |_| Ok(true))
+    let bad = draw(&tc, 75_001i64..100_000);
+    let (host, plan, context) = quality_fixture();
+    let mut host = capture_quality(host, bad, "invalid");
+    let mut view = IncrementalQuestion::rebuild(host.owner(), &plan, context.clone(), |_| Ok(true))
         .expect("quarantined generation");
     assert_eq!(view.result().exclusions.len(), 1);
     host.commit(CellCommit::empty()).expect("unrelated receipt");
-    assert!(host.store().verified_head().expect("head").commits > view.result().revision.commits);
-    view.advance(host.store(), context.clone(), |_| {
+    assert!(host.owner().verified_head().expect("head").commits > view.result().revision.commits);
+    view.advance(host.owner(), context.clone(), |_| {
         Err(CellError::ComputeRefused("test.unchanged_member_evaluated"))
     })
     .expect("unchanged generation");
     let mut exact = host
-        .store()
+        .owner()
         .evaluate_question(&plan, context, |_| Ok(true))
         .expect("oracle");
     exact.engine = Engine::Ivm;
     assert_eq!(view.result(), &exact);
 }
 
-#[test]
-fn same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute() {
+#[hegel::test(cases(6))]
+fn same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute(tc: TestCase) {
+    let invalid = draw(&tc, "[a-z]{3,30}");
     let (mut store, plan, context) = fixture();
     load(&mut store);
     let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
@@ -141,7 +143,10 @@ fn same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute() {
     let before = view.result().clone();
     let frontier = store.verified_head().expect("head");
     store
-        .inject("mapping-identity:malformed", &norn_ir::RuntimeValue::Null)
+        .inject(
+            &format!("mapping-identity:{invalid}"),
+            &norn_ir::RuntimeValue::Null,
+        )
         .expect("inbox only");
     assert_eq!(store.verified_head().expect("same frontier"), frontier);
     let exact = store
@@ -154,76 +159,122 @@ fn same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute() {
     assert_eq!(view.result(), &before);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn data_delta_incremental_equals_recompute_with_redelivery_and_restart(
-        changes in proptest::collection::vec((0u8..7, 0u8..6, 0i64..100_000, 12u8..27, proptest::bool::ANY), 1..32)
-    ) {
-        let (model, plan, mut context) = fixture_model();
-        assert!(norn_checker::metric::compute::certificate::question(&plan).algebraic.iter().all(|result| *result == norn_checker::metric::compute::certificate::Algebraic::ProvedAlgebraic));
-        let directory = tempfile::tempdir().expect("test directory");
-        let path = directory.path().join("query.db");
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
-        load(&mut store);
-        let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true)).expect("initial complete rebuild");
-        proptest::prop_assert!(view.was_rebuilt());
-        for (step, (kind, id, amount, day, restart)) in changes.into_iter().enumerate() {
-            let key = format!("SYN-MELT-15-{id}");
-            if kind <= 3 {
-                let write = if kind == 3 {
-                    delete_row(TYPE, key)
-                } else {
-                    put(&key, 75_000, amount, &format!("2026-10-{day:02}T12:00:00Z"), if kind == 2 { "silver" } else { "gold" })
-                };
-                let batch = CommitBatch { world: WORLD.into(), scope: "synthetic".into(), logical_time: CLOCK,
-                    idempotency_key: Some(format!("generated-{step}")), writes: vec![write], ..CommitBatch::default() };
-                store.commit(&batch).expect("change");
-                proptest::prop_assert!(matches!(store.commit(&batch).expect("redelivery"), CommitOutcome::Replayed(_)));
-            }
-            let cursor = format!("fixture/{}", store.verified_head().expect("head").commits);
-            context.source_cursors.get_mut("erp").expect("source").insert("measurements".into(), cursor.clone());
-            context.watermarks.get_mut("erp").expect("source").get_mut("measurements").expect("partition").observed = cursor;
-            view.advance(&store, context.clone(), |_| Ok(true)).expect("delta");
-            let mut reference = store.evaluate_question(&plan, context.clone(), |_| Ok(true)).expect("full recompute");
-            reference.engine = Engine::Ivm;
-            proptest::prop_assert_eq!(view.result(), &reference);
-            let redelivered = view.advance(&store, context.clone(), |_| Ok(true)).expect("same frontier");
-            proptest::prop_assert_eq!(redelivered, &reference);
-            if restart {
-                drop(view);
-                drop(store);
-                store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
-                view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true)).expect("labelled complete rebuild");
-                proptest::prop_assert!(view.was_rebuilt());
-                proptest::prop_assert_eq!(view.result(), &reference);
-            }
+#[hegel::test(cases(32))]
+fn data_delta_incremental_equals_recompute_with_redelivery_and_restart(tc: TestCase) {
+    let changes = draw(
+        &tc,
+        VecOf(
+            (0u8..7, 0u8..6, 0i64..100_000, 12u8..27, Gen(gs::booleans())),
+            1..32,
+        ),
+    );
+    let (model, plan, mut context) = fixture_model();
+    assert!(
+        norn_checker::metric::compute::certificate::question(&plan)
+            .algebraic
+            .iter()
+            .all(|result| *result
+                == norn_checker::metric::compute::certificate::Algebraic::ProvedAlgebraic)
+    );
+    let directory = tempfile::tempdir().expect("test directory");
+    let path = directory.path().join("query.db");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
+    load(&mut store);
+    let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
+        .expect("initial complete rebuild");
+    assert!(view.was_rebuilt());
+    for (step, (kind, id, amount, day, restart)) in changes.into_iter().enumerate() {
+        let key = format!("SYN-MELT-15-{id}");
+        if kind <= 3 {
+            let write = if kind == 3 {
+                delete_row(TYPE, key)
+            } else {
+                put(
+                    &key,
+                    75_000,
+                    amount,
+                    &format!("2026-10-{day:02}T12:00:00Z"),
+                    if kind == 2 { "silver" } else { "gold" },
+                )
+            };
+            let batch = CommitBatch {
+                world: WORLD.into(),
+                scope: "synthetic".into(),
+                logical_time: CLOCK,
+                idempotency_key: Some(format!("generated-{step}")),
+                writes: vec![write],
+                ..CommitBatch::default()
+            };
+            store.commit(&batch).expect("change");
+            assert!(matches!(
+                store.commit(&batch).expect("redelivery"),
+                CommitOutcome::Replayed(_)
+            ));
         }
-        drop(view);
-        drop(store);
-        let reopened = CellStore::open(&path, model, StoreOptions::default()).expect("mandatory restart");
-        let rebuilt = IncrementalQuestion::rebuild(&reopened, &plan, context.clone(), |_| Ok(true)).expect("restart");
-        let mut reference = reopened.evaluate_question(&plan, context, |_| Ok(true)).expect("recompute");
+        let cursor = format!("fixture/{}", store.verified_head().expect("head").commits);
+        context
+            .source_cursors
+            .get_mut("erp")
+            .expect("source")
+            .insert("measurements".into(), cursor.clone());
+        context
+            .watermarks
+            .get_mut("erp")
+            .expect("source")
+            .get_mut("measurements")
+            .expect("partition")
+            .observed = cursor;
+        view.advance(&store, context.clone(), |_| Ok(true))
+            .expect("delta");
+        let mut reference = store
+            .evaluate_question(&plan, context.clone(), |_| Ok(true))
+            .expect("full recompute");
         reference.engine = Engine::Ivm;
-        proptest::prop_assert_eq!(rebuilt.result(), &reference);
+        assert_eq!(view.result(), &reference);
+        let redelivered = view
+            .advance(&store, context.clone(), |_| Ok(true))
+            .expect("same frontier");
+        assert_eq!(redelivered, &reference);
+        if restart {
+            drop(view);
+            drop(store);
+            store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
+            view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
+                .expect("labelled complete rebuild");
+            assert!(view.was_rebuilt());
+            assert_eq!(view.result(), &reference);
+        }
     }
+    drop(view);
+    drop(store);
+    let reopened =
+        HostStore::open(&path, model, StoreOptions::default()).expect("mandatory restart");
+    let rebuilt = IncrementalQuestion::rebuild(&reopened, &plan, context.clone(), |_| Ok(true))
+        .expect("restart");
+    let mut reference = reopened
+        .evaluate_question(&plan, context, |_| Ok(true))
+        .expect("recompute");
+    reference.engine = Engine::Ivm;
+    assert_eq!(rebuilt.result(), &reference);
 }
 
-#[test]
-fn empty_generation_refuses_a_new_foreign_scope_binding() {
+#[hegel::test(cases(6))]
+fn empty_generation_refuses_a_new_foreign_scope_binding(tc: TestCase) {
+    let scope = draw(&tc, "foreign-[a-z]{1,24}");
     let (mut store, plan, context) = fixture();
     let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
         .expect("rebuild");
     let before = view.result().clone();
-    store.bind("scope", "other").expect("bound scope");
+    store.bind("scope", &scope).expect("bound scope");
     assert!(matches!(
         view.advance(&store, context, |_| Ok(true)),
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
     assert_eq!(view.result(), &before);
 }
-#[test]
-fn skipped_receipt_or_changed_population_refuses_without_partial_publication() {
+#[hegel::test(cases(6))]
+fn skipped_receipt_or_changed_population_refuses_without_partial_publication(tc: TestCase) {
+    let amount = draw(&tc, 1i64..75_000);
     let (mut store, plan, mut context) = fixture();
     load(&mut store);
     let mut view = IncrementalQuestion::rebuild(&store, &plan, context.clone(), |_| Ok(true))
@@ -242,7 +293,7 @@ fn skipped_receipt_or_changed_population_refuses_without_partial_publication() {
             world: WORLD.into(),
             scope: "synthetic".into(),
             logical_time: CLOCK,
-            writes: vec![put("SYN-MELT-15-0", 75_000, 70_000, at, "gold")],
+            writes: vec![put("SYN-MELT-15-0", 75_000, amount, at, "gold")],
             ..CommitBatch::default()
         })
         .expect("one correction");

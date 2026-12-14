@@ -11,21 +11,19 @@ use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ConsumptionMode, InterfaceName, MarkingId, ObjectTypeName, SliceDeclaration, SliceKey,
-    ZenExpression,
 };
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
 use super::anf::{Core, Env, SettingConst, flatten};
-use super::core_zen;
 use super::lambda::lambda;
 use super::model::{
     CollaborativeDecl, DomainDecl, InheritedMembers, LifecycleDecl, LinkDecl, ObjectDecl,
     PropertyDecl, RefusalDecl, cardinality,
 };
 use super::syntax::{
-    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
-    is_zen_identifier,
+    Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
+    is_object_type_name,
 };
 use super::types::core_type;
 use super::{DefinitionKind, Payload};
@@ -33,7 +31,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 13] = [
+const OBJECT_MEMBERS: [&str; 14] = [
+    "catalog",
     "name",
     "namingSeries",
     "ownedRows",
@@ -186,6 +185,9 @@ pub(super) fn lower(
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec),
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins),
+        Builder::Lexicon => {
+            super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)
+        }
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
             "NORN-V2-DOMAIN",
             "this builder does not take a Norn.domain(...) binding",
@@ -346,6 +348,7 @@ fn object(
         lifecycle: None,
         markings,
         extends: None,
+        catalog: BTreeMap::new(),
         unique: Vec::new(),
         invariants: Vec::new(),
         version: domain.version.clone(),
@@ -362,6 +365,9 @@ fn object(
     let inherited = super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
+    if let Some(node) = record.get("catalog") {
+        decl.catalog = super::dx_catalog::lower(scope, &decl, node)?;
+    }
     let object_type = decl.name.clone();
     registry.objects.insert(type_name.clone(), decl);
     registry
@@ -369,12 +375,14 @@ fn object(
         .insert(binding.to_owned(), object_type.clone());
     let (mut invariants, mut cores) =
         invariants(scope, registry, domain, name, &object_type, &record)?;
-    super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
+    let inherited_invariants =
+        super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
     let decl = registry
         .objects
         .get_mut(&type_name)
         .map(|decl| {
             decl.invariants = invariants;
+            decl.inherited.invariants = inherited_invariants;
             decl.clone()
         })
         .ok_or_else(|| CompileError::new("NORN-V2-NAME", "object vanished", spec))?;
@@ -897,7 +905,7 @@ pub(super) fn row_program(
     node: P<Node>,
 ) -> Result<(RulePayloadV3, CoreProgram, P<Node>), CompileError> {
     let row = lambda(scope, node)?;
-    if !row.members.is_empty() || !is_member_id(row.param) || !is_zen_identifier(row.param) {
+    if !row.members.is_empty() || !is_member_id(row.param) || !is_core_identifier(row.param) {
         return Err(name_error(row.node, row.param));
     }
     let aliases = BTreeMap::from([(row.param.to_owned(), object.clone())]);
@@ -919,38 +927,31 @@ pub(super) fn row_program(
         key: SliceKey::TriggerObject,
         optional: false,
     }];
-    let payload = rule_payload(rule_id, inputs, ty, slice, &core, row.node)?;
+    let payload = rule_payload(rule_id, inputs, ty, slice, &core);
     Ok((payload, core, row.result))
 }
 
-/// The `RuleIR` v3 payload whose ZEN body prints `core`.
+/// The `RuleIR` v3 payload carrying only the executable typed program.
 pub(super) fn rule_payload(
     rule_id: &str,
     params: BTreeMap<String, CoreType>,
     output: CoreType,
     slice: Vec<SliceDeclaration>,
     core: &CoreProgram,
-    at: P<Node>,
-) -> Result<RulePayloadV3, CompileError> {
-    let body = match core_zen::render(core) {
-        Ok(body) => Some(ZenExpression(body)),
-        Err(_) if core_zen::has_fold(core) => None,
-        Err(message) => return Err(CompileError::new("NORN-V2-LAMBDA", message, at)),
-    };
-    Ok(RulePayloadV3 {
+) -> RulePayloadV3 {
+    RulePayloadV3 {
         rule_id: rule_id.to_owned(),
         rule_version: RuleVersionV3::V3,
         params,
         output,
         slice,
-        program: Some(core.clone()),
-        body,
+        program: core.clone(),
         bound: None,
         on_unknown: norn_ir::v2::closure::LawPolicy::ImplicitRefusal,
-    })
+    }
 }
 
-fn is_version(text: &str) -> bool {
+pub(super) fn is_version(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 3
         && parts

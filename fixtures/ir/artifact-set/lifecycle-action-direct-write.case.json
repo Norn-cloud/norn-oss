@@ -13,71 +13,111 @@
           "source": "authoring_sdk",
           "sourcePath": "fixtures/ir/artifact-set/lifecycle-action-direct-write.case.json"
         },
-        "payload": {
-          "actionId": "commerce.purchase_order.upsert",
-          "title": "Upsert purchase order",
-          "description": "Create or update a purchase order from its input, status included.",
-          "scopeRequired": [
-            "orgId",
-            "environmentId"
-          ],
-          "idempotent": true,
-          "ledgered": true,
-          "ledgerCategory": "procurement.purchase_order",
-          "inputSchema": {
-            "type": "object",
-            "properties": {
-              "po_number": {
-                "type": "string"
-              },
-              "status": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "po_number",
-              "status"
-            ],
-            "additionalProperties": false
+        "/payload/actionId": "commerce.purchase_order.upsert",
+        "/payload/title": "Upsert purchase order",
+        "/payload/description": "Create or update a purchase order from its input, status included.",
+        "/payload/ledgerCategory": "procurement.purchase_order",
+        "/payload/inputSchema/properties": {
+          "po_number": {
+            "type": "string"
           },
-          "outputSchema": {
-            "type": "object",
-            "properties": {
-              "po_number": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "po_number"
-            ],
-            "additionalProperties": false
-          },
-          "preconditions": [
-            "len(po_number) > 0"
-          ],
-          "writes": [
-            {
-              "entityKind": "commerce.PurchaseOrder",
-              "change": "created"
-            },
-            {
-              "entityKind": "commerce.PurchaseOrder",
-              "change": "modified"
-            }
-          ],
-          "access": {
-            "artifactId": "retail.procurement.policy",
-            "version": "0.1.0"
-          },
-          "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "po_number",
-            "objectKind": "commerce.PurchaseOrder",
-            "entityArtifactId": "commerce.PurchaseOrder.entity",
-            "entityArtifactVersion": "0.1.0"
+          "status": {
+            "type": "string"
           }
+        },
+        "/payload/inputSchema/required": [
+          "po_number",
+          "status"
+        ],
+        "/payload/outputSchema/properties": {
+          "po_number": {
+            "type": "string"
+          }
+        },
+        "/payload/outputSchema/required/0": "po_number",
+        "/payload/preconditions": [
+          {
+            "params": [],
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 256
+                  },
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "po_number"
+                    }
+                  }
+                },
+                {
+                  "id": 1,
+                  "ty": {
+                    "kind": "int",
+                    "lo": 0,
+                    "hi": 256
+                  },
+                  "op": {
+                    "kind": "un",
+                    "fun": "len",
+                    "arg": 0
+                  }
+                },
+                {
+                  "id": 2,
+                  "ty": {
+                    "kind": "int",
+                    "lo": 0,
+                    "hi": 0
+                  },
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "int",
+                      "value": 0
+                    }
+                  }
+                },
+                {
+                  "id": 3,
+                  "ty": {
+                    "kind": "bool"
+                  },
+                  "op": {
+                    "kind": "bin",
+                    "fun": "gt",
+                    "lhs": 1,
+                    "rhs": 2
+                  }
+                }
+              ],
+              "result": 3
+            }
+          }
+        ],
+        "/payload/writes": [
+          {
+            "entityKind": "commerce.PurchaseOrder",
+            "change": "created"
+          },
+          {
+            "entityKind": "commerce.PurchaseOrder",
+            "change": "modified"
+          }
+        ],
+        "/payload/effectProgram": {
+          "kind": "upsert_input_object",
+          "objectIdField": "po_number",
+          "objectKind": "commerce.PurchaseOrder",
+          "entityArtifactId": "commerce.PurchaseOrder.entity",
+          "entityArtifactVersion": "0.1.0"
         }
-      }
+      },
+      "removePayload": "compensation"
     }
   ],
   "expect": [

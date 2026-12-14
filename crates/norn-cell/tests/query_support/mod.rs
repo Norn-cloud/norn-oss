@@ -6,7 +6,7 @@
     reason = "shared synthetic query fixture"
 )]
 use norn_cell::compute::{QueryContext, Watermark};
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model};
+use norn_cell::{CommitBatch, FactWriteRow, HostStore, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
     EffectiveCatalog,
@@ -16,6 +16,7 @@ use norn_ir::metric::{MetricAdditivity, MetricType, MetricTypeParams};
 use norn_ir::{
     ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeDef, QuestionIR, RuntimeValue as V,
 };
+use norn_kernel::{FactKey, FactMutation, FactVersion, FactWrite};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,7 +29,6 @@ pub(crate) mod governed;
 pub(crate) const TYPE: &str = "demo.Conversion";
 pub(crate) const WORLD: &str = "synthetic-k1";
 pub(crate) const CLOCK: u64 = 1_792_972_800_000;
-/// The object type the cell is opened with, measured in grams.
 pub(crate) fn object_type() -> ObjectTypeDef {
     serde_json::from_value(json!({"name":TYPE,"properties":[
         {"id":"input","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":3,"unit":{"system":"ucum","code":"g"}}},
@@ -217,10 +217,10 @@ pub(crate) fn fixture_model() -> (Model, QuestionPlan, QueryContext) {
     (model.clone(), plan.clone(), context())
 }
 
-pub(crate) fn fixture() -> (CellStore, QuestionPlan, QueryContext) {
+pub(crate) fn fixture() -> (HostStore, QuestionPlan, QueryContext) {
     let (model, plan, context) = fixture_model();
     (
-        CellStore::open_in_memory(model).expect("cell"),
+        HostStore::open_in_memory(model).expect("cell"),
         plan,
         context,
     )
@@ -253,35 +253,46 @@ fn context() -> QueryContext {
     }
 }
 
+fn conversion_values(
+    input: i64,
+    recovered: i64,
+    loss: i64,
+    at: &str,
+    metal: &str,
+) -> Result<BTreeMap<String, V>, Box<dyn std::error::Error>> {
+    let mass = |grams: i64| Decimal::parse(&format!("{grams}e-3")).map(V::from);
+    Ok(BTreeMap::from([
+        ("input".into(), mass(input)?),
+        ("recovered".into(), mass(recovered)?),
+        ("loss".into(), mass(loss)?),
+        ("occurred_at".into(), V::from(at)),
+        ("metal".into(), V::from(metal)),
+    ]))
+}
+
+pub(crate) fn fork_conversion(
+    key: &str,
+    input: i64,
+    recovered: i64,
+    at: &str,
+) -> Result<FactWrite, Box<dyn std::error::Error>> {
+    let loss = input.saturating_sub(recovered);
+    let values = conversion_values(input, recovered, loss, at, "gold")?;
+    Ok(FactWrite {
+        key: FactKey::new(TYPE, key),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put { values },
+    })
+}
+
 pub(crate) fn put(key: &str, input: i64, recovered: i64, at: &str, metal: &str) -> FactWriteRow {
+    let loss = input.checked_sub(recovered).expect("bounded loss");
     FactWriteRow::Put {
         object_type: TYPE.into(),
         key: key.into(),
-        values: BTreeMap::from([
-            (
-                "input".into(),
-                V::from(Decimal::parse(&format!("{input}e-3")).expect("exact mass")),
-            ),
-            (
-                "recovered".into(),
-                V::from(Decimal::parse(&format!("{recovered}e-3")).expect("exact mass")),
-            ),
-            (
-                "loss".into(),
-                V::from(
-                    Decimal::parse(&format!(
-                        "{}e-3",
-                        input.checked_sub(recovered).expect("bounded loss")
-                    ))
-                    .expect("exact loss"),
-                ),
-            ),
-            ("occurred_at".into(), V::from(at)),
-            ("metal".into(), V::from(metal)),
-        ]),
+        values: conversion_values(input, recovered, loss, at, metal).expect("exact mass"),
     }
 }
-/// the `created` ledger event of `write`, carrying its values.
 pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -297,7 +308,6 @@ pub(crate) fn created_event(write: &FactWriteRow) -> Option<V> {
         ("values".to_owned(), V::Object(values.clone())),
     ])))
 }
-/// the `set` ledger event of `write`'s `property`, carrying its value.
 pub(crate) fn set_event(write: &FactWriteRow, property: &str) -> Option<V> {
     let FactWriteRow::Put {
         object_type,
@@ -320,7 +330,6 @@ fn event_key(object_type: &str, key: &str) -> V {
         ("key".to_owned(), V::from(key)),
     ]))
 }
-/// `writes` with a `created` event each: the ledger chains their values.
 pub(crate) fn created_events(writes: &[FactWriteRow]) -> Vec<V> {
     writes.iter().filter_map(created_event).collect()
 }
@@ -348,8 +357,6 @@ pub(crate) fn signed_delta(before: &Decimal, after: &Decimal) -> Decimal {
         .expect("bounded difference");
     Decimal::parse(&format!("{difference}e-6")).expect("exact signed difference")
 }
-/// The fixture rows in [`WORLD`]: a raw batch, which only `norn-cell`'s own
-/// suites can commit.
 pub(crate) fn load_batch() -> CommitBatch {
     CommitBatch {
         world: WORLD.into(),
@@ -385,7 +392,7 @@ fn admit_loss() -> QuestionPlan {
 }
 
 pub(crate) fn asof_plan(
-    store: &norn_cell::CellStore,
+    store: &norn_cell::HostStore,
     base: &norn_checker::metric::compute::QuestionPlan,
     at: &str,
 ) -> norn_checker::metric::compute::QuestionPlan {
@@ -395,9 +402,8 @@ pub(crate) fn asof_plan(
     };
     admit_on(store, base.definitions(), &question)
 }
-/// Admit `question` over `definitions` against the cell's own object type.
 pub(crate) fn admit_on(
-    store: &norn_cell::CellStore,
+    store: &norn_cell::HostStore,
     definitions: &[MetricDefinition],
     question: &QuestionIR,
 ) -> norn_checker::metric::compute::QuestionPlan {
@@ -441,12 +447,13 @@ pub(crate) fn quality_fixture() -> (QualityHost, QuestionPlan, QueryContext) {
         .find(|o| o.name.as_str() == TYPE)
         .expect("conversion")
         .clone();
-    let mut encoded = serde_json::to_value(&object).expect("object");
-    encoded["invariants"] = json!([{"id":"recovery_bound","expression":"self.recovered <= self.input","message":"Recovered mass exceeds source input"}]);
-    object = serde_json::from_value(encoded).expect("invariant");
+    object.invariants = serde_json::from_str(include_str!(
+        "../../../../fixtures/law-ir/recovery-bound.json"
+    ))
+    .expect("typed recovery bound");
     let model = Model::from_definitions(&[object.clone()], &[]).expect("model");
     let artifact = json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(
             model,
@@ -480,12 +487,17 @@ pub(crate) fn quality_fixture() -> (QualityHost, QuestionPlan, QueryContext) {
     .expect("load");
     (host, plan, context)
 }
-pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: &str) {
+pub(crate) fn capture_quality(
+    mut owned: QualityHost,
+    recovered: i64,
+    delivery: &str,
+) -> QualityHost {
     use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
     use norn_kernel::{
         CellHost, DecisionTurn, FactKey, ObservationId, Observed, Provenance, TypeCatalog, World,
         load_slice,
     };
+    let host = &mut owned;
     let FactWriteRow::Put { values, .. } = put(
         "SYN-MELT-15-1",
         75_000,
@@ -514,7 +526,7 @@ pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: 
     };
     host.inject(&observation).expect("inject");
     let pending = host.observe().expect("observe").expect("pending");
-    let model = host.store().model().clone();
+    let model = host.owner().model().clone();
     let catalog = TypeCatalog::new(model.object_types());
     let key = FactKey::new(TYPE, "SYN-MELT-15-1");
     let slice = load_slice(host, [key.clone()]).expect("slice");
@@ -537,9 +549,9 @@ pub(crate) fn capture_quality(host: &mut QualityHost, recovered: i64, delivery: 
         },
     )
     .expect("capture");
+    owned
 }
 
-/// QUERY-FANOUT: a Holding with many-to-many Tag links, for holding-grain sums.
 pub(crate) mod fanout {
     use super::*;
     use norn_cell::LinkChange;
@@ -551,7 +563,7 @@ pub(crate) mod fanout {
     pub(crate) const HOLDING: &str = "example.Holding";
     pub(crate) const TAG: &str = "example.Tag";
     pub(crate) struct Fixture {
-        pub(crate) store: CellStore,
+        pub(crate) store: HostStore,
         pub(crate) plan: QuestionPlan,
         pub(crate) context: QueryContext,
         pub(crate) definitions: Vec<MetricDefinition>,
@@ -674,7 +686,7 @@ pub(crate) mod fanout {
             )]),
         )]);
         Fixture {
-            store: CellStore::open_in_memory(model).expect("store"),
+            store: HostStore::open_in_memory(model).expect("store"),
             plan,
             context,
             definitions,

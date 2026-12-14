@@ -203,31 +203,44 @@ pub(super) fn resolve_module_rel_inside_base(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     #[test]
-    fn manifest_parser_rejects_duplicate_keys() {
-        assert!(parse_module_specs(r#"[{"path":"a.ts","path":"b.ts"}]"#).is_err());
-        assert!(
-            parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a","orgId":"b"}}]"#).is_err()
-        );
-        assert!(
-            parse_module_specs(
-                r#"[{"path":"a.ts","registryPackagePath":"p1","registryPackagePath":"p2"}]"#
-            )
-            .is_err()
-        );
-        assert!(parse_module_specs(r#"[{"path":"a.ts","scope":{"orgId":"a"}}]"#).is_ok());
-    }
-
-    #[test]
-    fn module_paths_escaping_base_are_refused() {
-        let base = Path::new("/tmp/norn-pack-base");
-        assert!(resolve_module_rel_inside_base(base, Path::new("/tmp/other/a.ts")).is_err());
-        assert!(resolve_module_rel_inside_base(base, Path::new("../outside.ts")).is_err());
-        assert!(resolve_module_rel_inside_base(base, Path::new(".")).is_err());
-        assert_eq!(
-            resolve_module_rel_inside_base(base, Path::new("/tmp/norn-pack-base/sub/../a.ts")).ok(),
-            Some(PathBuf::from("a.ts"))
-        );
+    fn duplicate_keys_and_paths_escaping_base_are_refused() {
+        crate::test_support::assert_hegel(16, |tc| {
+            let a = tc.draw(gs::from_regex("[a-z]{2,8}[.]ts").fullmatch(true));
+            let b = tc.draw(gs::from_regex("[a-z]{2,8}[.]ts").fullmatch(true));
+            let sub = tc.draw(gs::from_regex("[a-z]{2,6}").fullmatch(true));
+            let depth = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+            for specs in [
+                format!(r#"[{{"path":"{a}","path":"{b}"}}]"#),
+                format!(r#"[{{"path":"{a}","scope":{{"orgId":"{sub}","orgId":"{sub}2"}}}}]"#),
+                format!(
+                    r#"[{{"path":"{a}","registryPackagePath":"{sub}","registryPackagePath":"{sub}2"}}]"#
+                ),
+            ] {
+                assert!(parse_module_specs(&specs).is_err(), "{specs}");
+            }
+            assert!(
+                parse_module_specs(&format!(
+                    r#"[{{"path":"{a}","scope":{{"orgId":"{sub}"}}}}]"#
+                ))
+                .is_ok()
+            );
+            let base = Path::new("/tmp/norn-pack-base");
+            let escape = format!("{}{a}", "../".repeat(depth));
+            for rel in [format!("/tmp/{sub}/{a}"), escape, ".".to_owned()] {
+                assert!(
+                    resolve_module_rel_inside_base(base, Path::new(&rel)).is_err(),
+                    "{rel}"
+                );
+            }
+            let rel = PathBuf::from(format!("/tmp/norn-pack-base/{sub}/../{a}"));
+            assert_eq!(
+                resolve_module_rel_inside_base(base, &rel).ok(),
+                Some(PathBuf::from(&a))
+            );
+            Ok(())
+        });
     }
 }

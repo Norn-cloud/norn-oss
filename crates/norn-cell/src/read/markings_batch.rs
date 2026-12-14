@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 use super::objects::{EffectiveMarkings, ObjectRecord};
 use super::{
-    EVIDENCE_ROW_BYTES, StoreReader, answered_prefix, batch_binding, evidence_budget_binding,
+    EVIDENCE_ROW_BYTES, HostReader, answered_prefix, batch_binding, evidence_budget_binding,
     read_batched, to_u64,
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::system::{MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Current effective markings for concrete records in input order. The
     /// caller must keep the batch at the same snapshot as the selected rows.
     /// An incomplete current snapshot has no effective markings result.

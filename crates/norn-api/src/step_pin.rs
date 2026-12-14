@@ -137,11 +137,11 @@ pub(crate) fn committed_step_outcome<E: SqlEngine>(
         return Ok(None);
     };
     if record.action_id != action_id
-        || !crate::flow_driver::owns(cell.store(), action_id, idempotency_key, attempt)?
+        || !crate::flow_driver::owns(cell.owner(), action_id, idempotency_key, attempt)?
     {
         return Ok(None);
     }
-    crate::actions::recorded_target(cell.store(), &record, idempotency_key).map(Some)
+    crate::actions::recorded_target(cell.owner(), &record, idempotency_key).map(Some)
 }
 
 /// Check why `action_id` is absent from the active catalog when executing a
@@ -296,7 +296,7 @@ fn load_retained_version<E: SqlEngine>(
     cell: &ActionCell<E>,
     version: u64,
 ) -> Result<(RetainedActions, norn_cell::Model), Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let set = reader
         .installed_definitions(Some(version))
         .map_err(Refusal::host)?
@@ -321,7 +321,7 @@ pub(crate) fn foreign_step_record() -> Refusal {
 /// S5a: a step attempt's call answers only with the record its own dispatch
 /// committed, now or on an earlier try, never another's under its key.
 pub(crate) fn require_owned<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     action_id: &str,
     idempotency_key: &str,
     attempt: Option<&crate::approvals::StepAttempt>,
@@ -365,7 +365,7 @@ pub(crate) fn build_kernel_call<'a, E: SqlEngine>(
         turn: norn_kernel::DecisionTurn {
             id: format!("{}/{idempotency_key}", action.action_id),
             now,
-            world: cell.store().world(),
+            world: cell.owner().world(),
             consumes: None,
         },
         trace,

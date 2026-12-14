@@ -1,4 +1,4 @@
-//! The four-verb [`CellHost`] trait ().
+//! The four-verb [`CellHost`] trait.
 //!
 //! The impure perimeter of a tenant cell is exactly four verbs, exposed to the
 //! kernel as this one trait and implemented once per host (the native
@@ -132,6 +132,28 @@ impl FactVersion {
         }
     }
 }
+
+/// Compile-time boundary checks against the public version operation.
+const _: () = {
+    const PENULTIMATE: u64 = u64::MAX - 1;
+    assert!(matches!(
+        FactVersion::ABSENT.checked_next(),
+        Some(FactVersion(1))
+    ));
+    assert!(matches!(
+        FactVersion(1).checked_next(),
+        Some(FactVersion(2))
+    ));
+    assert!(matches!(
+        FactVersion(u64::MAX - 2).checked_next(),
+        Some(FactVersion(PENULTIMATE))
+    ));
+    assert!(matches!(
+        FactVersion(u64::MAX - 1).checked_next(),
+        Some(FactVersion(u64::MAX))
+    ));
+    assert!(FactVersion(u64::MAX).checked_next().is_none());
+};
 
 impl fmt::Display for FactVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -879,7 +901,7 @@ pub(crate) use crate::cell_host_stage::Admission;
 pub use crate::cell_host_stage::{Authorized, Checked, CommitSeal, Committed, Proposed};
 pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commit_owned_rows};
 
-/// How a host orders commits that touch an object ().
+/// How a host orders commits that touch an object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SerializationLane {

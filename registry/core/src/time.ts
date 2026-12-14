@@ -7,11 +7,6 @@ const TimeIntervalProperties = Schema.Struct({
   timezone: Schema.NullOr(Norn.ref("core.time.iana_timezone")),
 })
 
-const TimeIntervalBounds = Schema.Struct({
-  starts_at: Norn.timestamp("utc"),
-  ends_at: Norn.timestamp("utc"),
-})
-
 export const TimeInterval = Norn.interfaceType({
   name: "core.TimeInterval",
   role: "happening",
@@ -23,7 +18,15 @@ export const TimeInterval = Norn.interfaceType({
     {
       id: "proper_interval",
       message: "starts_at must be strictly before ends_at",
-      expression: Norn.expression(TimeIntervalBounds, (self) => Norn.timestampBefore(self.starts_at, self.ends_at)),
+      classification: "integrity",
+      rule: { ruleId: "proper_interval", ruleVersion: "3", params: {}, output: { kind: "bool" },
+        slice: [{ name: "self", objectType: "core.TimeInterval", key: "triggerObject" }],
+        program: { params: [], body: { lets: [
+          {id: 0, ty: {kind: "instant"}, op: {kind: "read", path: {alias: "self", property: "starts_at"}}},
+          {id: 1, ty: {kind: "instant"}, op: {kind: "read", path: {alias: "self", property: "ends_at"}}},
+          {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "lt", lhs: 0, rhs: 1}},
+        ], result: 2 } },
+      },
     },
   ],
 })

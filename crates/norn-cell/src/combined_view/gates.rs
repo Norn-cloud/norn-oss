@@ -16,9 +16,9 @@ use crate::error::CellError;
 use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::MappingConflict;
 use crate::mapping_identity::IdentityEvidence;
-use crate::read::{LedgerHead, ObjectRecord, PendingObservation, StoreReader};
+use crate::read::{HostReader, LedgerHead, ObjectRecord, PendingObservation};
 use crate::source_cursor::{PendingSourceCapture, SourceCursorRecord};
-use crate::store::CellStore;
+use crate::store::HostStore;
 
 use super::{
     CellViewInput, ExpectedGrainGate, ReconciliationComparison, ReconciliationGate,
@@ -31,7 +31,7 @@ pub(super) type DurableFeedCut = (
 );
 
 pub(super) fn pending_identities<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
 ) -> Result<Vec<(u64, String)>, CellError> {
     Ok(store
         .read()
@@ -127,7 +127,7 @@ fn bundle_records_visible<E: SqlEngine>(
 
 fn verify_visible_pending_candidate<E: SqlEngine>(
     input: &CellViewInput<'_, E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     allowed_evidence: &BTreeSet<String>,
     candidate: PendingCandidate,
 ) -> Result<bool, CellError> {
@@ -246,7 +246,7 @@ pub(super) fn check_missing_feeds(
 }
 
 pub(super) fn durable_feed_cut<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     required_feeds: &[&str],
 ) -> Result<DurableFeedCut, CellError> {
     let reader = store.read();
@@ -298,7 +298,7 @@ pub(super) fn verify_live_frontier<E: SqlEngine>(
 /// Count open data-quality findings strictly over evidence rows the reader may
 /// read (`HOST-READ-2`: visibility precedes data quality).
 pub(super) fn count_open_findings<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     world: &str,
     scope: &str,
     evidence_types: &[&str],
@@ -356,7 +356,7 @@ pub(super) fn count_open_findings<E: SqlEngine>(
 }
 
 fn eval_pinned_transform<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     ctx: &QueryContext,
     head_before: &LedgerHead,
     definition_pin: &str,

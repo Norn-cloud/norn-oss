@@ -31,6 +31,22 @@ pub fn check_markdown_docs(
     check_files(root, baseline, ratchet, &files)
 }
 
+fn check_expression_profile(text: &str, violations: &mut Vec<Violation>) {
+    for marker in [
+        "<!-- profile:start -->",
+        "<!-- profile:end -->",
+        "norn-core/1",
+        "norn-core-decision/1",
+    ] {
+        if !text.contains(marker) {
+            violations.push(violation(
+                "documentation-profile",
+                format!("crates/norn-expr/README.md: missing {marker}"),
+            ));
+        }
+    }
+}
+
 pub(crate) fn check_files(
     root: &Path,
     baseline: &str,
@@ -50,6 +66,10 @@ pub(crate) fn check_files(
         ));
     }
 
+    let links =
+        regex::Regex::new(r"\]\(([^\s():#?]+)(?:[#?][^)]*)?\)").map_err(io::Error::other)?;
+    let scripts = regex::Regex::new(r"(?:`| )(scripts/[a-zA-Z0-9_./-]+\.(?:sh|py))\b")
+        .map_err(io::Error::other)?;
     let mut seen = BTreeSet::new();
     let mut violations = Vec::new();
     for path in files
@@ -75,6 +95,26 @@ pub(crate) fn check_files(
                 format!("{path}: expected a regular file"),
             ));
             continue;
+        }
+        if !path.starts_with("vendor/") && !path.starts_with("third_party/") {
+            let text = std::fs::read_to_string(root.join(path))?;
+            if path == "crates/norn-expr/README.md" {
+                check_expression_profile(&text, &mut violations);
+            }
+            let parent = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
+            for (pattern, base) in [(&links, parent), (&scripts, Path::new(""))] {
+                for capture in pattern.captures_iter(&text) {
+                    if let Some(target) = capture.get(1).map(|m| m.as_str())
+                        && !target.starts_with('/')
+                        && !root.join(base).join(target).try_exists()?
+                    {
+                        violations.push(violation(
+                            "documentation-path",
+                            format!("{path}: missing local target {target}"),
+                        ));
+                    }
+                }
+            }
         }
         let bytes = metadata.len();
         let strict = baseline.shrink_only.get(path);

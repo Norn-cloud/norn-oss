@@ -1036,28 +1036,39 @@ mod caller_slot_tests {
         }
     }
 
-    /// DEV-CONCURRENT-1: two requests in flight on two threads each see
-    /// their own caller, and ending one never ends the other's.
     #[test]
-    fn concurrent_requests_never_see_each_others_caller() {
-        let slot = CallerSlot::default();
-        let (arrived, go) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
-        std::thread::scope(|scope| {
-            for subject in ["alice", "bob"] {
-                let (slot, arrived, go) = (&slot, &arrived, &go);
-                scope.spawn(move || {
-                    slot.record(Some(caller(subject)));
-                    arrived.wait();
-                    assert_eq!(
-                        slot.current().map(|c| c.subject_id),
-                        Some(subject.to_owned())
-                    );
-                    go.wait();
-                    slot.record(None);
-                    assert_eq!(slot.current(), None);
-                });
-            }
+    fn caller_slots_match_thread_local_request_histories() {
+        crate::property::assert_hegel(8, |case| {
+            let count = case.draw(
+                norn_testkit::hegel::generators::integers::<usize>()
+                    .min_value(2)
+                    .max_value(6),
+            );
+            let slot = CallerSlot::default();
+            let barrier = std::sync::Barrier::new(count);
+            std::thread::scope(|scope| {
+                for id in 0..count {
+                    let (slot, barrier) = (&slot, &barrier);
+                    scope.spawn(move || {
+                        let subject = format!("user-{id}");
+                        slot.record(Some(caller(&subject)));
+                        let mut seen = Vec::new();
+                        for turn in 0..=count {
+                            barrier.wait();
+                            seen.push(slot.current().map(|c| c.subject_id));
+                            barrier.wait();
+                            if id == turn {
+                                slot.record(None);
+                            }
+                        }
+                        let model: Vec<_> = (0..=count)
+                            .map(|turn| (turn <= id).then(|| subject.clone()))
+                            .collect();
+                        assert_eq!(seen, model, "{count} callers, caller {id}");
+                    });
+                }
+            });
+            assert_eq!(slot.current(), None);
         });
-        assert_eq!(slot.current(), None, "this thread recorded nobody");
     }
 }

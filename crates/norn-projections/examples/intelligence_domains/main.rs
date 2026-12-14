@@ -19,17 +19,32 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+type DomainCase = (fn() -> Result<Domain>, oracle::Answers);
+
+fn cases() -> [DomainCase; 3] {
+    [
+        (domains::staffing, oracle::STAFFING),
+        (domains::procurement, oracle::PROCUREMENT),
+        (domains::collections, oracle::COLLECTIONS),
+    ]
+}
+
+fn reordered(mut domain: Domain, mut key: impl FnMut() -> u64) -> Domain {
+    domain.facts.sort_by_cached_key(|_| key());
+    domain.definitions.sort_by_cached_key(|_| key());
+    domain
+}
+
 fn run() -> Result<Value> {
     let mut reports = Vec::new();
-    for (mut domain, expected) in [
-        (domains::staffing()?, oracle::STAFFING),
-        (domains::procurement()?, oracle::PROCUREMENT),
-        (domains::collections()?, oracle::COLLECTIONS),
-    ] {
-        let report = evaluate(&domain, &expected)?;
-        domain.definitions.reverse();
-        domain.facts.reverse();
-        assert_eq!(report, evaluate(&domain, &expected)?);
+    for (build, expected) in &cases() {
+        let report = evaluate(&build()?, expected)?;
+        let mut countdown = u64::MAX;
+        let reversed = reordered(build()?, || {
+            countdown = countdown.saturating_sub(1);
+            countdown
+        });
+        assert_eq!(report, evaluate(&reversed, expected)?);
         reports.push(report);
     }
     oracle::controls()?;
@@ -73,16 +88,13 @@ fn evaluate(d: &Domain, expected: &oracle::Answers) -> Result<Value> {
 
 #[test]
 fn scoped_domains_match_planted_answers() -> Result<()> {
-    for (mut domain, expected) in [
-        (domains::staffing()?, oracle::STAFFING),
-        (domains::procurement()?, oracle::PROCUREMENT),
-        (domains::collections()?, oracle::COLLECTIONS),
-    ] {
-        let first = serde_json::to_vec(&evaluate(&domain, &expected)?)?;
-        domain.facts.reverse();
-        assert_eq!(first, serde_json::to_vec(&evaluate(&domain, &expected)?)?);
-        domain.definitions.reverse();
-        assert_eq!(first, serde_json::to_vec(&evaluate(&domain, &expected)?)?);
-    }
+    use norn_testkit::hegel::{Hegel, generators as gs};
+    Hegel::new(|tc| {
+        let (build, answers) = &cases()[tc.draw(gs::integers::<usize>().max_value(2))];
+        let shuffled = reordered(build().expect("domain"), || tc.draw(gs::integers::<u64>()));
+        let first = evaluate(&build().expect("domain"), answers).expect("evaluates");
+        assert_eq!(evaluate(&shuffled, answers).expect("evaluates"), first);
+    })
+    .run();
     oracle::controls()
 }

@@ -1,10 +1,12 @@
-//! Governing-law resolution and evaluation on the shared metered expression engine.
+//! Governing-law resolution and evaluation on admitted typed Core.
 use crate::decision_commit::DataQualityRuleClassification;
 use crate::{FactKey, TypeCatalog, cell_host::JsonObject};
-use norn_expr::{TurnFuel, Value};
+use norn_expr::TurnFuel;
+use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, DataQualityOutcome, DataQualityRuleRef, DataQualitySeverity, LawIR,
-    LawResponse, LawSeverity, ObjectTypeName,
+    LawModality, LawResponse, LawSeverity, ObjectTypeName,
 };
 use serde::{Deserialize, de::IntoDeserializer};
 use std::collections::BTreeMap;
@@ -270,9 +272,13 @@ fn inverse_declarations(
     found
 }
 
-pub(crate) fn law_expressions(law: &LawIR) -> impl Iterator<Item = &str> {
+pub(crate) fn law_programs(law: &LawIR) -> impl Iterator<Item = &CoreProgram> {
+    let modality = match &law.modality {
+        LawModality::Until { predicate } => Some(predicate),
+        LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => None,
+    };
     let response = match &law.response {
-        LawResponse::Predicate { expression } => Some(expression.as_str()),
+        LawResponse::Predicate { expression } => Some(expression),
         LawResponse::Invariant { .. }
         | LawResponse::Action { .. }
         | LawResponse::Transition { .. }
@@ -281,92 +287,217 @@ pub(crate) fn law_expressions(law: &LawIR) -> impl Iterator<Item = &str> {
     law.condition
         .iter()
         .chain(law.exceptions.iter().map(|exception| &exception.condition))
-        .map(norn_ir::ZenExpression::as_str)
+        .chain(modality)
         .chain(response)
 }
 
+/// Every read or presence-check path in `program`, recording every declared
+/// `Op::Read` type seen for the path (empty when the path is only checked by
+/// `Op::Exists`).
+pub(crate) fn program_reads(program: &CoreProgram) -> BTreeMap<ReadPath, Vec<CoreType>> {
+    fn visit(block: &Block, out: &mut BTreeMap<ReadPath, Vec<CoreType>>) {
+        for binding in &block.lets {
+            match &binding.op {
+                Op::Read { path } => {
+                    out.entry(path.clone())
+                        .or_default()
+                        .push(binding.ty.clone());
+                }
+                Op::Exists { path } => {
+                    out.entry(path.clone()).or_default();
+                }
+                Op::If {
+                    then, otherwise, ..
+                } => {
+                    visit(then, out);
+                    visit(otherwise, out);
+                }
+                Op::Fold { step, .. } => visit(step, out),
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::ScaledBinary { .. }
+                | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
+                | Op::ListConcat { .. }
+                | Op::Tally { .. }
+                | Op::Field { .. }
+                | Op::Declassify { .. }
+                | Op::Endorse { .. }
+                | Op::ReadSetting { .. } => {}
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    visit(&program.body, &mut out);
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            if let Some(guard) = &arm.guard {
+                visit(guard, &mut out);
+            }
+            visit(&arm.body, &mut out);
+        }
+    }
+    out
+}
+
+fn declared_link<'a>(
+    catalog: &TypeCatalog<'a>,
+    owner: &ObjectTypeName,
+    id: &str,
+) -> Option<&'a norn_ir::Link> {
+    catalog.ancestry(owner).into_iter().find_map(|definition| {
+        catalog
+            .declared_links(&definition.name)
+            .into_iter()
+            .find(|link| link.id.as_str() == id)
+    })
+}
+
+fn member_is_link(catalog: &TypeCatalog<'_>, owner: &ObjectTypeName, member: &str) -> bool {
+    declared_link(catalog, owner, member).is_some()
+        || (!catalog.contains(owner)
+            && catalog.object_type_names().iter().any(|candidate| {
+                catalog.implements(candidate, owner.as_str())
+                    && declared_link(catalog, candidate, member).is_some()
+            }))
+}
+
+fn classify_hop_read(
+    catalog: &TypeCatalog<'_>,
+    subject: &ObjectTypeName,
+    law_id: &str,
+    path: &ReadPath,
+) -> Result<LinkRead, LawEvaluationError> {
+    match path.hops.as_slice() {
+        [hop] => {
+            let first = hop.as_str();
+            let member = path.property.as_str();
+            if let Some(link) = declared_link(catalog, subject, first) {
+                if link.cardinality.to == norn_ir::Multiplicity::One {
+                    if member_is_link(catalog, &link.target, member) {
+                        return Err(LawEvaluationError::Unsupported(format!(
+                            "{law_id}: LAW-LINK-1 reads one to-one link and its target's properties"
+                        )));
+                    }
+                    return Ok(LinkRead::Forward(link.id.as_str().to_owned()));
+                }
+                return Err(LawEvaluationError::Unsupported(format!(
+                    "{law_id}: LAW-LINK-MANY-1 reads a to-many link at alias `self` with no hops"
+                )));
+            }
+            if !inverse_declarations(catalog, subject, first).is_empty() {
+                return Err(LawEvaluationError::Unsupported(format!(
+                    "{law_id}: LAW-LINK-MANY-1 reads an inverse role at alias `self` with no hops"
+                )));
+            }
+            Err(LawEvaluationError::Unsupported(format!(
+                "{law_id}: LAW-LINK-1 reads one to-one link and its target's properties"
+            )))
+        }
+        [first, _, ..] => {
+            let first = first.as_str();
+            let reason = if declared_link(catalog, subject, first)
+                .is_some_and(|link| link.cardinality.to == norn_ir::Multiplicity::Many)
+            {
+                "LAW-LINK-MANY-1 reads a to-many link and its targets' own properties"
+            } else if !inverse_declarations(catalog, subject, first).is_empty() {
+                "LAW-LINK-MANY-1 reads an inverse role and its sources' own properties"
+            } else {
+                "LAW-LINK-1 reads one to-one link and its target's properties"
+            };
+            Err(LawEvaluationError::Unsupported(format!(
+                "{law_id}: {reason}"
+            )))
+        }
+        [] => Err(LawEvaluationError::Unsupported(format!(
+            "{law_id}: LAW-LINK-1 reads one to-one link and its target's properties"
+        ))),
+    }
+}
+
 /// LAW-LINK-1 / LAW-LINK-MANY-1: the links of `subject` a law reads, in
-/// order: a declared to-one forward link and its target's properties, a
-/// declared to-many forward link and its targets' own properties, or an
-/// inverse role and its sources' own properties. Any second hop refuses.
+/// order: a declared to-one forward link (`Exists` at alias `self`, no hops,
+/// or one-hop target properties), a declared to-many forward link as a
+/// bounded `List<Record>` at alias `self` with no hops, or an inverse role as
+/// a bounded `List<Record>` at alias `self` with no hops. Any second hop or
+/// unsupported link encoding refuses.
 ///
 /// # Errors
-/// An unparsable expression or a second-hop link traversal.
+/// A second-hop link traversal or unsupported link read encoding.
 pub fn law_link_reads(
     catalog: &TypeCatalog<'_>,
     subject: &ObjectTypeName,
     law: &LawIR,
 ) -> Result<Vec<LinkRead>, LawEvaluationError> {
-    let declared = |owner: &ObjectTypeName, id: &str| {
-        catalog.ancestry(owner).into_iter().find_map(|definition| {
-            catalog
-                .declared_links(&definition.name)
-                .into_iter()
-                .find(|link| link.id.as_str() == id)
-        })
-    };
-    let member_is_link = |owner: &ObjectTypeName, member: &str| {
-        declared(owner, member).is_some()
-            || (!catalog.contains(owner)
-                && catalog.object_type_names().iter().any(|candidate| {
-                    catalog.implements(candidate, owner.as_str())
-                        && declared(candidate, member).is_some()
-                }))
-    };
     let mut reads = std::collections::BTreeSet::new();
-    for text in law_expressions(law) {
-        let paths = norn_expr::expression_read_paths(text, "self")
-            .map_err(|error| LawEvaluationError::Invalid(format!("{}: {error}", law.id)))?;
-        let elements = norn_expr::expression_element_paths(text, "self")
-            .map_err(|error| LawEvaluationError::Invalid(format!("{}: {error}", law.id)))?;
-        let collection_has_hop = |first: &String, path: &[String], target: &ObjectTypeName| {
-            let hops = elements
-                .get(std::slice::from_ref(first))
-                .is_some_and(|elem| {
-                    elem.iter().any(|read| {
-                        read.first()
-                            .is_none_or(|member| member_is_link(target, member))
-                    })
-                });
-            hops || path
-                .get(1)
-                .is_some_and(|member| member_is_link(target, member))
+    for program in law_programs(law) {
+        let collection_invalid = |types: &[CoreType], target: &ObjectTypeName| {
+            types.is_empty()
+                || types.iter().any(|ty| {
+                    !matches!(
+                        ty,
+                        CoreType::List { elem, .. }
+                            if matches!(
+                                elem.as_ref(),
+                                CoreType::Record { members }
+                                    if !members.keys().any(|member| member_is_link(catalog, target, member))
+                            )
+                    )
+                })
         };
-        for path in paths {
-            let Some(first) = path.first() else {
+        for (path, types) in program_reads(program) {
+            if path.alias != "self" {
                 continue;
-            };
-            if let Some(link) = declared(subject, first) {
+            }
+            if !path.hops.is_empty() {
+                reads.insert(classify_hop_read(catalog, subject, &law.id, &path)?);
+                continue;
+            }
+            let first = path.property.as_str();
+            if let Some(link) = declared_link(catalog, subject, first) {
                 if link.cardinality.to == norn_ir::Multiplicity::One {
-                    let second_hop = path
-                        .get(1)
-                        .is_some_and(|member| member_is_link(&link.target, member));
-                    if second_hop {
+                    if !types.is_empty() {
                         return Err(LawEvaluationError::Unsupported(format!(
-                            "{}: LAW-LINK-1 reads one to-one link and its target's properties",
+                            "{}: LAW-LINK-1 checks bare to-one link presence via `exists` or reads target properties in one hop",
                             law.id
                         )));
                     }
                     reads.insert(LinkRead::Forward(link.id.as_str().to_owned()));
                     continue;
                 }
-                if collection_has_hop(first, &path, &link.target) {
+                if collection_invalid(&types, &link.target) {
                     return Err(LawEvaluationError::Unsupported(format!(
-                        "{}: LAW-LINK-MANY-1 reads a to-many link and its targets' own properties",
+                        "{}: LAW-LINK-MANY-1 reads a to-many link as a bounded list of target property records",
                         law.id
                     )));
                 }
                 reads.insert(LinkRead::ForwardMany(link.id.as_str().to_owned()));
             }
             for (source, link) in inverse_declarations(catalog, subject, first) {
-                if collection_has_hop(first, &path, &source) {
+                if collection_invalid(&types, &source) {
                     return Err(LawEvaluationError::Unsupported(format!(
-                        "{}: LAW-LINK-MANY-1 reads an inverse role and its sources' own properties",
+                        "{}: LAW-LINK-MANY-1 reads an inverse role as a bounded list of source property records",
                         law.id
                     )));
                 }
                 reads.insert(LinkRead::Inverse {
-                    role: first.clone(),
+                    role: first.to_owned(),
                     source,
                     link,
                 });
@@ -489,71 +620,6 @@ pub fn reaches(
         || catalog.implements(target, declared.as_str())
 }
 
-/// DIAG-REASON-1: the stored values a law read, by path: its subject's own
-/// properties (`total`) and, through a to-one link, its target's
-/// (`ledger_entry.amount`). A refusal discloses them as its operands.
-fn law_operands(
-    law: &LawIR,
-    subject: &JsonObject,
-    targets: &std::collections::BTreeMap<String, JsonObject>,
-    sources: &std::collections::BTreeMap<String, Vec<JsonObject>>,
-) -> std::collections::BTreeMap<String, norn_ir::RuntimeValue> {
-    let mut operands = std::collections::BTreeMap::new();
-    for text in law_expressions(law) {
-        let Ok(paths) = norn_expr::expression_read_paths(text, "self") else {
-            continue;
-        };
-        for path in paths {
-            if path.first().is_some_and(|role| sources.contains_key(role)) {
-                continue;
-            }
-            let value = match path.as_slice() {
-                [property] => subject.get(property),
-                [link, property] => targets.get(link).and_then(|target| target.get(property)),
-                [] | [_, _, _, ..] => None,
-            };
-            if let Some(value) = value {
-                operands.insert(path.join("."), value.clone());
-            }
-        }
-        let Ok(elements) = norn_expr::expression_element_paths(text, "self") else {
-            continue;
-        };
-        for (collection, reads) in elements {
-            let [role] = collection.as_slice() else {
-                continue;
-            };
-            let Some(rows) = sources.get(role) else {
-                continue;
-            };
-            for read in reads {
-                let [property] = read.as_slice() else {
-                    continue;
-                };
-                let values = rows
-                    .iter()
-                    .map(|row| row.get(property).cloned().unwrap_or_default())
-                    .collect();
-                operands.insert(
-                    format!("{role}.{property}"),
-                    norn_ir::RuntimeValue::Array(values),
-                );
-            }
-        }
-    }
-    operands
-}
-
-/// The expression object of stored values.
-fn expr_object(values: &JsonObject) -> Result<Value, LawEvaluationError> {
-    values
-        .iter()
-        .map(|(name, value)| crate::decision_commit::expr_value(value).map(|v| (name.clone(), v)))
-        .collect::<Result<_, _>>()
-        .map(Value::Object)
-        .map_err(LawEvaluationError::Invalid)
-}
-
 /// The invariant outcome and owner pin from the evaluated definition snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundInvariantFailure {
@@ -672,15 +738,6 @@ pub fn law_rule(
     }
     invariant_binding(catalog, subject, law)?;
     Ok((law.clone(), pin(artifact, law)?))
-}
-
-/// MANIFEST-LAWS-1: a law or invariant source over one row bound to `self`,
-/// as the bounded row tree a set-based evaluator lowers, or `None` when the
-/// source uses anything outside that subset (VIEW-ENGINE-1). A `None` law is
-/// decided by the per-row evaluator alone.
-#[must_use]
-pub fn law_row_tree(source: &str) -> Option<norn_expr::RowExpr> {
-    norn_expr::row_expression(source, "self").ok().flatten()
 }
 
 fn supported(law: &LawIR) -> bool {
@@ -888,20 +945,21 @@ pub fn evaluate_linked_with_audit(
     eval::evaluate_linked_with_audit(catalog, key, values, links, remaining)
 }
 
-/// Evaluate a bounded candidate predicate over an exploration row bound as `self`.
-pub fn evaluate_candidate_predicate(text: &str, values: &JsonObject) -> Result<bool, String> {
-    let context = Value::object([(
-        "self",
-        expr_object(values).map_err(|error| error.to_string())?,
-    )]);
-    let expression = norn_expr::Expression::compile(text).map_err(|error| error.to_string())?;
-    let result = TurnFuel::default()
-        .spend(|budget| expression.evaluate_metered(&context, budget))
-        .result
-        .map_err(|error| error.to_string())?;
-    if let Value::Bool(value) = result.value() {
-        Ok(*value)
-    } else {
-        Err("candidate predicate must return a boolean".to_owned())
+/// A total, Boolean Core predicate over direct snapshot reads of `self`.
+/// Admission is independent of row count and shared by every replay attempt.
+pub struct CandidatePredicate(norn_core::AdmittedCore);
+
+impl CandidatePredicate {
+    /// # Errors
+    /// Rejects non-Boolean, partial, parameterized or non-local programs.
+    pub fn admit(program: &norn_ir::v2::core::CoreProgram) -> Result<Self, String> {
+        norn_checker::lifecycle_guard::admit(program).map(Self)
+    }
+
+    /// # Errors
+    /// Rejects missing or ill-typed reads and evaluation faults.
+    pub fn holds(&self, values: &norn_ir::RuntimeObject) -> Result<bool, String> {
+        let mut work = self.0.budget();
+        norn_checker::lifecycle_guard::evaluate_admitted_runtime_row(&self.0, values, &mut work)
     }
 }

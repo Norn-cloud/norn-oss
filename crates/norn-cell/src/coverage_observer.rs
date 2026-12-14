@@ -402,7 +402,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
         commit_seq: u64,
     ) -> BTreeSet<(String, String, String)> {
         let mut violated = BTreeSet::new();
-        let reader = self.inner.store().read();
+        let reader = self.inner.owner().read();
         let Ok(Some(receipt)) = reader.receipt_at(commit_seq) else {
             return violated;
         };
@@ -526,8 +526,8 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
         is_observed: bool,
         finding_violated: &BTreeSet<(String, String, String)>,
     ) {
-        let model = self.inner.store().model();
-        let reader = self.inner.store().read();
+        let model = self.inner.owner().model();
+        let reader = self.inner.owner().read();
         let ctx = SubjectHoldCtx {
             model,
             reader: &reader,
@@ -689,7 +689,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
 }
 
 fn resolve_concrete_key<S: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     key: FactKey,
 ) -> FactKey {
     reader
@@ -703,14 +703,14 @@ fn resolve_concrete_key<S: SqlEngine>(
 
 struct SubjectHoldCtx<'a, S: SqlEngine> {
     model: &'a crate::model::Model,
-    reader: &'a crate::read::StoreReader<'a, S>,
+    reader: &'a crate::read::HostReader<'a, S>,
     is_observed: bool,
     finding_violated: &'a BTreeSet<(String, String, String)>,
 }
 
 fn eval_single_law<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     key: &FactKey,
     effective_values: &JsonObject,
@@ -738,23 +738,22 @@ fn eval_single_law<S: SqlEngine>(
 
 fn evaluate_single_law_hold<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,
     effective_values: &JsonObject,
 ) -> bool {
+    let ok = || {
+        eval_single_law(model, reader, artifact, key, effective_values)
+            .is_some_and(|f| f.is_empty())
+    };
     match &law.response {
         LawResponse::Predicate { .. } => {
-            linked_law_condition_active(model, reader, artifact, law, key, effective_values)
-                && eval_single_law(model, reader, artifact, key, effective_values)
-                    .is_some_and(|failures| failures.is_empty())
+            linked_law_condition_active(model, reader, artifact, law, key, effective_values) && ok()
         }
         LawResponse::Invariant { .. } => {
-            matches!(law.modality, LawModality::Always {})
-                && law.condition.is_none()
-                && eval_single_law(model, reader, artifact, key, effective_values)
-                    .is_some_and(|failures| failures.is_empty())
+            matches!(law.modality, LawModality::Always {}) && law.condition.is_none() && ok()
         }
         LawResponse::Action { .. }
         | LawResponse::Transition { .. }
@@ -764,7 +763,7 @@ fn evaluate_single_law_hold<S: SqlEngine>(
 
 fn linked_law_condition_active<S: SqlEngine>(
     model: &crate::model::Model,
-    reader: &crate::read::StoreReader<'_, S>,
+    reader: &crate::read::HostReader<'_, S>,
     artifact: &norn_ir::ArtifactEnvelope,
     law: &LawIR,
     key: &FactKey,
@@ -773,26 +772,27 @@ fn linked_law_condition_active<S: SqlEngine>(
     if law.condition.is_none() && law.exceptions.is_empty() {
         return true;
     }
-    let mut probe_law = law.clone();
-    probe_law.modality = LawModality::Always {};
-    probe_law.response = LawResponse::Predicate {
-        expression: norn_ir::ZenExpression("false".to_owned()),
+    let probe_law = LawIR {
+        modality: LawModality::Always {},
+        response: LawResponse::Predicate {
+            expression: crate::dataset_laws::false_core_program(),
+        },
+        ..law.clone()
     };
-    let Ok(json_text) = serde_json::to_string(&probe_law) else {
+    let Some(payload) = serde_json::to_string(&probe_law)
+        .ok()
+        .and_then(|s| serde_json::from_str::<JsonValue>(&s).ok())
+        .and_then(|v| ArtifactPayload::from_kind_json(&ArtifactKind::Law, v).ok())
+    else {
         return false;
     };
-    let Ok(json_val) = serde_json::from_str::<JsonValue>(&json_text) else {
-        return false;
+    let probe_env = norn_ir::ArtifactEnvelope {
+        payload,
+        ..artifact.clone()
     };
-    let Ok(payload_val) = ArtifactPayload::from_kind_json(&ArtifactKind::Law, json_val) else {
-        return false;
-    };
-    let mut probe_env = artifact.clone();
-    probe_env.payload = payload_val;
-    eval_single_law(model, reader, &probe_env, key, effective_values).is_some_and(|failures| {
-        failures
-            .iter()
-            .any(|failure| failure.outcome == DataQualityOutcome::NotSatisfied)
+    eval_single_law(model, reader, &probe_env, key, effective_values).is_some_and(|f| {
+        f.iter()
+            .any(|x| x.outcome == DataQualityOutcome::NotSatisfied)
     })
 }
 

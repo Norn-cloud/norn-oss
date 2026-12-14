@@ -1,81 +1,87 @@
-use std::collections::BTreeMap;
-use norn_expr::{EvaluationBudget, Value, decision::{AdmissionError, AdmittedDecision, DecisionError, TypedEvent, ValidatedSlice, evaluate}};
+use super::decision_support::{admit_fixture, typed};
+use norn_expr::decision::{AdmissionError as AE, AdmittedDecision as AD, DecisionError as DE};
+use norn_expr::decision::{TypedEvent, ValidatedSlice, evaluate};
+use norn_expr::{EvaluationBudget as Eb, Value};
 use norn_ir::{FactChange, RuntimeValue};
-use serde_json::{Value as Json, json};
-use super::decision_support::{binding, rule};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const BASE_RULE: &str = include_str!("../fixtures/decision/principal_input_rule.json");
-const ID: &str = "document.review.decide";
-const REVIEWER: Option<&str> = Some("isReviewer");
 
-#[expect(clippy::indexing_slicing, reason = "fixed fixture paths")]
-fn fixture(id: &str, declaration: Option<&str>, column: Option<&str>) -> Json {
-    let mut rule: Json = serde_json::from_str(BASE_RULE).unwrap_or_default();
-    rule["ruleId"] = json!(id);
-    if let Some(name) = column {
-        rule["inputSchema"]["properties"]["principal"] = json!({"type":"object","additionalProperties":false,"required":[name],"properties":{(name):{"type":"boolean"}}});
-        rule["inputSchema"]["required"] = json!(["slice", "event", "principal"]);
-    }
-    if column == Some("isReviewer") {
-        rule["graph"]["nodes"][1]["content"]["rules"][0]["facts"] = json!("[{op:'set', objectType:'document.Document', key:event.document, property:'reviewed', value:principal.isReviewer}]");
-    }
-    if let Some(name) = declaration {
-        rule["principalInputs"] = json!([{"name":name,"kind":{"holdsRole":{"role":"reviewer","at":"resource"}}}]);
-    }
-    rule
+fn admit(variant: &str) -> Result<AD, AE> {
+    admit_fixture(&typed(&format!("/principal/{variant}")))
 }
-fn admit(id: &str, declaration: Option<&str>, column: Option<&str>) -> Result<AdmittedDecision, AdmissionError> { AdmittedDecision::admit(&rule(&fixture(id, declaration, column)), &BTreeMap::new(), binding()) }
-fn typed(decision: &AdmittedDecision) -> TestResult<(ValidatedSlice, TypedEvent)> { Ok((decision.validate_slice(Value::object::<&str>([]))?, decision.type_event(Value::object([("document", Value::from("DOC-1"))]))?)) }
+fn typed_input(decision: &AD) -> TestResult<(ValidatedSlice, TypedEvent)> {
+    let event = Value::object([("document", Value::from("DOC-1"))]);
+    let slice = decision.validate_slice(Value::object::<&str>([]))?;
+    Ok((slice, decision.type_event(event)?))
+}
+fn principal(name: &str, held: Value) -> Value {
+    Value::object([(name, held)])
+}
 
 #[test]
 #[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
 fn declared_principal_columns_require_a_typed_binding() -> TestResult {
-    let decision = admit(ID, REVIEWER, REVIEWER)?;
-    let ((slice, event), budget) = (typed(&decision)?, EvaluationBudget::default());
+    let decision = admit("reviewer")?;
+    let ((slice, event), budget) = (typed_input(&decision)?, Eb::default());
     assert_eq!(decision.principal_inputs().len(), 1);
     let error = evaluate(&decision, &slice, &event, budget).expect_err("missing binding");
-    assert!(matches!(error, DecisionError::PrincipalInputUnavailable { .. }) && error.to_string().starts_with("decision.principal_input_unavailable"));
-    for held in [true, false] {
-        let bound = decision.bind_principal(event.clone(), Value::object([("isReviewer", Value::Bool(held))]))?;
-        assert!(matches!(evaluate(&decision, &slice, &bound, budget)?.output.facts.as_slice(), [FactChange::Set { value, .. }] if *value == RuntimeValue::Bool(held)));
-    }
+    assert!(matches!(error, DE::PrincipalInputUnavailable { .. }));
+    let text = error.to_string();
+    assert!(text.starts_with("decision.principal_input_unavailable"));
+    crate::check_oracle([true, false], |held| -> TestResult {
+        let reviewer = principal("isReviewer", Value::Bool(held));
+        let bound = decision.bind_principal(event.clone(), reviewer)?;
+        let facts = evaluate(&decision, &slice, &bound, budget)?.output.facts;
+        let held = RuntimeValue::Bool(held);
+        assert!(matches!(facts.as_slice(), [FactChange::Set { value, .. }] if *value == held));
+        Ok(())
+    })?;
     let secret = Value::from("secret-role-list");
-    for principal in [Value::object([("isReviewer", secret.clone())]), Value::object([("isReviewer", Value::Bool(true)), ("ownerOf", secret)]), Value::object::<&str>([])] {
-        let error = decision.bind_principal(event.clone(), principal).expect_err("invalid binding");
-        assert!(matches!(&error, DecisionError::PrincipalInputType { path } if path.starts_with("principal")) && !error.to_string().contains("secret"), "{error}");
-    }
+    let both = Value::object([("isReviewer", true.into()), ("ownerOf", secret.clone())]);
+    let empty = Value::object::<&str>([]);
+    crate::check_property([principal("isReviewer", secret), both, empty], |bad| {
+        let bound = decision.bind_principal(event.clone(), bad);
+        let error = bound.expect_err("invalid binding");
+        let typed_refusal =
+            matches!(&error, DE::PrincipalInputType { path } if path.starts_with("principal"));
+        let text = error.to_string();
+        assert!(typed_refusal && !text.contains("secret"), "{error}");
+    });
     Ok(())
 }
 
 #[test]
 #[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
 fn admission_requires_matching_declarations_and_schema() -> TestResult {
-    for (decl, col) in [(None, REVIEWER), (REVIEWER, None), (Some("isOwner"), REVIEWER)] {
-        let error = admit(ID, decl, col).expect_err("unpaired declaration");
-        assert!(matches!(&error, AdmissionError::InvalidSchema { path, .. } if path.contains("principal")));
-    }
-    let decision = admit(ID, None, None)?;
+    crate::check_property(["column_only", "declaration_only", "mismatch"], |variant| {
+        let error = admit(variant).expect_err("unpaired declaration");
+        assert!(matches!(&error, AE::InvalidSchema { path, .. } if path.contains("principal")));
+    });
+    let decision = admit("none")?;
     assert_eq!(decision.principal_inputs(), []);
-    let (slice, event) = typed(&decision)?;
-    assert!(matches!(decision.bind_principal(event.clone(), Value::object([("isReviewer", Value::Bool(true))])), Err(DecisionError::PrincipalInputType { .. })));
-    assert_eq!(evaluate(&decision, &slice, &event, EvaluationBudget::default())?.output.facts, []);
+    let (slice, event) = typed_input(&decision)?;
+    let reviewer = principal("isReviewer", Value::Bool(true));
+    let bound = decision.bind_principal(event.clone(), reviewer);
+    assert!(matches!(bound, Err(DE::PrincipalInputType { .. })));
+    let output = evaluate(&decision, &slice, &event, Eb::default())?.output;
+    assert_eq!(output.facts, []);
     Ok(())
 }
 
 #[test]
 fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
-    let decision = admit(ID, REVIEWER, REVIEWER)?;
-    for (case, other_id, field) in [("foreign_rule", "document.other.decide", "isReviewer"), ("updated_schema", ID, "isOwner")] {
-        let other = admit(other_id, Some(field), Some(field))?;
-        if case == "foreign_rule" {
-            let (_, foreign_event) = typed(&other)?;
-            assert!(matches!(decision.bind_principal(foreign_event, Value::object([("isReviewer", Value::Bool(true))])), Err(DecisionError::InputBinding { .. })));
-        } else {
-            let (slice, event) = typed(&decision)?;
-            let event = other.bind_principal(event, Value::object([(field, Value::Bool(true))]))?;
-            assert!(matches!(evaluate(&decision, &slice, &event, EvaluationBudget::default()), Err(DecisionError::InputBinding { .. })));
-        }
-    }
+    let decision = admit("reviewer")?;
+    let updated = admit("owner")?;
+    crate::check_oracle([true, false], |flag| -> TestResult {
+        let reviewer = principal("isReviewer", Value::Bool(flag));
+        let (_, foreign_event) = typed_input(&admit("foreign")?)?;
+        let bound = decision.bind_principal(foreign_event, reviewer);
+        assert!(matches!(bound, Err(DE::InputBinding { .. })));
+        let (slice, event) = typed_input(&decision)?;
+        let event = updated.bind_principal(event, principal("isOwner", Value::Bool(flag)))?;
+        let result = evaluate(&decision, &slice, &event, Eb::default());
+        assert!(matches!(result, Err(DE::InputBinding { .. })));
+        Ok(())
+    })?;
     Ok(())
 }

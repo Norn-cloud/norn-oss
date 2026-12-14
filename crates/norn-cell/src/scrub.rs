@@ -1,4 +1,4 @@
-//! OPEN-CHECKPOINT-1: bounded post-open history scrub (`CellStore::scrub_step`).
+//! OPEN-CHECKPOINT-1: bounded post-open history scrub (`HostStore::scrub_step`).
 //!
 //! 1. **Receipts**: verifies receipt bodies, lookup columns, loaded digests, RFC 6962
 //!    root, and quantity receipt digest; once done, idempotency misses are proven again.
@@ -14,7 +14,7 @@
 use crate::engine::SqlEngine;
 use crate::open_checkpoint::{self, ExportPin, OpenCheckpoint};
 use crate::quantity::FormatBoundary;
-use crate::{CellError, CellStore, LedgerHead};
+use crate::{CellError, HostStore, LedgerHead};
 
 mod anchor;
 mod durable_event;
@@ -308,7 +308,7 @@ enum StepProgress {
     Done(Option<Box<OpenCheckpoint>>),
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Where the history scrub stands (OPEN-CHECKPOINT-1).
     #[must_use]
     pub fn scrub_status(&self) -> ScrubStatus {
@@ -871,6 +871,7 @@ fn apply_seed_pins(
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::cell::RefCell;
 
     use super::{
@@ -908,8 +909,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn run_phase_verify_history_transitions_and_restart() -> Result<(), CellError> {
+    #[hegel::test(cases(5))]
+    fn scrub_requires_verified_history_before_seeding_each_revision(tc: TestCase) {
+        let revision = draw(&tc, 1u64..100_000);
+        let run = || -> Result<(), CellError> {
+            assert_run_phase_verify_history_transitions_and_restart(revision)?;
+            run_phase_seed_only_requires_verified_pins_before_seeded(revision)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    fn assert_run_phase_verify_history_transitions_and_restart(
+        revision: u64,
+    ) -> Result<(), CellError> {
         let log = RefCell::new(ReceiptLog::new());
         let mut run = Run::new(
             None,
@@ -917,18 +930,22 @@ mod tests {
             head(2, 4),
             None,
             PostReceipts::VerifyHistory,
-            Some(1),
+            Some(revision),
         );
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::Seeded(None), Some(1))),
+            apply_step(&mut run, &log, (StepOutcome::Seeded(None), Some(revision))),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::WakePending, Some(1))),
+            apply_step(&mut run, &log, (StepOutcome::WakePending, Some(revision))),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
-            apply_step(&mut run, &log, (StepOutcome::QuantityTailVerified, Some(1))),
+            apply_step(
+                &mut run,
+                &log,
+                (StepOutcome::QuantityTailVerified, Some(revision))
+            ),
             Err(CellError::LedgerCorrupt { .. })
         ));
 
@@ -943,25 +960,29 @@ mod tests {
                     quantity: "q2".to_owned(),
                     done: true,
                 }),
-                Some(1),
+                Some(revision),
             ),
         )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::History { .. }));
 
-        let step = apply_step(&mut run, &log, (StepOutcome::WakePending, Some(1)))?;
+        let step = apply_step(&mut run, &log, (StepOutcome::WakePending, Some(revision)))?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::History { .. }));
 
         let step = apply_step(
             &mut run,
             &log,
-            (StepOutcome::HistoryVerified(pins()), Some(1)),
+            (StepOutcome::HistoryVerified(pins()), Some(revision)),
         )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::QuantityTail { .. }));
 
-        let step = apply_step(&mut run, &log, (StepOutcome::QuantityTailVerified, Some(1)))?;
+        let step = apply_step(
+            &mut run,
+            &log,
+            (StepOutcome::QuantityTailVerified, Some(revision)),
+        )?;
         assert!(matches!(step, StepProgress::Continue));
         assert!(matches!(run.phase, RunPhase::Seed(SeedState::Ready(_))));
 
@@ -970,11 +991,11 @@ mod tests {
             &log,
             (
                 StepOutcome::Restart {
-                    data_version: Some(2),
+                    data_version: Some(revision.saturating_add(1)),
                     target: head(3, 6),
                     boundary: None,
                 },
-                Some(2),
+                Some(revision.saturating_add(1)),
             ),
         )?;
         assert!(matches!(step, StepProgress::Continue));
@@ -989,8 +1010,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn run_phase_seed_only_requires_verified_pins_before_seeded() -> Result<(), CellError> {
+    fn run_phase_seed_only_requires_verified_pins_before_seeded(
+        revision: u64,
+    ) -> Result<(), CellError> {
         let log = RefCell::new(ReceiptLog::new());
         let mut seed_only = Run::new(
             None,
@@ -998,7 +1020,7 @@ mod tests {
             head(1, 2),
             None,
             PostReceipts::SeedOnly,
-            Some(1),
+            Some(revision),
         );
         assert!(matches!(
             apply_step(
@@ -1012,7 +1034,7 @@ mod tests {
                         quantity: "q1".to_owned(),
                         done: true,
                     }),
-                    Some(1),
+                    Some(revision),
                 ),
             )?,
             StepProgress::Continue
@@ -1022,7 +1044,11 @@ mod tests {
             RunPhase::Seed(SeedState::FoldingDefinitions(_))
         ));
         assert!(matches!(
-            apply_step(&mut seed_only, &log, (StepOutcome::Seeded(None), Some(1))),
+            apply_step(
+                &mut seed_only,
+                &log,
+                (StepOutcome::Seeded(None), Some(revision))
+            ),
             Err(CellError::LedgerCorrupt { .. })
         ));
         assert!(matches!(
@@ -1031,7 +1057,7 @@ mod tests {
                 &log,
                 (
                     StepOutcome::SeedPins(support::SeedDefsStep::Ready(pins())),
-                    Some(1)
+                    Some(revision)
                 ),
             )?,
             StepProgress::Continue
@@ -1045,7 +1071,7 @@ mod tests {
             &log,
             (
                 StepOutcome::Seeded(Some(Box::new(checkpoint(1, 2)))),
-                Some(1),
+                Some(revision),
             ),
         )?;
         assert!(matches!(done, StepProgress::Done(Some(_))));
@@ -1060,6 +1086,7 @@ mod quantity_support;
 #[cfg(test)]
 #[cfg(all(feature = "native", feature = "fault-injection"))]
 mod wake_fault_tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -1071,7 +1098,7 @@ mod wake_fault_tests {
     };
     use crate::test_door::TestCommit as _;
     use crate::{
-        CellStore, CheckpointKey, CommitBatch, FactWriteRow, MAIN_WORLD, Model, StoreOptions,
+        CheckpointKey, CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model, StoreOptions,
     };
 
     fn model() -> Model {
@@ -1085,13 +1112,13 @@ mod wake_fault_tests {
         }
     }
 
-    fn populate(path: &Path) {
-        let mut store = CellStore::open(path, model(), options()).expect("create cell");
+    fn populate(path: &Path, amount: i128) {
+        let mut store = HostStore::open(path, model(), options()).expect("create cell");
         store.bind("scope", "tenant/dev").expect("scope");
         for (logical_time, mut request) in [
             (1, quantity_support::define()),
             (2, quantity_support::post(1, "fund", "fund", 12)),
-            (3, quantity_support::reserve(2, "hold", 7, 1_000)),
+            (3, quantity_support::reserve(2, "hold", amount, 1_000)),
         ] {
             if logical_time == 3 {
                 start_full_scrub(&store);
@@ -1114,7 +1141,7 @@ mod wake_fault_tests {
         }
     }
 
-    fn start_full_scrub(store: &CellStore<impl SqlEngine>) {
+    fn start_full_scrub(store: &HostStore<impl SqlEngine>) {
         let (target, boundary) = store.restart_scrub_target(0).expect("live tail");
         let dv = store.conn.external_data_version().expect("data version");
         store.scrub.borrow_mut().install_test_run(Run::new(
@@ -1135,7 +1162,7 @@ mod wake_fault_tests {
         ));
     }
 
-    fn wake_state(store: &CellStore<impl SqlEngine>) -> String {
+    fn wake_state(store: &HostStore<impl SqlEngine>) -> String {
         let scrub = store.scrub.borrow();
         let run = scrub.active_run().expect("active scrub");
         match &run.phase {
@@ -1155,16 +1182,17 @@ mod wake_fault_tests {
         }
     }
 
-    #[test]
-    fn failed_history_commit_restores_wake_state_and_retries_to_the_same_checkpoint() {
+    #[hegel::test(cases(5))]
+    fn failed_history_commit_restores_wake_state_and_retries_to_the_same_checkpoint(tc: TestCase) {
+        let amount = draw(&tc, 1i128..=12);
         let dir = tempfile::tempdir().expect("directory");
         let retry_path = dir.path().join("retry.sqlite");
         let clean_path = dir.path().join("clean.sqlite");
-        populate(&retry_path);
+        populate(&retry_path, amount);
         std::fs::copy(&retry_path, &clean_path).expect("copy closed cell");
 
         let switch = FaultSwitch::default();
-        let retry = CellStore::from_engine(
+        let retry = HostStore::from_engine(
             FaultEngine::new(
                 NativeEngine::open(&retry_path, options()).expect("engine"),
                 switch.clone(),
@@ -1172,7 +1200,7 @@ mod wake_fault_tests {
             model(),
         )
         .expect("open cell");
-        let clean = CellStore::open(&clean_path, model(), options()).expect("open clean cell");
+        let clean = HostStore::open(&clean_path, model(), options()).expect("open clean cell");
         start_full_scrub(&clean);
 
         let anchor = retry
@@ -1295,13 +1323,14 @@ mod wake_fault_tests {
     /// and nothing restarts) is reloaded and refused when a later wake proves
     /// its facts, exactly as the reloading proof refused it, and no checkpoint
     /// is seeded over it.
-    #[test]
-    fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one() {
+    #[hegel::test(cases(5))]
+    fn a_receipt_buffered_by_an_earlier_wake_is_reauthenticated_by_a_later_one(tc: TestCase) {
+        let tail = draw(&tc, 20u64..48);
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
-        let mut store = CellStore::open(&path, item_model(), options()).expect("create cell");
+        let mut store = HostStore::open(&path, item_model(), options()).expect("create cell");
         store.bind("scope", "tenant/dev").expect("scope");
-        for commit in 1..=20_u64 {
+        for commit in 1..=tail {
             store.commit(&fact_commit(commit)).expect("fact commit");
         }
         start_full_scrub(&store);
@@ -1323,7 +1352,7 @@ mod wake_fault_tests {
         let commit = *buffered
             .first()
             .expect("the wake buffered receipts for later wakes");
-        assert!(commit < 20, "a receipt before the tail: {buffered:?}");
+        assert!(commit < tail, "a receipt before the tail: {buffered:?}");
 
         let seq = SqlValue::Integer(i64::try_from(commit).expect("commit"));
         let rows = store

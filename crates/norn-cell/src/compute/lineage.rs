@@ -4,7 +4,7 @@ use super::{
     refused,
 };
 use crate::{
-    CellError, CellStore, ObjectRecord, engine::SqlEngine,
+    CellError, HostStore, ObjectRecord, engine::SqlEngine,
     source_provenance::InstanceSourceProvenance,
 };
 use norn_checker::metric::compute::QuestionPlan;
@@ -135,7 +135,7 @@ pub struct NumericTrace {
     pub contributions: Vec<NumericContribution>,
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// LINEAGE-SUM-1 / DATA-LINEAGE: resolve exact numeric membership in one transaction.
     /// The host supplies current population visibility and permission to reveal *all*
     /// canonical properties of each member. Otherwise values are visibly restricted.

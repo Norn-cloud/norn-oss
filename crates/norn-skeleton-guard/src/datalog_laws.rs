@@ -1,7 +1,7 @@
-//! Declarative Datalog architectural & state-machine laws compiled from `LAWS.toml` via `datafox`.
+//! Declarative Datalog architectural & state-machine laws compiled from the typed law registry via `datafox`.
 //!
 //! Feeds structured facts extracted from:
-//! 1. `crates/*/boundary.toml` + `crates/*/Cargo.toml` (`crate_dep`, `norn_crate`,
+//! 1. the typed boundary registry + `crates/*/Cargo.toml` (`crate_dep`, `norn_crate`,
 //!    `crate_ring`, `non_zero_ring`, `allowed_norn`), and
 //! 2. Auto-extracted Rust state-machine enums (`sm_state`, `sm_initial`,
 //!    `sm_terminal`, `sm_edge`) from production `crates/*/src/**/*.rs` files
@@ -10,15 +10,13 @@
 //!    trait hooks and overrides, cross-crate references)
 //!
 //! into `datafox::InMemoryStorage`, then compiles and evaluates every
-//! `[[datalog_law]]` declared in `LAWS.toml`.
+//! Datalog law declared in the typed law registry.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use datafox::{InMemoryStorage, Value, parse_program};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use syn::{Expr, Item, Pat, Type};
 use walkdir::WalkDir;
@@ -29,14 +27,6 @@ use crate::production_ast::{
 };
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
-
-#[derive(Deserialize)]
-struct BoundaryManifest {
-    name: String,
-    ring: String,
-    #[serde(default)]
-    allowed_norn: Vec<String>,
-}
 
 fn direct_deps(manifest: &toml::Value) -> Vec<String> {
     let mut deps = BTreeSet::new();
@@ -90,69 +80,46 @@ fn load_crate_facts(
     root: &Path,
     storage: &mut InMemoryStorage,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let crates_dir = root.join("crates");
-    let entries =
-        fs::read_dir(&crates_dir).map_err(|err| format!("read {}: {err}", crates_dir.display()))?;
-
-    let mut dirs = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("read {}: {err}", crates_dir.display()))?;
-        let path = entry.path();
-        if path.is_dir()
-            && path.join("boundary.toml").is_file()
-            && path.join("Cargo.toml").is_file()
-        {
-            dirs.push(path);
-        }
-    }
-    dirs.sort();
-
     let mut normal_deps = BTreeMap::new();
-    for dir in dirs {
-        let boundary_path = dir.join("boundary.toml");
-        let boundary: BoundaryManifest = toml::from_str(&read(&boundary_path)?)
-            .map_err(|err| format!("parse {}: {err}", boundary_path.display()))?;
+    for boundary in crate::boundaries::all() {
+        let dir = root.join("crates").join(boundary.name);
+        if !dir.join("Cargo.toml").is_file() {
+            continue;
+        }
         let cargo_path = dir.join("Cargo.toml");
         let manifest: toml::Value = toml::from_str(&read(&cargo_path)?)
             .map_err(|err| format!("parse {}: {err}", cargo_path.display()))?;
 
         let name = boundary.name;
-        storage.insert("norn_crate", vec![Value::string(name.as_str())]);
+        let ring = format!("{:?}", boundary.ring);
+        storage.insert("norn_crate", vec![Value::string(name)]);
         storage.insert(
             "crate_ring",
-            vec![
-                Value::string(name.as_str()),
-                Value::string(boundary.ring.as_str()),
-            ],
+            vec![Value::string(name), Value::string(ring.as_str())],
         );
-        if boundary.ring != "Zero" {
-            storage.insert("non_zero_ring", vec![Value::string(name.as_str())]);
+        if boundary.ring != crate::Ring::Zero {
+            storage.insert("non_zero_ring", vec![Value::string(name)]);
         }
-        for allowed in boundary.allowed_norn {
+        for &allowed in boundary.allowed_norn {
             storage.insert(
                 "allowed_norn",
-                vec![
-                    Value::string(name.as_str()),
-                    Value::string(allowed.as_str()),
-                ],
+                vec![Value::string(name), Value::string(allowed)],
             );
         }
         for dep in direct_deps(&manifest) {
             storage.insert(
                 "crate_dep",
-                vec![Value::string(name.as_str()), Value::string(dep.as_str())],
+                vec![Value::string(name), Value::string(dep.as_str())],
             );
         }
         let keys = normal_dep_keys(&manifest);
         for key in &keys {
             storage.insert(
                 "crate_normal_dep",
-                vec![Value::string(name.as_str()), Value::string(key.as_str())],
+                vec![Value::string(name), Value::string(key.as_str())],
             );
         }
-        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
-            normal_deps.insert(dir_name.to_owned(), keys);
-        }
+        normal_deps.insert(name.to_owned(), keys);
     }
     Ok(normal_deps)
 }
@@ -366,16 +333,22 @@ fn collect_helper_variants(
     fn_variants
 }
 
-fn extract_state_machines_from_file(
-    rel_path: &str,
-    source: &str,
-    storage: &mut InMemoryStorage,
-) -> Result<(), String> {
-    if !source.contains("fn is_terminal") {
-        return Ok(());
-    }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct SourceFacts {
+    machines: Vec<Machine>,
+    writes_outbox: bool,
+    reads_env: bool,
+}
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Machine {
+    name: String,
+    states: Vec<String>,
+    terminals: BTreeSet<String>,
+    edges: BTreeSet<(String, String)>,
+}
+
+fn state_machines(file: &syn::File) -> Vec<Machine> {
     let mut enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for item in &file.items {
         if let Item::Enum(en) = item
@@ -422,28 +395,13 @@ fn extract_state_machines_from_file(
         }
     }
 
+    let mut result = Vec::new();
     for (name, terminals) in machines {
         let Some(var_list) = enums.get(&name) else {
             continue;
         };
         let variants: BTreeSet<String> = var_list.iter().cloned().collect();
-        let machine = Value::string(format!("{rel_path}::{name}"));
-        for v in var_list {
-            storage.insert("sm_state", vec![machine.clone(), Value::string(v.as_str())]);
-        }
-        if let Some(first) = var_list.first() {
-            storage.insert(
-                "sm_initial",
-                vec![machine.clone(), Value::string(first.as_str())],
-            );
-        }
-        for t in &terminals {
-            storage.insert(
-                "sm_terminal",
-                vec![machine.clone(), Value::string(t.as_str())],
-            );
-        }
-        let fn_variants = collect_helper_variants(&file, &name, &variants);
+        let fn_variants = collect_helper_variants(file, &name, &variants);
         let mut walker = EdgeWalker {
             enum_name: &name,
             variants: &variants,
@@ -451,15 +409,70 @@ fn extract_state_machines_from_file(
             enclosing_tos: BTreeSet::new(),
             edges: BTreeSet::new(),
         };
-        walker.visit_file(&file);
-        for (from, to) in walker.edges {
-            storage.insert(
-                "sm_edge",
-                vec![machine.clone(), Value::string(from), Value::string(to)],
-            );
+        walker.visit_file(file);
+        result.push(Machine {
+            edges: walker.edges,
+            name,
+            states: var_list.clone(),
+            terminals,
+        });
+    }
+    result
+}
+
+impl SourceFacts {
+    /// Keep facts independent of file names. A moved file can reuse the same content hash.
+    pub(crate) fn scan(source: &str, file: &syn::File) -> Self {
+        Self {
+            machines: if source.contains("fn is_terminal") {
+                state_machines(file)
+            } else {
+                Vec::new()
+            },
+            writes_outbox: has_outbox_sql_write(source, file),
+            reads_env: has_ambient_env_read(source, file),
         }
     }
-    Ok(())
+
+    fn insert(&self, path: &str, storage: &mut InMemoryStorage) {
+        if self.writes_outbox {
+            storage.insert("outbox_sql_write", vec![Value::string(path)]);
+        }
+        if self.reads_env {
+            storage.insert("ambient_env_read", vec![Value::string(path)]);
+        }
+        for facts in &self.machines {
+            let machine = Value::string(format!("{path}::{}", facts.name));
+            for state in &facts.states {
+                storage.insert(
+                    "sm_state",
+                    vec![machine.clone(), Value::string(state.as_str())],
+                );
+            }
+            if let Some(first) = facts.states.first() {
+                storage.insert(
+                    "sm_initial",
+                    vec![machine.clone(), Value::string(first.as_str())],
+                );
+            }
+            for state in &facts.terminals {
+                storage.insert(
+                    "sm_terminal",
+                    vec![machine.clone(), Value::string(state.as_str())],
+                );
+            }
+            for (from, to) in &facts.edges {
+                storage.insert(
+                    "sm_edge",
+                    vec![
+                        machine.clone(),
+                        Value::string(from.as_str()),
+                        Value::string(to.as_str()),
+                    ],
+                );
+            }
+        }
+    }
 }
 
 fn is_outbox_sql_write(lit: &str) -> bool {
@@ -488,14 +501,13 @@ impl<'ast> Visit<'ast> for OutboxSqlVisitor {
     }
 }
 
-fn has_outbox_sql_write(rel_path: &str, source: &str) -> Result<bool, String> {
+fn has_outbox_sql_write(source: &str, file: &syn::File) -> bool {
     if !source.contains("_norn_outbox") && !source.contains("{OUTBOX}") {
-        return Ok(false);
+        return false;
     }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
     let mut visitor = OutboxSqlVisitor { found: false };
-    visitor.visit_file(&file);
-    Ok(visitor.found)
+    visitor.visit_file(file);
+    visitor.found
 }
 
 #[derive(Default)]
@@ -559,138 +571,84 @@ impl<'ast> Visit<'ast> for AmbientEnvVisitor {
     }
 }
 
-fn has_ambient_env_read(rel_path: &str, source: &str) -> Result<bool, String> {
+fn has_ambient_env_read(source: &str, file: &syn::File) -> bool {
     if !source.contains("env") || (!source.contains("var") && !source.contains("env::*")) {
-        return Ok(false);
+        return false;
     }
-    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
     let mut visitor = AmbientEnvVisitor::default();
-    visitor.visit_file(&file);
-    Ok(visitor.found)
+    visitor.visit_file(file);
+    visitor.found
 }
 
-#[derive(Default)]
-struct FileScanResult {
-    sm_sources: Vec<(String, String)>,
-    outbox_sql_writes: Vec<String>,
-    ambient_env: Vec<String>,
-    used_deps: BTreeSet<(String, String)>,
-}
-
-fn scan_source_file(
-    rel_str: &str,
-    path: &Path,
-    normal_deps: &BTreeMap<String, Vec<String>>,
-    out: &mut FileScanResult,
-) -> Result<(), String> {
-    let source = read(path)?;
-    if let Some(crate_dir) = rel_str
-        .strip_prefix("crates/")
-        .and_then(|rest| rest.split('/').next())
-        && let Some(deps) = normal_deps.get(crate_dir)
-    {
-        for dep in deps {
-            let ident = dep.replace('-', "_");
-            if contains_ident(&source, &ident) {
-                out.used_deps.insert((crate_dir.to_owned(), dep.clone()));
-            }
-            if dep == "hegeltest" && contains_ident(&source, "hegel") {
-                out.used_deps
-                    .insert((crate_dir.to_owned(), "hegel".to_owned()));
-            }
-        }
-    }
-    if rel_str.contains("/src/")
-        && !rel_str.starts_with("crates/norn-skeleton-guard/")
-        && !rel_str.ends_with("_tests.rs")
-        && !rel_str.ends_with("_test.rs")
-        && !rel_str.ends_with("/tests.rs")
-    {
-        if source.contains("fn is_terminal") {
-            out.sm_sources.push((rel_str.to_owned(), source.clone()));
-        }
-        if has_outbox_sql_write(rel_str, &source)? {
-            out.outbox_sql_writes.push(rel_str.to_owned());
-        }
-        if has_ambient_env_read(rel_str, &source)? {
-            out.ambient_env.push(rel_str.to_owned());
-        }
-    }
-    Ok(())
-}
-
+/// Read declarations on every run so a manifest edit cannot reuse stale dependency facts.
+/// A crate reference is existential. Once found, later files cannot change that tuple.
 fn load_source_facts(
     root: &Path,
-    normal_deps: &BTreeMap<String, Vec<String>>,
+    normal_deps: BTreeMap<String, Vec<String>>,
+    summaries: &crate::ci::cache::Summaries,
     storage: &mut InMemoryStorage,
 ) -> Result<(), String> {
-    let crates_dir = root.join("crates");
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for entry in WalkDir::new(&crates_dir).into_iter().filter_map(Result::ok) {
+    let mut remaining: BTreeMap<_, Vec<_>> = normal_deps
+        .into_iter()
+        .map(|(name, mut deps)| {
+            if deps.iter().any(|key| key == "hegeltest") {
+                deps.push("hegel".to_owned());
+            }
+            let names = deps
+                .into_iter()
+                .map(|key| (key.replace('-', "_"), key))
+                .collect();
+            (name, names)
+        })
+        .collect();
+    for entry in WalkDir::new(root.join("crates")).sort_by_file_name() {
+        let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
-        if !path.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
+        if path.extension().is_none_or(|ext| ext != "rs") || !path.is_file() {
             continue;
         }
-        let Ok(rel) = path.strip_prefix(root) else {
-            continue;
-        };
+        let rel = path.strip_prefix(root).map_err(|err| err.to_string())?;
         let rel_str = rel.display().to_string();
-        if rel_str.contains("/src/") || rel_str.ends_with("/build.rs") {
-            files.push((rel_str, path.to_path_buf()));
+        if !rel_str.contains("/src/") && !rel_str.ends_with("/build.rs") {
+            continue;
         }
-    }
-
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(files.len().max(1));
-    let next_idx = AtomicUsize::new(0);
-    let results: Result<Vec<FileScanResult>, String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| -> Result<FileScanResult, String> {
-                    let mut local = FileScanResult::default();
-                    loop {
-                        let start = next_idx.fetch_add(32, Ordering::Relaxed);
-                        if start >= files.len() {
-                            break;
-                        }
-                        let end = start.saturating_add(32).min(files.len());
-                        for (rel_str, path) in files.get(start..end).unwrap_or_default() {
-                            scan_source_file(rel_str, path, normal_deps, &mut local)?;
-                        }
-                    }
-                    Ok(local)
-                })
-            })
-            .collect();
-        let mut all = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let chunk = handle
-                .join()
-                .map_err(|_panic| "datalog_laws worker panicked".to_owned())??;
-            all.push(chunk);
+        let mut source = None;
+        if let Some(krate) = rel_str
+            .strip_prefix("crates/")
+            .and_then(|rest| rest.split('/').next())
+            && let Some(deps) = remaining.get_mut(krate)
+            && !deps.is_empty()
+        {
+            let text = read(path)?;
+            deps.retain(|(ident, dep)| {
+                if !contains_ident(&text, ident) {
+                    return true;
+                }
+                storage.insert(
+                    "crate_ident_ref",
+                    vec![Value::string(krate), Value::string(dep.as_str())],
+                );
+                false
+            });
+            source = Some(text);
         }
-        Ok(all)
-    });
-
-    for chunk in results? {
-        for (rel_str, source) in chunk.sm_sources {
-            extract_state_machines_from_file(&rel_str, &source, storage)?;
+        if !rel_str.contains("/src/")
+            || rel_str.starts_with("crates/norn-skeleton-guard/")
+            || rel_str.ends_with("_tests.rs")
+            || rel_str.ends_with("_test.rs")
+            || rel_str.ends_with("/tests.rs")
+        {
+            continue;
         }
-        for file in chunk.outbox_sql_writes {
-            storage.insert("outbox_sql_write", vec![Value::string(file.as_str())]);
-        }
-        for file in chunk.ambient_env {
-            storage.insert("ambient_env_read", vec![Value::string(file.as_str())]);
-        }
-        for (crate_name, ident) in chunk.used_deps {
-            storage.insert(
-                "crate_ident_ref",
-                vec![
-                    Value::string(crate_name.as_str()),
-                    Value::string(ident.as_str()),
-                ],
-            );
+        if let Some(summary) = summaries.get(rel) {
+            summary.facts.datalog.insert(&rel_str, storage);
+        } else {
+            let text = match source {
+                Some(text) => text,
+                None => read(path)?,
+            };
+            let syntax = syn::parse_file(&text).map_err(|err| format!("parse {rel_str}: {err}"))?;
+            SourceFacts::scan(&text, &syntax).insert(&rel_str, storage);
         }
     }
     Ok(())
@@ -727,68 +685,223 @@ fn leak_rule_name(rule: &str) -> &'static str {
     }
 }
 
-/// Compile and evaluate all `[[datalog_law]]` rules from `LAWS.toml` via `datafox`.
+/// Compile and evaluate all typed Datalog laws via `datafox`.
 ///
 /// # Errors
 ///
-/// Returns an error if `LAWS.toml`, a manifest, or a Datalog program fails to parse/evaluate.
-pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Result<Vec<Violation>, String> {
-    let manifest: Manifest =
-        toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
-
+/// Returns an error if a Cargo manifest or a Datalog program fails to parse/evaluate.
+pub(crate) fn check(
+    root: &Path,
+    graph: &ModuleGraph<'_>,
+    summaries: &crate::ci::cache::Summaries,
+    manifest: &Manifest,
+) -> Result<Vec<Violation>, String> {
     let mut storage = InMemoryStorage::new();
     let normal_deps = load_crate_facts(root, &mut storage)?;
-    load_source_facts(root, &normal_deps, &mut storage)?;
+    load_source_facts(root, normal_deps, summaries, &mut storage)?;
     crate::datalog_wiring::load(graph, &mut storage);
-    evaluate(&manifest, &storage)
+    evaluate(manifest, &storage)
 }
 
-/// Evaluate every `[[datalog_law]]` of `manifest` over `storage`.
+/// Scanner ownership is independent of whether this checkout produced a row.
+fn scanner_arity(name: &str) -> Option<usize> {
+    match name {
+        "norn_crate"
+        | "non_zero_ring"
+        | "outbox_sql_write"
+        | "ambient_env_read"
+        | "kernel_system_type"
+        | "reserved_kernel_type"
+        | "dummy_size_of_marker"
+        | "silent_policy_degrade"
+        | "ambient_wall_clock"
+        | "ambient_rng"
+        | "runtime_entry" => Some(1),
+        "crate_ring"
+        | "allowed_norn"
+        | "crate_dep"
+        | "crate_normal_dep"
+        | "crate_ident_ref"
+        | "sm_state"
+        | "sm_initial"
+        | "sm_terminal"
+        | "ext_slot_in_path"
+        | "ext_slot_literal"
+        | "ext_slot_major_literal"
+        | "ext_key_read"
+        | "trait_hook_called"
+        | "prod_code_uses_crate" => Some(2),
+        "sm_edge"
+        | "ext_key_written"
+        | "trait_default_hook"
+        | "trait_default_deny"
+        | "trait_prod_override" => Some(3),
+        _ => None,
+    }
+}
+
+/// Evaluate every Datalog law of `manifest` over `storage`.
+/// A law must never shadow or augment scanned facts, even indirectly via
+/// rule heads. Only negated shrink-only waivers may have zero definitions.
+/// Reject ambiguity before delegating to the engine.
+fn evaluate_one(
+    law_id: &str,
+    law_rule: &str,
+    law_predicate: &str,
+    law_program: &str,
+    scanned: &BTreeSet<&str>,
+    storage: &InMemoryStorage,
+    violations: &mut Vec<Violation>,
+) -> Result<(), String> {
+    let program = parse_program(law_program)
+        .map_err(|err| format!("{MANIFEST}: datalog_law `{law_id}` parse error: {err}"))?;
+    let defined = program.defined();
+    if let Some(name) = defined
+        .iter()
+        .copied()
+        .find(|name| scanned.contains(name) || scanner_arity(name).is_some())
+    {
+        return Err(format!(
+            "{MANIFEST}: datalog_law `{law_id}` defines scanned predicate `{name}`"
+        ));
+    }
+    if !program
+        .rules
+        .iter()
+        .any(|rule| rule.head.predicate == law_predicate)
+    {
+        return Err(format!(
+            "{MANIFEST}: datalog_law {law_id} has no rule for output {law_predicate}"
+        ));
+    }
+    let arities = program
+        .arities()
+        .map_err(|err| format!("{MANIFEST}: datalog_law {law_id}: {err}"))?;
+    for (name, arity) in arities {
+        if let Some(expected) = scanner_arity(&name) {
+            if expected != arity {
+                return Err(format!(
+                    "{MANIFEST}: datalog_law {law_id} reads {name} with arity {arity}, expected {expected}"
+                ));
+            }
+        } else if !defined.contains(name.as_str())
+            && !scanned.contains(name.as_str())
+            && (!name.ends_with("_waived")
+                || program.rules.iter().flat_map(|rule| &rule.body).any(|clause| {
+                    matches!(clause, datafox::Clause::Atom(atom) if atom.predicate == name)
+                }))
+        {
+            return Err(format!(
+                "{MANIFEST}: datalog_law {law_id} reads unknown input {name}"
+            ));
+        }
+    }
+    let wanted = [law_predicate];
+    let derived = datafox::evaluate(&program, storage, Some(&wanted))
+        .map_err(|err| format!("{MANIFEST}: datalog_law `{law_id}` eval error: {err}"))?;
+    let rule = leak_rule_name(law_rule);
+    for tuple in derived.tuples(law_predicate) {
+        violations.push(violation(
+            rule,
+            format!("{MANIFEST}: `{law_id}` violated by {}", format_tuple(tuple)),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn evaluate(
     manifest: &Manifest,
     storage: &InMemoryStorage,
 ) -> Result<Vec<Violation>, String> {
+    let scanned: BTreeSet<_> = storage.predicates().collect();
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {
-        let program = parse_program(&law.program)
-            .map_err(|err| format!("{MANIFEST}: datalog_law `{}` parse error: {err}", law.id))?;
-        let wanted = [law.predicate.as_str()];
-        let derived = datafox::evaluate(&program, storage, Some(&wanted))
-            .map_err(|err| format!("{MANIFEST}: datalog_law `{}` eval error: {err}", law.id))?;
-        let rule = leak_rule_name(&law.rule);
-        for tuple in derived.tuples(&law.predicate) {
-            violations.push(violation(
-                rule,
-                format!(
-                    "{MANIFEST}: `{}` violated by {}",
-                    law.id,
-                    format_tuple(tuple)
-                ),
-            ));
-        }
+        evaluate_one(
+            law.id,
+            law.rule,
+            law.predicate,
+            law.program,
+            &scanned,
+            storage,
+            &mut violations,
+        )?;
     }
     Ok(violations)
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
+    use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     #[test]
-    fn ambient_env_catches_item_use_aliases_and_ignores_tests() -> Result<(), String> {
-        let cases = [
-            ("use std::env::var; fn f() { let _ = var(\"X\"); }", true),
-            ("use std::env::var as v; fn f() { let _ = v(\"X\"); }", true),
-            ("use std::env::{self, var_os}; fn f() { let _ = var_os(\"X\"); }", true),
-            ("use std::env::*; fn f() { let _ = vars(); }", true),
-            ("use std::env as e; fn f() { let _ = e::vars_os(); }", true),
-            ("fn f() { let _ = std::env::var_os(\"X\"); }", true),
-            ("fn f() { let _ = std::env::current_dir(); }", false),
-            ("#[cfg(test)] mod t { use std::env::var; fn f() { let _ = var(\"X\"); } }", false),
-            ("#[cfg(test)] use std::env::var as v; fn f() {}", false),
-        ];
-        for (src, want) in cases {
-            assert_eq!(super::has_ambient_env_read("test.rs", src)?, want, "{src}");
-        }
-        Ok(())
+    fn datalog_inputs_and_ambient_env_match_reference_model() {
+        let base_laws = crate::laws::load();
+        Hegel::new(|tc| {
+            let kind = tc.draw(gs::integers::<u8>().max_value(6));
+            let with_fact = tc.draw(gs::booleans());
+            let id = tc.draw(gs::from_regex("[a-z]{2,4}"));
+            let form = tc.draw(gs::integers::<u8>().max_value(6));
+            let var_fn = tc.draw(gs::integers::<u8>().max_value(4));
+            let in_test = tc.draw(gs::booleans());
+            let progs = [
+                format!("crate_dep(\"a\", \"{id}\"). out(X) :- crate_dep(X, _)."),
+                "crate_dep(X, Y) :- t(X, Y). t(1, 2). out(X) :- crate_dep(X, _).".to_owned(),
+                format!("other_{id}(X) :- crate_dep(X, _)."),
+                format!("out(X) :- unk_{id}(X)."),
+                "out(X) :- sm_state(X, _, X).".to_owned(),
+                format!("out(X) :- {id}_waived(X)."),
+            ];
+            let diags = [
+                "defines scanned predicate `crate_dep`".to_owned(),
+                "defines scanned predicate `crate_dep`".to_owned(),
+                "no rule for output out".to_owned(),
+                format!("unknown input unk_{id}"),
+                "reads sm_state with arity 3".to_owned(),
+                format!("unknown input {id}_waived"),
+            ];
+            let idx = usize::from(kind);
+            let mut storage = InMemoryStorage::new();
+            if with_fact {
+                storage.insert(
+                    "crate_dep",
+                    vec![Value::string("a"), Value::string(id.as_str())],
+                );
+            }
+            let res = match progs.get(idx) {
+                Some(prog) => {
+                    let scanned: BTreeSet<_> = storage.predicates().collect();
+                    let mut violations = Vec::new();
+                    evaluate_one("t", "r", "out", prog, &scanned, &storage, &mut violations)
+                        .map(|()| violations)
+                }
+                None => evaluate(&base_laws, &storage),
+            };
+            match diags.get(idx) {
+                Some(want) => assert!(res.is_err_and(|e| e.contains(want.as_str()))),
+                None => assert!(res.is_ok()),
+            }
+            let name = ["var", "var_os", "vars", "vars_os", "current_dir"][usize::from(var_fn)];
+            let attr = if in_test { "#[cfg(test)] " } else { "" };
+            let forms = [
+                format!("{attr}use std::env::{name}; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env::{name} as ev_{id}; fn f() {{ let _ = ev_{id}(); }}"),
+                format!("{attr}use std::env::{{self, {name}}}; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env::*; fn f() {{ let _ = {name}(); }}"),
+                format!("{attr}use std::env as ev_{id}; fn f() {{ let _ = ev_{id}::{name}(); }}"),
+                format!("{attr}fn f() {{ let _ = std::env::{name}(); }}"),
+                format!("{attr}mod m {{ use std::env::{name}; fn f() {{ let _ = {name}(); }} }}"),
+            ];
+            let src = &forms[usize::from(form)];
+            let got = SourceFacts::scan(src, &syn::parse_file(src).expect("parse")).reads_env;
+            assert_eq!(got, !in_test && (form == 3 || var_fn < 4));
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

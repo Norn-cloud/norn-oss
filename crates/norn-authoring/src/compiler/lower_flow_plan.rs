@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::expr::{
-    Binding, Expr, ExprError, Scope, assert_expression_budget, assignment_error, render, type_of,
-    zen_string,
+    BinaryOp, Binding, Expr, ExprError, Scope, assert_expression_budget, assignment_error, type_of,
 };
 use super::flow_source_map::{
     FlowSourceMapAnnotation, PerformStep, RetryPolicy, RouteBranch, SourceLocation, Step,
@@ -327,7 +326,7 @@ impl FlowLowering<'_> {
         else {
             return Ok(());
         };
-        assert_expression_budget(self.budget, &value, &path.scope)?;
+        assert_expression_budget(&value, &path.scope, self.budget)?;
         match assignment_error(&value, &schema, &path.scope, "$") {
             Ok(None) => {}
             Ok(Some(problem)) => {
@@ -375,10 +374,24 @@ impl FlowLowering<'_> {
         let state = format!("sleeping_{step_id}");
         let timer_key = Self::step_key(&path.key, step_id);
         let millis_str = format_whole_f64(millis);
-        let timer = format!(
-            "{{kind: 'timer', runId: {}, step: '{step_id}', attempt: 0, timerId: {timer_key}, afterMillis: {millis_str}}}",
-            path.key
-        );
+        let millis_i64 = millis_str.parse::<i64>().unwrap_or(0);
+        let timer = Expr::Record(vec![
+            (
+                "kind".to_owned(),
+                Expr::lit(Value::String("timer".to_owned())),
+            ),
+            ("runId".to_owned(), path.key.clone()),
+            (
+                "step".to_owned(),
+                Expr::lit(Value::String(step_id.to_owned())),
+            ),
+            ("attempt".to_owned(), Expr::lit(Value::Number(0.into()))),
+            ("timerId".to_owned(), timer_key),
+            (
+                "afterMillis".to_owned(),
+                Expr::lit(Value::Number(millis_i64.into())),
+            ),
+        ]);
         let owners: Vec<String> = source_map.map(|s| s.id.clone()).into_iter().collect();
         self.emit(EmitRow {
             path: &path,
@@ -419,7 +432,7 @@ impl FlowLowering<'_> {
             Self::with_source_map(&path.source_map_context, source_map.map(|s| s.id.as_str()));
         let mut rendered = Vec::with_capacity(branches.len());
         for b in &branches {
-            match self.render_condition(&b.when, &path.scope) {
+            match self.resolve_condition(&b.when, &path.scope) {
                 Ok(cond) => rendered.push(cond),
                 Err(err) => {
                     self.report(&err.code, err.message, at);
@@ -431,11 +444,11 @@ impl FlowLowering<'_> {
             let mut guards = path.guards.clone();
             if let Some(prefix) = rendered.get(..i) {
                 for prev in prefix {
-                    guards.push(format!("not ({prev})"));
+                    guards.push(Expr::not(prev.clone()));
                 }
             }
             if let Some(cur) = rendered.get(i) {
-                guards.push(format!("({cur})"));
+                guards.push(cur.clone());
             }
             let mut branch_cont = next.clone();
             branch_cont.push(Frame::Rest {
@@ -453,7 +466,7 @@ impl FlowLowering<'_> {
         }
         let mut otherwise_guards = path.guards.clone();
         for prev in &rendered {
-            otherwise_guards.push(format!("not ({prev})"));
+            otherwise_guards.push(Expr::not(prev.clone()));
         }
         let mut otherwise_cont = next;
         otherwise_cont.push(Frame::Rest {
@@ -487,7 +500,7 @@ impl FlowLowering<'_> {
             );
             return Ok(());
         };
-        assert_expression_budget(self.budget, fields, &path.scope)?;
+        assert_expression_budget(fields, &path.scope, self.budget)?;
         let expected = ValueSchema::object(error.fields.clone());
         match assignment_error(fields, &expected, &path.scope, "$") {
             Ok(None) => {}
@@ -532,7 +545,7 @@ impl FlowLowering<'_> {
         at: Option<&SourceLocation>,
         source_map: Option<&FlowSourceMapAnnotation>,
     ) -> Result<(), LowerBreak> {
-        assert_expression_budget(self.budget, value, &path.scope)?;
+        assert_expression_budget(value, &path.scope, self.budget)?;
         let schema = match type_of(value, &path.scope) {
             Ok(s) => s,
             Err(err) => {
@@ -541,7 +554,7 @@ impl FlowLowering<'_> {
             }
         };
         self.budget.assert_schema(&schema)?;
-        let rendered = match render(value, &path.scope) {
+        let resolved = match Self::expand_flow_expr(value, &path.scope) {
             Ok(r) => r,
             Err(err) => {
                 self.report(&err.code, err.message, at);
@@ -559,15 +572,15 @@ impl FlowLowering<'_> {
             timers: Vec::new(),
             what: "complete",
             at,
-            explicit_slots: Some(format!("{{result: {rendered}}}")),
+            explicit_slots: Some(Expr::Record(vec![("result".to_owned(), resolved)])),
             extra_owners: &owners,
         })?;
         self.terminal.insert("completed".to_owned());
         Ok(())
     }
 
-    fn render_condition(&mut self, when: &Expr, scope: &Scope) -> Result<String, ExprError> {
-        if let Err(BudgetExceeded(msg)) = assert_expression_budget(self.budget, when, scope) {
+    fn resolve_condition(&mut self, when: &Expr, scope: &Scope) -> Result<Expr, ExprError> {
+        if let Err(BudgetExceeded(msg)) = assert_expression_budget(when, scope, self.budget) {
             return Err(ExprError::new("NORN-FLOW-UNBOUNDED", msg));
         }
         let ty = type_of(when, scope)?;
@@ -580,15 +593,23 @@ impl FlowLowering<'_> {
                 format!("a route condition must be boolean, not {}", ty.type_label()),
             ));
         }
-        render(when, scope)
+        Self::expand_flow_expr(when, scope)
     }
 
-    pub(super) fn step_key(run_key: &str, step: &str) -> String {
-        format!("{run_key} + ':{step}'")
+    pub(super) fn step_key(run_key: &Expr, step: &str) -> Expr {
+        Expr::binary(
+            BinaryOp::Add,
+            run_key.clone(),
+            Expr::lit(Value::String(format!(":{step}"))),
+        )
     }
 
-    pub(super) fn retry_timer_key(run_key: &str, step: &str, attempt: u32) -> String {
-        format!("{run_key} + ':{step}:attempt:{attempt}'")
+    pub(super) fn retry_timer_key(run_key: &Expr, step: &str, attempt: u32) -> Expr {
+        Expr::binary(
+            BinaryOp::Add,
+            run_key.clone(),
+            Expr::lit(Value::String(format!(":{step}:attempt:{attempt}"))),
+        )
     }
 
     pub(super) fn awaiting_state(
@@ -608,19 +629,42 @@ impl FlowLowering<'_> {
     }
 
     pub(super) fn perform_command(
-        run_key: &str,
+        run_key: &Expr,
         node: &PerformStep,
         attempt: u32,
-        input: &str,
-    ) -> Result<String, ExprError> {
-        Ok(format!(
-            "{{kind: 'perform', runId: {run_key}, step: '{}', function: {}, functionVersion: {}, idempotencyKey: {}, attempt: {attempt}, input: {{{}: {input}}}}}",
-            node.step,
-            zen_string(&node.func.id)?,
-            zen_string(&node.func.version)?,
-            Self::step_key(run_key, &node.step),
-            node.step,
-        ))
+        input: Expr,
+    ) -> Expr {
+        Expr::Record(vec![
+            (
+                "kind".to_owned(),
+                Expr::lit(Value::String("perform".to_owned())),
+            ),
+            ("runId".to_owned(), run_key.clone()),
+            (
+                "step".to_owned(),
+                Expr::lit(Value::String(node.step.clone())),
+            ),
+            (
+                "function".to_owned(),
+                Expr::lit(Value::String(node.func.id.clone())),
+            ),
+            (
+                "functionVersion".to_owned(),
+                Expr::lit(Value::String(node.func.version.clone())),
+            ),
+            (
+                "idempotencyKey".to_owned(),
+                Self::step_key(run_key, &node.step),
+            ),
+            (
+                "attempt".to_owned(),
+                Expr::lit(Value::Number(i64::from(attempt).into())),
+            ),
+            (
+                "input".to_owned(),
+                Expr::Record(vec![(node.step.clone(), input)]),
+            ),
+        ])
     }
 
     fn wait(
@@ -631,7 +675,7 @@ impl FlowLowering<'_> {
         policy: Option<RetryPolicy>,
         owners: Vec<String>,
     ) -> Result<(), LowerBreak> {
-        assert_expression_budget(self.budget, &node.input, &path.scope)?;
+        assert_expression_budget(&node.input, &path.scope, self.budget)?;
         let expected_input = ValueSchema::object(node.func.input.clone());
         match assignment_error(&node.input, &expected_input, &path.scope, "$") {
             Ok(None) => {}
@@ -648,20 +692,14 @@ impl FlowLowering<'_> {
                 return Ok(());
             }
         }
-        let input = match render(&node.input, &path.scope) {
+        let input = match Self::expand_flow_expr(&node.input, &path.scope) {
             Ok(r) => r,
             Err(err) => {
                 self.report(&err.code, err.message, node.at());
                 return Ok(());
             }
         };
-        let cmd = match Self::perform_command(&path.key, &node, 1, &input) {
-            Ok(c) => c,
-            Err(err) => {
-                self.report(&err.code, err.message, node.at());
-                return Ok(());
-            }
-        };
+        let cmd = Self::perform_command(&path.key, &node, 1, input);
         let state = Self::awaiting_state(&node, 1, policy.as_ref());
         self.emit(EmitRow {
             path,

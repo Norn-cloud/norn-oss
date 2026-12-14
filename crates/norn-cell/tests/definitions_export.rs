@@ -8,13 +8,14 @@
 )]
 
 use super::builders::{install_input, put_row, writes_batch};
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::{ExportError, Exporter};
 use norn_cell::{
-    CellStore, CommitBatch, DefinitionReadmission, InstalledDefinitionInput, Model, RestoreError,
+    CommitBatch, DefinitionReadmission, HostStore, InstalledDefinitionInput, Model, RestoreError,
     StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
@@ -65,10 +66,24 @@ fn input(canonical_set: String, at: u64) -> InstalledDefinitionInput {
     )
 }
 
-#[test]
-fn modified_before_after_migration_uses_pinned_model_without_changing_commitments() {
+fn rebuild_history(store: &HostStore) -> HostStore {
+    let records = (1..=store.export_commit_count().expect("head"))
+        .map(|seq| store.export_record(seq).expect("export").expect("record"))
+        .collect::<Vec<_>>();
+    let hash = records.last().expect("last record").hash().expect("hash");
+    HostStore::rebuild_export_history(
+        NativeEngine::open_in_memory().expect("replay engine"),
+        &records,
+        &hash,
+    )
+    .expect("rebuild authenticated history")
+}
+
+#[hegel::test(cases(5))]
+fn modified_before_after_migration_uses_pinned_model_without_changing_commitments(tc: TestCase) {
+    let code = draw(&tc, "code-[a-z]{1,14}");
     let (base, canonical) = definitions(false);
-    let mut store = CellStore::open_in_memory(base.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(base.clone()).expect("store");
     store
         .install_definitions(base, input(canonical, 1), Some(0), SCOPE)
         .expect("base definitions");
@@ -84,7 +99,7 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
     store
         .commit(&batch(
             1,
-            BTreeMap::from([("code".to_owned(), RuntimeValue::from("a"))]),
+            BTreeMap::from([("code".to_owned(), RuntimeValue::from(code.as_str()))]),
             vec![],
         ))
         .expect("original fact");
@@ -98,7 +113,7 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
     store
         .install_definitions(changed_default, input(canonical, 3), Some(2), SCOPE)
         .expect("changing a default preserves its materialized old values");
-    let before = json!({"code":"a","note":null,"defaulted":"declared"});
+    let before = json!({"code":code.as_str(),"note":null,"defaulted":"declared"});
     let after = json!({"code":"b","note":"edited","defaulted":"declared"});
     let event = |before: serde_json::Value, after: serde_json::Value| {
         let changed = before
@@ -182,24 +197,16 @@ fn modified_before_after_migration_uses_pinned_model_without_changing_commitment
         .read()
         .verify_event_snapshots("main", &authentic)
         .expect("historical event uses its emitting model");
-    let records = (1..=store.export_commit_count().expect("head"))
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let hash = records.last().expect("last record").hash().expect("hash");
-    CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("replay engine"),
-        &records,
-        &hash,
-    )
-    .expect("rebuild authenticated migration history");
+    rebuild_history(&store);
 }
 
-#[test]
-fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
+#[hegel::test(cases(5))]
+fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes(tc: TestCase) {
+    let code = draw(&tc, "code-[a-z]{1,14}");
     let (model_a, canonical_a) = definitions_with_fields(&[("note", Some("declared"))]);
     let (model_b, canonical_b) = definitions(false);
     let original_hash = model_a.model_hash().to_owned();
-    let mut store = CellStore::open_in_memory(model_a.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model_a.clone()).expect("store");
     store
         .install_definitions(
             model_a.clone(),
@@ -209,7 +216,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
         )
         .expect("install A");
     store
-        .commit(&batch(1, json!({"code":"a","note":null})))
+        .commit(&batch(1, json!({"code":code.as_str(),"note":null})))
         .expect("explicit null overrides the declared default");
     store
         .install_definitions(model_b, input(canonical_b, 2), Some(1), SCOPE)
@@ -239,7 +246,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
     let event = json!({
         "op":"modified","key":{"objectType":"install.Item","key":"one"},
         "beforeVersion":1,"afterVersion":2,
-        "before":{"code":"a","note":"declared"},"after":after,
+        "before":{"code":code.as_str(),"note":"declared"},"after":after,
         "changedProperties":["code"],
     });
     let mut forged = event.clone();
@@ -261,16 +268,7 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
         .read()
         .verify_event_snapshots("main", &authentic)
         .expect("equal endpoint model hashes still replay intermediate schemas");
-    let records = (1..=store.export_commit_count().expect("head"))
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let hash = records.last().expect("last record").hash().expect("hash");
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("replay engine"),
-        &records,
-        &hash,
-    )
-    .expect("rebuild authenticated schema-cycle history");
+    let rebuilt = rebuild_history(&store);
     rebuilt
         .read()
         .verify_event_snapshots("main", &authentic)
@@ -284,22 +282,6 @@ fn modified_before_replays_schema_cycles_with_equal_endpoint_hashes() {
             .values["code"],
         RuntimeValue::from("b")
     );
-}
-
-fn layout_sidecar(x: i64) -> String {
-    let value = RuntimeValue::from_json(json!({
-        "layoutVersion": "0.1",
-        "artifacts": {
-            "install.Item.entity": {
-                "nodes": {
-                    "node-1": { "position": { "x": x, "y": 2 } }
-                }
-            }
-        }
-    }))
-    .expect("layout sidecar is exact JSON");
-    String::from_utf8(value.canonical_json().expect("layout canonicalizes"))
-        .expect("layout is UTF-8")
 }
 
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
@@ -331,11 +313,23 @@ fn batch(time: u64, values: Value) -> CommitBatch {
     )
 }
 
-#[tokio::test]
-async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
+#[test]
+fn definition_journals_bind_the_installed_version_and_receipt() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(5, |tc| {
+        let at = draw(&tc, 11u64..1000);
+        runtime.block_on(readmission_export_restores_the_receipt_and_original_prefix_exactly(at));
+        runtime.block_on(typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(at));
+    });
+}
+
+async fn readmission_export_restores_the_receipt_and_original_prefix_exactly(at: u64) {
     let directory = tempfile::tempdir().expect("directory");
     let (model, canonical) = definitions(false);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
 
     let old_hash = "a".repeat(64);
@@ -345,7 +339,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
         .install_definitions(model.clone(), first_input, Some(0), SCOPE)
         .expect("legacy version");
     let (receipt, receipt_sha256) = admission_receipt("0.1.0", "norn-zen/6");
-    let mut readmit_input = input(canonical, 20);
+    let mut readmit_input = input(canonical, at);
     readmit_input.receipt_sha256 = receipt_sha256;
     readmit_input.admission_receipt = Some(receipt);
     readmit_input.readmission = Some(DefinitionReadmission {
@@ -374,7 +368,7 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     super::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
         .await
         .expect("restore readmission");
-    let restored = CellStore::open(&target, model, StoreOptions::default()).expect("reopen");
+    let restored = HostStore::open(&target, model, StoreOptions::default()).expect("reopen");
     assert_eq!(
         restored
             .read()
@@ -392,73 +386,75 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     }
 }
 
-#[tokio::test]
-async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification()
- {
+async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_independent_verification(
+    at: u64,
+) {
+    type Tamper = fn(&mut norn_cell::export::ExportRecord, &Model);
     let directory = tempfile::tempdir().expect("directory");
     let (v1, json1) = definitions(false);
     let (v2, json2) = definitions(true);
-    let mut store = CellStore::open_in_memory(v1.clone()).expect("store");
+    let mut store = HostStore::open_in_memory(v1.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     store
         .install_definitions(v1, input(json1, 10), Some(0), SCOPE)
         .expect("v1");
     store
-        .install_definitions(v2.clone(), input(json2, 20), Some(1), SCOPE)
+        .install_definitions(v2.clone(), input(json2, at), Some(1), SCOPE)
         .expect("v2");
     let first = store.export_record(1).expect("record").expect("first");
     let second = store.export_record(2).expect("record").expect("second");
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
     exporter.append(&first).await.expect("first");
-    let mut changed = second.clone();
-    changed.definition_install = None;
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "receipt cannot advance definitions without typed state"
-    );
-    let mut changed = second.clone();
-    changed
-        .definition_install
-        .as_mut()
-        .expect("typed")
-        .installed
-        .version = 3;
-    assert!(
-        matches!(
-            exporter.append(&changed).await,
-            Err(ExportError::Invalid(_))
+    let cases: [(&str, bool, Tamper); 5] = [
+        (
+            "receipt cannot advance definitions without typed state",
+            false,
+            |rec, _| rec.definition_install = None,
         ),
-        "version jump"
-    );
-    let mut changed = second.clone();
-    changed
-        .definition_install
-        .as_mut()
-        .expect("typed")
-        .installed
-        .canonical_set = "[{}] ".to_owned();
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "canonical set text is independently validated"
-    );
-    let mut changed = second.clone();
-    let mut snapshot =
-        serde_json::to_value(&changed.definition_install.as_ref().expect("typed").model)
-            .expect("snapshot");
-    snapshot["objectTypes"][0]["properties"][0]["default"] = json!("different semantics");
-    changed.definition_install.as_mut().expect("typed").model =
-        serde_json::from_value(snapshot).expect("typed snapshot");
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "same DDL cannot conceal changed default semantics"
-    );
-    let mut changed = second.clone();
-    changed.initial_model =
-        norn_cell::export::ExportInitialModel::Snapshot(v2.definitions_snapshot());
-    assert!(
-        exporter.append(&changed).await.is_err(),
-        "initial model is genesis-only"
-    );
+        ("version jump", true, |rec, _| {
+            rec.definition_install
+                .as_mut()
+                .expect("typed")
+                .installed
+                .version = 3;
+        }),
+        (
+            "canonical set text is independently validated",
+            false,
+            |rec, _| {
+                rec.definition_install
+                    .as_mut()
+                    .expect("typed")
+                    .installed
+                    .canonical_set = "[{}] ".to_owned();
+            },
+        ),
+        (
+            "same DDL cannot conceal changed default semantics",
+            false,
+            |rec, _| {
+                let install = rec.definition_install.as_mut().expect("typed");
+                let mut snapshot = serde_json::to_value(&install.model).expect("snapshot");
+                snapshot["objectTypes"][0]["properties"][0]["default"] =
+                    json!("different semantics");
+                install.model = serde_json::from_value(snapshot).expect("typed snapshot");
+            },
+        ),
+        ("initial model is genesis-only", false, |rec, model| {
+            rec.initial_model =
+                norn_cell::export::ExportInitialModel::Snapshot(model.definitions_snapshot());
+        }),
+    ];
+    for (label, expect_invalid, tamper) in cases {
+        let mut changed = second.clone();
+        tamper(&mut changed, &v2);
+        let result = exporter.append(&changed).await;
+        if expect_invalid {
+            assert!(matches!(result, Err(ExportError::Invalid(_))), "{label}");
+        } else {
+            assert!(result.is_err(), "{label}");
+        }
+    }
     exporter
         .append(&second)
         .await

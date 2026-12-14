@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -14,7 +15,7 @@ use norn_cell::export::ExportRecord;
 use norn_cell::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, Consumption, EffectRow, FactWriteRow, HistoricalEvidence,
+    CellError, CommitBatch, Consumption, EffectRow, FactWriteRow, HistoricalEvidence, HostStore,
     KnowledgeCutoff, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions,
 };
 use norn_ir::{
@@ -23,12 +24,11 @@ use norn_ir::{
     RuntimeValue as Value, UtcTimestamp,
 };
 use norn_kernel::{FactKey, LogicalTime};
-use norn_testkit::proptest::prelude::*;
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row};
 
-type Store = CellStore<NativeEngine>;
+type Store = HostStore<NativeEngine>;
 type Commit = norn_cell::CommitOutcome;
 type Labels = Option<BTreeSet<String>>;
 type HistoricalRead = Result<BudgetedRead, CellError>;
@@ -59,10 +59,10 @@ fn model() -> Model {
     Model::from_definitions(&defs, &[]).expect("m")
 }
 fn mem() -> Store {
-    CellStore::open_in_memory(model()).expect("s")
+    HostStore::open_in_memory(model()).expect("s")
 }
 fn disk(p: &Path) -> Store {
-    CellStore::open(p, model(), StoreOptions::default()).expect("s")
+    HostStore::open(p, model(), StoreOptions::default()).expect("s")
 }
 fn disk_fixture() -> (tempfile::TempDir, std::path::PathBuf, Store) {
     let dir = tempfile::tempdir().expect("directory");
@@ -176,7 +176,7 @@ fn execute_sql(p: &Path, q: &str, ps: impl rusqlite::Params) {
         .expect("sql");
 }
 fn try_replay(rs: &[ExportRecord], h: &str) -> Result<Store, CellError> {
-    CellStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
+    HostStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
 }
 fn export_records(store: &Store, count: u64) -> Vec<ExportRecord> {
     (1..=count)
@@ -274,11 +274,12 @@ fn version_evidence(
     )
 }
 
-#[test]
-fn exact_budget_admits_one_historical_proof() {
+#[hegel::test(cases(5))]
+fn exact_budget_admits_one_historical_proof(tc: TestCase) {
+    let known = draw(&tc, "[a-z]{1,12}");
     let l = limits();
     let mut s = mem();
-    put_item(&mut s, "known");
+    put_item(&mut s, known.as_str());
     let mut bd = DecodeBudget::new(&l);
     s.read()
         .fact_version_evidence_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
@@ -311,14 +312,15 @@ fn exact_budget_admits_one_historical_proof() {
         panic!("fit")
     };
     assert!(
-        rec.values["value"] == Value::from("known")
+        rec.values["value"] == Value::from(known.as_str())
             && bd.remaining_bytes() == 0
             && bd.remaining_rows() == 0
     );
 }
 
-#[test]
-fn historical_receipts_require_the_exact_identity_and_proofs() {
+#[hegel::test(cases(5))]
+fn historical_receipts_require_the_exact_identity_and_proofs(tc: TestCase) {
+    let wrong = draw(&tc, "missing-[a-z]{1,12}");
     let l = limits();
     let (dir, p, mut s) = disk_fixture();
     let r1 = write_at(&mut s, 100, item("1"));
@@ -334,7 +336,7 @@ fn historical_receipts_require_the_exact_identity_and_proofs() {
         ("w", ITEM, "item", 1),
         (MAIN_WORLD, "proof.Input", "item", 1),
         (MAIN_WORLD, "proof.Child", "item", 1),
-        (MAIN_WORLD, ITEM, "m", 1),
+        (MAIN_WORLD, ITEM, wrong.as_str(), 1),
         (MAIN_WORLD, ITEM, "item", 0),
         (MAIN_WORLD, ITEM, "item", 3),
     ] {
@@ -450,8 +452,9 @@ fn verify_receipt_damage(
     assert!(known_evidence(&store, 300, 2, l).is_err());
 }
 
-#[test]
-fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers() {
+#[hegel::test(cases(5))]
+fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers(tc: TestCase) {
+    let before = draw(&tc, 10u64..20);
     let l = limits();
     let tiny = ReactiveLimits {
         max_candidate_bytes_per_commit: 0,
@@ -469,7 +472,7 @@ fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers() {
         known_evidence(&s, 20, 3, &tiny).expect("ok"),
         HistoricalEvidence::Exhausted
     ));
-    for (t, v) in [(10, 1), (19, 1), (20, 2), (30, 3)] {
+    for (t, v) in [(10, 1), (before, 1), (20, 2), (30, 3)] {
         let HistoricalEvidence::Found(p) = known_evidence(&s, t, 3, &l).expect("ok") else {
             panic!("m")
         };
@@ -501,8 +504,9 @@ fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers() {
     assert!(partial);
 }
 
-#[test]
-fn historical_revision_reproduces_its_prefix_within_budget() {
+#[hegel::test(cases(5))]
+fn historical_revision_reproduces_its_prefix_within_budget(tc: TestCase) {
+    let second = draw(&tc, 11u64..1000);
     let limits = limits();
     let tiny = ReactiveLimits {
         max_candidate_bytes_per_commit: 0,
@@ -514,7 +518,7 @@ fn historical_revision_reproduces_its_prefix_within_budget() {
     commit(
         &mut r,
         &CommitBatch {
-            logical_time: 20,
+            logical_time: second,
             events: vec![Value::from("later")],
             ..batch(vec![])
         },
@@ -533,13 +537,14 @@ fn historical_revision_reproduces_its_prefix_within_budget() {
     );
 }
 
-#[test]
-fn every_written_version_requires_a_receipt_commitment() {
+#[hegel::test(cases(5))]
+fn every_written_version_requires_a_receipt_commitment(tc: TestCase) {
+    let next = draw(&tc, "next-[a-z]{1,12}");
     let (_dir, pm, mut m) = disk_fixture();
     let l = limits();
     let out = write(
         &mut m,
-        vec![item("1"), item("2"), item_delete(), item_delete()],
+        vec![item("1"), item(next.as_str()), item_delete(), item_delete()],
     );
     assert_eq!(out.receipt().body.written.len(), 4);
     for row in &out.receipt().body.written {
@@ -575,8 +580,9 @@ fn every_written_version_requires_a_receipt_commitment() {
     );
 }
 
-#[test]
-fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
+#[hegel::test(cases(5))]
+fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure(tc: TestCase) {
+    let next = draw(&tc, "next-[a-z]{1,12}");
     for op in ["created", "set", "modified"] {
         for obs in [false, true] {
             let mut s = mem();
@@ -585,7 +591,10 @@ fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
             }
             let before = s.read().dump().expect("b");
             let forged = observed_event(obs, fact_event(op, CLASSIFIED));
-            let out = s.commit(&event_batch(vec![forged.clone()], vec![item("two")]));
+            let out = s.commit(&event_batch(
+                vec![forged.clone()],
+                vec![item(next.as_str())],
+            ));
             if matches!(op, "created" | "modified") {
                 assert!(unproven(&out));
                 assert_eq!(before, s.read().dump().expect("after refusal"));
@@ -598,13 +607,13 @@ fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
                 assert_no_fact_proof(&s);
             }
             let before = s.read().dump().expect("before duplicate");
-            let ev = fact_event(op, "two");
+            let ev = fact_event(op, next.as_str());
             assert!(unproven(&s.commit(&event_batch(
                 vec![ev.clone(), observed_event(true, ev.clone())],
-                vec![item("two")]
+                vec![item(next.as_str())]
             ))));
             assert_eq!(s.read().dump().expect("after duplicate refusal"), before);
-            record(&mut s, observed_event(obs, ev), vec![item("two")]);
+            record(&mut s, observed_event(obs, ev), vec![item(next.as_str())]);
             let r = s.read();
             let mut e = r.ledger(0).expect("l").pop().expect("e");
             assert!(r.verified_history_event(&e).expect("p").is_some());
@@ -617,19 +626,20 @@ fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
     }
 }
 
-#[test]
-fn history_masks_opaque_payload_kinds() {
+#[hegel::test(cases(5))]
+fn history_masks_opaque_payload_kinds(tc: TestCase) {
+    let command = draw(&tc, "cmd-[a-z]{1,12}");
     let opaques: Vec<Json> = serde_json::from_str(&format!(r#"[
-        {{"type":"command.result","message":"{CLASSIFIED}"}},
-        {{"op":"command_enqueued","commandId":"c","generation":1,"idempotencyKey":"c","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
-        {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
-        {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
-        {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-        {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"c","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
-        {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
-        {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
-        {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
-    ]"#)).expect("j");
+            {{"type":"command.result","message":"{CLASSIFIED}"}},
+            {{"op":"command_enqueued","commandId":"{command}","generation":1,"idempotencyKey":"{command}","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
+            {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
+            {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
+            {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+            {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"{command}","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
+            {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+            {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
+            {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
+        ]"#)).expect("j");
     for (i, pl) in opaques.into_iter().enumerate() {
         let mut s = mem();
         record(&mut s, runtime(pl), vec![item("p")]);
@@ -637,8 +647,9 @@ fn history_masks_opaque_payload_kinds() {
     }
 }
 
-#[test]
-fn history_masks_unproven_findings_and_consumed_payloads() {
+#[hegel::test(cases(5))]
+fn history_masks_unproven_findings_and_consumed_payloads(tc: TestCase) {
+    let delivery = draw(&tc, "obs-[a-z]{1,12}");
     let ts = UtcTimestamp("2026-10-08T00:00:00Z".into());
     let f = DataQualityFinding::v2(
         DataQualityRuleRef::Builtin {
@@ -663,13 +674,13 @@ fn history_masks_unproven_findings_and_consumed_payloads() {
     let observation =
         runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
     let consume_observation = Consumption::Observation {
-        observation_id: "obs".into(),
+        observation_id: delivery.clone(),
     };
     for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
         let mut store = mem();
         if consumes.is_some() {
             store
-                .inject("obs", &classified_input)
+                .inject(&delivery, &classified_input)
                 .expect("inject observation");
         }
         let batch = CommitBatch {
@@ -725,78 +736,114 @@ fn history_masks_unproven_findings_and_consumed_payloads() {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-    #[test]
-    fn corrections_preserve_the_old_answer(
-        original in any::<u64>(),
-        corrections in prop::collection::vec(any::<u64>(), 1..8),
-        first_time in 0_u64..1_000_000,
-        same_clock in any::<bool>(),
-    ) {
-        let limits = limits();
-        let mut store = mem();
-        write_at(&mut store, first_time, item(&original.to_string()));
-        let select = |store: &Store, at, frontier| match known_evidence(store, at, frontier, &limits) {
-            Ok(HistoricalEvidence::Found(proof)) => Ok(proof),
-            other => Err(TestCaseError::fail(format!("expected evidence, got {other:?}"))),
+#[hegel::test(cases(64))]
+fn corrections_preserve_the_old_answer(tc: TestCase) {
+    let original = draw(&tc, Gen(gs::integers::<u64>()));
+    let corrections = draw(&tc, VecOf(Gen(gs::integers::<u64>()), 1..8));
+    let first_time = draw(&tc, 0_u64..1_000_000);
+    let same_clock = draw(&tc, Gen(gs::booleans()));
+    let limits = limits();
+    let mut store = mem();
+    write_at(&mut store, first_time, item(&original.to_string()));
+    let select = |store: &Store, at, frontier| match known_evidence(store, at, frontier, &limits) {
+        Ok(HistoricalEvidence::Found(proof)) => proof,
+        other => panic!("expected evidence, got {other:?}"),
+    };
+    let initial = serde_json::to_vec(&*select(&store, first_time, 1)).expect("initial evidence");
+    for (version, correction) in (2_u64..).zip(corrections) {
+        let time = if same_clock {
+            first_time
+        } else {
+            first_time.checked_add(version).expect("bounded clock")
         };
-        let initial = serde_json::to_vec(&*select(&store, first_time, 1)?).expect("initial evidence");
-        for (version, correction) in (2_u64..).zip(corrections) {
-            let time = if same_clock { first_time } else {
-                first_time.checked_add(version).expect("bounded clock")
+        write_at(&mut store, time, item(&correction.to_string()));
+        if !same_clock {
+            assert!(matches!(
+                known_value(&store, MAIN_WORLD, version, first_time, &limits),
+                Err(CellError::TemporalLeakage)
+            ));
+        }
+        for (recorded, ver, value) in [(first_time, 1, original), (time, version, correction)] {
+            let proof = select(&store, recorded, ver);
+            let read =
+                known_value(&store, MAIN_WORLD, ver, recorded, &limits).expect("known value");
+            let BudgetedRead::Found(row) = read else {
+                panic!("known row missing")
             };
-            write_at(&mut store, time, item(&correction.to_string()));
-            if !same_clock {
-                prop_assert!(matches!(
-                    known_value(&store, MAIN_WORLD, version, first_time, &limits),
-                    Err(CellError::TemporalLeakage)
-                ));
-            }
-            for (recorded, ver, value) in [(first_time, 1, original), (time, version, correction)] {
-                let proof = select(&store, recorded, ver)?;
-                let read = known_value(&store, MAIN_WORLD, ver, recorded, &limits).expect("known value");
-                let BudgetedRead::Found(row) = read else { return Err(TestCaseError::fail("known row missing")) };
-                let expected = Value::from(value.to_string());
-                prop_assert_eq!(&row.values["value"], &expected);
-                prop_assert_eq!(proof.snapshot().version, ver);
-                prop_assert_eq!(&proof.snapshot().values.as_ref().expect("live")["value"], &expected);
-                if ver == 1 {
-                    prop_assert_eq!(&serde_json::to_vec(&*proof).expect("reproduced evidence"), &initial);
-                }
+            let expected = Value::from(value.to_string());
+            assert_eq!(&row.values["value"], &expected);
+            assert_eq!(proof.snapshot().version, ver);
+            assert_eq!(
+                &proof.snapshot().values.as_ref().expect("live")["value"],
+                &expected
+            );
+            if ver == 1 {
+                assert_eq!(
+                    &serde_json::to_vec(&*proof).expect("reproduced evidence"),
+                    &initial
+                );
             }
         }
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
-    #[test]
-    fn snapshot_and_colocated_hash_changes_do_not_replace_receipt_commitments(
-        original in any::<u64>(), bit in 0_u32..64, tombstone in any::<bool>(),
-    ) {
-        let limits = limits();
-        let (_dir, path, mut store) = disk_fixture();
-        put_item(&mut store, &original.to_string());
-        if tombstone { write(&mut store, vec![item_delete()]); }
-        let version = if tombstone { 2 } else { 1 };
-        let evidence = |store: &Store| version_evidence(store, MAIN_WORLD, ITEM, ITEM_KEY, version, &limits);
-        let proof = evidence(&store).expect("proof").expect("fits");
-        prop_assert_eq!(proof.receipt().body.written[0].snapshot_sha256.as_deref(), Some(proof.snapshot_sha256()));
-        let mut forged = serde_json::to_value(proof.snapshot()).expect("snapshot");
-        forged["values"] = json!({"value": (original ^ (1_u64 << bit)).to_string()});
-        let encoded = serde_json::to_string(&forged).expect("encode forged snapshot");
-        let digest = norn_ir::canonical::HashProfile::Norn1.hash_json(&encoded).expect("snapshot digest");
-        execute_sql(&path, "UPDATE _norn_fact_values SET snapshot=?1,hash=?2 WHERE id='item' AND version=?3",
-            rusqlite::params![encoded, digest, i64::try_from(version).expect("version")]);
-        prop_assert!(unproven(&historical_object(&store, version)));
-        prop_assert!(unproven(&version_receipt(&store, MAIN_WORLD, ITEM, ITEM_KEY, version)));
-        prop_assert!(unproven(&known_evidence(&store, u64::MAX, version, &limits)));
-        let mut budget = DecodeBudget::new(&limits);
-        prop_assert!(unproven(&store.read().object_at_version_with_budget(MAIN_WORLD, ITEM, ITEM_KEY, version, &mut budget)));
-        prop_assert!(unproven(&evidence(&store)));
-        prop_assert_eq!(store.read().receipt_at(version).expect("receipt"), Some(proof.receipt().clone()));
-        drop(store);
-        prop_assert!(unproven(&CellStore::open(&path, model(), StoreOptions::default())));
+#[hegel::test(cases(32))]
+fn snapshot_and_colocated_hash_changes_do_not_replace_receipt_commitments(tc: TestCase) {
+    let original = draw(&tc, Gen(gs::integers::<u64>()));
+    let bit = draw(&tc, 0_u32..64);
+    let tombstone = draw(&tc, Gen(gs::booleans()));
+    let limits = limits();
+    let (_dir, path, mut store) = disk_fixture();
+    put_item(&mut store, &original.to_string());
+    if tombstone {
+        write(&mut store, vec![item_delete()]);
     }
+    let version = if tombstone { 2 } else { 1 };
+    let evidence =
+        |store: &Store| version_evidence(store, MAIN_WORLD, ITEM, ITEM_KEY, version, &limits);
+    let proof = evidence(&store).expect("proof").expect("fits");
+    assert_eq!(
+        proof.receipt().body.written[0].snapshot_sha256.as_deref(),
+        Some(proof.snapshot_sha256())
+    );
+    let mut forged = serde_json::to_value(proof.snapshot()).expect("snapshot");
+    forged["values"] = json!({"value": (original ^ (1_u64 << bit)).to_string()});
+    let encoded = serde_json::to_string(&forged).expect("encode forged snapshot");
+    let digest = norn_ir::canonical::HashProfile::Norn1
+        .hash_json(&encoded)
+        .expect("snapshot digest");
+    execute_sql(
+        &path,
+        "UPDATE _norn_fact_values SET snapshot=?1,hash=?2 WHERE id='item' AND version=?3",
+        rusqlite::params![encoded, digest, i64::try_from(version).expect("version")],
+    );
+    assert!(unproven(&historical_object(&store, version)));
+    assert!(unproven(&version_receipt(
+        &store, MAIN_WORLD, ITEM, ITEM_KEY, version
+    )));
+    assert!(unproven(&known_evidence(
+        &store,
+        u64::MAX,
+        version,
+        &limits
+    )));
+    let mut budget = DecodeBudget::new(&limits);
+    assert!(unproven(&store.read().object_at_version_with_budget(
+        MAIN_WORLD,
+        ITEM,
+        ITEM_KEY,
+        version,
+        &mut budget
+    )));
+    assert!(unproven(&evidence(&store)));
+    assert_eq!(
+        store.read().receipt_at(version).expect("receipt"),
+        Some(proof.receipt().clone())
+    );
+    drop(store);
+    assert!(unproven(&HostStore::open(
+        &path,
+        model(),
+        StoreOptions::default()
+    )));
 }

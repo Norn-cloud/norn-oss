@@ -1,9 +1,11 @@
 use super::*;
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
-#[test]
-fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence() {
+#[hegel::test(cases(5))]
+fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_evidence(tc: TestCase) {
+    let at = draw(&tc, 2u64..100_000);
     let original = model(false);
-    let mut store = CellStore::open_in_memory(original.clone()).expect("store opens");
+    let mut store = HostStore::open_in_memory(original.clone()).expect("store opens");
     let (old_receipt, old_hash) = admission_receipt("0.1.0", "norn-zen/4");
     let mut first_input = install_input("v1", 1, &original);
     first_input.receipt_sha256 = old_hash.clone();
@@ -21,7 +23,7 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         expr_profile: "norn-zen/6".to_owned(),
         layout_migration: false,
     };
-    let mut input = install_input("readmit", 2, &original);
+    let mut input = install_input("readmit", at, &original);
     input.receipt_sha256 = new_hash.clone();
     input.admission_receipt = Some(new_receipt.clone());
     input.readmission = Some(readmission.clone());
@@ -46,9 +48,9 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         assert_eq!(store.defs(None).as_ref(), Some(&first));
         diagnostics.push(error.to_string());
     }
-    insta::assert_snapshot!(diagnostics.join("\n"), @r"
+    insta::allow_duplicates! { insta::assert_snapshot!(diagnostics.join("\n"), @r"
         definition admission receipt refused: stored receipt digest bd7cf3e41ad3c8de68e5eb6edf462e2ad0da614a8e6a5de3774d7453e860dce6 does not match recorded digest f369fcd16815a3719c7f93677fbb05e9cd52a962ba12a1492128ce69742683d8
-        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles");
+        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles"); }
 
     let upgraded = store
         .install_definitions(original, input, Some(first.version), SCOPE)
@@ -102,12 +104,27 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
 
 use crate::suites::quantity_support as quantity_v2_support;
 
-#[tokio::test]
-async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults() {
+#[test]
+fn retry_binds_the_original_quantity_across_definition_changes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(4, |tc| {
+        let funding = draw(&tc, 10i128..80);
+        runtime.block_on(
+            quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(funding),
+        );
+    });
+}
+
+async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_defaults(
+    funding: i128,
+) {
     use norn_kernel::{CellCommit, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime};
     let original = quantity_retry_model("first-default");
     let mut cell = RetryCell::new(
-        CellStore::open_in_memory(original.clone()).expect("store"),
+        HostStore::open_in_memory(original.clone()).expect("store"),
         SCOPE,
         |_| "ok".into(),
     )
@@ -116,9 +133,9 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     cell.advance_to(LogicalTime::from_millis(2));
     cell.commit_quantity(&quantity_v2_support::define(), "define")
         .expect("define quantity");
-    let mut quantity = quantity_v2_support::post(0, "fund", "fund", 20);
+    let mut quantity = quantity_v2_support::post(0, "fund", "fund", funding);
     quantity.balance_versions = cell
-        .store()
+        .owner()
         .read()
         .quantity_balance_versions("main", &quantity)
         .expect("fences");
@@ -134,7 +151,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
         .commit_with_partition_postings(commit.clone(), std::slice::from_ref(&quantity), "first")
         .expect("combined first commit");
     let pinned = cell
-        .store()
+        .owner()
         .read()
         .receipt_by_idempotency_key("main", "first")
         .expect("receipt")
@@ -142,7 +159,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     assert_eq!(pinned.body.definitions_version, 1);
     let mut held = quantity_v2_support::reserve(0, "later-hold", 5, 100);
     held.balance_versions = cell
-        .store()
+        .owner()
         .read()
         .quantity_balance_versions("main", &held)
         .expect("hold fences");
@@ -152,14 +169,14 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     let candidate = quantity_retry_model("later-default");
     install_quantity_retry_definition(&mut cell, candidate.clone(), 3, 'b', 1);
     cell.advance_to(LogicalTime::from_millis(4));
-    let before = cell.store().read().dump().expect("dump");
+    let before = cell.owner().read().dump().expect("dump");
     let qref = std::slice::from_ref(&quantity);
     assert_eq!(
         cell.commit_with_partition_postings(commit.clone(), qref, "first")
             .expect("old input replays before defaults"),
         first
     );
-    assert_eq!(before, cell.store().read().dump().expect("no mutation"));
+    assert_eq!(before, cell.owner().read().dump().expect("no mutation"));
     for changed_version in [false, true] {
         let mut changed = commit.clone();
         let write = &mut changed.writes[0];
@@ -175,7 +192,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
             ))
         ));
     }
-    let (_directory, mut restored) = restore_quantity_cell(cell.store(), candidate).await;
+    let (_directory, mut restored) = restore_quantity_cell(cell.owner(), candidate).await;
     assert_eq!(
         restored
             .commit_with_partition_postings(commit, qref, "first")
@@ -185,7 +202,7 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     for selected in [&cell, &restored] {
         assert_eq!(
             selected
-                .store()
+                .owner()
                 .read()
                 .receipt_by_idempotency_key("main", "first")
                 .expect("receipt"),
@@ -217,7 +234,7 @@ fn install_quantity_retry_definition(
 }
 
 async fn restore_quantity_cell(
-    store: &CellStore,
+    store: &HostStore,
     candidate: Model,
 ) -> (tempfile::TempDir, RetryCell) {
     let dir = tempfile::tempdir().expect("directory");
@@ -238,7 +255,7 @@ async fn restore_quantity_cell(
     .await
     .expect("restore recomputes original fingerprint");
     let restored = norn_cell::SqliteCell::new(
-        CellStore::open(&restored_path, candidate, StoreOptions::default())
+        HostStore::open(&restored_path, candidate, StoreOptions::default())
             .expect("restored store"),
         "org_demo/dev",
         |_| "ok".into(),

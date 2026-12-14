@@ -7,8 +7,12 @@ use norn_api::analytics_routes::{EngineAnswer, EngineCall};
 use norn_api::live::{LiveAuthority, LiveBatch, LiveReply, expired};
 use norn_api::scenarios::ManagedWorlds;
 use norn_api::scope::CellScope;
-use norn_cell::analytics::TenantId;
+use norn_cell::{HostStore, analytics::TenantId};
 use norn_cell_do::analytics::{self, DemoQuestions};
+use norn_cell_do::federation::{
+    CellOwnership, Directory, DispatchRequest, DispatchResponse, PlacementReview, SigningKey,
+    StoreSource,
+};
 use norn_cell_do::principal::{PrincipalResolver, RequestScope, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
 use norn_cell_do::{connect, connections, seed, server};
@@ -169,6 +173,27 @@ pub struct CellCore {
 }
 
 impl CellCore {
+    /// Admit and mount an operator-reviewed topology into this already opened
+    /// cell. The host must authenticate the installed topology and approval,
+    /// supply the dedicated store and enforce exclusive ownership fencing.
+    /// Client requests cannot call this method.
+    /// # Errors
+    /// Stale or incomplete review, invalid directory, wrong store, vacant
+    /// tenant, or a failed recovery checkpoint.
+    pub fn mount_reviewed_federation(
+        &mut self,
+        store: HostStore<RivetEngine>,
+        owner: CellOwnership,
+        review: PlacementReview<'_>,
+        key: SigningKey,
+        directory: Directory,
+        source: StoreSource<'_>,
+    ) -> Result<(), String> {
+        self.tenant
+            .mount_reviewed_federation(store, owner, review, key, directory, source)
+            .map_err(|error| error.to_string())
+    }
+
     /// Open the cell of `args.scope` over the engines `engine` yields: a demo
     /// scope is seeded on first use; any other scope is served when it was
     /// provisioned, else vacant (nothing is written).
@@ -510,10 +535,11 @@ impl CellCore {
             .tenant
             .handle_analytics(self.principals.resolver(), uploads, &request)
             .unwrap_or_else(|| {
-                self.tenant.handle_with_web_fetch(
+                self.tenant.handle_with_web_fetch_at(
                     self.principals.resolver(),
                     &request,
                     Some(&mut exchange),
+                    call.now_ms,
                 )
             });
         let policy_error = self
@@ -613,7 +639,10 @@ impl CellCore {
                 now_ms.saturating_add(norn_api::timers::FENCE_RETRY_MS),
             ));
         }
-        let cell = self.tenant.next_due().map_err(|refusal| refusal.code)?;
+        let cell = self
+            .tenant
+            .next_due_with_dispatch(now_ms.saturating_add(crate::actor::RECOVERY_MS))
+            .map_err(|refusal| refusal.code)?;
         self.restore_worlds().map_err(|error| error.to_string())?;
         let scenarios = self
             .worlds
@@ -639,6 +668,45 @@ impl CellCore {
             committed: work.committed(),
             failed: (!work.failed.is_empty()).then(|| work.failed.join("; ")),
         })
+    }
+
+    /// Prepare a bounded page of signed federation sends on the serialized
+    /// cell thread. Network work must happen after this method returns.
+    pub(crate) fn prepare_federation_dispatch(
+        &mut self,
+        after: u64,
+        through: Option<u64>,
+    ) -> Result<(Vec<DispatchRequest>, Option<u64>), String> {
+        let Some(actor) = self.tenant.federation() else {
+            return Ok((Vec::new(), None));
+        };
+        actor
+            .prepare_sweep(after, through)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stable host cursor namespace for the mounted topology and ownership
+    /// generation. `None` means this `CellCore` has no federation mount.
+    pub(crate) fn federation_dispatch_identity(&self) -> Result<Option<String>, String> {
+        self.tenant
+            .federation_dispatch_identity()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Apply one peer response on the serialized cell thread. Only an
+    /// authenticated durable inbox acknowledgement retires its outbox row.
+    pub(crate) fn acknowledge_federation_dispatch(
+        &mut self,
+        now_ms: u64,
+        request: &DispatchRequest,
+        response: Option<DispatchResponse>,
+    ) -> Result<bool, String> {
+        let Some(actor) = self.tenant.federation() else {
+            return Ok(false);
+        };
+        actor
+            .acknowledge_dispatch(now_ms, request, response)
+            .map_err(|error| error.to_string())
     }
 
     fn sync_next(&mut self, now_ms: u64) -> Result<Option<u64>, String> {
@@ -683,13 +751,7 @@ impl CellCore {
     }
 }
 
-fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(left.min(right)),
-        (left, None) => left,
-        (None, right) => right,
-    }
-}
+pub(crate) use norn_cell_do::earliest;
 
 impl CellCore {
     pub(crate) fn enable_forks(&mut self, worlds: Arc<RivetWorlds>) -> anyhow::Result<()> {

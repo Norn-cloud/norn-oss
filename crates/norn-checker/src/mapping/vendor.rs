@@ -88,10 +88,9 @@ type Fields = BTreeSet<(String, String)>;
 fn reads(
     fields: &mut Fields,
     dataset: &str,
-    expression: &norn_ir::ZenExpression,
+    program: &norn_ir::v2::core::CoreProgram,
 ) -> Result<(), String> {
-    let read = norn_expr::expression_reads(expression.as_str(), "input")
-        .map_err(|error| format!("invalid source expression: {error:?}"))?;
+    let read = crate::core_expr::program_reads(program, "input");
     if read.whole_root {
         return Err("vendor mappings must name source fields explicitly".into());
     }
@@ -184,13 +183,10 @@ fn entitlement_fields(
             path(&join.alias, field)?;
         }
     }
-    for (expression, _) in super::entitlement_expressions(map, index) {
-        let read = norn_expr::expression_reads(expression.as_str(), "input")
-            .map_err(|error| format!("invalid entitlement expression: {error:?}"))?;
-        if read.whole_root {
-            return Err("vendor entitlement mappings must name source fields explicitly".into());
-        }
-        for field in read.fields {
+    for (program, output, _) in super::entitlement_expressions(map, index) {
+        let admitted = super::entitlement_core::admit(program, output, None)?;
+        for read in admitted.read_types().keys() {
+            let field = read.property.as_str();
             let matches = aliases
                 .iter()
                 .filter_map(|(alias, dataset)| {

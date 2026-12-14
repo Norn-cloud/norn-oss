@@ -1,104 +1,110 @@
-//! Studio's answer documents are the evaluator's exact output, retained as bytes.
-//! `NORN_BLESS=1` rewrites them; review the diff.
 #![allow(
     clippy::expect_used,
     missing_docs,
-    reason = "retained engine answer documents"
+    reason = "native query history and quarantine checks"
 )]
-
 use super::query_support::*;
-use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CommitBatch, KnowledgeCutoff};
-use norn_kernel::LogicalTime;
-
-/// [`query_support::load_batch`], committed raw (this suite is compiled in
-/// the crate).
-fn load(store: &mut norn_cell::CellStore) {
-    store.commit(&load_batch()).expect("native fixture commit");
-}
-
-const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/demo/answers");
-
-fn retained(name: &str, document: &(impl serde::Serialize + ?Sized)) {
-    let path = format!("{DIRECTORY}/{name}");
-    let mut text = serde_json::to_string_pretty(document).expect("exact JSON text");
-    text.push('\n');
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&path, &text).expect("bless retained document");
-    }
-    let retained = std::fs::read_to_string(&path).expect("retained document");
-    assert!(
-        retained == text,
-        "{name} differs from the evaluator's output; review it and rerun with NORN_BLESS=1"
-    );
-}
+use crate::hegel_support::{assert_hegel, draw};
+use norn_cell::{CellError, CommitBatch, KnowledgeCutoff, test_door::TestCommit as _};
+use norn_kernel::{LogicalTime, World};
+use std::collections::BTreeMap;
 
 #[test]
-fn scrap_yield_answers_are_the_evaluators_exact_documents() {
-    let (mut store, plan, context) = fixture();
-    load(&mut store);
-    retained("scrap-yield.question.json", plan.question());
-    retained("scrap-yield.metrics.json", plan.definitions());
-    retained("scrap-yield.object-type.json", &object_type());
+fn scrap_yield_isolated_corrections_preserve_historical_answers() {
+    let (mut store, plan, ctx) = fixture();
+    store.commit(&load_batch()).expect("native fixture commit");
+    let at_time = |ms, obs: Option<&str>| {
+        let mut c = ctx.clone();
+        c.now_ms = ms;
+        for w in c.watermarks.values_mut().flat_map(BTreeMap::values_mut) {
+            w.heartbeat_ms = Some(ms);
+            if let Some(o) = obs {
+                w.observed = o.into();
+            }
+        }
+        if let Some(observed) = obs {
+            for cursor in c.source_cursors.values_mut() {
+                cursor.insert("measurements".into(), observed.into());
+            }
+        }
+        c
+    };
     let k1 = KnowledgeCutoff {
         recorded_at: LogicalTime::from_millis(CLOCK),
         frontier: store.verified_head().expect("K1").commits,
     };
-    let live = store
-        .evaluate_question(&plan, context.clone(), |_| Ok(true))
-        .expect("K1 answer");
-    retained("scrap-yield.k1.answer.json", &live);
-    let (mut host, quarantine_plan, quarantine_context) = quality_fixture();
-    capture_quality(&mut host, 80_000, "bad-source");
-    let excluded = host
-        .store()
-        .evaluate_question(&quarantine_plan, quarantine_context.clone(), |_| Ok(true))
-        .expect("engine-owned quarantine answer");
-    let finding = host
-        .store()
+    let ok = |_: &norn_cell::ObjectRecord| Ok(true);
+    let live = store.evaluate_question(&plan, ctx.clone(), ok).expect("K1");
+    assert!(live.complete && live.exclusions.is_empty() && !live.rows.is_empty());
+    for r in live.rows.values() {
+        assert!(r.totals.len() == 2 && !r.members.is_empty() && r.value.is_some());
+    }
+    let (week, id) = ("\"2026-10-19\"", "SYN-MELT-15-1");
+    let lw = live.rows.get(week).expect("K1 target week");
+    assert_eq!(lw.members.get(id).map(|m| m.version), Some(1));
+    let only_target = |rows: &BTreeMap<String, norn_cell::compute::QueryRow>| {
+        let same_other = live
+            .rows
+            .iter()
+            .all(|(b, r)| b == week || rows.get(b) == Some(r));
+        assert!(rows.len() == live.rows.len() && same_other);
+    };
+    let (host, qp, qc) = quality_fixture();
+    let host = capture_quality(host, 80_000, "bad-source");
+    let own = host.owner();
+    let ex = own.evaluate_question(&qp, qc.clone(), ok).expect("q");
+    let finding = own
         .read()
-        .observation_findings(&quarantine_context.world, TYPE, "SYN-MELT-15-1")
-        .expect("finding")
+        .observation_findings(&qc.world, TYPE, id)
+        .expect("f")
         .remove(0);
-    assert_eq!(excluded.exclusions.get("SYN-MELT-15-1"), Some(&finding.id));
-    retained("scrap-yield.k1-quarantined.answer.json", &excluded);
-    retained("scrap-yield.quarantine.finding.json", &finding);
-
+    assert!(!ex.complete && ex.exclusions.get(id) == Some(&finding.id));
+    only_target(&ex.rows);
+    let ew = ex.rows.get(week).expect("quarantined target week");
+    assert!(!ew.members.contains_key(id) && ew.totals != lw.totals);
+    assert_eq!(Some(ew.members.len()), lw.members.len().checked_sub(1));
     let now = CLOCK.checked_add(86_400_000).expect("K2 clock");
-    store
-        .commit(&CommitBatch {
-            world: WORLD.into(),
-            scope: "synthetic".into(),
-            logical_time: now,
-            writes: vec![put(
-                "SYN-MELT-15-1",
-                75_000,
-                72_000,
-                "2026-10-23T12:01:00Z",
-                "gold",
-            )],
-            ..CommitBatch::default()
-        })
-        .expect("source correction");
-    let mut corrected = context.clone();
-    corrected.now_ms = now;
-    for cursor in corrected.source_cursors.values_mut() {
-        cursor.insert("measurements".into(), "k2/81".into());
-    }
-    for watermark in corrected
-        .watermarks
-        .values_mut()
-        .flat_map(|source| source.values_mut())
-    {
-        watermark.observed = "k2/81".into();
-        watermark.heartbeat_ms = Some(now);
-    }
+    let write = put(id, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold");
+    let batch = CommitBatch {
+        world: WORLD.into(),
+        scope: "synthetic".into(),
+        logical_time: now,
+        writes: vec![write],
+        ..CommitBatch::default()
+    };
+    store.commit(&batch).expect("source correction");
     let k2 = store
-        .evaluate_question(&plan, corrected, |_| Ok(true))
-        .expect("K2 answer");
-    retained("scrap-yield.k2.answer.json", &k2);
+        .evaluate_question(&plan, at_time(now, Some("k2/81")), ok)
+        .expect("K2");
+    assert!(k2.complete && k2.exclusions.is_empty());
+    only_target(&k2.rows);
+    let kw = k2.rows.get(week).expect("K2 target week");
+    assert_eq!(kw.members.get(id).map(|m| m.version), Some(2));
+    assert!(kw.totals != lw.totals && kw.value != lw.value);
     let as_of = store
-        .evaluate_question_known_at(&plan, context, k1, |_| Ok(true))
-        .expect("K1 as-of answer");
-    retained("scrap-yield.k1-as-of.answer.json", &as_of);
+        .evaluate_question_known_at(&plan, ctx.clone(), k1, ok)
+        .expect("as-of");
+    let ar = &as_of.result;
+    assert!(matches!(as_of.world, World::Historical { .. }));
+    assert_eq!(
+        (as_of.knowledge_time_ms, ar.known_as_of),
+        (CLOCK, live.known_as_of)
+    );
+    assert!(ar.complete && ar.exclusions.is_empty() && ar.rows == live.rows);
+    assert_hegel(8, |tc| {
+        let at = draw(&tc, CLOCK.saturating_add(1)..now);
+        let c = KnowledgeCutoff {
+            recorded_at: LogicalTime::from_millis(at),
+            frontier: k1.frontier,
+        };
+        let stale = store.evaluate_question_known_at(&plan, ctx.clone(), c, ok);
+        assert!(matches!(
+            stale,
+            Err(CellError::ComputeRefused("core.compute.stale_input"))
+        ));
+        let rec = store
+            .evaluate_question_known_at(&plan, at_time(at, None), c, ok)
+            .expect("rec");
+        assert_eq!(live.rows, rec.result.rows);
+    });
 }

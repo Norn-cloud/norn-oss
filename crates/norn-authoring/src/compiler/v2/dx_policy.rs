@@ -320,8 +320,7 @@ fn ledger(
         CoreType::Bool,
         slice,
         &core,
-        spec,
-    )?);
+    ));
     Ok((decl, Some((rule_id, core))))
 }
 

@@ -270,36 +270,91 @@ fn refusal(refused: KeyRefusal, claim: &ClaimRef) -> ClaimRefusal {
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
-    use norn_ir::ObjectTypeName;
     use super::*;
+    use norn_ir::ObjectTypeName;
     use {BindingMode as M, ClaimRefusal as R, ClaimSnapshotState as S};
-
-    fn k(id: &str) -> ClaimRef { ClaimRef { object_type: ObjectTypeName("acme.Coupon".to_owned()), object_id: id.to_owned() } }
-
-    fn run(spec: &str, reads: &[ClaimRead]) -> Result<Vec<u64>, ClaimRefusal> {
-        let mode = |m: &str| match m { "-" => M::Consume, "=" => M::Pin, _ => M::Produce };
-        let keys: Vec<_> = spec.split(' ').map(|tok| tok.split_at(1)).map(|(m, id)| (mode(m), k(id))).collect();
-        bind_claims(keys.iter().map(|(m, c)| (*m, c))).and_then(|d| check_delta(&d, reads)).map(|fs| fs.iter().map(|f| f.expected_version).collect())
+    fn k(id: &str) -> ClaimRef {
+        ClaimRef {
+            object_type: ObjectTypeName("acme.Coupon".to_owned()),
+            object_id: id.to_owned(),
+        }
     }
-
+    fn run(spec: &str, reads: &[ClaimRead]) -> Result<Vec<u64>, ClaimRefusal> {
+        let mode = |m: &str| match m {
+            "-" => M::Consume,
+            "=" => M::Pin,
+            _ => M::Produce,
+        };
+        let keys: Vec<_> = spec
+            .split(' ')
+            .map(|tok| tok.split_at(1))
+            .map(|(m, id)| (mode(m), k(id)))
+            .collect();
+        bind_claims(keys.iter().map(|(m, c)| (*m, c)))
+            .and_then(|d| check_delta(&d, reads))
+            .map(|fs| fs.iter().map(|f| f.expected_version).collect())
+    }
     #[test]
     fn claim_delta_table() {
-        let view = |id, state, v| ClaimRead::from_view(ClaimView { claim: k(id), state }, v);
-        let reads = [view("live", ClaimState::Live, 3), view("held", ClaimState::Pinned, 2), view("spent", ClaimState::Consumed, 4), ClaimRead { claim: k("stale"), state: S::Live, version: 0 }, ClaimRead::tombstone(k("tomb"), 5)];
-        let (consumed, pinned) = (|id: &str| R::AlreadyConsumed { claim: k(id) }, |id: &str| R::PinnedElsewhere { claim: k(id) });
-        let cases: [(&str, Result<&[u64], R>); 13] = [
-            ("-live =held +new", Ok(&[2, 3, 0])), ("=live =live", Ok(&[3])), ("-live -live", Err(consumed("live"))),
-            ("=live -live", Err(pinned("live"))), ("-spent", Err(consumed("spent"))), ("+spent", Err(consumed("spent"))),
-            ("+live", Err(R::AlreadyProduced { claim: k("live") })), ("-held", Err(pinned("held"))), ("-stale", Err(R::Missing { claim: k("stale") })),
-            ("=gone", Err(R::Missing { claim: k("gone") })), ("+tomb", Err(consumed("tomb"))), ("-tomb", Err(consumed("tomb"))), ("=tomb", Err(consumed("tomb"))),
-        ];
-        for (spec, want) in cases { assert_eq!(run(spec, &reads), want.map(<[u64]>::to_vec), "{spec}"); }
-        let overlap = ClaimDelta { consume: [k("live")].into(), pin: [k("live")].into(), ..ClaimDelta::default() };
-        assert_eq!(check_delta(&overlap, &reads), Err(pinned("live")));
-        assert!(replay_eligible(&consumed("tomb")) && !replay_eligible(&R::Missing { claim: k("x") }));
-        let (d, empty) = (claim_delta_digest(&overlap).expect("d"), claim_delta_digest(&ClaimDelta::default()).expect("e"));
-        assert!(d.is_well_formed() && d != empty && claim_liveness_reads(&overlap).len() == 1);
+        norn_testkit::finite::check_property(1_u64..=16, |live| {
+            let view = |id, state, v| {
+                ClaimRead::from_view(
+                    ClaimView {
+                        claim: k(id),
+                        state,
+                    },
+                    v,
+                )
+            };
+            let reads = [
+                view("live", ClaimState::Live, live),
+                view("held", ClaimState::Pinned, 2),
+                view("spent", ClaimState::Consumed, 4),
+                ClaimRead {
+                    claim: k("stale"),
+                    state: S::Live,
+                    version: 0,
+                },
+                ClaimRead::tombstone(k("tomb"), 5),
+            ];
+            let (consumed, pinned) = (
+                |id: &str| R::AlreadyConsumed { claim: k(id) },
+                |id: &str| R::PinnedElsewhere { claim: k(id) },
+            );
+            let cases: [(&str, Result<&[u64], R>); 13] = [
+                ("-live =held +new", Ok(&[2, live, 0])),
+                ("=live =live", Ok(&[live])),
+                ("-live -live", Err(consumed("live"))),
+                ("=live -live", Err(pinned("live"))),
+                ("-spent", Err(consumed("spent"))),
+                ("+spent", Err(consumed("spent"))),
+                ("+live", Err(R::AlreadyProduced { claim: k("live") })),
+                ("-held", Err(pinned("held"))),
+                ("-stale", Err(R::Missing { claim: k("stale") })),
+                ("=gone", Err(R::Missing { claim: k("gone") })),
+                ("+tomb", Err(consumed("tomb"))),
+                ("-tomb", Err(consumed("tomb"))),
+                ("=tomb", Err(consumed("tomb"))),
+            ];
+            for (spec, want) in cases {
+                assert_eq!(run(spec, &reads), want.map(<[u64]>::to_vec), "{spec}");
+            }
+            let overlap = ClaimDelta {
+                consume: [k("live")].into(),
+                pin: [k("live")].into(),
+                ..ClaimDelta::default()
+            };
+            assert_eq!(check_delta(&overlap, &reads), Err(pinned("live")));
+            assert!(
+                replay_eligible(&consumed("tomb"))
+                    && !replay_eligible(&R::Missing { claim: k("x") })
+            );
+            let (d, empty) = (
+                claim_delta_digest(&overlap).expect("d"),
+                claim_delta_digest(&ClaimDelta::default()).expect("e"),
+            );
+            assert!(d.is_well_formed() && d != empty && claim_liveness_reads(&overlap).len() == 1);
+        });
     }
 }

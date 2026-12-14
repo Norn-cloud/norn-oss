@@ -20,9 +20,9 @@ fn run() -> Result<Json> {
     }
     let input: Box<dyn Read> = match file.as_deref() {
         Some("-") | None => Box::new(io::stdin().lock()),
-        Some(path) => Box::new(File::open(path).map_err(|_| Fault::Code("input-file"))?),
+        Some(path) => Box::new(File::open(path).map_err(Fault::io("input-file"))?),
     };
-    let request = serde_json::from_reader(input).map_err(|_| Fault::Code("input-json"))?;
+    let request = serde_json::from_reader(input).map_err(Fault::json("input-json"))?;
     execute(&command, &request)
 }
 

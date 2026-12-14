@@ -58,7 +58,108 @@
     ],
     "derive": [
       {
-        "expression": "input.rate_per_token * input.token_quantity",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "rate_per_token"
+                  }
+                },
+                "ty": {
+                  "hi": "79228162514264337593543.950335",
+                  "kind": "decimal",
+                  "lo": "-79228162514264337593543.950335",
+                  "scale": 6
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "token_quantity"
+                  }
+                },
+                "ty": {
+                  "amount": {
+                    "hi": "79228162514264337593543950335",
+                    "lo": "-79228162514264337593543950335",
+                    "scale": 0
+                  },
+                  "kind": "quantity",
+                  "unit": {
+                    "code": "{token}",
+                    "system": "ucum"
+                  }
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "int",
+                    "value": 1
+                  }
+                },
+                "ty": {
+                  "amount": {
+                    "hi": "79228162514264337593543950335",
+                    "lo": "-79228162514264337593543950335",
+                    "scale": 0
+                  },
+                  "kind": "quantity",
+                  "unit": {
+                    "code": "{token}",
+                    "system": "ucum"
+                  }
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "den": 2,
+                  "kind": "div",
+                  "num": 1,
+                  "rounding": "toward_zero",
+                  "scale": 0
+                },
+                "ty": {
+                  "hi": "79228162514264337593543950335",
+                  "kind": "decimal",
+                  "lo": "-79228162514264337593543950335",
+                  "scale": 0
+                }
+              },
+              {
+                "id": 4,
+                "op": {
+                  "fun": "try-mul",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 3
+                },
+                "ty": {
+                  "inner": {
+                    "hi": "79228162514264337593543.950335",
+                    "kind": "decimal",
+                    "lo": "-79228162514264337593543.950335",
+                    "scale": 6
+                  },
+                  "kind": "option"
+                }
+              }
+            ],
+            "result": 4
+          },
+          "params": []
+        },
         "field": "billed_amount",
         "inputRequired": false
       }
@@ -95,7 +196,10 @@
             "kind": "decimal",
             "scale": 6
           },
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "billing_currency": {
           "enum": [
@@ -195,7 +299,133 @@
       "type": "object"
     },
     "preconditions": [
-      "token_quantity > 0"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "token_quantity"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "79228162514264337593543950335",
+                  "lo": "-79228162514264337593543950335",
+                  "scale": 0
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "{token}",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "decimal",
+                  "value": "0"
+                }
+              },
+              "ty": {
+                "amount": {
+                  "hi": "0",
+                  "lo": "0",
+                  "scale": 0
+                },
+                "kind": "quantity",
+                "unit": {
+                  "code": "{token}",
+                  "system": "ucum"
+                }
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 6,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "billed_amount"
+                        }
+                      },
+                      "ty": {
+                        "inner": {
+                          "hi": "79228162514264337593543.950335",
+                          "kind": "decimal",
+                          "lo": "-79228162514264337593543.950335",
+                          "scale": 6
+                        },
+                        "kind": "option"
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "arg": 3,
+                        "fun": "is-some",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 4
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 6
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

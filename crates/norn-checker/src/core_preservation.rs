@@ -28,7 +28,6 @@ use profile::Protection;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Type};
 use norn_ir::deontic::{DeonticModality, DeonticRule};
 use norn_ir::{
     ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, InterfaceDef, InterfaceName,
@@ -104,13 +103,30 @@ pub(crate) fn finding(
 #[derive(Clone)]
 pub(crate) struct GoverningCoreRule {
     pub(crate) id: String,
-    pub(crate) condition: Option<String>,
-    pub(crate) expression: String,
-    /// `true` for `always` laws and integrity invariants; `false` for `never`.
-    pub(crate) expected: bool,
-    compiled_condition: OnceCell<Option<Expression>>,
-    compiled_response: OnceCell<Option<Expression>>,
+    body: RuleBody,
     single_hop_fields: OnceCell<Option<BTreeSet<String>>>,
+}
+
+#[derive(Clone)]
+enum RuleBody {
+    Invariant(SnapshotInvariant),
+    Law(Box<PredicateLaw>),
+}
+
+#[derive(Clone)]
+struct SnapshotInvariant {
+    program: norn_ir::v2::core::CoreProgram,
+    admitted: OnceCell<Option<Box<norn_core::AdmittedCore>>>,
+}
+
+#[derive(Clone)]
+struct PredicateLaw {
+    condition: Option<norn_ir::v2::core::CoreProgram>,
+    expression: norn_ir::v2::core::CoreProgram,
+    /// Always requires true and never requires false.
+    expected: bool,
+    admitted_condition: OnceCell<Option<Box<norn_core::AdmittedCore>>>,
+    admitted_response: OnceCell<Option<Box<norn_core::AdmittedCore>>>,
 }
 
 /// Check core constitutional non-defeasibility, effective core-law enrollment,
@@ -392,11 +408,13 @@ pub(crate) fn governing_core_rules(
         {
             rules.push(GoverningCoreRule {
                 id: law.id.clone(),
-                condition: law.condition.as_ref().map(|c| c.as_str().to_owned()),
-                expression: expression.as_str().to_owned(),
-                expected,
-                compiled_condition: OnceCell::new(),
-                compiled_response: OnceCell::new(),
+                body: RuleBody::Law(Box::new(PredicateLaw {
+                    condition: law.condition.clone(),
+                    expression: expression.clone(),
+                    expected,
+                    admitted_condition: OnceCell::new(),
+                    admitted_response: OnceCell::new(),
+                })),
                 single_hop_fields: OnceCell::new(),
             });
         }
@@ -415,11 +433,10 @@ fn push_core_invariant(
     if seen_ids.insert(rule_id.clone()) {
         rules.push(GoverningCoreRule {
             id: rule_id,
-            condition: None,
-            expression: invariant.expression.as_str().to_owned(),
-            expected: true,
-            compiled_condition: OnceCell::new(),
-            compiled_response: OnceCell::new(),
+            body: RuleBody::Invariant(SnapshotInvariant {
+                program: invariant.rule.program.clone(),
+                admitted: OnceCell::new(),
+            }),
             single_hop_fields: OnceCell::new(),
         });
     }
@@ -589,12 +606,7 @@ fn contradicts_core_modality(core_law: &LawIR, candidate: &LawIR) -> bool {
     if !opposite {
         return false;
     }
-    let same_condition = match (&core_law.condition, &candidate.condition) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.as_str().trim() == b.as_str().trim(),
-        (Some(_), None) | (None, Some(_)) => false,
-    };
-    if !same_condition {
+    if core_law.condition != candidate.condition {
         return false;
     }
     let (
@@ -604,7 +616,7 @@ fn contradicts_core_modality(core_law: &LawIR, candidate: &LawIR) -> bool {
     else {
         return false;
     };
-    core_e.as_str().trim() == cand_e.as_str().trim()
+    core_e == cand_e
 }
 
 fn check_normative_extension_defeat(
@@ -874,50 +886,42 @@ fn check_core_law_enrollment(
                 .iter()
                 .find(|iface| iface.as_str() == subject && protected.name(iface.as_str()))
                 .and_then(|iface| view.env()?.clone().bind_interface_self(iface).ok())
-                .is_some_and(|iface_env| interface_law_strictly_valid(law, &iface_env));
+                .is_some_and(|iface_env| interface_law_strictly_valid(law, subject, &iface_env));
             check_law_binding_on_subtype(artifact, type_name, law, env, relaxed, findings);
         }
     }
 }
 
-fn law_predicate_slots(law: &LawIR) -> Vec<(&'static str, &str, bool)> {
-    let mut exprs = Vec::new();
+fn law_core_slots(law: &LawIR) -> Vec<(&'static str, &norn_ir::v2::core::CoreProgram)> {
+    let mut programs = Vec::new();
     if let Some(cond) = &law.condition {
-        exprs.push(("condition", cond.as_str(), false));
+        programs.push(("condition", cond));
     }
     for exception in &law.exceptions {
-        exprs.push(("exception", exception.condition.as_str(), true));
-    }
-    if let LawModality::Until { predicate } = &law.modality {
-        exprs.push(("until", predicate.as_str(), false));
+        programs.push(("exception", &exception.condition));
     }
     if let LawResponse::Predicate { expression } = &law.response {
-        exprs.push(("response", expression.as_str(), true));
+        programs.push(("response", expression));
     }
-    exprs
+    programs
 }
 
-fn interface_law_strictly_valid(law: &LawIR, env: &norn_expr::ZenTypeEnv) -> bool {
-    let compiled_condition = if let Some(cond) = &law.condition {
-        let Ok(compiled) = Expression::compile(cond.as_str()) else {
-            return false;
-        };
-        Some(compiled)
-    } else {
-        None
-    };
-    for (_, source, guarded) in law_predicate_slots(law) {
-        let Ok(compiled) = Expression::compile(source) else {
-            return false;
-        };
-        let ok = if guarded && let Some(cond) = &compiled_condition {
-            norn_expr::check_expression_under(&compiled, cond, env, &Type::Bool).is_ok()
-        } else {
-            norn_expr::check_expression(&compiled, env, &Type::Bool).is_ok()
-        };
-        if !ok {
+fn interface_law_strictly_valid(
+    law: &LawIR,
+    interface_name: &str,
+    env: &norn_expr::ZenTypeEnv,
+) -> bool {
+    for (_, program) in law_core_slots(law) {
+        if crate::law_core::admit_law_program(program, env, interface_name, &law.settings, false)
+            .is_err()
+        {
             return false;
         }
+    }
+    if let LawModality::Until { predicate } = &law.modality
+        && crate::law_core::admit_until_program(predicate, env, interface_name, false).is_err()
+    {
+        return false;
     }
     true
 }
@@ -930,29 +934,10 @@ fn check_law_binding_on_subtype(
     relaxed: bool,
     findings: &mut Vec<Diagnostic>,
 ) {
-    let compiled_condition = law
-        .condition
-        .as_ref()
-        .and_then(|cond| Expression::compile(cond.as_str()).ok());
-    for (slot, source, guarded) in law_predicate_slots(law) {
-        let Ok(compiled) = Expression::compile(source) else {
-            continue;
-        };
-        let checked = match (relaxed, guarded, &compiled_condition) {
-            (true, true, Some(cond)) => {
-                norn_expr::check_inherited_expression_under(&compiled, cond, env, &Type::Bool)
-            }
-            (true, _, _) => norn_expr::check_inherited_expression(&compiled, env, &Type::Bool),
-            (false, true, Some(cond)) => {
-                norn_expr::check_expression_under(&compiled, cond, env, &Type::Bool)
-            }
-            (false, _, _) => norn_expr::check_expression(&compiled, env, &Type::Bool),
-        };
-        if let Err(errors) = checked {
-            let detail = errors.first().map_or_else(
-                || "type error binding core law on subtype".to_owned(),
-                |err| err.message.clone(),
-            );
+    for (slot, program) in law_core_slots(law) {
+        if let Err(detail) =
+            crate::law_core::admit_law_program(program, env, type_name, &law.settings, relaxed)
+        {
             let reason = format!(
                 "inherited core law {:?} ({slot}) fails to bind on specializing concept {type_name:?}: {detail}",
                 law.id
@@ -969,7 +954,28 @@ fn check_law_binding_on_subtype(
                     reason,
                 )),
             ));
-            break;
+            return;
         }
+    }
+    if let LawModality::Until { predicate } = &law.modality
+        && let Err(detail) =
+            crate::law_core::admit_until_program(predicate, env, type_name, relaxed)
+    {
+        let reason = format!(
+            "inherited core law {:?} (until) fails to bind on specializing concept {type_name:?}: {detail}",
+            law.id
+        );
+        findings.push(finding(
+            codes::ENROLLMENT_GAP,
+            artifact,
+            "/payload/objectType/implements",
+            reason.clone(),
+            Some(DiagnosticWitness::core_law_weakening(
+                artifact.artifact_id.as_str(),
+                type_name,
+                law.id.as_str(),
+                reason,
+            )),
+        ));
     }
 }

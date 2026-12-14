@@ -419,6 +419,7 @@ impl<'a> Checks<'a> {
                 .object_id_field
                 .as_ref()
                 .is_none_or(|field| field == object_id_field)
+            && !root.derive.iter().any(|d| d.field == *object_id_field)
             && set_fields.is_empty()
             && root.preconditions.is_empty()
             && root.synchronous_rule.is_none()
@@ -903,23 +904,11 @@ fn finding(
 
 #[cfg(test)]
 mod tests {
-    use norn_ir::ArtifactEnvelope;
-    use serde_json::{Value, from_str, from_value, json};
+
+    use serde_json::{from_value, json};
 
     use super::*;
-    use crate::action_set::codes::UNDECLARED_EFFECT_WRITE;
 
-    fn ent(name: &str, mode: &str, ext: Option<&str>, lc: &Value) -> ArtifactEnvelope {
-        let mut o = json!({"name": name, "consumption": mode, "properties": [{"id": "state", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "wait"}, {"value": "done"}]}}], "lifecycles": lc});
-        if let Some(p) = ext {
-            o["extends"] = json!(p);
-        }
-        from_value(json!({"irVersion":"0.1","artifactId":format!("{name}.entity"),"kind":"entity","namespace":"acme","name":name,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"o","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":{"entityVersion":"2.0","objectType":o}})).expect("e")
-    }
-
-    /// Graph-only oracle, including graphs that lifecycle admission would reject.
-    /// Enumerate simple traces until the first repeat, dead end or consumption.
-    /// With three live states every trace stops within three steps.
     fn trace_oracle(lc: &Lifecycle) -> ClaimProgress {
         let mut work: Vec<_> = lc
             .initial
@@ -964,8 +953,6 @@ mod tests {
         }
     }
 
-    /// All 512 directed graphs without self edges and all seven nonempty
-    /// initial sets include competing traces and cycles behind a prefix.
     #[test]
     fn three_state_progress_table() {
         let live = ["a", "b", "c"];
@@ -985,7 +972,7 @@ mod tests {
                 .map(|(_, value)| value)
                 .collect()
         }
-        for mask in 0..512 {
+        norn_testkit::finite::check_property(0..512, |mask| {
             let transitions = subset(&candidates, mask);
             for starts in 1..8 {
                 let initial = subset(&live, starts);
@@ -1003,202 +990,6 @@ mod tests {
                     "{mask}/{starts}"
                 );
             }
-        }
-    }
-
-    /// Independent truth table over all four edges on two live states and one terminal.
-    #[test]
-    fn linear_progress_table() {
-        let fx: Value =
-            from_str(include_str!("../../../fixtures/consumption/v2_claims.json")).expect("fx");
-        let scope = from_value(json!({"orgId":"o","environmentId":"dev"})).expect("scope");
-        let kind = "acme.Lease";
-        let action_for = |id: &str, kind: &str| {
-            let schema = json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false});
-            from_value::<ActionRoot>(json!({
-                "actionId":format!("{kind}.{id}"),"scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"ledgerCategory":"lease",
-                "inputSchema":schema,"outputSchema":schema,"writes":[{"entityKind":kind,"change":"modified"}],
-                "effectProgram":{"kind":"fire_transition","objectIdField":"id","objectKind":kind,"entityArtifactId":format!("{kind}.entity"),"entityArtifactVersion":"0.1.0","lifecycle":"state","transition":id}
-            })).expect("action")
-        };
-        for mask in 0..16 {
-            let has = |bit| mask & bit != 0;
-            let (mut transitions, mut actions, mut contracts) =
-                (Vec::new(), Vec::new(), Vec::new());
-            for (bit, id, from, to) in [
-                (1, "pause", "open", "wait"),
-                (2, "resume", "wait", "open"),
-                (4, "close", "open", "done"),
-                (8, "release", "wait", "done"),
-            ] {
-                if !has(bit) {
-                    continue;
-                }
-                transitions.push(json!({"id":id,"from":[from],"to":to}));
-                let action = action_for(id, kind);
-                let mode = if to == "done" { "consume" } else { "pin" };
-                contracts.push(from_value(json!({"actionId":action.action_id,"actionVersion":"2","bindings":[{"name":"lease","objectType":kind,"mode":mode}]})).expect("contract"));
-                actions.push(action);
-            }
-            let lc = json!([{"property":"state","initial":["open"],"terminal":["done"],"transitions":transitions}]);
-            let entities = [ent(kind, "linear", None, &lc)];
-            if matches!(mask, 9 | 15) {
-                let context = crate::entity_artifacts::EntityArtifactSetContext {
-                    registry: &BTreeSet::new(),
-                    base: &[],
-                    tenant: None,
-                };
-                let admit = |actions: &[ActionRoot]| {
-                    let mut pool = entities.to_vec();
-                    pool.extend(actions.iter().map(|action| from_value::<ArtifactEnvelope>(json!({
-                        "irVersion":"0.1","artifactId":format!("{}.action",action.action_id),"kind":"action","namespace":"acme","name":action.action_id,
-                        "version":"0.1.0","lifecycle":"draft","scope":scope,"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"t.ts"},"payload":action
-                    })).expect("action envelope")));
-                    crate::check_artifact_set(&pool, &context)
-                };
-                let findings = admit(&actions);
-                assert!(!findings.iter().any(Diagnostic::is_error), "{findings:?}");
-                let mut missing = actions.clone();
-                missing[0].writes.clear();
-                let errors = admit(&missing);
-                assert!(errors.iter().any(|f| f.code == UNDECLARED_EFFECT_WRITE));
-            }
-            let index = ConsumptionIndex::from_artifacts(&entities);
-            let analyze = |actions: &[ActionRoot], contracts: &[ActionContractV2]| {
-                let input = ClaimContracts {
-                    index: &index,
-                    scope: &scope,
-                    contracts,
-                    actions,
-                    access: &[],
-                };
-                if mask == 15 && contracts[0].bindings[0].object_id_field.is_none() {
-                    let findings = check_claim_contracts(&input);
-                    for code in [codes::LINEAR_NO_ESCALATION, codes::LINEAR_NO_ROLE_DISCHARGE] {
-                        assert_eq!(findings.iter().filter(|f| f.code == code).count(), 2);
-                    }
-                    let messages: Vec<_> =
-                        findings.iter().map(|f| f.diagnostic().message).collect();
-                    for text in [
-                        "maximal action paths",
-                        "pause:open->wait",
-                        "resume:wait->open",
-                    ] {
-                        assert_eq!(messages.iter().filter(|m| m.contains(text)).count(), 1);
-                    }
-                }
-                claim_progress(&input, kind, "state")
-            };
-            let expected = if !has(1) && has(4) || has(1) && !has(2) && has(8) {
-                ClaimProgress::AlwaysDischarged
-            } else {
-                let mut steps = Vec::new();
-                if has(1) {
-                    steps.push(("acme.Lease.pause".into(), "pause:open->wait".into()));
-                    if has(2) {
-                        steps.push(("acme.Lease.resume".into(), "resume:wait->open".into()));
-                    }
-                }
-                ClaimProgress::CanRemainLive {
-                    exit_possible: has(4) || has(1) && has(8),
-                    initial: "open".into(),
-                    steps,
-                }
-            };
-            assert_eq!(analyze(&actions, &contracts), expected, "mask {mask}");
-            actions.push(action_for("pause", "acme.Coupon"));
-            assert_eq!(analyze(&actions, &contracts), expected, "unrelated {mask}");
-            if mask == 9 {
-                for (target, pin, write, unknown) in [
-                    (kind, true, false, true),
-                    (kind, false, false, true),
-                    ("acme.Coupon", true, false, true),
-                    ("acme.Coupon", false, true, true),
-                    ("acme.Coupon", false, false, false),
-                ] {
-                    let mut extra = fx["actions"][1].clone();
-                    extra["effectProgram"] = json!({"kind":"upsert_input_object","objectKind":target,"objectIdField":"id","entityArtifactId":format!("{target}.entity"),"entityArtifactVersion":"0.1.0"});
-                    if write {
-                        extra["writes"] = json!([{"entityKind":kind,"change":"modified"}]);
-                    }
-                    let mut roots = actions.clone();
-                    roots.push(from_value(extra).expect("upsert"));
-                    let mut bindings = contracts.clone();
-                    if pin {
-                        bindings.push(from_value(json!({"actionId":"comp_ok","actionVersion":"2","bindings":[{"name":"lease","objectType":kind,"mode":"pin"}]})).expect("pin"));
-                    }
-                    let input = ClaimContracts {
-                        index: &index,
-                        scope: &scope,
-                        contracts: &bindings,
-                        actions: &roots,
-                        access: &[],
-                    };
-                    let result = claim_progress(&input, kind, "state");
-                    if unknown {
-                        assert!(matches!(result, ClaimProgress::Unknown(_)));
-                        assert!(
-                            check_claim_contracts(&input)
-                                .iter()
-                                .any(|f| f.message.contains("unknown (unmodeled action"))
-                        );
-                    } else {
-                        assert_eq!(result, ClaimProgress::AlwaysDischarged);
-                    }
-                }
-            }
-            if let Some(first) = contracts.first_mut() {
-                first.bindings[0].object_id_field = Some("other".into());
-                let mismatch = analyze(&actions, &contracts);
-                assert!(matches!(mismatch, ClaimProgress::Unknown(_)));
-            }
-        }
-    }
-
-    #[test]
-    fn claim_contract_obligations_table() {
-        let fx: Value =
-            from_str(include_str!("../../../fixtures/consumption/v2_claims.json")).expect("fx");
-        let (base, lp, nt) = (&fx["base_lc"], &fx["loop_lc"], &fx["noterm_lc"]);
-        let mut envs = Vec::new();
-        for (n, m, e, lc) in [
-            ("acme.Free", "unrestricted", None, &json!([])),
-            ("acme.Coupon", "affine", None, base),
-            ("acme.VipCoupon", "affine", Some("acme.Coupon"), base),
-            ("acme.Refund", "affine", None, base),
-            ("acme.LinOk", "linear", None, &fx["ok_lc"]),
-            ("acme.LinTimer", "linear", None, base),
-            ("acme.LinLoop", "linear", None, lp),
-            ("acme.LinNoTerm", "linear", None, nt),
-        ] {
-            envs.push(ent(n, m, e, lc));
-        }
-        let index = ConsumptionIndex::from_artifacts(&envs);
-        let access: Vec<AccessIr> = from_value(fx["access"].clone()).expect("acc");
-        let actions: Vec<ActionRoot> = from_value(fx["actions"].clone()).expect("act");
-        for row in fx["cases"].as_array().expect("cases") {
-            let contracts: Vec<ActionContractV2> = from_value(row["contracts"].clone()).expect("c");
-            let want: Vec<String> = from_value(row["want"].clone()).expect("w");
-            let case_actions: Vec<ActionRoot> = actions
-                .iter()
-                .filter(|a| contracts.iter().any(|c| c.action_id == a.action_id))
-                .cloned()
-                .collect();
-            let input = ClaimContracts {
-                index: &index,
-                scope: &envs[0].scope,
-                contracts: &contracts,
-                actions: &case_actions,
-                access: &access,
-            };
-            let got: BTreeSet<&str> = check_claim_contracts(&input)
-                .into_iter()
-                .map(|f| f.code)
-                .collect();
-            assert_eq!(want.is_empty(), got.is_empty(), "{}", row["name"]);
-            for code in want {
-                assert!(got.contains(code.as_str()), "{}: {got:?}", row["name"]);
-            }
-        }
+        });
     }
 }

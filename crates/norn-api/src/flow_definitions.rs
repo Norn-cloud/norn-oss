@@ -10,7 +10,9 @@
 //! stays interpretable) and only marks the flow `retired`.
 //!
 //! Payload `{flow: {id, version}, artifacts: [<Run entity>, <decide rule>],
-//! layout?}`.
+//! layout?}`. [`pack_flow_payload`] can factor repeated Core lets into a
+//! `sharedLetsV1` array before submission. Admission, restatement and binding
+//! lookup expand the same exact bindings before inspecting the rule.
 //!
 //! Hop 3 of a flow. The previous hop has two separate implementations that
 //! must agree: a source `Norn.flow` lowers in the `norn` CLI through Rust
@@ -23,6 +25,9 @@
 //! `cell.install_retained_definition` (`definition_routes.rs`). Next hop: the
 //! run routes (`run_routes.rs`, `flow_driver.rs`, `timers.rs`) read the
 //! installed rule back and evaluate each turn with `norn_kernel::flow_turn`.
+
+mod shared;
+pub use shared::pack_flow_payload;
 
 use std::collections::BTreeMap;
 
@@ -161,7 +166,7 @@ pub fn check(
     let mut findings = Vec::new();
     let (Ok(value), Ok(exact)) = (
         serde_json::from_str::<Value>(canonical),
-        RuntimeValue::from_json_text(canonical),
+        shared::expand(canonical),
     ) else {
         findings.push(error(codes::SHAPE_INVALID, "a flow is a JSON object", ""));
         return (findings, None);
@@ -172,7 +177,7 @@ pub fn check(
     };
     for key in object
         .keys()
-        .filter(|key| !["flow", "artifacts", "layout"].contains(&key.as_str()))
+        .filter(|key| !["flow", "artifacts", "layout", "sharedLetsV1"].contains(&key.as_str()))
     {
         findings.push(error(
             codes::SHAPE_INVALID,
@@ -487,7 +492,7 @@ pub const QUESTION_FUNCTION: &str = "norn.question";
 /// # Errors
 /// The payload is not a flow or its commands are not verifiable.
 pub fn restate(canonical: &str) -> Result<String, String> {
-    let value: Value = serde_json::from_str(canonical).map_err(|error| error.to_string())?;
+    let value = shared::expanded_json(canonical)?;
     let flow = value.get("flow").ok_or("not a flow payload")?;
     let flow_id = flow
         .get("id")
@@ -560,7 +565,7 @@ fn flow_rule<'a>(value: &'a Value, flow_id: &str) -> Option<&'a Value> {
 /// The binding version a flow's performs pin `binding_id` to, if any.
 #[must_use]
 pub fn pinned_version(canonical: &str, binding_id: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(canonical).ok()?;
+    let value = shared::expanded_json(canonical).ok()?;
     let flow_id = value.pointer("/flow/id")?.as_str()?;
     let rule = flow_rule(&value, flow_id)?;
     norn_checker::flow_performs::perform_refs(rule.get("payload")?)

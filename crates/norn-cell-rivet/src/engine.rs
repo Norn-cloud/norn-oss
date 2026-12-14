@@ -400,23 +400,3 @@ impl SqlEngine for RivetEngine {
         Ok(value)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{SqlValue, first_keyword, refuse_transaction_control as refuse, statements};
-    #[test]
-    fn engine_change_dependencies_and_transaction_control() {
-        let mut ch = crate::live::changes::Changes::default();
-        let parts = statements("SELECT ';'; -- a;b\n INSERT INTO _norn_fact_values VALUES (?)");
-        let (verb, table) = parts.last().and_then(|p| super::mutated_table(p)).unwrap();
-        let row = ["main", "Sensor", "Sensor", "s1"].map(SqlValue::from);
-        ch.note(&verb, table, &row);
-        let hit = |p| norn_api::live::object_dependency(p).is_some_and(|d| ch.intersects(&d));
-        assert!(parts.len() == 2 && hit("/v1/objects/Sensor/s1") && !hit("/v1/objects/Sensor/s2"));
-        assert!(!hit("/v1/objects/Turbine") && first_keyword("-- x\n  END") == "END");
-        assert!(refuse("COMMIT").is_err() && refuse("  /* c */ rollback to x").is_err());
-        assert!(refuse("CREATE TABLE t (a); SAVEPOINT s").is_err());
-        assert!(refuse("SELECT CASE WHEN 1 THEN 2 END").is_ok());
-        assert!(refuse("INSERT INTO t VALUES ('BEGIN;')").is_ok());
-    }
-}

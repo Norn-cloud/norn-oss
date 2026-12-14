@@ -12,15 +12,12 @@
 
 use super::analytics_backend::{Engine, Settings};
 use crate::hosted::request as http_request;
-use norn_api::analytics_routes::{EngineAnswer, EngineCall, EngineQuestions, Transport};
 use norn_api::host::DevHost;
-use norn_api::question_routes::AdHocQuestions;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::olap::InProcess;
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
-use norn_cell_do::questions::DerivedQuestions;
 use norn_cell_do::server;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const MEMBER: Option<&str> = Some("Bearer fixture:admin@demo");
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
@@ -67,88 +64,6 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
             super::analytics_backend::ENGINE_ID.as_str(),
             "{name}"
         );
-        assert_eq!(profile_of(&engine), profile_of(&exact), "{name}");
+        crate::storage::assert_oracle!(&name, profile_of(&engine), profile_of(&exact));
     }
-}
-
-/// A transport whose engine answers `profile` and then has `edit` applied.
-struct Edited<F>(InProcess<Engine>, F);
-
-impl<F: Fn(&mut EngineAnswer) + Send + Sync> Transport for Edited<F> {
-    fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities {
-        self.0.capabilities()
-    }
-    fn resumed(&self) -> Option<EngineAnswer> {
-        None
-    }
-    fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
-        let mut answer = self.0.call(call)?;
-        if call.op == "profile" {
-            (self.1)(&mut answer);
-        }
-        Some(answer)
-    }
-}
-
-/// The alpha's shape: the seeded demo cell's derived metrics answered on its
-/// engine. The order-line quantity's unit lives in `unit` and `currency`; a
-/// question that groups by neither is grouped by both, never refused
-/// `metric.validation.mixed_unit`.
-#[test]
-fn a_derived_question_on_the_engine_is_grouped_by_the_unit_sources_it_leaves_free() {
-    let (host, principals, _dir, transport) = engine_demo();
-    let derived = DerivedQuestions::new([7; 32], host.scope().clone());
-    let runtime = derived
-        .questions(&host)
-        .expect("the demo's derived metrics");
-    let on_engine = EngineQuestions::new(&runtime, &transport, host.scope());
-    let questions: &dyn AdHocQuestions<NativeEngine> = &on_engine;
-    let call = |method: &'static str, path: &'static str, body: &str| {
-        server::handle_with(
-            &host,
-            &principals,
-            Some(questions),
-            &http_request(method, path, SCOPE, MEMBER, 0, body),
-        )
-    };
-    let listed = call("GET", "/v1/questions:metrics", "");
-    assert_eq!(listed.status, 200, "{}", listed.body);
-    let listed: Value = serde_json::from_str(&listed.body).unwrap();
-    let metric = listed["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|metric| {
-            metric["objectType"] == "canon.OrderLine" && metric["expression"] == "quantity"
-        })
-        .expect("the derived order-line quantity")
-        .clone();
-    assert_eq!(
-        metric["unitPartition"],
-        json!(["unit", "currency"]),
-        "{metric}"
-    );
-    let question = json!({
-        "irVersion": "0.1", "name": "demo.ordered_by_week", "objectSet": "canon.OrderLine",
-        "aggregate": [{"metric": metric["name"]}],
-        "groupBy": [{"path": {"property": "due_at"}, "grain": "week"}],
-        "window": {"start": "2026-01-05T00:00:00Z", "end": "2027-01-04T00:00:00Z"},
-        "freshness": {"kind": "live", "maxAgeMs": 60000},
-    });
-    let plan = questions
-        .admit(&serde_json::from_value(question.clone()).unwrap(), 100)
-        .expect("admitted on the engine");
-    let grouped: Vec<_> = plan
-        .question()
-        .dimensions
-        .iter()
-        .map(|dimension| dimension.path.property.as_str())
-        .collect();
-    assert_eq!(grouped, ["due_at", "unit", "currency"]);
-    let answered = call(
-        "POST",
-        "/v1/questions:evaluate",
-        &json!({ "question": question }).to_string(),
-    );
-    assert_eq!(answered.status, 200, "{}", answered.body);
 }

@@ -1,40 +1,28 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::needless_pass_by_value,
-    clippy::panic,
-    clippy::string_slice,
-    clippy::too_many_lines,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! `ViewIR` v1 typed transforms: admission laws and the exact interpreter
-//! (VIEW-TYPE-1 … VIEW-ENGINE-1, docs/spec/core/03-query-compute.md).
-
-use std::collections::{BTreeMap, BTreeSet};
-
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, reason = "fixtures")]
+#![allow(clippy::needless_pass_by_value, reason = "fixtures")]
+#![allow(clippy::panic, clippy::string_slice, reason = "fixtures")]
+#![allow(clippy::too_many_lines, reason = "fixtures")]
+use crate::checker_fixture::ints;
 use crate::ir_fixture as ir;
 use norn_checker::Diagnostic;
-use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
-use norn_checker::transform::{TransformPlan, admit, codes};
+use norn_checker::transform::eval::{InputRow, OutputRow, TransformInput, evaluate};
+use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
-use proptest::prelude::*;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
+use std::collections::{BTreeMap, BTreeSet};
 const TYPES: [(&str, &str); 4] = [
     ("customer", "shop.Customer"),
     ("tag", "shop.Tag"),
     ("order", "shop.Order"),
     ("lead", "shop.Lead"),
 ];
-
 fn j(raw: &str) -> Value {
     serde_json::from_str(raw).expect(raw)
 }
-
 fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value {
     ir::Envelope::draft(id, kind, "shop", id, "0.1.0")
         .scoped(ir::demo_scope())
@@ -42,12 +30,10 @@ fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value 
         .depending_on(dependencies)
         .payload(payload)
 }
-
 fn entity(name: &str, mut object_type: Value) -> Value {
     object_type["name"] = json!(name);
     artifact(name, "entity", json!([]), ir::entity(object_type))
 }
-
 fn ontology() -> Vec<Value> {
     vec![
         entity(
@@ -74,7 +60,6 @@ fn ontology() -> Vec<Value> {
         ),
     ]
 }
-
 fn view(nodes: Value, output: &str) -> Value {
     let deps: Vec<_> = TYPES
         .iter()
@@ -91,52 +76,30 @@ fn view(nodes: Value, output: &str) -> Value {
         json!({"viewVersion":"0.1","viewId":"shop.view","inputs":inputs,"calc":{"kind":"relational","nodes":nodes,"output":output},"outputSchema":{},"maintenance":"recompute_on_read"}),
     )
 }
-
 fn envelopes(docs: Vec<Value>) -> Vec<ArtifactEnvelope> {
     docs.into_iter()
         .map(|v| serde_json::from_value(v).expect("artifact"))
         .collect()
 }
-
 fn findings_of(pool: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     crate::checker_fixture::check_set(pool, &[])
 }
-
-fn findings(nodes: Value, output: &str) -> Vec<Diagnostic> {
-    let mut docs = ontology();
-    docs.push(view(nodes, output));
-    findings_of(&envelopes(docs))
-}
-
 fn admit_pool(pool: &[ArtifactEnvelope]) -> TransformPlan {
     let found = findings_of(pool);
     assert_eq!(found, [], "{found:#?}");
     admit(pool.last().expect("view"), pool, &BTreeSet::new()).expect("admitted")
 }
-
 fn admitted(nodes: Value, output: &str) -> TransformPlan {
     let mut docs = ontology();
     docs.push(view(nodes, output));
     admit_pool(&envelopes(docs))
 }
-
-#[track_caller]
-fn refuses(nodes: Value, output: &str, code: &str) {
-    let found = findings(nodes, output);
-    assert!(
-        found.iter().any(|f| f.code == code),
-        "expected {code}, found {found:#?}"
-    );
-}
-
 pub(super) fn num(text: &str) -> RuntimeValue {
     RuntimeValue::Number(Decimal::parse(text).expect("decimal"))
 }
-
 pub(super) fn s(text: &str) -> RuntimeValue {
     RuntimeValue::String(text.to_owned())
 }
-
 pub(super) fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
     InputRow {
         id: id.to_owned(),
@@ -147,7 +110,6 @@ pub(super) fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
             .collect(),
     }
 }
-
 fn order(id: &str, placed_at: &str, currency: &str, amount: &str) -> InputRow {
     row(
         id,
@@ -161,14 +123,6 @@ fn order(id: &str, placed_at: &str, currency: &str, amount: &str) -> InputRow {
         ],
     )
 }
-
-fn input_of(rows: Vec<(&str, Vec<InputRow>)>) -> TransformInput {
-    TransformInput {
-        rows: rows.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
-        links: BTreeMap::new(),
-    }
-}
-
 fn with(extra: Value) -> Value {
     let mut nodes = extra.as_object().expect("nodes").clone();
     let mut read = BTreeSet::new();
@@ -189,24 +143,28 @@ fn with(extra: Value) -> Value {
     }
     Value::Object(nodes)
 }
-
 fn pipeline() -> TransformPlan {
-    admitted(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.flat > 0"},"j":{"op":"join","left":"f","right":"customer","on":{"link":{"column":"id","link":"customer"}},"kind":"left","prefix":"c_"},"p":{"op":"project","input":"j","columns":[{"name":"id","expression":"input.id"},{"name":"region","expression":"input.c_region ?? \"none\""},{"name":"flat","expression":"input.flat"},{"name":"placed_at","expression":"input.placed_at"}]},"a":{"op":"aggregate","input":"p","groupBy":[{"column":"region"},{"column":"placed_at","grain":"week"}],"measures":[{"name":"total","fn":"sum","column":"flat"},{"name":"orders","fn":"count"}]},"w":{"op":"window","input":"a","partitionBy":["region"],"orderBy":[{"column":"placed_at","direction":"asc"}],"columns":[{"name":"rank","fn":"rank"}]}}"#,
-        )),
-        "w",
-    )
+    let flat_gt_0 = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-999999999999999999","hi":"999999999999999999"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"flat"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}"#;
+    let id_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"id"}}}],"result":0}}"#;
+    let flat_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-999999999999999999","hi":"999999999999999999"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"flat"}}}],"result":0}}"#;
+    let placed_read = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"placed_at"}}}],"result":0}}"#;
+    let region_coalesce = r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":256}},"op":{"kind":"read","path":{"alias":"input","hops":[],"property":"c_region"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":[{"id":4,"ty":{"kind":"text","maxBytes":256},"op":{"kind":"const","value":{"kind":"text","value":"none"}}}],"result":4}}}],"result":2}}"#;
+    let body = format!(
+        r#"{{"f":{{"op":"filter","input":"order","predicate":{flat_gt_0}}},"j":{{"op":"join","left":"f","right":"customer","on":{{"link":{{"column":"id","link":"customer"}}}},"kind":"left","prefix":"c_"}},"p":{{"op":"project","input":"j","columns":[{{"name":"id","expression":{id_read}}},{{"name":"region","expression":{region_coalesce}}},{{"name":"flat","expression":{flat_read}}},{{"name":"placed_at","expression":{placed_read}}}]}},"a":{{"op":"aggregate","input":"p","groupBy":[{{"column":"region"}},{{"column":"placed_at","grain":"week"}}],"measures":[{{"name":"total","fn":"sum","column":"flat"}},{{"name":"orders","fn":"count"}}]}},"w":{{"op":"window","input":"a","partitionBy":["region"],"orderBy":[{{"column":"placed_at","direction":"asc"}}],"columns":[{{"name":"rank","fn":"rank"}}]}}}}"#
+    );
+    admitted(with(j(&body)), "w")
 }
-
-prop_compose! {
-    fn orders()(rows in prop::collection::vec((0u32..40, 0i64..5_000, 0usize..4), 0..30)) -> Vec<(String, String, String, String)> {
-        rows.into_iter().enumerate().map(|(i, (day, cents, cust))| {
-            (format!("o{i}"), format!("{}T12:00:00Z", add_days("2026-10-01", day)), format!("{}.{:02}", cents / 100, cents % 100), format!("c{cust}"))
-        }).collect()
-    }
+type Order = (String, String, String, String);
+fn orders(tc: &norn_testkit::hegel::TestCase) -> Vec<Order> {
+    let (day, cents, cust) = (ints(0_u32, 39), ints(0_i64, 4_999), ints(0_usize, 3));
+    let rows = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(day, cents, cust)).max_size(29));
+    let at = |day| format!("{}T12:00:00Z", add_days("2026-10-01", day));
+    let amount = |cents: i64| format!("{}.{:02}", cents / 100, cents % 100);
+    let order = |(i, (day, cents, cust)): (usize, (u32, i64, usize))| {
+        (format!("o{i}"), at(day), amount(cents), format!("c{cust}"))
+    };
+    rows.into_iter().enumerate().map(order).collect()
 }
-
 fn bucket(date: &str, grain: TimeGrain) -> String {
     let bucketed = norn_checker::transform::eval::bucket(
         &norn_expr::Value::String(date.to_owned()),
@@ -219,61 +177,86 @@ fn bucket(date: &str, grain: TimeGrain) -> String {
     };
     text
 }
-
-proptest! {
-    #[test]
-    fn evaluation_is_deterministic_under_input_order(rows in orders(), seed in any::<u64>()) {
+#[test]
+fn evaluation_is_deterministic_under_input_order() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let rows = orders(&tc);
+        let seed = tc.draw(gs::integers::<u64>());
         let plan = pipeline();
-        let customers = vec![
-            row("c0", &[("email", s("a@x")), ("region", s("north")), ("credit", num("0"))]),
-            row("c1", &[("email", s("b@x")), ("region", s("south")), ("credit", num("0"))]),
-            row("c2", &[("email", s("c@x")), ("region", s("north")), ("credit", num("0"))]),
+        let customer = |(id, email, region): (&str, &str, &str)| {
+            row(
+                id,
+                &[
+                    ("email", s(email)),
+                    ("region", s(region)),
+                    ("credit", num("0")),
+                ],
+            )
+        };
+        let customers = [
+            ("c0", "a@x", "north"),
+            ("c1", "b@x", "south"),
+            ("c2", "c@x", "north"),
         ];
-        let build = |rows: &[(String, String, String, String)]| TransformInput {
-            rows: BTreeMap::from([
-                ("order".to_owned(), rows.iter().map(|(id, at, amt, _)| order(id, at, "EGP", amt)).collect()),
-                ("customer".to_owned(), customers.clone()),
-            ]),
-            links: BTreeMap::from([(("order".to_owned(), "customer".to_owned()), rows.iter().map(|(id, _, _, c)| (id.clone(), vec![c.clone()])).collect())]),
+        let customers: Vec<_> = customers.into_iter().map(customer).collect();
+        let build = |rows: &[Order]| {
+            let orders = rows
+                .iter()
+                .map(|(id, at, amt, _)| order(id, at, "EGP", amt));
+            let links = rows
+                .iter()
+                .map(|(id, _, _, c)| (id.clone(), vec![c.clone()]));
+            let rows = [("order", orders.collect()), ("customer", customers.clone())];
+            let rows = rows.map(|(name, rows)| (name.to_owned(), rows));
+            let link = ("order".to_owned(), "customer".to_owned());
+            TransformInput {
+                rows: BTreeMap::from(rows),
+                links: BTreeMap::from([(link, links.collect())]),
+            }
         };
         let forward = evaluate(&plan, &build(&rows)).expect("forward");
         let mut shuffled = rows.clone();
         let len = shuffled.len().max(1);
-        shuffled.rotate_left(usize::try_from(seed % u64::try_from(len).expect("len")).expect("rot"));
+        shuffled
+            .rotate_left(usize::try_from(seed % u64::try_from(len).expect("len")).expect("rot"));
         shuffled.reverse();
         let backward = evaluate(&plan, &build(&shuffled)).expect("backward");
-        prop_assert_eq!(&forward, &backward);
-        let positive = rows.iter().filter(|(_, _, amt, _)| Decimal::parse(amt).expect("d") > Decimal::ZERO).count();
-        let counted: i64 = forward.rows.iter().map(|r| {
-            let RuntimeValue::Number(n) = &r.values["orders"] else { panic!("a count") };
-            n.to_i64().expect("count")
-        }).sum();
-        prop_assert_eq!(usize::try_from(counted).expect("count"), positive);
-        let members: usize = forward.rows.iter().map(|r| r.members.iter().filter(|m| m.alias == "order").count()).sum();
-        prop_assert_eq!(members, positive);
-    }
-
-    #[test]
-    fn calendar_buckets_follow_iso_utc(day in 0u32..3_000) {
+        assert_eq!(&forward, &backward);
+        let positive = |(_, _, amt, _): &&Order| Decimal::parse(amt).expect("d") > Decimal::ZERO;
+        let positive = rows.iter().filter(positive).count();
+        let count = |r: &OutputRow| match &r.values["orders"] {
+            RuntimeValue::Number(n) => n.to_i64().expect("count"),
+            other => panic!("a count: {other:?}"),
+        };
+        let counted: i64 = forward.rows.iter().map(count).sum();
+        assert_eq!(usize::try_from(counted).expect("count"), positive);
+        let members = |r: &OutputRow| r.members.iter().filter(|m| m.alias == "order").count();
+        assert_eq!(forward.rows.iter().map(members).sum::<usize>(), positive);
+    });
+}
+#[test]
+fn calendar_buckets_follow_iso_utc() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let day = tc.draw(ints(0_u32, 2999));
         let date = add_days("2019-12-30", day);
         let week = bucket(&date, TimeGrain::Week);
-        prop_assert_eq!(weekday(&week), 0);
-        prop_assert!((0..7).contains(&days_between(&week, &date)));
+        assert_eq!(weekday(&week), 0);
+        assert!((0..7).contains(&days_between(&week, &date)));
         let month = bucket(&date, TimeGrain::Month);
-        prop_assert!(month.ends_with("-01") && date.starts_with(&month[..8]));
+        assert!(month.ends_with("-01") && date.starts_with(&month[..8]));
         let quarter = bucket(&date, TimeGrain::Quarter);
-        prop_assert!(matches!(&quarter[5..], "01-01" | "04-01" | "07-01" | "10-01"));
-        prop_assert_eq!(bucket(&date, TimeGrain::Year), format!("{}-01-01", &date[..4]));
-        prop_assert_eq!(bucket(&date, TimeGrain::Day), date);
-    }
+        assert!(["01-01", "04-01", "07-01", "10-01"].contains(&&quarter[5..]));
+        assert_eq!(
+            bucket(&date, TimeGrain::Year),
+            format!("{}-01-01", &date[..4])
+        );
+        assert_eq!(bucket(&date, TimeGrain::Day), date);
+    });
 }
-
 const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
 fn leap(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
-
 fn add_days(start: &str, days: u32) -> String {
     let (mut y, mut m, mut d): (u32, u32, u32) = (
         start[..4].parse().expect("y"),
@@ -294,12 +277,9 @@ fn add_days(start: &str, days: u32) -> String {
     }
     format!("{y:04}-{m:02}-{d:02}")
 }
-
-/// 0 = Monday, counted from the Monday 2019-12-30.
 fn weekday(date: &str) -> u32 {
     days_between("2019-12-30", date) % 7
 }
-
 fn days_between(from: &str, to: &str) -> u32 {
     let (mut n, mut cur) = (0, from.to_owned());
     while cur != to {
@@ -308,26 +288,4 @@ fn days_between(from: &str, to: &str) -> u32 {
         assert!(n < 10_000, "{from} is after {to}");
     }
     n
-}
-
-#[test]
-fn admission_refuses_an_expression_every_evaluation_would_refuse() {
-    refuses(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.amount > 0"}}"#,
-        )),
-        "f",
-        codes::TYPE_MISMATCH,
-    );
-    let plan = admitted(
-        with(j(
-            r#"{"f":{"op":"filter","input":"order","predicate":"input.flat > 0"}}"#,
-        )),
-        "f",
-    );
-    let input = input_of(vec![(
-        "order",
-        vec![order("o1", "2026-11-02T10:00:00Z", "EGP", "80.00")],
-    )]);
-    assert_eq!(evaluate(&plan, &input).expect("eval").rows.len(), 1);
 }

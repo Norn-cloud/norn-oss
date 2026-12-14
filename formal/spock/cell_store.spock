@@ -1,0 +1,135 @@
+type Bit = 0..=1;
+type Payload = 1..=2;
+type Phase = | Empty | Pending | Claimed | Done | Consumed
+type Outcome = | Ready | Applied | Faulted | Conflict | Fresh | Unknown | NotPending | Completed | Ignored | Recorded | Settled | Opened | Forked | StaleBase | InvalidWorld | Scanned | Blocked
+
+struct State {
+    version: Int, v: Int, phase: Phase, result: Int, outcome: Outcome,
+    rows_left: Int, bytes_left: Int, found: Int, branch: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { version: 0, v: 0, phase: Empty, result: 0, outcome: Ready,
+            rows_left: 0, bytes_left: 0, found: 0, branch: false }
+    }
+
+    fn result_of(self, outcome: Outcome) -> State {
+        Self { ..self, outcome: outcome, rows_left: 0, bytes_left: 0, found: 0, branch: false }
+    }
+
+    action commit(self, value: Payload) -> State {
+        require self.version == 0;
+        Self { ..self.result_of(Applied), version: 1, v: value, phase: Pending }
+    }
+
+    action fault(self, value: Payload, point: Bit) -> State {
+        require self.version == 0;
+        self.result_of(Faulted)
+    }
+
+    action late_fault(self, value: Payload) -> State {
+        require self.version == 0;
+        self.result_of(Faulted)
+    }
+
+    action conflict(self, value: Payload) -> State {
+        require self.version == 1;
+        self.result_of(Conflict)
+    }
+
+    action claim(self, id: Bit, generation: Bit) -> State {
+        require self.phase == Pending && id == 0 && generation == 0;
+        Self { ..self.result_of(Fresh), phase: Claimed }
+    }
+
+    action wrong_claim(self, id: Bit, generation: Bit) -> State {
+        require self.phase == Empty || self.phase == Pending && (id != 0 || generation != 0);
+        self.result_of(NotPending)
+    }
+
+    action retry(self) -> State {
+        require self.phase == Claimed;
+        self.result_of(Unknown)
+    }
+
+    action complete(self, id: Bit, generation: Bit, value: Payload) -> State {
+        require self.phase == Claimed && id == 0 && generation == 0;
+        Self { ..self.result_of(Completed), phase: Done, result: value }
+    }
+
+    action stale(self, id: Bit, generation: Bit, value: Payload) -> State {
+        require self.phase == Empty || self.phase == Claimed && (id != 0 || generation != 0);
+        self.result_of(Ignored)
+    }
+
+    action duplicate(self, value: Payload) -> State {
+        require self.phase == Done && value == self.result;
+        self.result_of(Ignored)
+    }
+
+    action replay(self) -> State {
+        require self.phase == Done;
+        self.result_of(Recorded)
+    }
+
+    action consume(self) -> State {
+        require self.phase == Done;
+        Self { ..self.result_of(Settled), phase: Consumed, result: 0 }
+    }
+
+    action reopen(self) -> State {
+        self.result_of(Opened)
+    }
+
+    action fork(self) -> State {
+        require self.version == 1;
+        Self { ..self.result_of(Forked), branch: true }
+    }
+
+    action old_head(self) -> State {
+        require self.version == 1;
+        self.result_of(StaleBase)
+    }
+
+    action invalid_world(self) -> State {
+        self.result_of(InvalidWorld)
+    }
+
+    action scan(self, world: Bit) -> State {
+        require self.version == 1;
+        if world == 0 {
+            Self { ..self.result_of(Scanned), rows_left: 1, bytes_left: 5, found: 1 }
+        } else {
+            Self { ..self.result_of(Scanned), rows_left: 2, bytes_left: 64 }
+        }
+    }
+
+    action limited(self, rows: Bit, bytes: Bit) -> State {
+        require self.version == 1 && (rows == 0 || bytes == 0);
+        Self { ..self.result_of(Blocked), rows_left: rows, bytes_left: bytes * 64 }
+    }
+
+    action next(self) -> State {
+        any {
+            any v: Payload { any { self.commit(v), self.late_fault(v), self.conflict(v), self.duplicate(v), any p: Bit { self.fault(v,p) } } },
+            any i: Bit { any g: Bit { any {
+                self.claim(i,g), self.wrong_claim(i,g),
+                any v: Payload { any { self.complete(i,g,v), self.stale(i,g,v) } }
+            } } },
+            self.retry(), self.replay(), self.consume(), self.reopen(), self.fork(), self.old_head(), self.invalid_world(),
+            any w: Bit { self.scan(w) }, any r: Bit { any b: Bit { self.limited(r,b) } }
+        }
+    }
+
+    fn atomic(self, next: State) -> Bool {
+        next.outcome != Applied ==> (next.version == self.version && next.v == self.v)
+    }
+}
+
+model durable {
+    init = State::init;
+    next = State::next;
+    step_properties = [State::atomic];
+    deadlock = false;
+}

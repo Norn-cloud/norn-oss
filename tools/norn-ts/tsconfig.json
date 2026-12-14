@@ -6,6 +6,8 @@
     "lib": ["ESNext"],
     "types": ["bun"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
@@ -42,5 +44,13 @@
       }
     ]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "templates/agent-v2/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "templates/**/*.ts",
+    "generated/**/*.ts",
+    "profile/**/*.ts",
+    "test-policy.ts",
+    "../../apps/studio/src/**/*.ts"
+  ]
 }

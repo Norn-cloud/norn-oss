@@ -12,9 +12,70 @@
       "description": "A proper half-open temporal interval [starts_at, ends_at) in UTC with an optional canonical IANA timezone label.",
       "invariants": [
         {
-          "expression": "timestamp(self.starts_at) < timestamp(self.ends_at)",
+          "classification": "integrity",
           "id": "proper_interval",
-          "message": "starts_at must be strictly before ends_at"
+          "message": "starts_at must be strictly before ends_at",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "starts_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "ends_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "lt",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              },
+              "params": []
+            },
+            "ruleId": "proper_interval",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.TimeInterval"
+              }
+            ]
+          }
         }
       ],
       "name": "core.TimeInterval",

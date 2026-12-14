@@ -219,21 +219,17 @@ pub fn flow_limits(def: &FlowDef, artifacts: &[Value], profile: &LimitsProfile) 
         .find(|a| a.get("kind").and_then(Value::as_str) == Some("rule"));
     let table: Vec<&serde_json::Map<String, Value>> = decide_table_rows(rule)
         .into_iter()
-        .filter(|row| {
-            row.get("c_when")
-                .and_then(Value::as_str)
-                .is_some_and(|w| !w.trim().is_empty())
-        })
+        .filter(|row| row.contains_key("c_when"))
         .collect();
 
     let max_fan_out = table
         .iter()
-        .map(|r| list_length(r.get("o_commands").and_then(Value::as_str).unwrap_or("")))
+        .map(|r| core_list_length(r.get("o_commands")))
         .max()
         .unwrap_or(0);
     let max_timers_per_decision = table
         .iter()
-        .map(|r| list_length(r.get("o_timers").and_then(Value::as_str).unwrap_or("")))
+        .map(|r| core_list_length(r.get("o_timers")))
         .max()
         .unwrap_or(0);
 
@@ -381,57 +377,24 @@ pub fn render_flow_limits(limits: &[FlowLimits]) -> String {
     lines.join("\n")
 }
 
-/// Counts top-level elements of a rendered ZEN list literal (`[{...}, {...}]`),
-/// skipping strings and nested brackets (`listLength` in `flow-limits.ts`).
+/// Counts top-level list items emitted by a typed `CoreProgram` decision cell
+/// (`o_commands` / `o_timers`), matching `coreListLength` in `flow-limits.ts`.
 #[must_use]
-pub(crate) fn list_length(text: &str) -> usize {
-    let source = text.trim();
-    if !source.starts_with('[') {
+pub(crate) fn core_list_length(cell: Option<&Value>) -> usize {
+    let Some(body) = cell.and_then(|c| c.get("body")).and_then(Value::as_object) else {
         return 0;
-    }
-    let mut depth: usize = 0;
-    let mut elements: usize = 0;
-    let mut quote: Option<char> = None;
-    let mut saw_value = false;
-    let mut chars = source.chars();
-    while let Some(ch) = chars.next() {
-        if let Some(q) = quote {
-            if ch == '\\' {
-                let _skipped = chars.next();
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            if depth == 1 {
-                saw_value = true;
-            }
-            continue;
-        }
-        if matches!(ch, '[' | '{' | '(') {
-            if depth == 1 {
-                saw_value = true;
-            }
-            depth = depth.saturating_add(1);
-            continue;
-        }
-        if matches!(ch, ']' | '}' | ')') {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return elements.saturating_add(usize::from(saw_value));
-            }
-            continue;
-        }
-        if depth == 1 {
-            if ch == ',' {
-                elements = elements.saturating_add(1);
-                saw_value = false;
-            } else if !ch.is_whitespace() {
-                saw_value = true;
-            }
-        }
-    }
-    elements.saturating_add(usize::from(saw_value))
+    };
+    let Some(result_id) = body.get("result").and_then(Value::as_u64) else {
+        return 0;
+    };
+    let Some(lets) = body.get("lets").and_then(Value::as_array) else {
+        return 0;
+    };
+    lets.iter()
+        .find(|entry| entry.get("id").and_then(Value::as_u64) == Some(result_id))
+        .and_then(|entry| entry.get("op"))
+        .filter(|op| op.get("kind").and_then(Value::as_str) == Some("list"))
+        .and_then(|op| op.get("items"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
 }

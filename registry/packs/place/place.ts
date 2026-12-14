@@ -9,6 +9,353 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 
+const PLACE_WGS84_BOUNDS_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {
+        "id": 0,
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
+        "op": {"kind":"read","path":{"alias":"self","property":"latitude"}}
+      },
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {
+        "id": 72,
+        "ty": {"kind":"bool"},
+        "op": {
+          "kind": "if",
+          "cond": 1,
+          "then": {
+            "lets": [
+              {"id":2,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":0}},
+              {"id":3,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"-90"}}},
+              {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":2,"rhs":3}},
+              {"id":5,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"const","value":{"kind":"decimal","value":"90"}}},
+              {"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":2,"rhs":5}},
+              {"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":4,"rhs":6}},
+              {
+                "id": 40,
+                "ty": {"kind":"bool"},
+                "op": {
+                  "kind": "if",
+                  "cond": 7,
+                  "then": {
+                    "lets": [
+                      {
+                        "id": 8,
+                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
+                        "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
+                      },
+                      {"id":9,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":8}},
+                      {
+                        "id": 38,
+                        "ty": {"kind":"bool"},
+                        "op": {
+                          "kind": "if",
+                          "cond": 9,
+                          "then": {
+                            "lets": [
+                              {"id":10,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":8}},
+                              {
+                                "id": 11,
+                                "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
+                                "op": {"kind":"const","value":{"kind":"decimal","value":"-180"}}
+                              },
+                              {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":10,"rhs":11}},
+                              {
+                                "id": 13,
+                                "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
+                                "op": {"kind":"const","value":{"kind":"decimal","value":"180"}}
+                              },
+                              {"id":14,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":10,"rhs":13}},
+                              {"id":15,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":12,"rhs":14}},
+                              {
+                                "id": 27,
+                                "ty": {"kind":"bool"},
+                                "op": {
+                                  "kind": "if",
+                                  "cond": 15,
+                                  "then": {
+                                    "lets": [
+                                      {
+                                        "id": 16,
+                                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
+                                        "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
+                                      },
+                                      {"id":17,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":16}},
+                                      {
+                                        "id": 25,
+                                        "ty": {"kind":"bool"},
+                                        "op": {
+                                          "kind": "if",
+                                          "cond": 17,
+                                          "then": {
+                                            "lets": [
+                                              {"id":18,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":16}},
+                                              {
+                                                "id": 19,
+                                                "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
+                                                "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
+                                              },
+                                              {"id":20,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":18,"rhs":19}},
+                                              {
+                                                "id": 23,
+                                                "ty": {"kind":"bool"},
+                                                "op": {
+                                                  "kind": "if",
+                                                  "cond": 20,
+                                                  "then": {"lets":[{"id":21,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":21},
+                                                  "otherwise": {"lets":[{"id":22,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":22}
+                                                }
+                                              }
+                                            ],
+                                            "result": 23
+                                          },
+                                          "otherwise": {"lets":[{"id":24,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":24}
+                                        }
+                                      }
+                                    ],
+                                    "result": 25
+                                  },
+                                  "otherwise": {"lets":[{"id":26,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":26}
+                                }
+                              }
+                            ],
+                            "result": 27
+                          },
+                          "otherwise": {
+                            "lets": [
+                              {
+                                "id": 28,
+                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
+                                "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
+                              },
+                              {"id":29,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":28}},
+                              {
+                                "id": 37,
+                                "ty": {"kind":"bool"},
+                                "op": {
+                                  "kind": "if",
+                                  "cond": 29,
+                                  "then": {
+                                    "lets": [
+                                      {"id":30,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":28}},
+                                      {
+                                        "id": 31,
+                                        "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
+                                        "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
+                                      },
+                                      {"id":32,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":30,"rhs":31}},
+                                      {
+                                        "id": 35,
+                                        "ty": {"kind":"bool"},
+                                        "op": {
+                                          "kind": "if",
+                                          "cond": 32,
+                                          "then": {"lets":[{"id":33,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":33},
+                                          "otherwise": {"lets":[{"id":34,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":34}
+                                        }
+                                      }
+                                    ],
+                                    "result": 35
+                                  },
+                                  "otherwise": {"lets":[{"id":36,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":36}
+                                }
+                              }
+                            ],
+                            "result": 37
+                          }
+                        }
+                      }
+                    ],
+                    "result": 38
+                  },
+                  "otherwise": {"lets":[{"id":39,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":39}
+                }
+              }
+            ],
+            "result": 40
+          },
+          "otherwise": {
+            "lets": [
+              {
+                "id": 41,
+                "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
+                "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
+              },
+              {"id":42,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":41}},
+              {
+                "id": 71,
+                "ty": {"kind":"bool"},
+                "op": {
+                  "kind": "if",
+                  "cond": 42,
+                  "then": {
+                    "lets": [
+                      {"id":43,"ty":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},"op":{"kind":"unwrap","value":41}},
+                      {
+                        "id": 44,
+                        "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
+                        "op": {"kind":"const","value":{"kind":"decimal","value":"-180"}}
+                      },
+                      {"id":45,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":43,"rhs":44}},
+                      {
+                        "id": 46,
+                        "ty": {"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"},
+                        "op": {"kind":"const","value":{"kind":"decimal","value":"180"}}
+                      },
+                      {"id":47,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":43,"rhs":46}},
+                      {"id":48,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":45,"rhs":47}},
+                      {
+                        "id": 60,
+                        "ty": {"kind":"bool"},
+                        "op": {
+                          "kind": "if",
+                          "cond": 48,
+                          "then": {
+                            "lets": [
+                              {
+                                "id": 49,
+                                "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
+                                "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
+                              },
+                              {"id":50,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":49}},
+                              {
+                                "id": 58,
+                                "ty": {"kind":"bool"},
+                                "op": {
+                                  "kind": "if",
+                                  "cond": 50,
+                                  "then": {
+                                    "lets": [
+                                      {"id":51,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":49}},
+                                      {
+                                        "id": 52,
+                                        "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
+                                        "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
+                                      },
+                                      {"id":53,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":51,"rhs":52}},
+                                      {
+                                        "id": 56,
+                                        "ty": {"kind":"bool"},
+                                        "op": {
+                                          "kind": "if",
+                                          "cond": 53,
+                                          "then": {"lets":[{"id":54,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":54},
+                                          "otherwise": {"lets":[{"id":55,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":55}
+                                        }
+                                      }
+                                    ],
+                                    "result": 56
+                                  },
+                                  "otherwise": {"lets":[{"id":57,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":57}
+                                }
+                              }
+                            ],
+                            "result": 58
+                          },
+                          "otherwise": {"lets":[{"id":59,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":59}
+                        }
+                      }
+                    ],
+                    "result": 60
+                  },
+                  "otherwise": {
+                    "lets": [
+                      {
+                        "id": 61,
+                        "ty": {"kind":"option","inner":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"}},
+                        "op": {"kind":"read","path":{"alias":"self","property":"accuracy_m"}}
+                      },
+                      {"id":62,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":61}},
+                      {
+                        "id": 70,
+                        "ty": {"kind":"bool"},
+                        "op": {
+                          "kind": "if",
+                          "cond": 62,
+                          "then": {
+                            "lets": [
+                              {"id":63,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"unwrap","value":61}},
+                              {
+                                "id": 64,
+                                "ty": {"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},
+                                "op": {"kind":"const","value":{"kind":"decimal","value":"0"}}
+                              },
+                              {"id":65,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":63,"rhs":64}},
+                              {
+                                "id": 68,
+                                "ty": {"kind":"bool"},
+                                "op": {
+                                  "kind": "if",
+                                  "cond": 65,
+                                  "then": {"lets":[{"id":66,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":66},
+                                  "otherwise": {"lets":[{"id":67,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":67}
+                                }
+                              }
+                            ],
+                            "result": 68
+                          },
+                          "otherwise": {"lets":[{"id":69,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":69}
+                        }
+                      }
+                    ],
+                    "result": 70
+                  }
+                }
+              }
+            ],
+            "result": 71
+          }
+        }
+      }
+    ],
+    "result": 72
+  }
+} as const
+
+const PLACE_LAT_LON_PAIRED_PROGRAM = {
+  "params": [],
+  "body": {
+    "lets": [
+      {
+        "id": 0,
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
+        "op": {"kind":"read","path":{"alias":"self","property":"latitude"}}
+      },
+      {"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},
+      {
+        "id": 2,
+        "ty": {"kind":"option","inner":{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},
+        "op": {"kind":"read","path":{"alias":"self","property":"longitude"}}
+      },
+      {"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":2}},
+      {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":3}}
+    ],
+    "result": 4
+  }
+} as const
+
+const LOCATION_GEOLOCATED_WGS84_BOUNDS_RULE = {
+  ruleId: "wgs84_bounds",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "location.GeoLocated", key: "triggerObject" }],
+  program: PLACE_WGS84_BOUNDS_PROGRAM,
+} as const
+
+const LOCATION_GEOLOCATED_LAT_LON_PAIRED_RULE = {
+  ruleId: "lat_lon_paired",
+  ruleVersion: "3",
+  params: {},
+  output: { kind: "bool" },
+  slice: [{ name: "self", objectType: "location.GeoLocated", key: "triggerObject" }],
+  program: PLACE_LAT_LON_PAIRED_PROGRAM,
+} as const
+
+
+
 const GeoProps = Schema.Struct({
   latitude: Schema.NullOr(Norn.decimal(6)),
   longitude: Schema.NullOr(Norn.decimal(6)),
@@ -29,23 +376,14 @@ export const GeoLocated = Norn.interfaceType({
     {
       id: "wgs84_bounds",
       message: "WGS84 latitude must lie in [-90, 90], longitude in [-180, 180], and horizontal accuracy must be non-negative.",
-      expression: Norn.expression(
-        GeoProps,
-        (self) =>
-          (self.latitude ?? 0) >= -90 &&
-          (self.latitude ?? 0) <= 90 &&
-          (self.longitude ?? 0) >= -180 &&
-          (self.longitude ?? 0) <= 180 &&
-          (self.accuracy_m ?? 0) >= 0,
-      ),
+      classification: "integrity",
+      rule: LOCATION_GEOLOCATED_WGS84_BOUNDS_RULE,
     },
     {
       id: "lat_lon_paired",
       message: "WGS84 latitude and longitude must be provided together or both omitted.",
-      expression: Norn.expression(
-        GeoProps,
-        (self) => (self.latitude === null) === (self.longitude === null),
-      ),
+      classification: "integrity",
+      rule: LOCATION_GEOLOCATED_LAT_LON_PAIRED_RULE,
     },
   ],
 })
@@ -159,8 +497,8 @@ export const GeoLocatedWgs84BoundsLaw = Norn.law({
     modality: { kind: "always" },
     response: {
       kind: "predicate",
-      expression:
-        "(self.latitude ?? 0) >= -90 and (self.latitude ?? 0) <= 90 and (self.longitude ?? 0) >= -180 and (self.longitude ?? 0) <= 180 and (self.accuracy_m ?? 0) >= 0",
+      expression: Norn.expression(GeoProps, self =>
+        (self.latitude ?? 0) >= -90 && (self.latitude ?? 0) <= 90 && (self.longitude ?? 0) >= -180 && (self.longitude ?? 0) <= 180 && (self.accuracy_m ?? 0) >= 0),
     },
   },
 })

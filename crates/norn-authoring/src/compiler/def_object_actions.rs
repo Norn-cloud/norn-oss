@@ -8,7 +8,7 @@ use super::def_actions::{ActionEffectBundle, ActionParts};
 use super::def_auto_deps::ActionAutoDeps;
 use super::def_fields::{apply_measure_action_input, field_error};
 use super::def_helpers::{ACCESS, DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
-use super::schema::{ProjectedProperty, SchemaProjection};
+use super::schema::{ProjectedProperty, SchemaProjection, TemporalWire};
 use super::types::{CompileError, EnvelopeOptions};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 use super::value_types::PropertyType;
@@ -366,7 +366,7 @@ fn select_fields(
             | PropertyType::Duration
             | PropertyType::JsonExt
             | PropertyType::Ref { .. } => {
-                SchemaProjection::closed_value_type(at, ty, temporal_wire)?
+                SchemaProjection::closed_value_type(at, ty, TemporalWire::typed_if(temporal_wire))?
             }
         };
         result.push((

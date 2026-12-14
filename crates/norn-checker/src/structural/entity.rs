@@ -86,16 +86,7 @@ fn object_shape(
     );
     let lifecycle_props: BTreeSet<&PropertyId> =
         def.lifecycles.iter().map(|lc| &lc.property).collect();
-    let properties = members(&mut graph, owner, &def.properties, |p| {
-        (
-            &p.id,
-            property_shape(
-                json!(p),
-                p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
-                lifecycle_props.contains(&p.id),
-            ),
-        )
-    });
+    let properties = computed_members(&mut graph, owner, &def.properties, &lifecycle_props);
     attach_object_links_and_keys(&mut graph, owner, &def, &properties);
     behavior(
         &mut graph,
@@ -150,16 +141,7 @@ fn attach_object_links_and_keys(
             fields.insert("target".to_owned(), json!("$self"));
         }
         let node = attach(graph, owner, "link", &data);
-        members(graph, node, &link.properties, |p| {
-            (
-                &p.id,
-                property_shape(
-                    json!(p),
-                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
-                    false,
-                ),
-            )
-        });
+        computed_members(graph, node, &link.properties, &BTreeSet::new());
     }
     for key in &def.identity {
         let mut data = shape(json!(key), &["name", "properties"]);
@@ -201,7 +183,7 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
     let properties = members(&mut graph, owner, &def.properties, |p| {
         (
             &p.id,
-            property_shape(json!(p), None, lifecycle_props.contains(&p.id)),
+            property_shape(json!(p), lifecycle_props.contains(&p.id)),
         )
     });
     for link in &def.links {
@@ -287,6 +269,7 @@ fn attach_root_attrs(
                     || val.as_array().is_some_and(Vec::is_empty)
                     || val.as_object().is_some_and(serde_json::Map::is_empty);
                 if !empty {
+                    let val = sorted_label(val);
                     let node = graph.add_node(format!("attr:{key}={val}"));
                     graph.add_edge(owner, node, "has_attr");
                 }
@@ -295,14 +278,71 @@ fn attach_root_attrs(
     }
 }
 
-fn property_shape(raw: Value, computed: Option<&str>, is_lifecycle_prop: bool) -> Value {
-    let mut val = shape(raw, &["id", "description"]);
-    if let Some(computed) = computed
-        && let Some(fields) = val.as_object_mut()
-    {
-        let digest = CanonicalNormalizer::normalize(computed).digest;
-        fields.insert("computed".to_owned(), json!(digest));
+/// Replace local read names with slots in program order. Keep the typed
+/// operations intact and connect each slot to its actual property node.
+fn computed_members<'a>(
+    graph: &mut StructuralGraph,
+    owner: usize,
+    props: &'a [norn_ir::Property],
+    lifecycle: &BTreeSet<&PropertyId>,
+) -> BTreeMap<&'a PropertyId, usize> {
+    let mut reads = Vec::new();
+    let mut properties = BTreeMap::new();
+    let fields = props.iter().map(|p| (p, lifecycle.contains(&p.id)));
+    for (property, governs_state) in fields {
+        let mut shape = property_shape(json!(property), governs_state);
+        let mut slots = Vec::new();
+        if let Some(program) = &property.computed
+            && program.is_snapshot_program()
+            && let Some(fields) = shape.as_object_mut()
+        {
+            let mut normalized = program.clone();
+            read_slots(&mut normalized.body, &mut slots);
+            for table in normalized.tables.iter_mut() {
+                for arm in table.arms.iter_mut() {
+                    if let Some(guard) = &mut arm.guard {
+                        read_slots(guard, &mut slots);
+                    }
+                    read_slots(&mut arm.body, &mut slots);
+                }
+            }
+            fields.insert("computed".to_owned(), json!(normalized));
+        }
+        let node = attach(graph, owner, "property", &shape);
+        properties.insert(&property.id, node);
+        reads.extend(
+            slots
+                .into_iter()
+                .enumerate()
+                .map(|(slot, id)| (node, slot, id)),
+        );
     }
+    for (node, slot, id) in reads {
+        member_edge(graph, node, &properties, &id, &format!("read:{slot}"));
+    }
+    properties
+}
+
+fn read_slots(block: &mut norn_ir::v2::core::Block, slots: &mut Vec<PropertyId>) {
+    use norn_ir::v2::core::Op;
+    for binding in &mut block.lets {
+        if let Op::Read { path } = &mut binding.op {
+            let slot = PropertyId(format!("slot{}", slots.len()));
+            slots.push(std::mem::replace(&mut path.property, slot));
+        } else if let Op::If {
+            then, otherwise, ..
+        } = &mut binding.op
+        {
+            read_slots(then, slots);
+            read_slots(otherwise, slots);
+        } else if let Op::Fold { step, .. } = &mut binding.op {
+            read_slots(step, slots);
+        }
+    }
+}
+
+fn property_shape(raw: Value, is_lifecycle_prop: bool) -> Value {
+    let mut val = shape(raw, &["id", "description"]);
     if is_lifecycle_prop && let Some(fields) = val.as_object_mut() {
         if let Some(ty) = fields.get_mut("type").and_then(Value::as_object_mut)
             && ty.get("kind").and_then(Value::as_str) == Some("enum")
@@ -326,7 +366,14 @@ fn shape(mut value: Value, ignored: &[&str]) -> Value {
     value
 }
 
+fn sorted_label(value: &Value) -> Value {
+    let mut label = value.clone();
+    label.sort_all_objects();
+    label
+}
+
 fn attach(graph: &mut StructuralGraph, owner: usize, kind: &str, data: &Value) -> usize {
+    let data = sorted_label(data);
     let node = graph.add_node(format!("{kind}:{data}"));
     graph.add_edge(owner, node, format!("has_{kind}"));
     node
@@ -369,11 +416,14 @@ fn behavior(
     lifecycles: &[Lifecycle],
 ) {
     for invariant in invariants {
-        let mut data = shape(json!(invariant), &["id", "description", "message"]);
-        let norm = CanonicalNormalizer::normalize(invariant.expression.as_str());
-        if let Some(fields) = data.as_object_mut() {
-            fields.insert("expression".to_owned(), json!(norm.digest));
-        }
+        let norm = CanonicalNormalizer::program(&invariant.rule.program);
+        let policy = invariant.rule.on_unknown;
+        let rule = if policy.is_implicit() {
+            json!({"program":norm.digest})
+        } else {
+            json!({"program":norm.digest,"onUnknown":policy.effective()})
+        };
+        let data = json!({"classification":invariant.classification,"rule":rule});
         let inv_node = attach(graph, owner, "invariant", &data);
         for (path, slot) in &norm.var_map {
             let prop_name = path
@@ -382,7 +432,7 @@ fn behavior(
                 .split('.')
                 .next()
                 .unwrap_or(path);
-            if let Some((_, &target)) = properties.iter().find(|(id, _)| id.as_str() == prop_name) {
+            if let Some(&target) = properties.get(&PropertyId(prop_name.to_owned())) {
                 graph.add_edge(inv_node, target, format!("ref:{slot}"));
             }
         }
@@ -416,7 +466,7 @@ fn transition_shape(transition: &Transition) -> Value {
         let mut digests: Vec<String> = transition
             .guards
             .iter()
-            .map(|g| CanonicalNormalizer::normalize(g.as_str()).digest)
+            .map(|g| CanonicalNormalizer::program(g).source)
             .collect();
         digests.sort_unstable();
         fields.insert("guards".to_owned(), json!(digests));
@@ -535,6 +585,8 @@ fn attach_lifecycle(
 }
 
 fn contract_feature(kind: &str, id: &str, ty: &Value, constraints: &Value) -> String {
+    let ty = sorted_label(ty);
+    let constraints = sorted_label(constraints);
     format!("interface contract {kind} {id}:{ty}:{constraints}")
 }
 

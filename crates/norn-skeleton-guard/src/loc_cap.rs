@@ -10,7 +10,7 @@
 //! - Grandfathered files shrinking at or below their frozen ceiling are
 //!   accepted so normal cleanup PRs do not require a gated edit to
 //!   `crates/norn-skeleton-guard/loc-baseline.json`.
-//! - `norn-guard check --only baseline-shrink-only` ensures `loc-baseline.json` can never
+//! - `norn-gate check --only baseline-shrink-only` ensures `loc-baseline.json` can never
 //!   gain new files, raise `max_non_test_loc`, or raise any recorded ceiling.
 //!
 //! # Non-test LOC definition
@@ -800,7 +800,7 @@ pub fn loc_baseline_json(found: &BTreeMap<String, usize>) -> serde_json::Value {
         .map(|(path, loc)| (path.clone(), serde_json::Value::from(*loc)))
         .collect();
     serde_json::json!({
-        "_comment": "Frozen shrink-only non-test LOC ceilings for files exceeding 1,000 non-test LOC (src/loc_cap.rs). Ceilings may only shrink or be removed; no new entries allowed (CI: norn-guard check --only baseline-shrink-only).",
+        "_comment": "Frozen shrink-only non-test LOC ceilings for files exceeding 1,000 non-test LOC (src/loc_cap.rs). Ceilings may only shrink or be removed; no new entries allowed (CI: norn-gate check --only baseline-shrink-only).",
         "max_non_test_loc": MAX_NON_TEST_LOC,
         "files": files,
     })

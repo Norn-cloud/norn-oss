@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{FieldValue, RowExpr, expression_read_paths_with_closures, row_expression};
+use norn_expr::{FieldValue, program_read_paths, row_expression};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::row::RowExpr;
 use norn_ir::{ArtifactKind, JsonValue};
 
 use super::BundleMode;
@@ -19,6 +21,11 @@ pub(super) struct Uses {
     pub written: ByType<String>,
     pub traversed: ByType<String>,
     pub literals: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+fn decode_core_program(value: &JsonValue) -> Option<CoreProgram> {
+    let raw = serde_json::to_value(value).ok()?;
+    serde_json::from_value(raw).ok()
 }
 
 fn mark(map: &mut ByType<String>, owner: &str, member: &str) {
@@ -236,9 +243,11 @@ impl Uses {
             if let Some(default) = get(property.declaration, "default") {
                 types.write(self, object.name, property.id, default.as_string());
             }
-            if let Some(expression) = string(property.declaration, "computed") {
+            if let Some(raw) = get(property.declaration, "computed") {
                 types.write(self, object.name, property.id, None);
-                self.expression(types, Some(object.name), &BTreeMap::new(), expression);
+                if let Some(program) = decode_core_program(raw) {
+                    self.expression(types, Some(object.name), &BTreeMap::new(), &program);
+                }
             }
         }
         self.read_nodes(types, Some(object.name), &BTreeMap::new(), object.root);
@@ -267,13 +276,7 @@ impl Uses {
 
     fn v2_entity(&mut self, types: &Types<'_>, object_name: &str, ext: &JsonValue) {
         let empty = BTreeMap::new();
-        let obj = get(ext, "object");
-        let obj_invariants = obj.map_or_default(|o| items(o, "invariants"));
-        for rule in obj_invariants
-            .iter()
-            .chain(items(ext, "invariants"))
-            .chain(items(ext, "laws"))
-        {
+        for rule in items(ext, "laws") {
             self.v2_rule(types, Some(object_name), &empty, rule);
         }
         for ledger in items(ext, "ledgers") {
@@ -357,31 +360,38 @@ impl Uses {
             }
         }
         if let Some(program) = get(rule, "program") {
-            visit(program, &mut |node| {
-                if matches!(string(node, "kind"), Some("read" | "exists"))
-                    && let Some(path) = get(node, "path")
-                    && let Some(prop) = string(path, "property")
-                {
-                    let owner = string(path, "alias")
-                        .and_then(|alias| aliases.get(alias).copied())
-                        .or(default_owner);
-                    if let Some(owner) = owner {
-                        let mut segments: Vec<&str> = items(path, "hops")
-                            .iter()
-                            .filter_map(JsonValue::as_string)
-                            .collect();
-                        segments.push(prop);
-                        types.read(self, owner, &segments);
-                    }
-                }
-                if let Some(lets) = get(node, "lets").and_then(JsonValue::as_array) {
-                    self.v2_block_literals(types, default_owner, &aliases, lets);
-                }
-            });
+            self.v2_program(types, default_owner, &aliases, program);
         }
-        if let Some(body) = string(rule, "body") {
-            self.expression(types, default_owner, &aliases, body);
-        }
+    }
+
+    fn v2_program(
+        &mut self,
+        types: &Types<'_>,
+        default_owner: Option<&str>,
+        aliases: &BTreeMap<&str, &str>,
+        program: &JsonValue,
+    ) {
+        visit(program, &mut |node| {
+            if matches!(string(node, "kind"), Some("read" | "exists"))
+                && let Some(path) = get(node, "path")
+                && let Some(prop) = string(path, "property")
+            {
+                let owner = string(path, "alias")
+                    .and_then(|alias| aliases.get(alias).copied())
+                    .or(default_owner);
+                if let Some(owner) = owner {
+                    let mut segments: Vec<&str> = items(path, "hops")
+                        .iter()
+                        .filter_map(JsonValue::as_string)
+                        .collect();
+                    segments.push(prop);
+                    types.read(self, owner, &segments);
+                }
+            }
+            if let Some(lets) = get(node, "lets").and_then(JsonValue::as_array) {
+                self.v2_block_literals(types, default_owner, aliases, lets);
+            }
+        });
     }
 
     fn v2_block_literals(
@@ -707,12 +717,12 @@ impl Uses {
                 .iter()
                 .chain(items(content, "outputs"))
             {
-                let Some(cell) = string(column, "id").and_then(|id| string(row, id)) else {
+                let Some(cell_val) = string(column, "id").and_then(|id| get(row, id)) else {
                     continue;
                 };
-                if cell.is_empty() || cell == "[]" {
+                let Some(program) = decode_core_program(cell_val) else {
                     continue;
-                }
+                };
                 if let Some(field) = string(column, "field") {
                     let path: Vec<_> = field.split('.').collect();
                     if let [root, alias, fields @ ..] = path.as_slice()
@@ -724,15 +734,14 @@ impl Uses {
                         let fields = path.strip_prefix(&["self"]).unwrap_or(&path);
                         types.read(self, object, fields);
                         if let [field] = fields {
-                            let test = format!("self.{field} == {cell}");
-                            self.expression(types, owner, &aliases, &test);
+                            self.collect_unary_literals(object, field, &program);
                         }
                     }
                 }
-                self.expression(types, owner, &aliases, cell);
+                self.expression(types, owner, &aliases, &program);
                 if document.flow() && matches!(string(column, "field"), Some("commands" | "facts"))
                 {
-                    self.flow_records(cell);
+                    self.flow_records(&program);
                 }
             }
         }
@@ -794,8 +803,20 @@ impl Uses {
         self.called.extend(action.map(str::to_owned));
     }
 
-    fn flow_records(&mut self, source: &str) {
-        for record in norn_expr::object_literals(source).into_iter().flatten() {
+    fn collect_unary_literals(&mut self, object: &str, field: &str, program: &CoreProgram) {
+        use norn_ir::v2::core::{Literal, Op};
+        crate::v2_ext::each_op(program, &mut |op| {
+            if let Op::Const {
+                value: Literal::Text(value) | Literal::Enum(value),
+            } = op
+            {
+                self.literal(object, field, value);
+            }
+        });
+    }
+
+    fn flow_records(&mut self, program: &CoreProgram) {
+        for record in norn_expr::object_literals(program) {
             let text = |slot| match record.fields.get(slot) {
                 Some(FieldValue::String(value)) => Some(value),
                 Some(FieldValue::Other) | None => None,
@@ -850,18 +871,33 @@ impl Uses {
                         match slot {
                             "expression" | "condition" | "filter" | "predicate" | "computed"
                             | "where" => {
-                                if let Some(source) = node.as_string() {
-                                    self.expression(types, owner, aliases, source);
+                                if let Some(program) = decode_core_program(node) {
+                                    self.expression(types, owner, aliases, &program);
                                 } else {
                                     stack.push((owner, node));
                                 }
                             }
+                            "guards"
+                                if get(value, "from").is_some() && get(value, "to").is_some() =>
+                            {
+                                for program in items(value, "guards") {
+                                    self.v2_program(types, owner, aliases, program);
+                                }
+                            }
+                            "invariants" => {
+                                for rule in items(value, "invariants")
+                                    .iter()
+                                    .filter_map(|inv| get(inv, "rule"))
+                                {
+                                    self.v2_rule(types, owner, aliases, rule);
+                                }
+                            }
                             "guards" | "preconditions" => {
                                 for expr in node.as_array().into_iter().flatten() {
-                                    if let Some(source) =
-                                        expr.as_string().or_else(|| string(expr, "expression"))
-                                    {
-                                        self.expression(types, owner, aliases, source);
+                                    if let Some(program) = decode_core_program(expr).or_else(|| {
+                                        get(expr, "expression").and_then(decode_core_program)
+                                    }) {
+                                        self.expression(types, owner, aliases, &program);
                                     }
                                 }
                             }
@@ -885,26 +921,22 @@ impl Uses {
         types: &Types<'_>,
         owner: Option<&str>,
         aliases: &BTreeMap<&str, &str>,
-        expr: &str,
+        program: &CoreProgram,
     ) {
-        if let Some(object) = owner
-            && let Ok(paths) = expression_read_paths_with_closures(expr, "self")
-        {
-            for path in paths {
+        if let Some(object) = owner {
+            for path in program_read_paths(program, "self") {
                 types.read(
                     self,
                     object,
                     &path.iter().map(String::as_str).collect::<Vec<_>>(),
                 );
             }
-            if let Ok(Some(row)) = row_expression(expr, "self") {
+            if let Some(row) = row_expression(program, "self") {
                 self.compared(object, &row);
             }
         }
-        if !aliases.is_empty()
-            && let Ok(paths) = expression_read_paths_with_closures(expr, "slice")
-        {
-            for path in paths {
+        if !aliases.is_empty() {
+            for path in program_read_paths(program, "slice") {
                 if let Some((alias, path)) = path.split_first()
                     && let Some(object) = aliases.get(alias.as_str())
                 {

@@ -8,11 +8,12 @@
 )]
 
 use super::common;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::{LinkDirection, LinkPagePosition, LinkReadPage};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, LinkChange, MAIN_WORLD};
+use norn_cell::{CellError, CommitBatch, HostStore, LinkChange, MAIN_WORLD};
 use norn_ir::FactChange;
 use serde_json::json;
 
@@ -54,7 +55,7 @@ fn batch() -> CommitBatch {
 }
 
 fn links(
-    store: &CellStore,
+    store: &HostStore,
     key: &str,
     dir: LinkDirection,
     link: &str,
@@ -67,23 +68,27 @@ fn links(
         .expect("reads link page")
 }
 
-#[test]
-fn link_pages_use_stable_keyset_positions_and_report_creation_commit() {
-    let mut store = CellStore::open_in_memory(node_model()).expect("opens store");
+#[hegel::test(cases(5))]
+fn link_pages_use_stable_keyset_positions_and_report_creation_commit(tc: TestCase) {
+    let source = draw(&tc, "source-[a-z]{1,30}");
+    let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
     store
         .commit(&CommitBatch {
             logical_time: 1,
-            facts: ["source", "a", "b", "c"].into_iter().map(create).collect(),
+            facts: [source.as_str(), "a", "b", "c"]
+                .into_iter()
+                .map(create)
+                .collect(),
             links: ["a", "b", "c"]
                 .into_iter()
-                .map(|target| named_link("related", "source", target))
+                .map(|target| named_link("related", source.as_str(), target))
                 .collect(),
             ..batch()
         })
         .expect("commits nodes and links");
     let (out, mut at) = (LinkDirection::Out, None);
     for target in ["a", "b", "c"] {
-        let page = links(&store, "source", out, "related", at.as_ref(), 1);
+        let page = links(&store, source.as_str(), out, "related", at.as_ref(), 1);
         assert_eq!((page.items.len(), page.candidate_count), (1, 1));
         assert!(page.candidate_bytes > 0);
         assert_eq!(page.items[0].edge.target, target);
@@ -103,13 +108,16 @@ fn link_pages_use_stable_keyset_positions_and_report_creation_commit() {
 }
 
 fn related(add: bool) -> LinkChange {
+    related_from("source", add)
+}
+fn related_from(source: &str, add: bool) -> LinkChange {
     if add {
-        return named_link("related", "source", "target");
+        return named_link("related", source, "target");
     }
     LinkChange::Remove {
         object_type: "test.Node".to_owned(),
         link: "related".to_owned(),
-        source: "source".to_owned(),
+        source: source.to_owned(),
         target: "target".to_owned(),
         target_type: None,
     }
@@ -126,35 +134,41 @@ fn named_link(link: &str, source: &str, target: &str) -> LinkChange {
     }
 }
 
-#[test]
-fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_type() {
-    let mut store = CellStore::open_in_memory(node_model()).expect("opens store");
+#[hegel::test(cases(5))]
+fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_type(tc: TestCase) {
+    let anchor = draw(&tc, "anchor-[a-z]{1,30}");
+    let mut store = HostStore::open_in_memory(node_model()).expect("opens store");
     store
         .commit(&CommitBatch {
-            facts: ["a", "anchor", "b"].into_iter().map(create).collect(),
+            facts: ["a", anchor.as_str(), "b"]
+                .into_iter()
+                .map(create)
+                .collect(),
             links: vec![
-                named_link("related", "a", "anchor"),
-                named_link("related", "anchor", "anchor"),
-                named_link("related", "anchor", "b"),
-                named_link("mentions", "anchor", "a"),
+                named_link("related", "a", anchor.as_str()),
+                named_link("related", anchor.as_str(), anchor.as_str()),
+                named_link("related", anchor.as_str(), "b"),
+                named_link("mentions", anchor.as_str(), "a"),
             ],
             ..batch()
         })
         .expect("commits nodes and links");
     let both = LinkDirection::Both;
-    let all = links(&store, "anchor", both, "related", None, 8);
+    let all = links(&store, anchor.as_str(), both, "related", None, 8);
     assert_eq!(all.candidate_count, 3);
     assert!(!all.has_more_candidates);
     assert_eq!(
         all.items
             .iter()
-            .filter(|item| item.edge.source == "anchor" && item.edge.target == "anchor")
+            .filter(
+                |item| item.edge.source == anchor.as_str() && item.edge.target == anchor.as_str()
+            )
             .count(),
         1
     );
     let (mut at, mut paged) = (None, Vec::new());
     for _ in 0..4 {
-        let page = links(&store, "anchor", both, "related", at.as_ref(), 1);
+        let page = links(&store, anchor.as_str(), both, "related", at.as_ref(), 1);
         assert_eq!(page.candidate_count, 1);
         paged.extend(page.items);
         if !page.has_more_candidates {
@@ -164,13 +178,13 @@ fn both_direction_pages_merge_ordered_indexes_dedupe_self_links_and_filter_link_
         assert!(at.is_some());
     }
     assert_eq!(paged, all.items);
-    let mentions = links(&store, "anchor", both, "mentions", None, 8);
+    let mentions = links(&store, anchor.as_str(), both, "mentions", None, 8);
     assert_eq!(mentions.items.len(), 1);
     assert_eq!(mentions.items[0].edge.link, "mentions");
     assert_eq!(mentions.items[0].edge.target, "a");
 }
 
-fn link_commit(store: &mut CellStore, change: LinkChange) -> u64 {
+fn link_commit(store: &mut HostStore, change: LinkChange) -> u64 {
     store
         .commit(&CommitBatch {
             links: vec![change],
@@ -182,7 +196,7 @@ fn link_commit(store: &mut CellStore, change: LinkChange) -> u64 {
         .commit_seq
 }
 
-fn creation(store: &CellStore) -> Result<Vec<u64>, CellError> {
+fn creation(store: &HostStore) -> Result<Vec<u64>, CellError> {
     let page = store.read().links_touching_page(
         MAIN_WORLD,
         "test.Node",
@@ -195,11 +209,11 @@ fn creation(store: &CellStore) -> Result<Vec<u64>, CellError> {
     store.read().link_creation_commits(MAIN_WORLD, &page.items)
 }
 
-fn open(path: &std::path::Path, what: &str) -> CellStore {
-    CellStore::open(path, node_model(), norn_cell::StoreOptions::default()).expect(what)
+fn open(path: &std::path::Path, what: &str) -> HostStore {
+    HostStore::open(path, node_model(), norn_cell::StoreOptions::default()).expect(what)
 }
 
-fn seeded(path: &std::path::Path) -> CellStore {
+fn seeded(path: &std::path::Path) -> HostStore {
     let mut store = open(path, "store");
     store
         .commit(&CommitBatch {
@@ -210,14 +224,16 @@ fn seeded(path: &std::path::Path) -> CellStore {
     store
 }
 
-#[test]
-fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade() {
+#[hegel::test(cases(5))]
+fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade(tc: TestCase) {
+    let repeats = draw(&tc, 1usize..8);
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let mut store = seeded(&path);
     let first = link_commit(&mut store, related(true));
-    let replacement = link_commit(&mut store, related(true));
-    assert!(replacement > first);
+    for _ in 0..repeats {
+        assert!(link_commit(&mut store, related(true)) > first);
+    }
     assert_eq!(creation(&store).expect("original creation"), vec![first]);
     drop(store);
     let mut store = open(&path, "reopen");
@@ -260,9 +276,12 @@ fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade() {
     assert_eq!(creation(&store).expect("new life"), vec![after_cascade]);
 }
 
-#[test]
-fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_creation() {
+#[hegel::test(cases(5))]
+fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_creation(
+    tc: TestCase,
+) {
     use norn_cell::engine::{NativeEngine, SqlEngine};
+    let repeats = draw(&tc, 1usize..8);
 
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
@@ -278,7 +297,9 @@ fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_c
     drop_creation();
     let mut store = open(&path, "additive migration");
     assert_eq!(creation(&store).expect("legacy first add"), vec![first]);
-    link_commit(&mut store, related(true));
+    for _ in 0..repeats {
+        link_commit(&mut store, related(true));
+    }
     assert_eq!(creation(&store).expect("kept legacy add"), vec![first]);
     drop(store);
     drop_creation();
@@ -297,8 +318,9 @@ fn additive_legacy_schema_preserves_unambiguous_evidence_and_refuses_ambiguous_c
     assert_eq!(creation(&store).expect("recorded anew"), vec![recreated]);
 }
 
-#[test]
-fn interface_target_type_change_with_the_same_key_starts_new_creation() {
+#[hegel::test(cases(5))]
+fn interface_target_type_change_with_the_same_key_starts_new_creation(tc: TestCase) {
+    let key = draw(&tc, "target-[a-z]{1,20}");
     let definitions = [
         json!({
             "name": "test.Node", "properties": [],
@@ -316,13 +338,13 @@ fn interface_target_type_change_with_the_same_key_starts_new_creation() {
         .expect("interface");
     let model = norn_cell::Model::from_definitions_with_interfaces(&definitions, &[], &[interface])
         .expect("model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     store
         .commit(&CommitBatch {
             facts: vec![
                 typed("test.Node", "source"),
-                typed("test.TargetChild", "target"),
-                typed("test.TargetB", "target"),
+                typed("test.TargetChild", &key),
+                typed("test.TargetB", &key),
             ],
             ..batch()
         })
@@ -331,7 +353,7 @@ fn interface_target_type_change_with_the_same_key_starts_new_creation() {
         object_type: "test.Node".to_owned(),
         link: "related".to_owned(),
         source: "source".to_owned(),
-        target: "target".to_owned(),
+        target: key.clone(),
         values: std::collections::BTreeMap::default(),
         target_type: Some(target_type.to_owned()),
     };
@@ -344,9 +366,10 @@ fn interface_target_type_change_with_the_same_key_starts_new_creation() {
     assert_eq!(creation(&store).expect("same new target"), vec![changed]);
 }
 
-#[test]
-fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges() {
+#[hegel::test(cases(3))]
+fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges(tc: TestCase) {
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+    let width = draw(&tc, 16_777_217usize..18_000_000);
     let directory = tempfile::tempdir().expect("cell directory");
     let path = directory.path().join("cell.sqlite");
     let mut store = open(&path, "cell");
@@ -367,7 +390,7 @@ fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges() {
         .execute(
             "UPDATE _norn_link_version SET target = ?1 WHERE source = ?2 AND target = ?3",
             &[
-                SqlValue::from("b".repeat(17 * 1024 * 1024)),
+                SqlValue::from("b".repeat(width)),
                 SqlValue::from("anchor"),
                 SqlValue::from("b"),
             ],
@@ -419,13 +442,14 @@ fn inherited_interface_target_model() -> norn_cell::Model {
         .expect("model")
 }
 
-#[test]
-fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads() {
-    let mut store = CellStore::open_in_memory(inherited_interface_target_model()).expect("store");
+#[hegel::test(cases(5))]
+fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_reads(tc: TestCase) {
+    let source = draw(&tc, "source-[a-z]{1,20}");
+    let mut store = HostStore::open_in_memory(inherited_interface_target_model()).expect("store");
     store
         .commit(&CommitBatch {
             facts: vec![
-                typed("test.Node", "source"),
+                typed("test.Node", source.as_str()),
                 typed("test.TargetChild", "target"),
             ],
             ..batch()
@@ -436,7 +460,7 @@ fn incoming_interface_dependencies_cover_empty_add_remove_and_inherited_target_r
     limits.max_candidate_bytes_per_commit = 4096;
     for stage in 0..3 {
         if stage > 0 {
-            link_commit(&mut store, related(stage == 1));
+            link_commit(&mut store, related_from(&source, stage == 1));
         }
         let mut decode = DecodeBudget::new(&limits);
         decode.capture();

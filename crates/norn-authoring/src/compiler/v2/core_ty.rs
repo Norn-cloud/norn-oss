@@ -86,6 +86,28 @@ pub(super) fn arith(op: BinOp, lhs: &CoreType, rhs: &CoreType) -> Option<CoreTyp
     if lu == ru { wide(ls.max(rs), lu) } else { None }
 }
 
+/// Maps a v2 expression builder name (`E.<name>`) to its core [`BinOp`].
+pub(super) fn bin_op(name: &str) -> Option<BinOp> {
+    Some(match name {
+        "add" => BinOp::Add,
+        "sub" => BinOp::Sub,
+        "mul" => BinOp::Mul,
+        "tryMul" => BinOp::TryMul,
+        "nearestQuotients" => BinOp::NearestQuotients,
+        "min" => BinOp::Min,
+        "max" => BinOp::Max,
+        "eq" => BinOp::Eq,
+        "ne" => BinOp::Ne,
+        "lt" => BinOp::Lt,
+        "le" => BinOp::Le,
+        "gt" => BinOp::Gt,
+        "ge" => BinOp::Ge,
+        "and" => BinOp::And,
+        "or" => BinOp::Or,
+        _ => return None,
+    })
+}
+
 /// The widest numeric type of the same kind and unit as `ty`.
 pub(super) fn widen(ty: &CoreType) -> Option<CoreType> {
     if matches!(ty, CoreType::Int(_)) {
@@ -144,10 +166,22 @@ pub(super) fn is_int(ty: &CoreType) -> bool {
     matches!(unwrap_option(ty), CoreType::Int(_))
 }
 
-fn unwrap_option(ty: &CoreType) -> &CoreType {
+pub(super) fn unwrap_option(ty: &CoreType) -> &CoreType {
     match ty {
         CoreType::Option { inner } => inner,
-        other => other,
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => ty,
     }
 }
 

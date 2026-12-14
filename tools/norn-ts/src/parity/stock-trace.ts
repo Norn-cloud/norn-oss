@@ -1,4 +1,5 @@
-import { Schema } from "effect"
+import { ValidationError } from "../validation.ts"
+import { Schema, Result } from "effect"
 
 const Alias = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))
 const Decimal = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,11})(\.\d{1,6})?$/))
@@ -44,31 +45,33 @@ export type StockTrace = typeof StockTrace.Type
 /** Parse untrusted JSON before either driver runs. Expectations describe Norn;
  * oracle refusals/differences must be retained and triaged, never filtered out. */
 export function parseStockTrace(input: unknown): StockTrace {
-  const trace = Schema.decodeUnknownSync(StockTrace)(input, { onExcessProperty: "error" })
-  const prior = new Map<string, Set<StockOperation["kind"]>>()
-  for (const step of trace.steps) {
-    const commands = step.kind === "serial" ? [step.command] : step.commands
-    for (const command of commands) {
-      const time = new Date(command.effectiveAt)
-      if (!Number.isFinite(time.valueOf()) || time.toISOString() !== command.effectiveAt.replace("Z", ".000Z")) {
-        throw new Error(`Invalid effective time: ${command.effectiveAt}`)
+  return Result.getOrThrowWith(Result.gen(function* () {
+    const trace = Schema.decodeUnknownSync(StockTrace)(input, { onExcessProperty: "error" })
+    const prior = new Map<string, Set<StockOperation["kind"]>>()
+    for (const step of trace.steps) {
+      const commands = step.kind === "serial" ? [step.command] : step.commands
+      for (const command of commands) {
+        const time = new Date(command.effectiveAt)
+        if (!Number.isFinite(time.valueOf()) || time.toISOString() !== command.effectiveAt.replace("Z", ".000Z")) {
+          return yield* Result.fail(new ValidationError(`Invalid effective time: ${command.effectiveAt}`))
+        }
+        const op = command.operation
+        if (op.kind === "transfer" && op.from === op.to) return yield* Result.fail(new ValidationError("Transfer needs distinct warehouses"))
+        if (op.kind === "return" && !prior.get(op.delivery)?.has("delivery")) return yield* Result.fail(new ValidationError("Return needs a prior delivery"))
+        const targetKinds = op.kind === "cancel" ? prior.get(op.target) : undefined
+        if (op.kind === "cancel" && (!targetKinds || ![...targetKinds].some(kind => kind !== "cancel"))) {
+          return yield* Result.fail(new ValidationError("Cancellation needs a prior non-cancel request"))
+        }
       }
-      const op = command.operation
-      if (op.kind === "transfer" && op.from === op.to) throw new Error("Transfer needs distinct warehouses")
-      if (op.kind === "return" && !prior.get(op.delivery)?.has("delivery")) throw new Error("Return needs a prior delivery")
-      const targetKinds = op.kind === "cancel" ? prior.get(op.target) : undefined
-      if (op.kind === "cancel" && (!targetKinds || ![...targetKinds].some(kind => kind !== "cancel"))) {
-        throw new Error("Cancellation needs a prior non-cancel request")
+      const introduced = new Map<string, Set<StockOperation["kind"]>>()
+      for (const command of commands) {
+        if (prior.has(command.requestId)) continue
+        const kinds = introduced.get(command.requestId) ?? new Set<StockOperation["kind"]>()
+        kinds.add(command.operation.kind)
+        introduced.set(command.requestId, kinds)
       }
+      for (const [id, kinds] of introduced) prior.set(id, kinds)
     }
-    const introduced = new Map<string, Set<StockOperation["kind"]>>()
-    for (const command of commands) {
-      if (prior.has(command.requestId)) continue
-      const kinds = introduced.get(command.requestId) ?? new Set<StockOperation["kind"]>()
-      kinds.add(command.operation.kind)
-      introduced.set(command.requestId, kinds)
-    }
-    for (const [id, kinds] of introduced) prior.set(id, kinds)
-  }
-  return trace
+    return trace
+  }), error => error)
 }

@@ -5,6 +5,44 @@ use std::collections::BTreeSet;
 use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
 use norn_checker::TenantLayer;
 use norn_ir::PropertyTypeName;
+use norn_ir::completeness::decode_evidence;
+
+/// Compare a reviewed probe without reading a cell or granting access.
+///
+/// # Errors
+/// Returns an error for malformed probes or ambiguous identities.
+pub fn compare_completeness_json(probe_json: &str) -> Result<String, String> {
+    let probe = decode_evidence(probe_json)?;
+    let report = norn_checker::completeness::compare(&probe)?;
+    serde_json::to_string(&report).map_err(|error| error.to_string())
+}
+
+/// Compare all client surfaces with one independently recomputed reference.
+///
+/// # Errors
+/// Reject malformed probes, duplicate client surfaces and invalid evidence.
+pub fn compare_clients_json(input: &str) -> Result<String, String> {
+    let comparison = decode_evidence(input)?;
+    let result = norn_checker::completeness::compare_clients(&comparison)?;
+    serde_json::to_string(&result).map_err(|error| error.to_string())
+}
+
+/// Compare one client report or a denied/untested surface against a reviewed reference.
+///
+/// # Errors
+/// Returns an error if either input is malformed or the comparison cannot be encoded.
+pub fn compare_client_json(reference_json: &str, exercise_json: &str) -> Result<String, AbiError> {
+    let reference = decode_evidence(reference_json).map_err(|detail| AbiError::InvalidInput {
+        argument: "reference",
+        detail,
+    })?;
+    let exercise = decode_evidence(exercise_json).map_err(|detail| AbiError::InvalidInput {
+        argument: "exercise",
+        detail,
+    })?;
+    let result = norn_checker::completeness::compare_client(&reference, &exercise);
+    serde_json::to_string(&result).map_err(|error| AbiError::Receipt(error.to_string()))
+}
 
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +129,17 @@ pub fn analyze_red_team_with_context_json(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, AbiError> {
+    let pool = effective_pool(artifacts_json, context_json)?;
+    let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
+    Ok(crate::abi_json(report))
+}
+
+/// `context.base` plus `artifacts_json`, with candidates shadowing installed
+/// base artifacts of the same `artifactId`.
+fn effective_pool(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
     let base_envelopes = parse_context_base(context_json)?;
@@ -105,8 +154,50 @@ pub fn analyze_red_team_with_context_json(
             .collect()
     };
     pool.extend(envelopes);
-    let report = norn_checker::red_team::analyze_red_team(&pool).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(pool)
+}
+
+/// `#409`: the canonical `norn.data_path_lock/1` lockfile of the effective
+/// pool (`context.base` + `artifacts_json`), pretty-printed with its digest.
+///
+/// # Errors
+///
+/// Invalid JSON, undecodable artifact envelopes, or a lockfile without a
+/// canonical digest.
+pub fn data_path_lock_json(artifacts_json: &str, context_json: &str) -> Result<String, AbiError> {
+    let pool = effective_pool(artifacts_json, context_json)?;
+    let lockfile = norn_checker::derive_data_path_lockfile(&pool)
+        .to_json_value()
+        .map_err(AbiError::Receipt)?;
+    serde_json::to_string_pretty(&lockfile).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+/// `#409`: compare a candidate lockfile against an independently approved
+/// baseline lockfile; `requiresReview` is `true` on any widening, weakening or
+/// undecided change.
+///
+/// # Errors
+///
+/// Either argument is not a well-formed, untampered `norn.data_path_lock/1`
+/// lockfile.
+pub fn data_path_delta_json(baseline_json: &str, candidate_json: &str) -> Result<String, AbiError> {
+    let baseline = parse_lockfile("baseline", baseline_json)?;
+    let candidate = parse_lockfile("candidate", candidate_json)?;
+    let delta = norn_checker::diff_data_path_lockfiles(&baseline, &candidate).to_json_value();
+    Ok(crate::abi_json(delta))
+}
+
+fn parse_lockfile(
+    argument: &'static str,
+    text: &str,
+) -> Result<norn_checker::DataPathLockfile, AbiError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| AbiError::InvalidInput {
+            argument,
+            detail: error.to_string(),
+        })?;
+    norn_checker::DataPathLockfile::from_json_value(&value)
+        .map_err(|detail| AbiError::InvalidInput { argument, detail })
 }
 
 /// STRUCT-FP-1 / `#46`: run the unified 4-primitive structural checking engine
@@ -140,7 +231,7 @@ pub fn analyze_structural_with_context_json(
     let base = envelopes_or_invalid("context.base", &context.base)?;
     let report =
         norn_checker::structural::analyze_structural_with_base(&envelopes, &base).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -178,7 +269,7 @@ pub fn analyze_ontology_lint_json(
         "count": findings.len(),
         "findings": diagnostics,
     });
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 /// Run deterministic Ring-0 capability-gated L1/L2 admission and strict domain
@@ -197,7 +288,7 @@ pub fn analyze_anchoring_json(
     let base_envelopes = parse_context_base(context_json)?;
     let report =
         norn_checker::anchoring::analyze_anchoring(&envelopes, &base_envelopes).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -206,6 +297,28 @@ struct CardinalityContextInput {
     base: Vec<serde_json::Value>,
     #[serde(default)]
     seeds: Vec<SeedInput>,
+    #[serde(default)]
+    desired: Vec<RowInput>,
+    #[serde(default)]
+    live: Vec<RowInput>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RowInput {
+    object_type: String,
+    key: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+fn seed_values(rows: Vec<RowInput>) -> Vec<norn_checker::cardinality::SeedValues> {
+    rows.into_iter()
+        .map(|row| norn_checker::cardinality::SeedValues {
+            object_type: row.object_type,
+            key: row.key,
+            fields: row.fields,
+        })
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -220,6 +333,8 @@ struct SeedInput {
 /// object type in `artifacts_json` and the optional `base` array in
 /// `context_json`, and check the optional `seeds` declarations there
 /// (`{source, pointer, objectType}`) against those tiers (`cardinality.*`).
+/// Optional `desired` and `live` rows (`{objectType,key,fields}`) also produce
+/// `valueRefusal` with a desired row index and reason on a value conflict.
 ///
 /// # Errors
 ///
@@ -253,11 +368,26 @@ pub fn analyze_cardinality_json(
         .iter()
         .map(norn_checker::Diagnostic::to_json)
         .collect();
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "cardinality": cardinality.to_json_value(),
         "diagnostics": diagnostics,
     });
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    if !context.desired.is_empty() {
+        let mut pool = base_envelopes;
+        pool.extend(candidate_envelopes);
+        if let Err((index, reason)) = norn_checker::cardinality::check_seed_values(
+            &pool,
+            &seed_values(context.desired),
+            &seed_values(context.live),
+        ) && let Some(fields) = report.as_object_mut()
+        {
+            fields.insert(
+                "valueRefusal".to_owned(),
+                serde_json::json!({"index": index, "reason": reason}),
+            );
+        }
+    }
+    Ok(crate::abi_json(report))
 }
 
 fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
@@ -298,7 +428,7 @@ pub fn ripple_effects_json(
         })?;
     let report =
         norn_checker::ripple::compute_ripple_effects(&before, &after, &changed_ids).to_json_value();
-    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+    Ok(crate::abi_json(report))
 }
 
 /// Look up a registered checker diagnostic code and return its metadata
@@ -324,5 +454,5 @@ pub fn explain_code_json(code: &str) -> String {
             "error": format!("unknown diagnostic code `{code}`"),
         }),
     };
-    document.to_string()
+    crate::abi_json(document)
 }

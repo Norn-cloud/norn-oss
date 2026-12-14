@@ -1,7 +1,7 @@
 //! Core 08 (E1): admitted `QuestionIR` evaluation under a fork's
 //! `World` pin and exact host-side world comparison composition.
 //!
-//! - [`CellStore::evaluate_question_in_fork`] runs the real exact question
+//! - [`HostStore::evaluate_question_in_fork`] runs the real exact question
 //!   evaluator over a forked store, enforces the same read PDP visibility and
 //!   quarantine/exclusion rules, stamps `simulated: true`, rebinds
 //!   `context.world` to the fork's `WorldId`, and domain-separates both
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{FindingEvidence, Frontier, QueryContext, QueryResult, QueryRow, refused};
 use crate::engine::SqlEngine;
-use crate::{CellError, CellStore, ForkPin, LedgerHead, MAIN_WORLD, ObjectRecord};
+use crate::{CellError, ForkPin, HostStore, LedgerHead, MAIN_WORLD, ObjectRecord};
 
 const FORK_QUERY_PIN_DOMAIN: &str = "norn.query.fork/1";
 const FORK_LINEAGE_DOMAIN: &str = "norn.lineage.fork/1";
@@ -159,7 +159,7 @@ pub fn main_result_pin(result: &QueryResult) -> Result<String, CellError> {
     ))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Core 08 (`WORLD-ISOLATE-1`, `FORK-PIN-1`, `FORK-EVIDENCE-1`): evaluate
     /// an admitted [`QuestionPlan`] inside a forked store under its durable
     /// [`ForkPin`].

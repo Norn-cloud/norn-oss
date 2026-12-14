@@ -103,22 +103,154 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.custom_norn_ref"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "custom_norn_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "code",
-            "value": "input.code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "label",
-            "value": "input.label"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "label"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Item"
         },
-        "sourceRecord": "'erpnext/rest/Item/' + input.name",
-        "subject": "input.custom_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "erpnext/rest/Item/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 18
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65554
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "custom_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Item.entity",
           "interface": "canon.Catalog.interface"
@@ -128,17 +260,80 @@
         "id": "holding",
         "links": [
           {
-            "key": "input.item_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "item_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "item",
             "targetMap": "item"
           },
           {
-            "key": "input.owner_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "owner_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "owner",
             "targetMap": "party"
           },
           {
-            "key": "input.custodian_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "custodian_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "custodian",
             "targetMap": "party"
           }
@@ -146,50 +341,595 @@
         "properties": [
           {
             "property": "resource_code",
-            "value": "input.resource_code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "resource_code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "quantity",
-            "value": "input.quantity"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "observed_at",
-            "value": "timestamp(take(input.modified, 10) + 'T00:00:00Z')"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "modified"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "count": 10,
+                      "kind": "take",
+                      "text": 0
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 40
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "T00:00:00"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 9
+                    }
+                  },
+                  {
+                    "id": 3,
+                    "op": {
+                      "fun": "add",
+                      "kind": "bin",
+                      "lhs": 1,
+                      "rhs": 2
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 49
+                    }
+                  },
+                  {
+                    "id": 4,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "UTC"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 3
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "reject"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 6
+                    }
+                  },
+                  {
+                    "id": 6,
+                    "op": {
+                      "kind": "resolve-local-timestamp",
+                      "local": 3,
+                      "policy": 5,
+                      "zone": 4
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  }
+                ],
+                "result": 6
+              },
+              "params": []
+            }
           },
           {
             "property": "unit",
-            "value": "input.unit"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "g"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valuation_method",
-            "value": "input.valuation_method"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "valuation_method"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "moving_average"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "location",
-            "value": "input.location"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "location"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "quantity_basis",
-            "value": "'on_hand'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "on_hand"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 7
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "stock_cost",
-            "value": "input.stock_cost"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "stock_cost"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "cost_currency",
-            "value": "input.cost_currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "cost_currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "AED",
+                        "AFN",
+                        "ALL",
+                        "AMD",
+                        "AOA",
+                        "ARS",
+                        "AUD",
+                        "AWG",
+                        "AZN",
+                        "BAM",
+                        "BBD",
+                        "BDT",
+                        "BHD",
+                        "BIF",
+                        "BMD",
+                        "BND",
+                        "BOB",
+                        "BOV",
+                        "BRL",
+                        "BSD",
+                        "BTN",
+                        "BWP",
+                        "BYN",
+                        "BZD",
+                        "CAD",
+                        "CDF",
+                        "CHE",
+                        "CHF",
+                        "CHW",
+                        "CLF",
+                        "CLP",
+                        "CNY",
+                        "COP",
+                        "COU",
+                        "CRC",
+                        "CUP",
+                        "CVE",
+                        "CZK",
+                        "DJF",
+                        "DKK",
+                        "DOP",
+                        "DZD",
+                        "EGP",
+                        "ERN",
+                        "ETB",
+                        "EUR",
+                        "FJD",
+                        "FKP",
+                        "GBP",
+                        "GEL",
+                        "GHS",
+                        "GIP",
+                        "GMD",
+                        "GNF",
+                        "GTQ",
+                        "GYD",
+                        "HKD",
+                        "HNL",
+                        "HTG",
+                        "HUF",
+                        "IDR",
+                        "ILS",
+                        "INR",
+                        "IQD",
+                        "IRR",
+                        "ISK",
+                        "JMD",
+                        "JOD",
+                        "JPY",
+                        "KES",
+                        "KGS",
+                        "KHR",
+                        "KMF",
+                        "KPW",
+                        "KRW",
+                        "KWD",
+                        "KYD",
+                        "KZT",
+                        "LAK",
+                        "LBP",
+                        "LKR",
+                        "LRD",
+                        "LSL",
+                        "LYD",
+                        "MAD",
+                        "MDL",
+                        "MGA",
+                        "MKD",
+                        "MMK",
+                        "MNT",
+                        "MOP",
+                        "MRU",
+                        "MUR",
+                        "MVR",
+                        "MWK",
+                        "MXN",
+                        "MXV",
+                        "MYR",
+                        "MZN",
+                        "NAD",
+                        "NGN",
+                        "NIO",
+                        "NOK",
+                        "NPR",
+                        "NZD",
+                        "OMR",
+                        "PAB",
+                        "PEN",
+                        "PGK",
+                        "PHP",
+                        "PKR",
+                        "PLN",
+                        "PYG",
+                        "QAR",
+                        "RON",
+                        "RSD",
+                        "RUB",
+                        "RWF",
+                        "SAR",
+                        "SBD",
+                        "SCR",
+                        "SDG",
+                        "SEK",
+                        "SGD",
+                        "SHP",
+                        "SLE",
+                        "SOS",
+                        "SRD",
+                        "SSP",
+                        "STN",
+                        "SVC",
+                        "SYP",
+                        "SZL",
+                        "THB",
+                        "TJS",
+                        "TMT",
+                        "TND",
+                        "TOP",
+                        "TRY",
+                        "TTD",
+                        "TWD",
+                        "TZS",
+                        "UAH",
+                        "UGX",
+                        "USD",
+                        "USN",
+                        "UYI",
+                        "UYU",
+                        "UYW",
+                        "UZS",
+                        "VED",
+                        "VES",
+                        "VND",
+                        "VUV",
+                        "WST",
+                        "XAD",
+                        "XAF",
+                        "XAG",
+                        "XAU",
+                        "XBA",
+                        "XBB",
+                        "XBC",
+                        "XBD",
+                        "XCD",
+                        "XCG",
+                        "XDR",
+                        "XOF",
+                        "XPD",
+                        "XPF",
+                        "XPT",
+                        "XSU",
+                        "XUA",
+                        "YER",
+                        "ZAR",
+                        "ZMW",
+                        "ZWG"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Warehouse Lot Balance"
         },
-        "sourceRecord": "'erpnext/rest/Warehouse Lot Balance/' + input.name",
-        "subject": "input.custom_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "erpnext/rest/Warehouse Lot Balance/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 35
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65571
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "custom_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Holding.entity",
           "interface": "core.Resource.interface"
@@ -206,18 +946,129 @@
         "properties": [
           {
             "property": "display_name",
-            "value": "input.label"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "label"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "kind",
-            "value": "'organization'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "organization"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 12
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Party"
         },
-        "sourceRecord": "'erpnext/rest/Customer/' + input.name",
-        "subject": "input.custom_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "erpnext/rest/Customer/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 22
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65558
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "custom_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.Party.entity",
           "interface": "core.Agent.interface"
@@ -240,7 +1091,28 @@
         ],
         "links": [
           {
-            "key": "input.custom_norn_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "custom_norn_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "agent",
             "targetMap": "party"
           }
@@ -248,22 +1120,212 @@
         "properties": [
           {
             "property": "role",
-            "value": "input.role"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "role"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valid_from",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "valid_to",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Party"
         },
-        "sourceRecord": "'erpnext/rest/Customer/' + input.name",
-        "subject": "input.custom_norn_ref + '/role/' + input.role",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "erpnext/rest/Customer/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 22
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65558
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "custom_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "/role/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 6
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65542
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "role"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 4,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 2,
+                  "rhs": 3
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 131078
+                }
+              }
+            ],
+            "result": 4
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.PartyRole.entity",
           "interface": "core.AgentRole.interface"
@@ -274,22 +1336,106 @@
         "lifecycles": [
           {
             "property": "status",
-            "state": "'promised'"
+            "state": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "promised"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 8
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "links": [
           {
-            "key": "input.provider_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "provider_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "provider",
             "targetMap": "party"
           },
           {
-            "key": "input.receiver_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "receiver_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "receiver",
             "targetMap": "party"
           },
           {
-            "key": "input.holding_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "holding_ref"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "resource",
             "targetMap": "holding"
           }
@@ -297,26 +1443,184 @@
         "properties": [
           {
             "property": "quantity",
-            "value": "input.quantity"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "quantity"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "unit",
-            "value": "input.unit"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "unit"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "g"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "due_at",
-            "value": "timestamp(input.due_at)"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "due_at"
+                      }
+                    },
+                    "ty": {
+                      "kind": "instant"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Sales Order Item"
         },
-        "sourceRecord": "'erpnext/rest/Sales Order Item/' + input.name",
-        "subject": "input.custom_norn_ref",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "erpnext/rest/Sales Order Item/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 30
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65566
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "custom_norn_ref"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "canon.OrderLine.entity",
           "interface": "core.Commitment.interface"

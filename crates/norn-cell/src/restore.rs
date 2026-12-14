@@ -10,7 +10,7 @@ use crate::engine::{NativeEngine, SqlEngine, params};
 use crate::export::{ExportError, ExportManifest, ExportRecord, Exporter};
 use crate::history::restore_input;
 use crate::system::META;
-use crate::{CellError, CellStore, CommitOutcome, LedgerHead, Model, StoreOptions};
+use crate::{CellError, CommitOutcome, HostStore, LedgerHead, Model, StoreOptions};
 
 /// Restore refused or failed; a failed replay never publishes the target file.
 #[derive(Debug, thiserror::Error)]
@@ -76,7 +76,7 @@ pub struct RestoreReport {
     pub fenced_commands: usize,
 }
 
-impl CellStore<NativeEngine> {
+impl HostStore<NativeEngine> {
     /// Restore to an absent destination using a matching admitted model and
     /// explicit expected scope/bindings. Returns only after no-clobber publication.
     ///
@@ -321,7 +321,7 @@ pub struct PrefixRestore {
     pub report: RestoreReport,
 }
 
-impl CellStore<NativeEngine> {
+impl HostStore<NativeEngine> {
     /// Diagnose a stored cell file its open refuses, without opening it as a
     /// store: the file is opened read-only (no schema step, no journal-mode
     /// change, no hot-journal rollback; the main file is never written, though
@@ -466,7 +466,7 @@ fn diagnose(engine: &NativeEngine) -> Result<(HistoryDiagnosis, Vec<ExportRecord
         let model = latest_model(&records)?;
         let pass = std::cell::RefCell::default();
         let reader =
-            crate::read::StoreReader::new(engine, &model).with_transaction_verified_receipts(&pass);
+            crate::read::HostReader::new(engine, &model).with_transaction_verified_receipts(&pass);
         let mut head_commit = 0_u64;
         for table in [
             crate::system::RECEIPT,

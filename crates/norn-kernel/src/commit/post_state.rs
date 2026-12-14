@@ -532,7 +532,6 @@ mod tests {
     use crate::cell_host::FactKey;
     use norn_ir::{RuntimeObject, RuntimeValue};
     use std::sync::Arc;
-
     fn row(note: usize) -> RuntimeObject {
         [
             ("note".to_owned(), RuntimeValue::String("x".repeat(note))),
@@ -548,16 +547,6 @@ mod tests {
         .into_iter()
         .collect()
     }
-
-    #[test]
-    fn retained_bytes_charges_nested_text_and_stops_past_its_limit() {
-        let wide = row(24 * 1024);
-        let bytes = retained_bytes(&wide, usize::MAX).unwrap_or(0);
-        assert!(bytes >= 25 * 1024, "nested text is charged: {bytes}");
-        assert_eq!(retained_bytes(&wide, 1024), None);
-        assert_eq!(retained_bytes(&RuntimeObject::new(), 0), Some(0));
-    }
-
     #[test]
     fn sparse_singleton_maps_are_charged_their_whole_leaf() {
         let row: RuntimeObject = (0..256)
@@ -576,7 +565,7 @@ mod tests {
             "every leaf is charged: {bytes}"
         );
         let mut reads = SnapshotReads::default();
-        for i in 0..64 {
+        norn_testkit::finite::check_property(0..64, |i| {
             let room = reads.value_room().unwrap_or(0);
             let bytes = retained_bytes(&row, room);
             reads.keep_values(
@@ -584,27 +573,33 @@ mod tests {
                 Arc::new(row.clone()),
                 bytes,
             );
-        }
+        });
         let leaves = reads.values.len().saturating_mul(257);
         assert!(
             leaves.saturating_mul(leaf) <= MAX_KEPT_VALUE_BYTES,
             "kept leaves fit: {leaves}"
         );
     }
-
     #[test]
     fn kept_values_stay_within_the_byte_bound_and_a_kept_row_wins() {
         let mut reads = SnapshotReads::default();
         let key = |i: usize| FactKey::new("doc.Row", format!("r{i}"));
         let mut kept = 0_usize;
-        for i in 0..1_024 {
-            let values = row(24 * 1024);
+        norn_testkit::finite::check_property(0_usize..1_024, |i| {
+            let width =
+                1024_usize.saturating_mul(i.checked_rem(32).unwrap_or_default().saturating_add(1));
+            let values = row(width);
+            assert!(
+                retained_bytes(&values, usize::MAX)
+                    .is_some_and(|n| n >= width.saturating_add(1024))
+            );
+            assert!(retained_bytes(&values, 1024).is_none());
             let room = reads.value_room().unwrap_or(0);
             let bytes = retained_bytes(&values, room);
             reads.keep_values(&key(i), Arc::new(values), bytes);
             assert!(reads.value_bytes <= MAX_KEPT_VALUE_BYTES);
             kept = reads.values.len();
-        }
+        });
         assert!(
             kept > 0 && kept < 1_024,
             "reads through past the bound: {kept}"

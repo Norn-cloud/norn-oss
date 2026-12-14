@@ -1,4 +1,3 @@
-//! DATA-ASOF / DATA-RESTATEMENT-DELTA / OUTPUT-ATOMIC conformance.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -10,11 +9,12 @@
 
 use super::common::{SeededStore, open_unsynced_store};
 use super::query_support::*;
+use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use norn_cell::compute::restatement::{PreparedRestatement, RestatementBuild};
 use norn_cell::engine::SqlEngine as _;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    CommitBatch, HostStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
     compute::{
         QueryContext,
         restatement::{RESTATEMENT_TYPE, RestatementSlice, RestatementView},
@@ -57,7 +57,7 @@ fn action(transition: &str) -> ActionRoot {
     };
     serde_json::from_value(artifact(bytes)["payload"].clone()).expect("typed action")
 }
-fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
+fn setup(path: &Path) -> (HostStore, QuestionPlan, QueryContext, Model) {
     let (base, plan, mut context) = fixture_model();
     let mut types: Vec<_> = base.object_types().cloned().collect();
     types.push(
@@ -74,7 +74,7 @@ fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
     let model =
         Model::from_definitions_with_interfaces(&types, &[], &[interface]).expect("native model");
     let mut store =
-        CellStore::open(path, model.clone(), StoreOptions::default()).expect("durable store");
+        HostStore::open(path, model.clone(), StoreOptions::default()).expect("durable store");
     let writes = include_str!("../../../fixtures/demo/scrap-yield-k1.csv")
         .lines()
         .skip(1)
@@ -103,7 +103,7 @@ fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
     context.scope = SCOPE.into();
     (store, plan, context, model)
 }
-fn cutoff(store: &CellStore, context: &QueryContext) -> KnowledgeCutoff {
+fn cutoff(store: &HostStore, context: &QueryContext) -> KnowledgeCutoff {
     KnowledgeCutoff {
         recorded_at: LogicalTime::from_millis(context.now_ms),
         frontier: store.verified_head().expect("frontier").commits,
@@ -145,7 +145,7 @@ fn requests<'a>(
         })
         .collect()
 }
-fn slot(store: &CellStore) -> norn_cell::ObjectRecord {
+fn slot(store: &HostStore) -> norn_cell::ObjectRecord {
     store
         .read()
         .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
@@ -153,7 +153,7 @@ fn slot(store: &CellStore) -> norn_cell::ObjectRecord {
         .expect("present slot")
 }
 
-fn slot_version(store: &CellStore) -> u64 {
+fn slot_version(store: &HostStore) -> u64 {
     store
         .read()
         .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
@@ -165,7 +165,7 @@ fn slice_ids() -> BTreeSet<String> {
 }
 
 fn begin(
-    store: &mut CellStore,
+    store: &mut HostStore,
     context: &QueryContext,
     version: u64,
     reason: &str,
@@ -174,7 +174,7 @@ fn begin(
 }
 
 fn prepare(
-    store: &CellStore,
+    store: &HostStore,
     build: RestatementBuild,
     plan: &QuestionPlan,
     context: &QueryContext,
@@ -183,14 +183,14 @@ fn prepare(
     store.prepare_restatement(build, requests(plan, context, point), |_| Ok(true))
 }
 
-fn resume(store: &CellStore, context: &QueryContext) -> RestatementBuild {
+fn resume(store: &HostStore, context: &QueryContext) -> RestatementBuild {
     store
         .resume_restatement(ID, context.clone())
         .expect("resume restatement")
 }
 
 fn stage(
-    store: &mut CellStore,
+    store: &mut HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     point: KnowledgeCutoff,
@@ -198,7 +198,7 @@ fn stage(
     stage_at(store, plan, context, context, point);
 }
 fn stage_at(
-    store: &mut CellStore,
+    store: &mut HostStore,
     plan: &QuestionPlan,
     build_context: &QueryContext,
     query_context: &QueryContext,
@@ -213,7 +213,7 @@ fn stage_at(
         .expect("complete candidate");
 }
 
-fn commit_correction(store: &mut CellStore, at: u64, recovered: i64) {
+fn commit_correction(store: &mut HostStore, at: u64, recovered: i64) {
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),
@@ -238,7 +238,7 @@ fn finish_resumed_clock_build(
     build_context: &QueryContext,
     query_context: &QueryContext,
     point: KnowledgeCutoff,
-) -> CellStore {
+) -> HostStore {
     let mut store = open(path, model);
     let build = resume(&store, build_context);
     let head = store.verified_head().expect("before preparation");
@@ -269,7 +269,7 @@ fn finish_resumed_clock_build(
     open(path, model)
 }
 
-fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
+fn assert_clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("clock.sqlite");
     let (mut store, plan, mut context, model) = setup(&path);
@@ -346,7 +346,7 @@ fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
 }
 
 fn assert_clock_slice(
-    store: &CellStore,
+    store: &HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     query: &QueryContext,
@@ -372,17 +372,10 @@ fn assert_clock_slice(
     assert_same_slice(store, plan, query, point);
 }
 
-#[test]
-fn clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart() {
-    clock_ahead_restatement_sequence(800, 200);
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn generated_clock_leads_preserve_pinned_restatement_and_recovery(receipt_offset in 1u64..1000, query_lead in 1u64..1000) {
-        clock_ahead_restatement_sequence(receipt_offset, query_lead);
-    }
+#[hegel::test(cases(16))]
+fn clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart(tc: TestCase) {
+    let (offset, lead) = draw(&tc, (1u64..1000, 1u64..1000));
+    assert_clock_ahead_restatement_sequence(offset, lead);
 }
 struct Authority(bool);
 impl ActionAuthorizer for Authority {
@@ -401,11 +394,11 @@ fn governed(path: &Path, model: &Model, transition: &str, key: &str, allow: bool
 }
 type RestatementCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
-fn host(store: CellStore) -> RestatementCell {
+fn host(store: HostStore) -> RestatementCell {
     RestatementCell::new(store, SCOPE, |command| command.payload.clone()).expect("restatement host")
 }
 
-fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
+fn governed_on(store: HostStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
     let mut cell = host(store);
     let action = action(transition);
     let defs: Vec<_> = model.object_types().collect();
@@ -425,7 +418,7 @@ fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, all
         object_type: None,
         turn: DecisionTurn {
             id: format!("turn/{key}"),
-            now: LogicalTime::from_millis(cell.store().read().clock_floor().expect("clock")),
+            now: LogicalTime::from_millis(cell.owner().read().clock_floor().expect("clock")),
             world: World::Main,
             consumes: None,
         },
@@ -444,10 +437,10 @@ fn activate(path: &Path, model: &Model, key: &str) {
         ));
     }
 }
-fn open(path: &Path, model: &Model) -> CellStore {
+fn open(path: &Path, model: &Model) -> HostStore {
     open_unsynced_store(path, model.clone())
 }
-fn view(store: &CellStore, context: &QueryContext) -> RestatementView {
+fn view(store: &HostStore, context: &QueryContext) -> RestatementView {
     store
         .read_restatement(ID, context)
         .expect("complete generation")
@@ -540,7 +533,7 @@ fn assert_generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool
     }
 }
 fn assert_same_slice(
-    store: &CellStore,
+    store: &HostStore,
     plan: &QuestionPlan,
     context: &QueryContext,
     point: KnowledgeCutoff,
@@ -560,16 +553,27 @@ fn assert_same_slice(
         assert_eq!(&answer.result, &expected.result);
     }
 }
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn activated_deltas_equal_full_recompute_through_redelivery_and_restart(changes in proptest::collection::vec((0i64..75_000,14u8..28,proptest::bool::ANY,proptest::bool::ANY,proptest::bool::ANY),1..5)) {
-        assert_generated_restatement_sequence(changes);
-    }
+#[hegel::test(cases(16))]
+fn activated_deltas_equal_full_recompute_through_redelivery_and_restart(tc: TestCase) {
+    let changes = draw(
+        &tc,
+        VecOf(
+            (
+                0i64..75_000,
+                14u8..28,
+                Gen(gs::booleans()),
+                Gen(gs::booleans()),
+                Gen(gs::booleans()),
+            ),
+            1..5,
+        ),
+    );
+    assert_generated_restatement_sequence(changes);
 }
 
-#[test]
-fn prepared_candidates_stay_bound_to_their_native_host() {
+#[hegel::test(cases(5))]
+fn prepared_candidates_stay_bound_to_their_native_host(tc: TestCase) {
+    let description = draw(&tc, "candidate-[a-z]{1,24}");
     let dir = tempfile::tempdir().expect("directory");
     let (left, plan, context, _) = setup(&dir.path().join("left.sqlite"));
     let (right, _, _, _) = setup(&dir.path().join("right.sqlite"));
@@ -577,22 +581,22 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
     let mut right = host(right);
     let ids = slice_ids();
     let build = left
-        .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
+        .begin_restatement(ID, context.clone(), 0, &description, &ids)
         .expect("left build");
     let _right_build = right
-        .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
+        .begin_restatement(ID, context.clone(), 0, &description, &ids)
         .expect("right build");
-    let point = cutoff(left.store(), &context);
+    let point = cutoff(left.owner(), &context);
     assert!(
         right
-            .store()
+            .owner()
             .prepare_restatement(build, requests(&plan, &context, point), |_| panic!(
                 "foreign build must refuse before reading"
             ))
             .is_err()
     );
     let prepare_at_origin = |origin: &RestatementCell| {
-        let store = origin.store();
+        let store = origin.owner();
         let build = resume(store, &context);
         prepare(store, build, &plan, &context, point).expect("complete origin")
     };
@@ -602,8 +606,9 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
         .expect("same host stages without reopen");
 }
 
-#[test]
-fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
+#[hegel::test(cases(5))]
+fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation(tc: TestCase) {
+    let forged = draw(&tc, "unapproved-[a-z]{1,24}");
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (mut store, plan, context, model) = setup(&path);
@@ -631,7 +636,7 @@ fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
                 object_type: norn_ir::ObjectTypeName(RESTATEMENT_TYPE.into()),
                 key: ID.into(),
                 property: norn_ir::PropertyId("candidate".into()),
-                value: norn_ir::RuntimeValue::from("unreviewed generation"),
+                value: norn_ir::RuntimeValue::from(forged.as_str()),
             }],
             links: vec![],
             commands: vec![],
@@ -672,7 +677,7 @@ fn restatement_catalog_artifacts() -> Value {
     ])
 }
 
-fn install_restatement_marking_catalog(store: &mut CellStore, model: Model) {
+fn install_restatement_marking_catalog(store: &mut HostStore, model: Model) {
     let artifacts = restatement_catalog_artifacts();
     store
         .install_definitions(
@@ -699,7 +704,7 @@ fn metal_marking(key: &str) -> norn_ir::RuntimeValue {
 }
 
 fn commit_and_delete_row(
-    store: &mut CellStore,
+    store: &mut HostStore,
     path: &Path,
     secret_metal: &str,
     labelled_row: bool,
@@ -804,29 +809,23 @@ fn run_restatement_marking_world(
     format!("{error:?}")
 }
 
-/// S2c: `prepare_restatement` refuses any historical slice whose
-/// grouped or filtered field carries a marking in current or deleted history,
-/// or lacks immutable historical classification evidence when a retained
-/// marking catalog is installed. An identical unlabelled deleted-row world
-/// succeeds (positive control), and two worlds differing only in the deleted
-/// labelled value refuse identically (`question.marked_history`).
-#[test]
-fn prepare_restatement_refuses_slice_over_deleted_labelled_field() {
+#[hegel::test(cases(5))]
+fn prepare_restatement_refuses_slice_over_deleted_labelled_field(tc: TestCase) {
+    let secret = draw(&tc, "secret-[0-9]{1,24}");
     assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
     assert_eq!(
-        run_restatement_marking_world("secret-alpha", true, false),
+        run_restatement_marking_world(&secret, true, false),
         run_restatement_marking_world("secret-beta", true, false)
     );
     assert_eq!(
         run_restatement_marking_world("gold", false, true),
-        run_restatement_marking_world("secret-alpha", true, false)
+        run_restatement_marking_world(&secret, true, false)
     );
 }
 
-/// S2c: revalidating slice markings inside `stage_restatement`'s commit
-/// transaction closes the window between `prepare_restatement` and staging.
-#[test]
-fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
+#[hegel::test(cases(5))]
+fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation(tc: TestCase) {
+    let value = draw(&tc, 1i64..50_000);
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (mut store, plan, mut context, _model) = setup(&path);
@@ -849,7 +848,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
             writes: vec![put(
                 "SYN-LATE-MARKED",
                 50_000,
-                48_000,
+                value,
                 "2026-10-23T12:00:00Z",
                 "secret-metal",
             )],
@@ -865,7 +864,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
 
 #[track_caller]
 fn assert_marked_history_refusal(
-    store: &CellStore,
+    store: &HostStore,
     error: &norn_cell::CellError,
 ) -> norn_cell::ObjectRecord {
     assert!(

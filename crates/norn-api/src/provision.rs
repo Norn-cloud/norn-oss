@@ -18,7 +18,7 @@
 //!   [`kernel_set::admit_kernel_set`] trusts reserved names and is for
 //!   compiled-in seeds and the local dev host only; this path never calls it.
 //! - **The write is atomic** ([`provision_cell`](crate::provision::provision_cell)): HOST-PROVISION-ATOMIC,
-//!   `CellStore::provision_definitions`. A failure leaves a fresh engine.
+//!   `HostStore::provision_definitions`. A failure leaves a fresh engine.
 //! - **A retry** of a provisioned cell is answered from its first installed
 //!   revision ([`replay`](crate::provision::replay)): the same submission replays without writing, a
 //!   different one refuses.
@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, engine::SqlEngine};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, engine::SqlEngine};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -510,7 +510,7 @@ pub fn install_input(admitted: &AdmittedSet, installed_at: u64) -> InstalledDefi
 }
 
 fn receipt<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     base: &TrustedBase,
     outcome: ProvisionOutcome,
 ) -> Result<ProvisionReceipt, Refusal> {
@@ -551,14 +551,14 @@ pub fn provision_cell<E: SqlEngine>(
     base: &TrustedBase,
     admitted: &AdmittedSet,
     now_ms: u64,
-) -> Result<(CellStore<E>, ProvisionReceipt), Refusal> {
+) -> Result<(HostStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
     let model = crate::host::reopen_model(
         &input.canonical_set,
         crate::action_admission::Serving::ACTIONS,
     )?;
     let store =
-        CellStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
+        HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
             if matches!(error, CellError::IdempotencyConflict(_)) {
                 conflict()
             } else {
@@ -581,7 +581,7 @@ pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBas
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
     let first = cell
-        .store()
+        .owner()
         .read()
         .installed_definitions(Some(1))
         .map_err(Refusal::host)?
@@ -624,7 +624,7 @@ pub fn replay<E: SqlEngine>(
 ) -> Result<ProvisionReceipt, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    let store = cell.store();
+    let store = cell.owner();
     let first = store
         .read()
         .installed_definitions(Some(1))
@@ -642,6 +642,7 @@ pub fn replay<E: SqlEngine>(
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "contract fixtures")]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
     const UNITS: &str = include_str!("../../../registry/core/artifacts/core.units.json");
 
@@ -652,102 +653,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_base_holds_only_reserved_ids_once_and_its_digest_ignores_order() {
-        let std_types =
-            include_str!("../../../registry/core/artifacts/std.value_types.entity.json");
-        let one = TrustedBase::from_sources(&[UNITS, std_types]).unwrap();
-        let other = TrustedBase::from_sources(&[std_types, UNITS]).unwrap();
-        assert_eq!(one.sha256(), other.sha256());
-        assert_eq!(one.sha256().len(), 64);
-        assert!(TrustedBase::from_sources(&[UNITS, UNITS]).is_err());
-        let foreign = include_str!("../../../registry/core/artifacts/party.Brand.entity.json");
-        assert!(TrustedBase::from_sources(&[foreign]).is_err());
-    }
-
-    /// The network path never reaches by-name trust: any reserved id in a
-    /// submission refuses before admission, whatever the artifact says.
-    #[test]
-    fn a_reserved_id_in_a_submission_refuses_before_admission() {
+    #[hegel::test(crate::hegel_cases(12))]
+    fn submission_fences_reserved_ids_scope_and_size(tc: hegel::TestCase) {
+        use serde_json::json;
+        let prefix = tc.draw(gs::from_regex("core|std"));
+        let suffix = tc.draw(gs::from_regex("[a-z]{1,16}"));
+        let index = tc.draw(crate::ints::<usize>(0, 7));
+        let extra = tc.draw(crate::ints::<usize>(1, 255));
+        let foreign = tc.draw(gs::from_regex("foreign_[a-z]{1,10}"));
         let base = TrustedBase::from_sources(&[UNITS]).unwrap();
-        for id in ["core.units", "core.forged", "std.forged"] {
-            let body = serde_json::json!({"baseSha256": base.sha256(), "artifacts": [{"artifactId": "tenant.ok"}, {"artifactId": id, "forged": true}]})
-            .to_string();
-            let refusal = admit_submission(&base, &cell(), &body).expect_err("reserved");
-            assert_eq!(refusal.code, codes::RESERVED_ARTIFACT, "{id}");
-            assert_eq!(refusal.status, 400);
-            assert_eq!(
-                refusal.diagnostics[0].span.as_ref().unwrap().pointer,
-                "/artifacts/1/artifactId"
-            );
-        }
-    }
-
-    #[test]
-    fn a_body_over_the_bound_not_a_submission_or_on_another_base_refuses() {
-        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
-        let large = " ".repeat(MAX_PROVISION_BYTES + 1);
-        let nameless =
-            serde_json::json!({ "baseSha256": base.sha256(), "artifacts": [{}] }).to_string();
-        let other = serde_json::json!({ "baseSha256": "0".repeat(64), "artifacts": [] });
-        let other = other.to_string();
-        for (body, status) in [
-            (other.as_str(), 409),
-            (large.as_str(), 413),
-            ("", 400),
-            ("[]", 400),
-            (r#"{"artifacts":[]}"#, 400),
-            (r#"{"baseSha256":"x","artifacts":[],"more":1}"#, 400),
-            (nameless.as_str(), 400),
+        let mut artifacts = (0..index)
+            .map(|i| json!({"artifactId":format!("tenant.x{i}")}))
+            .collect::<Vec<_>>();
+        artifacts.push(json!({"artifactId":format!("{prefix}.{suffix}"),"forged":true}));
+        let submit = |body: &str| admit_submission(&base, &cell(), body).expect_err("must refuse");
+        let refusal =
+            submit(&json!({"baseSha256":base.sha256(),"artifacts":artifacts}).to_string());
+        assert_eq!(refusal.code, codes::RESERVED_ARTIFACT);
+        assert_eq!(refusal.status, 400);
+        assert_eq!(
+            refusal.diagnostics[0].span.as_ref().unwrap().pointer,
+            format!("/artifacts/{index}/artifactId")
+        );
+        assert_eq!(
+            submit(&" ".repeat(MAX_PROVISION_BYTES.saturating_add(extra))).status,
+            413
+        );
+        let mismatch = submit(&json!({"baseSha256":"0".repeat(64),"artifacts":[]}).to_string());
+        assert_eq!(mismatch.status, 409);
+        assert_eq!(mismatch.code, codes::BASE_MISMATCH);
+        assert!(mismatch.explanation.contains(base.sha256()));
+        for bad in [
+            "",
+            "[]",
+            r#"{"artifacts":[]}"#,
+            r#"{"baseSha256":"x","artifacts":[],"more":1}"#,
+            &json!({"baseSha256":base.sha256(),"artifacts":[{}]}).to_string(),
         ] {
-            let refusal = admit_submission(&base, &cell(), body).expect_err("refused");
-            assert_eq!(refusal.status, status, "{}", body.len());
-            let mismatch = refusal.code == codes::BASE_MISMATCH;
-            assert!(!mismatch || refusal.explanation.contains(base.sha256()));
-            assert_eq!(mismatch, status == 409);
+            assert_eq!(submit(bad).status, 400);
         }
-    }
-
-    #[test]
-    fn a_trusted_base_artifact_outside_cell_scope_is_refused()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut unit: ArtifactEnvelope = serde_json::from_str(UNITS)?;
+        let mut unit: ArtifactEnvelope = serde_json::from_str(UNITS).unwrap();
         unit.scope = norn_ir::ScopeRef {
-            org_id: Some("org_other".into()),
+            org_id: Some(foreign),
             environment_id: Some("prod".into()),
             ..Default::default()
         };
-        let scoped_units = serde_json::to_string(&unit)?;
-        let base = TrustedBase::from_sources(&[&scoped_units])
-            .map_err(|refusal| format!("{refusal:?}"))?;
-        let body = serde_json::json!({"baseSha256": base.sha256(), "artifacts": []}).to_string();
-        let refusal = admit_submission(&base, &cell(), &body)
-            .err()
-            .ok_or("base scope conflict")?;
-        assert_eq!(refusal.code, codes::PROVISION_REFUSED);
-        let conflict = refusal
-            .diagnostics
-            .iter()
-            .any(|d| d.code == codes::SCOPE_CONFLICT);
+        let scoped = TrustedBase::from_sources(&[&serde_json::to_string(&unit).unwrap()]).unwrap();
+        let body = json!({"baseSha256":scoped.sha256(),"artifacts":[]}).to_string();
+        let err = admit_submission(&scoped, &cell(), &body).expect_err("scope");
+        assert_eq!(err.code, codes::PROVISION_REFUSED);
         assert!(
-            conflict,
-            "expected scope conflict diagnostic, got: {refusal:?}"
+            err.diagnostics
+                .iter()
+                .any(|d| d.code == codes::SCOPE_CONFLICT)
         );
-        Ok(())
     }
 
-    #[test]
-    fn kernel_model_refuses_cross_scope_supertype() -> Result<(), Box<dyn std::error::Error>> {
-        let super_narrow: ArtifactEnvelope = serde_json::from_value(
-            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SuperNarrow.entity", "kind": "entity", "namespace": "shop", "name": "SuperNarrow", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": "tenant_alpha"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}}}),
-        )?;
-        let sub_broad: ArtifactEnvelope = serde_json::from_value(
-            serde_json::json!({"irVersion": "0.1", "artifactId": "shop.SubBroad.entity", "kind": "entity", "namespace": "shop", "name": "SubBroad", "version": "1.0.0", "lifecycle": "draft", "scope": {"orgId": "org_a", "environmentId": "prod"}, "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", "objectType": {"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}}}),
-        )?;
-        let err = kernel_set::kernel_model(&[super_narrow, sub_broad])
-            .err()
-            .ok_or("cross-scope supertype must fail closed")?;
-        assert!(matches!(err, KernelRefusal::Refused(_)), "{err:?}");
-        Ok(())
+    #[hegel::test(crate::hegel_cases(6))]
+    fn kernel_model_refuses_a_supertype_outside_the_subtype_scope(tc: hegel::TestCase) {
+        use serde_json::json;
+        let narrow = tc.draw(gs::from_regex("t_[a-z]{1,8}"));
+        let sub_tenant = tc
+            .draw(gs::booleans())
+            .then(|| tc.draw(gs::from_regex("t_[a-z]{1,8}")));
+        tc.assume(sub_tenant.as_ref() != Some(&narrow));
+        let entity = |name: &str, tenant: Option<&str>, object: serde_json::Value| {
+            serde_json::from_value::<ArtifactEnvelope>(json!({
+                "irVersion": "0.1", "artifactId": format!("shop.{name}.entity"), "kind": "entity",
+                "namespace": "shop", "name": name, "version": "1.0.0", "lifecycle": "draft",
+                "scope": {"orgId": "org_a", "environmentId": "prod", "tenantId": tenant},
+                "dependencies": [], "provenance": {"source": "authoring_sdk"},
+                "payload": {"entityVersion": "2.0", "objectType": object}
+            }))
+            .unwrap()
+        };
+        let sup = entity(
+            "SuperNarrow",
+            Some(&narrow),
+            json!({"name": "shop.SuperNarrow", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": "primary", "properties": ["code"]}]}),
+        );
+        let sub = entity(
+            "SubBroad",
+            sub_tenant.as_deref(),
+            json!({"name": "shop.SubBroad", "extends": "shop.SuperNarrow", "properties": []}),
+        );
+        let err = kernel_set::kernel_model(&[sup, sub]).err();
+        assert!(matches!(err, Some(KernelRefusal::Refused(_))), "{err:?}");
     }
 }

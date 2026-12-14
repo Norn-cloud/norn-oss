@@ -1,0 +1,28 @@
+{
+  "bindingRevision": "publication-map-1",
+  "separations": [
+    {
+      "requirementId": "publication",
+      "assertionId": "review",
+      "triggerActorKey": "author",
+      "effectActorKey": "reviewer"
+    }
+  ],
+  "decisions": [
+    {
+      "requirementId": "publication",
+      "decisionAssertion": "review",
+      "effectAssertion": "request",
+      "requiredKeys": {}
+    },
+    {
+      "requirementId": "publication",
+      "decisionAssertion": "permission",
+      "effectAssertion": "publication",
+      "requiredKeys": {
+        "disposition": "allow",
+        "role": "active"
+      }
+    }
+  ]
+}

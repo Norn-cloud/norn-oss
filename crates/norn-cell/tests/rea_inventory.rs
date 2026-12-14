@@ -15,6 +15,7 @@
 //! Runtime correspondence only; no proof or external payment outcome is claimed.
 
 use super::common::action_call_type;
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::{Model, SqliteCell, StoreOptions};
 use norn_ir::{ActionRoot, InterfaceDef, ObjectTypeDef, PropertyTypeDef, RuleRoot};
 use norn_kernel::authz::{
@@ -253,13 +254,13 @@ impl Fixture {
         if outcome.is_ok() {
             let reopened = open(&cell.path, self);
             assert_eq!(
-                reopened.store().read().dump().unwrap(),
-                cell.store().read().dump().unwrap(),
+                reopened.owner().read().dump().unwrap(),
+                cell.owner().read().dump().unwrap(),
                 "{name}: complete durable state after commit/replay"
             );
             assert_eq!(
-                reopened.store().read().verify_ledger().unwrap(),
-                cell.store().read().verify_ledger().unwrap()
+                reopened.owner().read().verify_ledger().unwrap(),
+                cell.owner().read().verify_ledger().unwrap()
             );
             *cell = reopened;
         }
@@ -531,8 +532,8 @@ fn refuses(
     actor: &str,
     operation: &str,
 ) -> norn_kernel::ActionRefusal<norn_cell::CellError> {
-    let before = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    let before = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     let error = fixture
         .invoke(cell, name, input, actor, operation)
         .unwrap_err();
@@ -540,11 +541,11 @@ fn refuses(
     if operation.contains("overdraw") {
         assert_eq!(error.code(), "decision.guard_false");
     }
-    assert_eq!(cell.store().read().dump().unwrap(), before);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     let reopened = open(&cell.path, fixture);
-    assert_eq!(reopened.store().read().dump().unwrap(), before);
-    assert_eq!(reopened.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(reopened.owner().read().dump().unwrap(), before);
+    assert_eq!(reopened.owner().read().verify_ledger().unwrap(), head);
     *error
 }
 fn refused(
@@ -606,7 +607,7 @@ fn scaled(value: &JsonValue, places: usize) -> i128 {
 }
 fn rows(cell: &Cell, kind: &str) -> Vec<JsonObject> {
     let (rows, complete) = cell
-        .store()
+        .owner()
         .read()
         .root_rows("main", &format!("{PREFIX}{kind}"), 256)
         .unwrap();
@@ -620,7 +621,7 @@ fn checkpoint(cell: &Cell, scenario: &str, objects: &[(&str, &str)]) {
         .iter()
         .map(|(kind, id)| (format!("{kind}/{id}"), values(cell, kind, id)))
         .collect();
-    let dump = serde_json::to_vec(&cell.store().read().dump().unwrap()).unwrap();
+    let dump = serde_json::to_vec(&cell.owner().read().dump().unwrap()).unwrap();
     eprintln!(
         "{scenario} dump_sha256={:x} objects={}",
         Sha256::digest(dump),
@@ -691,7 +692,8 @@ fn receive(id: &str, quantity: i32, rate: i32, method: &str) -> Value {
 fn deliver() -> Value {
     json!({"allocation1":"DELIVERY-ALLOCATION-1","allocation2":"DELIVERY-ALLOCATION-2","id":"DELIVERY","first":"R1","second":"R2","company":"BUSINESS","party":"PARTY","event":"DELIVERY-EVENT","debit":"DELIVERY-COGS","credit":"DELIVERY-STOCK","quantity":4})
 }
-fn cp1(
+fn assert_cp1(
+    excess: u32,
     method: &str,
     cost: &str,
     first_quantity: &str,
@@ -713,7 +715,7 @@ fn cp1(
     exact(&cell, "Leg", "R2-INVENTORY", "amount", "60");
     exact(&cell, "Leg", "R2-RNB", "amount", "-60");
     fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-delivery");
-    let excessive = with(deliver(), "quantity", json!(6));
+    let excessive = with(deliver(), "quantity", json!(excess));
     refused(&fixture, &mut cell, "deliver", excessive, "overdraw");
     fixture.operate(&mut cell, "deliver", deliver(), "deliver");
     state(&cell, "Exchange", "DELIVERY", "posted");
@@ -760,30 +762,33 @@ fn cp1(
         "0",
         "1",
     );
-    assert_eq!(cell.store().read().pending_commands().unwrap(), []);
-    let before = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+    let before = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), before);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     assert!(matches!(
         fixture.operate(&mut cell, "deliver", deliver(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
 }
-#[test]
-fn inv_cp1_fifo_60_20_declared_actions_and_reopen() {
-    cp1("fifo", "60", "0", "0", "1", "20");
+#[hegel::test(cases(5))]
+fn inv_cp1_fifo_60_20_declared_actions_and_reopen(tc: TestCase) {
+    let excess = draw(&tc, 6u32..10_000);
+    assert_cp1(excess, "fifo", "60", "0", "0", "1", "20");
 }
-#[test]
-fn inv_cp1_moving_average_64_16_declared_actions_and_reopen() {
-    cp1("moving_average", "64", "0.4", "6.4", "0.6", "9.6");
+#[hegel::test(cases(5))]
+fn inv_cp1_moving_average_64_16_declared_actions_and_reopen(tc: TestCase) {
+    let excess = draw(&tc, 6u32..10_000);
+    assert_cp1(excess, "moving_average", "64", "0.4", "6.4", "0.6", "9.6");
 }
 
-#[test]
-fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
+#[hegel::test(cases(5))]
+fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens(tc: TestCase) {
+    let excess = draw(&tc, 11u32..10_000);
     let fixture = Fixture::load();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("single-lot.sqlite");
@@ -802,7 +807,7 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
     exact(&cell, "Holding", "R1", "value", "20");
     fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-deliver");
     let input = json!({"id":"DELIVERY","holding":"R1","allocation":"DELIVERY-ALLOCATION","company":"BUSINESS","party":"PARTY","event":"DELIVERY-EVENT","debit":"DELIVERY-COGS","credit":"DELIVERY-STOCK","quantity":3});
-    let overdraw = with(input.clone(), "quantity", json!(11));
+    let overdraw = with(input.clone(), "quantity", json!(excess));
     let code = refused(
         &fixture,
         &mut cell,
@@ -833,28 +838,29 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
         key("Holding", "R1"),
     );
     assert!(linked(&cell, source, "source", target));
-    let dump = cell.store().read().dump().unwrap();
+    let dump = cell.owner().read().dump().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), dump);
     assert!(matches!(
         fixture.operate(&mut cell, "deliver_single", input.clone(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
-    assert_eq!(cell.store().read().dump().unwrap(), dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), dump);
     let changed = with(input, "quantity", json!(4));
     let code = refused(&fixture, &mut cell, "deliver_single", changed, "deliver");
     assert_eq!(code, "action.idempotency_conflict");
 }
 
-#[test]
-fn inv_stock_scope_and_principal_are_authoritative() {
+#[hegel::test(cases(5))]
+fn inv_stock_scope_and_principal_are_authoritative(tc: TestCase) {
+    let foreign = draw(&tc, "other_[a-z]{1,16}");
     let fixture = Fixture::load();
     assert_eq!(fixture.laws, [], "stock closure does not import Conversion");
     let directory = tempfile::tempdir().unwrap();
     let mut cell = open(&directory.path().join("scope.sqlite"), &fixture);
     seed_book(&mut cell);
-    let before = cell.store().read().dump().unwrap();
+    let before = cell.owner().read().dump().unwrap();
     refuses(
         &fixture,
         &mut cell,
@@ -871,20 +877,21 @@ fn inv_stock_scope_and_principal_are_authoritative() {
             "principal:operator",
             "cross-scope",
             BTreeMap::from([
-                ("orgId".into(), "other_org".into()),
+                ("orgId".into(), foreign),
                 ("environmentId".into(), "dev".into()),
             ]),
         )
         .unwrap_err();
     assert_eq!(error.code(), "action.permission_denied");
-    assert_eq!(cell.store().read().dump().unwrap(), before);
+    assert_eq!(cell.owner().read().dump().unwrap(), before);
     let reopened = open(&cell.path, &fixture);
-    assert_eq!(reopened.store().read().dump().unwrap(), before);
+    assert_eq!(reopened.owner().read().dump().unwrap(), before);
 }
 
 /// INV-TRANSFER / INV-CP1 / INV-OVERDRAW / INV-REOPEN: one real stock workflow.
-#[test]
-fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
+#[hegel::test(cases(5))]
+fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens(tc: TestCase) {
+    let excess = draw(&tc, 6u32..10_000);
     let fixture = Fixture::load();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workflow.sqlite");
@@ -953,24 +960,24 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
     }
     state(&cell, "Transfer", "MOVE", "posted");
     let moved_export = cell
-        .store()
+        .owner()
         .export_record(moved_receipt.seq.0)
         .unwrap()
         .unwrap();
-    let moved = cell.store().read().dump().unwrap();
+    let moved = cell.owner().read().dump().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), moved);
+    assert_eq!(cell.owner().read().dump().unwrap(), moved);
     assert_eq!(
         fixture.operate(&mut cell, "transfer", movement, "move"),
         ActionOutcome::Replayed {
             record: moved_record
         }
     );
-    assert_eq!(cell.store().read().dump().unwrap(), moved);
+    assert_eq!(cell.owner().read().dump().unwrap(), moved);
     fixture.draft(&mut cell, "createexchange", "DELIVERY", "draft-sale");
     let sale = with(deliver(), "first", json!("ZZZ-R1"));
-    let excessive = with(sale.clone(), "quantity", json!(6));
+    let excessive = with(sale.clone(), "quantity", json!(excess));
     refused(&fixture, &mut cell, "sell", excessive, "workflow-overdraw");
     let ActionOutcome::Committed {
         record: sold_record,
@@ -992,15 +999,15 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
             ("COGS", "60"),
         ],
     );
-    assert_eq!(cell.store().read().pending_commands().unwrap(), []);
-    let final_dump = cell.store().read().dump().unwrap();
-    let head = cell.store().read().verify_ledger().unwrap();
+    assert_eq!(cell.owner().read().pending_commands().unwrap(), []);
+    let final_dump = cell.owner().read().dump().unwrap();
+    let head = cell.owner().read().verify_ledger().unwrap();
     drop(cell);
     let mut cell = open(&path, &fixture);
-    assert_eq!(cell.store().read().dump().unwrap(), final_dump);
-    assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
+    assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
+    assert_eq!(cell.owner().read().verify_ledger().unwrap(), head);
     assert_eq!(
-        cell.store()
+        cell.owner()
             .export_record(moved_receipt.seq.0)
             .unwrap()
             .unwrap(),
@@ -1012,7 +1019,7 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
             record: sold_record
         }
     );
-    assert_eq!(cell.store().read().dump().unwrap(), final_dump);
+    assert_eq!(cell.owner().read().dump().unwrap(), final_dump);
     let changed = with(sale, "quantity", json!(3));
     let code = refused(&fixture, &mut cell, "sell", changed, "sell");
     assert_eq!(code, "action.idempotency_conflict");

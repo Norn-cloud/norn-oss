@@ -6,7 +6,7 @@ use crate::reactive::{
     self, BudgetedRead, DecodeBudget, DependencySet, ReactiveLimits, SliceItem, SliceQuery,
     VisibleItem,
 };
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 use norn_checker::{ArtifactRef, classification::Classifier};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +43,7 @@ pub enum ClassificationError {
 /// Refuses missing exact definitions, changed revisions, incomplete scans,
 /// unknown predicate inputs and exhausted aggregate bounds.
 pub fn evaluate<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     classifier: &Classifier,
     world: &str,
     visible: &mut dyn FnMut(&SliceItem, &mut DecodeBudget) -> VisibleItem,

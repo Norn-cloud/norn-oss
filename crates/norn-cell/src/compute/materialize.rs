@@ -20,7 +20,7 @@ use super::transform::{RowAccess, Snapshot, TransformResult, eval_refusal};
 use super::{Engine, refused};
 use crate::engine::{SqlEngine, params};
 use crate::read::{to_i64, to_u64};
-use crate::{CellError, CellStore, LedgerHead, ObjectRecord};
+use crate::{CellError, HostStore, LedgerHead, ObjectRecord};
 
 pub(crate) const MATERIALIZATION_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_transform_materialization" (
   "transform" TEXT NOT NULL,
@@ -103,7 +103,7 @@ fn input_digest(snapshot: &Snapshot) -> Result<String, CellError> {
     ))
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// VIEW-MAT-1: read a transform, serving its stored result when the
     /// reader may read every input row and its refresh policy allows.
     ///
@@ -112,7 +112,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// reader's read. A transform that is not materialized is evaluated live.
     ///
     /// # Errors
-    /// As [`CellStore::evaluate_transform`]; a stored result that does not
+    /// As [`HostStore::evaluate_transform`]; a stored result that does not
     /// verify is ledger corruption.
     pub fn serve_transform(
         &self,
@@ -152,8 +152,8 @@ impl<E: SqlEngine> CellStore<E> {
         (world, scope): (&str, &str),
         mut access: impl FnMut(&ObjectRecord) -> Result<RowAccess, CellError>,
         now_ms: u64,
-        pre_scan: impl FnOnce(&crate::StoreReader<'_, E>) -> Result<(), X>,
-        classify: impl FnOnce(&crate::StoreReader<'_, E>, bool) -> Result<T, X>,
+        pre_scan: impl FnOnce(&crate::HostReader<'_, E>) -> Result<(), X>,
+        classify: impl FnOnce(&crate::HostReader<'_, E>, bool) -> Result<T, X>,
     ) -> Result<(Served, T), crate::GuardedError<X>> {
         self.read().check_live()?;
         self.conn
@@ -250,7 +250,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// never changes what is stored.
     ///
     /// # Errors
-    /// As [`CellStore::evaluate_transform`]; refuses a plan that is not
+    /// As [`HostStore::evaluate_transform`]; refuses a plan that is not
     /// materialized.
     pub fn refresh_transform(
         &self,
@@ -283,7 +283,7 @@ impl<E: SqlEngine> CellStore<E> {
         (world, scope): (&str, &str),
         mut access: impl FnMut(&ObjectRecord) -> Result<RowAccess, CellError>,
         now_ms: u64,
-        guard: impl FnOnce(&crate::StoreReader<'_, E>) -> Result<(), X>,
+        guard: impl FnOnce(&crate::HostReader<'_, E>) -> Result<(), X>,
     ) -> Result<Option<MaterializationState>, crate::GuardedError<X>> {
         self.check_writable()?;
         if plan.materialization.is_none() {

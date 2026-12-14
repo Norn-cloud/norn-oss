@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::v2::core::CoreProgram;
 use serde_json::Value;
 
 use super::{EntityModelSnapshot, enum_values, strings};
@@ -275,7 +276,7 @@ impl LifecycleSnapshot {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned(),
-                        guards: strings(transition.get("guards")),
+                        guards: guard_fingerprints(transition.get("guards")),
                         mode: transition
                             .get("mode")
                             .and_then(Value::as_str)
@@ -463,4 +464,25 @@ impl LifecycleSnapshot {
                 .is_some_and(|comp| comp == id || !self.transitions.contains_key(comp))
         })
     }
+}
+
+fn guard_fingerprints(value: Option<&Value>) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|guard| {
+            if let Ok(program) = serde_json::from_value::<CoreProgram>(guard.clone()) {
+                return crate::lifecycle_guard::fingerprint(&program)
+                    .unwrap_or_else(|_| format!("invalid-lifecycle-guard:{program:?}"));
+            }
+            let bytes = norn_canonical::serialize_json_verbatim(guard).unwrap_or_default();
+            let digest = Sha256::digest(&bytes);
+            format!(
+                "invalid-lifecycle-guard:core-json-verbatim-v1:{}",
+                norn_canonical::hex::encode(&digest)
+            )
+        })
+        .collect()
 }

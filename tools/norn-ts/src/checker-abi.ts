@@ -1,15 +1,17 @@
+import { Data, Effect, Result, Schema } from "effect"
+import { runtimeEnvironment } from "./environment.ts"
 /**
  * The Rust checker, through its WASM ABI (`crates/norn-checker-wasm`,
- * `norn-checker-abi/1`).
+ * `norn-checker-abi/2`).
  *
  * The authoring toolchain never re-implements a check: it hands canonical
  * JSON to the same checker `cargo test` runs and reports its findings
  * verbatim. The npm package is built by
- * `crates/norn-checker-wasm/scripts/build-pkg.sh` (CI job
+ * `crates/norn-checker-wasm/scripts/build-pkg.ts` (CI job
  * `norn-ts-authoring`) and located through `NORN_CHECKER_WASM_PKG`; it is not
  * a dependency in `package.json`.
  */
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "./file-system.ts"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { TOOL_ROOT } from "./profile.ts"
@@ -75,12 +77,36 @@ export interface CheckerDiagnostic {
   readonly source?: import("./builder/diagnostics.ts").SourceLocation
 }
 
+type PackRelease = Readonly<{ artifactId: string; version: string }>
+type PinnedRelease = PackRelease & Readonly<{ sha256: string }>
+type PackInstanceRef = Readonly<{ instanceId: string; pack: PinnedRelease }>
+type EffectContract = Readonly<Record<
+  "capability" | "subjectType" | "unit" | "effectiveDate" | "authority" | "retryKey" | "compensation", string
+>>
+
+/** Advisory review data from the checker. A provider selection requires a new admission. */
+export interface BindingObligation {
+  readonly scope: Readonly<Partial<Record<"orgId" | "tenantId" | "workspaceId" | "environmentId" | "businessUnitId", string>>>
+  readonly consumer: PackInstanceRef
+  readonly source: "instance" | { readonly import: string }
+    | { readonly unresolved_dependency: PackRelease } | { readonly dependency: PinnedRelease }
+  readonly required: EffectContract | null
+  readonly selected: PackInstanceRef | null
+  readonly reason: "missing_provider" | "missing_requirement" | "review_required" | "ambiguous_provider"
+    | "incompatible_selection" | "cyclic_selection" | "stale_pin"
+  readonly conflictingFields?: ReadonlyArray<keyof EffectContract>
+  readonly proposals: ReadonlyArray<{ readonly provider: PackInstanceRef; readonly effect: EffectContract }>
+  /** Total candidates before the checker limits the returned list. */
+  readonly proposalCount: number
+}
+
 export interface CheckResult {
   readonly format: string
   readonly admitted: boolean
   readonly diagnostics: { readonly diagnostics: ReadonlyArray<CheckerDiagnostic> }
-  readonly receipt: unknown | null
+  readonly receipt: unknown
   readonly receiptSha256: string | null
+  readonly bindingObligations?: ReadonlyArray<BindingObligation>
 }
 
 /** `norn/diagnostic@2`: the checker's diagnostic with its registry tier and guidance. */
@@ -106,7 +132,7 @@ export interface DiagnosticV2 {
 export interface ExplainResult {
   readonly format: "norn/explain@2"
   readonly admitted: boolean
-  readonly report: unknown | null
+  readonly report: unknown
   readonly diagnostics: ReadonlyArray<DiagnosticV2>
 }
 
@@ -140,11 +166,7 @@ export const CHECKER_PKG_ENV = "NORN_CHECKER_WASM_PKG"
 export const BUNDLED_CHECKER = join(TOOL_ROOT, "checker")
 
 function isRegularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
+  return Result.getOrElse(Result.try(() => statSync(path).isFile()), () => false)
 }
 
 function hasCheckerPackage(dir: string): boolean {
@@ -162,7 +184,7 @@ function hasCheckerPackage(dir: string): boolean {
  *    `$XDG_CACHE_HOME/norn/runtime/.../checker-wasm`, installed by `norn setup`).
  * Otherwise none.
  */
-export function checkerPackageDir(env: Readonly<Record<string, string | undefined>> = process.env, bundled: string = BUNDLED_CHECKER): string | undefined {
+export function checkerPackageDir(env: Readonly<Record<string, string | undefined>> = runtimeEnvironment(), bundled: string = BUNDLED_CHECKER): string | undefined {
   const override = env[CHECKER_PKG_ENV]
   if (override) return override
   if (hasCheckerPackage(bundled)) return bundled
@@ -180,7 +202,7 @@ export function checkerPackageDir(env: Readonly<Record<string, string | undefine
  * the checker is an explicit override, the bundled one, or outside a checkout.
  */
 export function staleCheckerWarning(
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env: Readonly<Record<string, string | undefined>> = runtimeEnvironment(),
   bundled: string = BUNDLED_CHECKER,
   sourceCrate: string = join(TOOL_ROOT, "..", "..", "crates", "norn-checker-wasm", "Cargo.toml"),
 ): string | undefined {
@@ -190,14 +212,25 @@ export function staleCheckerWarning(
 }
 
 /** Load the checker package from `dir` (default: `checkerPackageDir()`); undefined when there is none. */
-export async function loadChecker(dir: string | undefined = checkerPackageDir()): Promise<CheckerAbi | undefined> {
-  if (!dir) return undefined
-  const js = join(dir, "norn_checker_wasm.js")
-  const wasm = join(dir, "norn_checker_wasm_bg.wasm")
-  if (!existsSync(js) || !existsSync(wasm)) throw new Error(`${CHECKER_PKG_ENV}=${dir} holds no norn-checker-wasm package`)
-  // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
-  const abi = (await import(pathToFileURL(js).href)) as WasmModule
-  abi.initSync({ module: readFileSync(wasm) })
+export function loadChecker(dir: string | undefined = checkerPackageDir()): Promise<CheckerAbi | undefined> {
+  return Effect.runPromise(Effect.gen(function* () {
+    if (!dir) return undefined
+    const js = join(dir, "norn_checker_wasm.js")
+    const wasm = join(dir, "norn_checker_wasm_bg.wasm")
+    if (!existsSync(js) || !existsSync(wasm)) return yield* new CheckerError({ message: `${CHECKER_PKG_ENV}=${dir} holds no norn-checker-wasm package` })
+    // oxlint-disable-next-line no-unsanitized/method -- Local file URL verified with existsSync above.
+    const abi = yield* Effect.promise(() => import(pathToFileURL(js).href) as Promise<WasmModule>)
+    abi.initSync({ module: readFileSync(wasm) })
+    const version: unknown = typeof abi.version === "function" ? JSON.parse(abi.version()) : undefined
+    if (!isChecker(version)) return yield* new CheckerError({ message: "Incompatible checker package, expected norn-checker-abi/2" })
+    return bindChecker(abi, version)
+  }))
+}
+
+class CheckerError extends Data.TaggedError("CheckerError")<{ message: string }> {}
+const isChecker = Schema.is(Schema.Struct({ abi: Schema.Literal("norn-checker-abi/2") }))
+
+function bindChecker(abi: WasmModule, version: object): CheckerAbi {
   const explain = abi.explainArtifactSet?.bind(abi)
   const evaluateLaw = abi.evaluateLaw?.bind(abi)
   const rippleEffects = abi.rippleEffects?.bind(abi)
@@ -215,7 +248,7 @@ export async function loadChecker(dir: string | undefined = checkerPackageDir())
       rippleEffects: (before: ReadonlyArray<unknown>, after: ReadonlyArray<unknown>, changedIds: ReadonlyArray<string>) =>
         JSON.parse(rippleEffects(JSON.stringify(before), JSON.stringify(after), JSON.stringify(changedIds))) as RippleReport,
     } : {}),
-    version: () => JSON.parse(abi.version()) as Record<string, string>,
+    version: () => ({ ...version }) as Record<string, string>,
   }
 }
 

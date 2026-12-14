@@ -1,4 +1,4 @@
-//! Vendored zen dependency-tree gate (replaces `scripts/zen-dependency-tree.sh`).
+//! Vendored zen dependency-tree gate.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -403,7 +403,7 @@ pub fn check_fixture(root: &Path, pin_path: &Path, fixture_text: &str) -> (bool,
     )
 }
 
-/// Runs `norn-guard zen-dependency-tree [--pin PATH] [--fixture PATH]`.
+/// Runs `norn-gate zen-dependency-tree [--pin PATH] [--fixture PATH]`.
 pub fn run(root: &Path, pin: Option<&Path>, fixture: Option<&Path>) -> Result<bool, String> {
     let pin_path = pin.map_or_else(|| root.join(DEFAULT_PIN), Path::to_path_buf);
     let env_fixture = std::env::var_os("ZEN_TREE_FIXTURE")

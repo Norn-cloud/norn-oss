@@ -2,12 +2,13 @@
 #![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
 
 use super::common;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use norn_cell::engine::{MAX_SAFE_INTEGER, NativeEngine, SqlEngine, SqlValue};
 use norn_cell::store::MAX_OBSERVATION_BYTES;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, EffectRow, MAIN_WORLD, OutboxCommand, StoreOptions,
+    CellError, CommitBatch, EffectRow, HostStore, MAIN_WORLD, OutboxCommand, StoreOptions,
 };
 use norn_ir::RuntimeValue;
 
@@ -30,12 +31,13 @@ fn enqueue(id: &str, generation: u64) -> CommitBatch {
     }
 }
 
-#[test]
-fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
+#[hegel::test(cases(5))]
+fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation(tc: TestCase) {
+    let id = draw(&tc, "failed-[a-z]{1,24}");
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let model = common::corpus_model();
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("open");
     store.commit(&enqueue("seed", 0)).expect("seed command");
     store
         .inject("seed", &RuntimeValue::Null)
@@ -54,7 +56,7 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
     }
     drop(engine);
 
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
     store
         .commit(&enqueue("last", 0))
         .expect("last exact position");
@@ -75,7 +77,7 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
     let head = store.read().verify_ledger().expect("head");
 
     assert!(matches!(
-        store.commit(&enqueue("overflow", 0)),
+        store.commit(&enqueue(&id, 0)),
         Err(CellError::OutOfRange("outbox position"))
     ));
     assert!(matches!(
@@ -99,7 +101,7 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
         .commit(&enqueue("seed", 1))
         .expect("replace pending generation");
     drop(store);
-    let reopened = CellStore::open(&path, model, StoreOptions::default()).expect("reopen again");
+    let reopened = HostStore::open(&path, model, StoreOptions::default()).expect("reopen again");
     assert_eq!(
         reopened.read().pending_commands().expect("commands").len(),
         2
@@ -117,14 +119,15 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
         .expect("valid after refusal");
 }
 
-#[test]
-fn canonical_observation_bytes_are_bounded_before_inbox_persistence() {
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("store");
+#[hegel::test(cases(5))]
+fn canonical_observation_bytes_are_bounded_before_inbox_persistence(tc: TestCase) {
+    let excess = draw(&tc, 1usize..256);
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     let content_bytes = MAX_OBSERVATION_BYTES.checked_sub(2).expect("quotes");
     let at_limit = RuntimeValue::String("x".repeat(content_bytes));
     assert!(store.inject("exact", &at_limit).expect("exact cap"));
     let before = store.read().pending_observations().expect("inbox");
-    let above_limit = RuntimeValue::String("x".repeat(content_bytes.saturating_add(1)));
+    let above_limit = RuntimeValue::String("x".repeat(content_bytes.saturating_add(excess)));
     assert!(matches!(
         store.inject("above", &above_limit),
         Err(CellError::OutOfRange("observation bytes"))

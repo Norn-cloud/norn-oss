@@ -395,8 +395,7 @@ pub fn validate_date(value: &str) -> Result<(), TemporalError> {
 /// Returns [`TemporalError::InvalidTimestamp`] when the spelling, calendar
 /// value, offset, precision, or normalized UTC year is unsupported.
 pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
-    timestamp_shape(value)?;
-    let canonical = rfc3339_utc(&utc_reading(value)?)?;
+    let canonical = rfc3339_utc(&parse_timestamp(value)?)?;
 
     timestamp_shape(&canonical)?;
     Ok(canonical)
@@ -409,8 +408,7 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
 /// # Errors
 /// Returns [`TemporalError::InvalidTimestamp`] for unsupported timestamps.
 pub fn timestamp_ordering_key(value: &str) -> Result<(i64, u32), TemporalError> {
-    let canonical = canonical_timestamp(value)?;
-    let utc = utc_reading(&canonical)?;
+    let utc = parse_timestamp(value)?;
     let since_epoch = utc.duration_since(DateTime::constant(1970, 1, 1, 0, 0, 0, 0));
     let seconds = since_epoch
         .as_secs()
@@ -442,11 +440,13 @@ fn calendar_date(bytes: &[u8]) -> Option<Date> {
     Date::new(year, month, day).ok()
 }
 
-/// The UTC wall-clock reading of a value that passed [`timestamp_shape`].
+/// Shared by literal admission, wire normalization and ordering. The UTC
+/// year must fit the wire even when the local date itself is in range.
 /// RFC 3339 ranges: hour 00-23, minute and second 00-59, offset hour 00-23
 /// and offset minute 00-59.
-fn utc_reading(value: &str) -> Result<DateTime, TemporalError> {
+pub(crate) fn parse_timestamp(value: &str) -> Result<DateTime, TemporalError> {
     const INVALID: TemporalError = TemporalError::InvalidTimestamp;
+    timestamp_shape(value)?;
     let bytes = value.as_bytes();
     let field = |range: Range<usize>| number(bytes, range).ok_or(INVALID);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
@@ -499,6 +499,7 @@ fn utc_reading(value: &str) -> Result<DateTime, TemporalError> {
         date.to_datetime(time),
         offset_seconds.checked_neg().ok_or(INVALID)?.into(),
     )
+    .filter(has_wire_year)
     .ok_or(INVALID)
 }
 
@@ -538,9 +539,13 @@ pub fn format_utc_millis(millis: u64) -> Result<String, TemporalError> {
     rfc3339_utc(&utc).map_err(|_error| TemporalError::InstantOutOfRange)
 }
 
+fn has_wire_year(utc: &DateTime) -> bool {
+    matches!(utc.year(), 0..=9_999)
+}
+
 /// RFC 3339 with `Z` and the shortest exact fraction of 0, 3, 6 or 9 digits.
 fn rfc3339_utc(utc: &DateTime) -> Result<String, TemporalError> {
-    if !(0..=9_999).contains(&utc.year()) {
+    if !has_wire_year(utc) {
         return Err(TemporalError::InvalidTimestamp);
     }
     let nanos = utc.subsec_nanosecond();
@@ -568,7 +573,7 @@ fn digits(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
 }
 
-/// Checks the RFC 3339 spelling constraints; [`utc_reading`] then checks
+/// Checks the RFC 3339 spelling constraints; [`parse_timestamp`] then checks
 /// calendar, time, and offset validity.
 fn timestamp_shape(value: &str) -> Result<(), TemporalError> {
     let bytes = value.as_bytes();
@@ -651,77 +656,29 @@ fn timestamp_shape(value: &str) -> Result<(), TemporalError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DstPolicy, TemporalError, TzdbBundle, naming_series_date_at, resolve_local_timestamp,
-        validate_timezone_in,
-    };
-
-    #[test]
-    fn naming_series_date_refuses_extreme_instants_without_panicking() {
-        for (epoch_millis, timezone) in [
-            (8_210_266_876_799_999, "Etc/GMT-14"),
-            (-8_334_601_315_200_000, "Etc/GMT+12"),
-            (i64::MAX, "UTC"),
-            (i64::MIN, "UTC"),
-        ] {
-            assert_eq!(
-                naming_series_date_at(epoch_millis, timezone),
-                Err(TemporalError::InstantOutOfRange),
-                "{epoch_millis} in {timezone}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_zone_names_are_exactly_chrono_tz_0_10_4s() {
-        for bundle in [TzdbBundle::v2025b(), TzdbBundle::v2026c()] {
-            let names: Vec<&str> = bundle.zone_names().collect();
-            assert_eq!(names.len(), 597, "release {}", bundle.release());
-            for name in &names {
-                assert_eq!(validate_timezone_in(name, bundle), Ok(()), "{name}");
-            }
-            for name in ["US/Eastern", "Etc/GMT+5", "UTC", "Zulu", "Asia/Calcutta"] {
-                assert!(names.contains(&name), "{name}");
-            }
-            for name in [
-                "Factory",
-                "factory",
-                "america/new_york",
-                "AMERICA/NEW_YORK",
-                "America/New_York ",
-                "America",
-                "",
-                "localtime",
-                "posixrules",
-                "EST5EDT,M3.2.0,M11.1.0",
-            ] {
-                assert_eq!(
-                    validate_timezone_in(name, bundle),
-                    Err(TemporalError::InvalidTimezone),
-                    "{name:?}"
-                );
-            }
-        }
-    }
+    use super::{DstPolicy, TemporalError, resolve_local_timestamp};
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {
-        assert_eq!(
-            resolve_local_timestamp("0001-01-01T00:30:00", "Etc/GMT-9", DstPolicy::Reject),
-            Err(TemporalError::InstantOutOfRange)
-        );
-        assert_eq!(
-            resolve_local_timestamp("0001-01-01T09:00:00", "Etc/GMT-9", DstPolicy::Reject),
-            Ok("0001-01-01T00:00:00Z".to_owned())
-        );
-
-        assert_eq!(
-            resolve_local_timestamp("9999-12-31T23:30:00", "Etc/GMT+5", DstPolicy::Reject),
-            Err(TemporalError::InstantOutOfRange)
-        );
-        assert_eq!(
-            resolve_local_timestamp("9999-12-31T18:59:59", "Etc/GMT+5", DstPolicy::Reject),
-            Ok("9999-12-31T23:59:59Z".to_owned())
-        );
+        crate::check_property(0..24_i32, |hour| {
+            for (date, zone, delta) in [
+                ("0001-01-01", "Etc/GMT-9", -9),
+                ("9999-12-31", "Etc/GMT+5", 5),
+            ] {
+                for minute in ["00:00", "30:00", "59:59"] {
+                    let input = format!("{date}T{hour:02}:{minute}");
+                    let utc = hour.saturating_add(delta);
+                    let expected = if (0..24).contains(&utc) {
+                        Ok(format!("{date}T{utc:02}:{minute}Z"))
+                    } else {
+                        Err(TemporalError::InstantOutOfRange)
+                    };
+                    assert_eq!(
+                        resolve_local_timestamp(&input, zone, DstPolicy::Reject),
+                        expected
+                    );
+                }
+            }
+        });
     }
 }

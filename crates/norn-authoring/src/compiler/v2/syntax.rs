@@ -16,7 +16,6 @@ use crate::compiler::types::{
 
 const MAX_CONST_HOPS: usize = 64;
 const MAX_EXACT_INTEGER: i64 = 9_007_199_254_740_991;
-const ZEN_RESERVED: [&str; 8] = ["and", "or", "not", "true", "false", "null", "in", "slice"];
 
 /// The SDK export a builder call goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +50,7 @@ pub(super) enum Builder {
     Access,
     NoOverlap,
     View,
+    Lexicon,
 }
 
 /// The members of one closed object literal, in source order.
@@ -324,6 +324,7 @@ impl Scope {
             "access" => Some(Builder::Access),
             "noOverlap" => Some(Builder::NoOverlap),
             "view" => Some(Builder::View),
+            "lexicon" => Some(Builder::Lexicon),
             _ => None,
         }
     }
@@ -664,9 +665,10 @@ pub(super) fn is_object_type_name(text: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// A ZEN identifier that is not a keyword or the reserved `slice` root.
-pub(super) fn is_zen_identifier(text: &str) -> bool {
+/// Core binds names structurally. Operator and literal spellings are ordinary
+/// member names here. Keep the slice root reserved.
+pub(super) fn is_core_identifier(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !ZEN_RESERVED.contains(&text)
+        && text != "slice"
 }

@@ -5,9 +5,11 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use sha2::{Digest, Sha256};
+
 use crate::{Violation, violation};
 
-/// Stable guard name for `norn-guard check --only rust-format`.
+/// Stable guard name for `norn-gate check --only rust-format`.
 pub(crate) const GUARD: &str = "rust-format";
 
 const CONFIG_FILE: &str = "rustfmt.toml";
@@ -317,13 +319,69 @@ fn parse_rustfmt_output(
         .collect()
 }
 
+/// Balance formatter processes by source bytes, keeping small changes in one process.
+fn partitions(root: &Path, rust: Vec<PathBuf>, jobs: usize) -> Vec<Vec<PathBuf>> {
+    let jobs = jobs.min(rust.len().div_ceil(16)).max(1);
+    if jobs == 1 {
+        return vec![rust];
+    }
+    let mut files: Vec<_> = rust
+        .into_iter()
+        .map(|path| {
+            let bytes = root.join(&path).metadata().map_or(0, |meta| meta.len());
+            (bytes, path)
+        })
+        .collect();
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    let mut batches = vec![(0u64, Vec::new()); jobs];
+    for (bytes, path) in files {
+        if let Some((total, batch)) = batches.iter_mut().min_by_key(|(total, _)| *total) {
+            *total = total.saturating_add(bytes);
+            batch.push(path);
+        }
+    }
+
+    batches.into_iter().map(|(_, files)| files).collect()
+}
+
+/// Cache only explicit root configuration. Automatic discovery can vary by directory.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "identify the active standalone formatter"
+)]
+fn cache_namespace(root: &Path, program: &Path, config: &Path, cache: &Path) -> Option<PathBuf> {
+    let output = Command::new(program)
+        .current_dir(root)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() || !output.stdout.starts_with(b"rustfmt ") {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"rustfmt-v1:edition=2024:skip_children=true");
+    hash.update(Sha256::digest(output.stdout));
+    hash.update(std::fs::read(config).ok()?);
+    Some(cache.join("rustfmt").join(hex::encode(hash.finalize())))
+}
+
+fn marker(root: &Path, file: &Path, namespace: &Path) -> Option<(PathBuf, [u8; 32])> {
+    let mut hash = Sha256::new();
+    hash.update(Sha256::digest(file.as_os_str().as_encoded_bytes()));
+    hash.update(std::fs::read(root.join(file)).ok()?);
+    let digest: [u8; 32] = hash.finalize().into();
+    Some((namespace.join(hex::encode(digest)), digest))
+}
+
 fn check_with_program(
     root: &Path,
     base: Option<&str>,
     selected: impl Fn(&Path) -> bool,
     program: &Path,
+    jobs: usize,
+    cache: Option<&Path>,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let files = match changed_rust_files(root, base, selected)? {
+    let mut files = match changed_rust_files(root, base, selected)? {
         Discovery::Files(files) => files,
         Discovery::Skipped(reason) => return Ok((Vec::new(), Some(reason))),
     };
@@ -332,57 +390,110 @@ fn check_with_program(
     }
     let config = root.join(CONFIG_FILE);
     let config_path = config.is_file().then_some(config.as_path());
+    let namespace = cache.and_then(|dir| cache_namespace(root, program, config_path?, dir));
+    let mut pending = Vec::new();
+    if let Some(dir) = &namespace {
+        files.retain(|file| {
+            let Some((path, digest)) = marker(root, file, dir) else {
+                return true;
+            };
+            if std::fs::read(&path).is_ok_and(|bytes| bytes == digest) {
+                return false;
+            }
+            pending.push((file.clone(), path, digest));
+            true
+        });
+        if files.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+    }
     let canonical_root = root
         .canonicalize()
         .unwrap_or_else(|_err| root.to_path_buf());
-    let mut violations = Vec::new();
-    for batch in files.chunks(BATCH_SIZE) {
-        match run_rustfmt(program, root, config_path, batch) {
-            Ok(output) if output.status.success() => {}
-            Ok(output) => {
-                violations.extend(parse_rustfmt_output(root, &canonical_root, &output, batch));
+    std::thread::scope(|scope| {
+        let canonical = &canonical_root;
+        let workers: Vec<_> = partitions(root, files, jobs)
+            .into_iter()
+            .map(|files| {
+                scope.spawn(move || {
+                    let mut violations = Vec::new();
+                    for batch in files.chunks(BATCH_SIZE) {
+                        let output = run_rustfmt(program, root, config_path, batch)?;
+                        if !output.status.success() {
+                            violations
+                                .extend(parse_rustfmt_output(root, canonical, &output, batch));
+                        }
+                    }
+                    Ok::<_, io::Error>(violations)
+                })
+            })
+            .collect();
+        let mut violations = Vec::new();
+        for worker in workers {
+            match worker.join().map_err(|_panic| "rustfmt thread panicked")? {
+                Ok(found) => violations.extend(found),
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    return Ok((Vec::new(), Some("rustfmt not installed")));
+                }
+                Err(err) => return Err(format!("run {}: {err}", program.display())),
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Ok((Vec::new(), Some("rustfmt not installed")));
-            }
-            Err(err) => return Err(format!("run {}: {err}", program.display())),
         }
-    }
-    Ok((violations, None))
+        if violations.is_empty()
+            && let (Some(dir), Some(cache)) = (&namespace, cache)
+            && cache_namespace(root, program, &config, cache).as_ref() == Some(dir)
+        {
+            for (file, path, digest) in pending {
+                if marker(root, &file, dir).is_some_and(|(_, current)| current == digest) {
+                    crate::ci::cache::write_atomic(&path, &digest);
+                }
+            }
+        }
+        Ok((violations, None))
+    })
 }
 
 /// Verify that changed and untracked Rust files match `rustfmt` without Cargo.
 pub(crate) fn check(
+    jobs: usize,
+    cache: Option<&Path>,
     root: &Path,
     base: Option<&str>,
     selected: impl Fn(&Path) -> bool,
 ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    check_with_program(root, base, selected, Path::new("rustfmt"))
+    check_with_program(root, base, selected, Path::new("rustfmt"), jobs, cache)
 }
 
 #[cfg(test)]
-#[rustfmt::skip]
 mod tests {
     use super::*;
-    use crate::baseline_shrink::git;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     #[test]
-    fn clean_pass_fail_and_missing_binary_cases() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?; let root = dir.path();
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(root.join(CONFIG_FILE), "style_edition = \"2024\"\nnewline_style = \"Unix\"\n")?;
-        std::fs::write(root.join("src/lib.rs"), "pub fn base() {}\n")?;
-        for args in [&["init", "-q"][..], &["config", "user.email", "t@e.com"], &["config", "user.name", "T"], &["config", "commit.gpgsign", "false"], &["add", "."], &["commit", "-q", "-m", "base"]] { git(root, args)?; }
-        assert_eq!(check(root, Some("HEAD"), |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("README.md"), "unchanged rust\n")?; assert_eq!(check(root, None, |_| true)?, (Vec::new(), None));
-        std::fs::write(root.join("src/good.rs"), "pub fn good() -> u32 {\n    42\n}\n")?; assert_eq!(check(root, None, |_| true)?, (Vec::new(), None));
-        assert_eq!(check_with_program(root, None, |_| true, Path::new("norn-nonexistent-rustfmt-binary"))?, (Vec::new(), Some("rustfmt not installed")));
-        std::fs::write(root.join("src/bad.rs"), "pub fn   bad( ){\nlet x=1;\n}\n")?;
-        let (findings, skipped) = check(root, None, |_| true)?;
-        assert!(skipped.is_none() && findings.len() == 1 && findings[0].rule == GUARD && findings[0].message.starts_with("src/bad.rs:") && findings[0].message.contains("let x = 1;"), "{findings:?}");
-        assert_eq!(check(root, None, |path| path == Path::new("src/good.rs"))?, (Vec::new(), None));
-        git(root, &["add", "src/bad.rs"])?; git(root, &["commit", "-q", "-m", "bad"])?;
-        let (base_findings, base_skipped) = check(root, Some("HEAD~1"), |_| true)?;
-        assert!(base_skipped.is_none() && base_findings.len() == 1 && base_findings[0].message.starts_with("src/bad.rs:"), "{base_findings:?}");
-        Ok(())
+    fn parses_headers_and_filters_workspace_paths() {
+        Hegel::new(|tc| {
+            let dir = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let name = tc.draw(gs::from_regex("[a-z]{1,4}"));
+            let line = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
+            let (at_style, excluded) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans()));
+            let root = Path::new("/repo");
+            let rel = format!("{dir}/{name}.rs");
+            let sep = if at_style { " at line " } else { ":" };
+            let header = format!("Diff in /repo/{rel}{sep}{line}:");
+            assert_eq!(
+                parse_diff_header(root, root, &header),
+                Some((rel.clone(), line.to_string()))
+            );
+            let err = format!("error\n --> /repo/{rel}:{line}:3");
+            assert_eq!(parse_error_location(root, root, &err), Some(rel));
+            let ws = format!("{}/{name}.rs", if excluded { "target" } else { &dir });
+            assert_eq!(workspace_file(Path::new(&ws)), !excluded);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

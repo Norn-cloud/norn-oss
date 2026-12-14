@@ -34,7 +34,7 @@ use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::MappingConflict;
 use crate::mapping_identity::IdentityEvidence;
 use crate::mapping_links::{ClaimScope, LinkPlan};
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::Consumption;
 
 /// Governed action identifier for mapping dispute resolution (#1549).
@@ -108,7 +108,7 @@ pub struct DisputeResolutionOutcome {
 /// [`SqliteCell::resolve_mapping_dispute`] and verified inside the commit
 /// transaction by `link_guard::verify_links`. Prevents generic
 /// `CellHost::commit`, `SqliteCell::attributed`, `CellHost::commit_observed`,
-/// and direct `CellStore::commit` callers from forging a dispute resolution.
+/// and direct `HostStore::commit` callers from forging a dispute resolution.
 #[derive(Clone, Copy)]
 pub(crate) struct DisputeResolveProof<'a> {
     dispute_id: &'a str,
@@ -156,7 +156,7 @@ impl VerifiedDispute {
     }
 }
 
-impl<S: SqlEngine> StoreReader<'_, S> {
+impl<S: SqlEngine> HostReader<'_, S> {
     /// Every retained conflict (both open and resolved), with its inbox
     /// position and optional resolution commit sequence (#1549).
     ///
@@ -817,12 +817,12 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             ));
         }
         let (observed, dispute, is_pending) = self
-            .store()
+            .owner()
             .read()
             .load_verified_unresolved_dispute(&input.dispute_id)?;
         let incoming = dispute.incoming_bundle();
         if input.decision == DisputeDecision::AcceptSecondAsCorrection {
-            if self.store().read().active_definitions_version()?
+            if self.owner().read().active_definitions_version()?
                 != Some(incoming.definitions_version)
             {
                 return Err(CellError::MappingBundleMismatch);
@@ -858,7 +858,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             )
             .map_err(|e| CellError::ObservationCommit(Box::new(e)))?;
         let stored_receipt = self
-            .store()
+            .owner()
             .read()
             .receipt_at(commit_receipt.seq.0)?
             .ok_or_else(|| CellError::Engine("missing dispute resolution receipt".to_owned()))?;
@@ -885,7 +885,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         CellError,
     > {
         let incoming = dispute.incoming_bundle();
-        let model = self.store().model().clone();
+        let model = self.owner().model().clone();
         let catalog = TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types())
@@ -894,7 +894,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         let turn = DecisionTurn {
             id: input.dispute_id.clone(),
             now: self.now(),
-            world: self.store().world(),
+            world: self.owner().world(),
             consumes: consumed.clone(),
         };
         let mut commit = match consumed {
@@ -902,7 +902,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             None => CellCommit::empty(),
         };
         let mut authorization = ObservationAuthorization::empty();
-        let reader = self.store().read();
+        let reader = self.owner().read();
         if input.decision == DisputeDecision::AcceptSecondAsCorrection {
             reader.prepare_mapping_records(
                 incoming,

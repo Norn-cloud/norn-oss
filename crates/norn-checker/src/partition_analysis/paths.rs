@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::verification::{LawIR, LawModality, LawResponse};
-use norn_ir::{ObjectTypeDef, ObjectTypeName, ZenExpression};
+use norn_ir::{ObjectTypeDef, ObjectTypeName};
 
 type Links = BTreeMap<ObjectTypeName, BTreeMap<String, BTreeSet<ObjectTypeName>>>;
 
@@ -75,25 +75,41 @@ impl<'a> PathCatalog<'a> {
         subjects: &mut BTreeSet<ObjectTypeName>,
     ) -> bool {
         let source = ObjectTypeName(law.subject.clone());
-        let until = match &law.modality {
-            LawModality::Until { predicate } => Some(predicate),
-            LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => None,
+        let until_ok = match &law.modality {
+            LawModality::Until { predicate } => {
+                self.law_program_reads(&source, predicate, subjects)
+            }
+            LawModality::Always {} | LawModality::Never {} | LawModality::Eventually {} => true,
         };
+        if !until_ok {
+            return false;
+        }
         let mut predicates = law
             .condition
             .iter()
-            .chain(law.exceptions.iter().map(|exception| &exception.condition))
-            .chain(until);
-        if !predicates.all(|expression| self.expression_reads(&source, expression, subjects)) {
+            .chain(law.exceptions.iter().map(|exception| &exception.condition));
+        if !predicates.all(|program| self.law_program_reads(&source, program, subjects)) {
             return false;
         }
         match &law.response {
             LawResponse::Predicate { expression } => {
-                self.expression_reads(&source, expression, subjects)
+                self.law_program_reads(&source, expression, subjects)
             }
-            LawResponse::TranslationPreserves { assignments, .. } => assignments
-                .values()
-                .all(|expression| self.expression_reads(&source, expression, subjects)),
+            LawResponse::TranslationPreserves {
+                target_type,
+                assignments,
+                observation,
+            } => {
+                assignments
+                    .values()
+                    .chain([&observation.source])
+                    .all(|program| self.snapshot_reads(&source, program, subjects))
+                    && self.snapshot_reads(
+                        &ObjectTypeName(target_type.clone()),
+                        &observation.target,
+                        subjects,
+                    )
+            }
             LawResponse::Invariant {
                 object_type,
                 invariant_id,
@@ -108,7 +124,7 @@ impl<'a> PathCatalog<'a> {
                             .find(|invariant| invariant.id.as_str() == invariant_id)
                     })
                     .is_some_and(|invariant| {
-                        self.expression_reads(&owner, &invariant.expression, subjects)
+                        self.core_reads(&owner, &invariant.rule.program, subjects)
                     })
             }
             LawResponse::Transition {
@@ -135,30 +151,53 @@ impl<'a> PathCatalog<'a> {
                         transition
                             .guards
                             .iter()
-                            .all(|guard| self.expression_reads(&owner, guard, subjects))
+                            .all(|guard| self.core_reads(&owner, guard, subjects))
                     })
             }
             LawResponse::Action { .. } => true,
         }
     }
 
-    fn expression_reads(
+    fn core_reads(
         &self,
         source: &ObjectTypeName,
-        expression: &ZenExpression,
+        program: &norn_ir::v2::core::CoreProgram,
         subjects: &mut BTreeSet<ObjectTypeName>,
     ) -> bool {
-        let paths = norn_expr::expression_read_paths_with_closures(expression.as_str(), "self");
-        let elements = norn_expr::expression_element_paths(expression.as_str(), "self");
-        let (Ok(mut paths), Ok(elements)) = (paths, elements) else {
-            return false;
-        };
-        for (collection, members) in elements {
-            paths.extend(
-                members
-                    .into_iter()
-                    .map(|member| collection.iter().cloned().chain(member).collect()),
-            );
+        crate::lifecycle_guard::admit(program)
+            .is_ok_and(|core| self.follow_reads(source, &core, subjects))
+    }
+
+    fn snapshot_reads(
+        &self,
+        source: &ObjectTypeName,
+        program: &norn_ir::v2::core::CoreProgram,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        crate::lifecycle_guard::admit_snapshot(program)
+            .is_ok_and(|core| self.follow_reads(source, &core, subjects))
+    }
+
+    fn follow_reads(
+        &self,
+        source: &ObjectTypeName,
+        core: &norn_core::AdmittedCore,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        core.read_types()
+            .keys()
+            .all(|path| self.follow(source, std::slice::from_ref(&path.property.0), subjects))
+    }
+
+    fn law_program_reads(
+        &self,
+        source: &ObjectTypeName,
+        program: &norn_ir::v2::core::CoreProgram,
+        subjects: &mut BTreeSet<ObjectTypeName>,
+    ) -> bool {
+        let (mut paths, elements) = crate::law_core::program_self_paths(program);
+        for (collection, member) in elements {
+            paths.push(vec![collection, member]);
         }
         paths
             .into_iter()

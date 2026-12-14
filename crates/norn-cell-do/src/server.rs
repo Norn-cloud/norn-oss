@@ -21,6 +21,8 @@ mod science;
 mod trace_query;
 mod v2;
 use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub(crate) use v2::labels_validator;
 
 use std::collections::BTreeMap;
 
@@ -238,6 +240,7 @@ routes! {
     TransformsCompile => ("POST", "/v1/transforms:compile"),
     TransformRefresh => ("POST", "/v1/transforms/{transform}:refresh"),
     Inbox => ("GET", "/v1/inbox"),
+    Labels => ("GET", "/v1/labels"),
     View => ("GET", "/v1/views/{viewId}"),
     ScenarioFork => ("POST", "/v1/scenarios:fork"),
     Scenarios => ("GET", "/v1/scenarios"),
@@ -773,8 +776,8 @@ fn route<E: SqlEngine>(
         intelligence::dispatch(host, actor, target, request)
     } else if let Some(target) = route_of.and_then(lake_transparency::target) {
         lake_transparency::dispatch(host, actor, target, request)
-    } else if route_of == Some(Route::View) {
-        v2::view(host, actor, request)
+    } else if matches!(route_of, Some(Route::View | Route::Labels)) {
+        v2::read(host, actor, route_of, request)
     } else if route_of == Some(Route::Inbox) {
         inbox(
             cell(host)?,

@@ -1,13 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::as_conversions,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, clippy::panic, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -31,13 +24,15 @@ use norn_ir::{InterfaceDef, PropertyType, PropertyTypeName};
 #[test]
 fn derivation_is_deterministic_and_order_independent() {
     let model = Model::retail();
-    let mut reversed = Model::retail();
-    reversed.object_types.reverse();
-    reversed.property_types.reverse();
-    assert_eq!(
-        model.env().content_sha256().unwrap(),
-        reversed.env().content_sha256().unwrap()
-    );
+    crate::check_property(0..model.object_types.len(), |shift| {
+        let mut reversed = Model::retail();
+        reversed.object_types.rotate_left(shift);
+        reversed.property_types.reverse();
+        assert_eq!(
+            model.env().content_sha256().unwrap(),
+            reversed.env().content_sha256().unwrap()
+        );
+    });
 }
 
 fn field(env: &ZenTypeEnv, record: &str, member: &str) -> (Type, FieldSource) {
@@ -66,16 +61,24 @@ fn supplied_registry_refs_are_opaque_without_blocking_other_records() {
         ..Default::default()
     };
     let reg = BTreeSet::from([PropertyTypeName("iso4217.currency_code".into())]);
-    for env in [
-        ZenTypeEnv::from_artifact_set_with_registry(&defs, &reg, EnvOptions::default()).unwrap(),
-        ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
+    crate::check_property(
+        [
+            ZenTypeEnv::from_artifact_set_with_registry(&defs, &reg, EnvOptions::default())
+                .unwrap(),
+            ZenTypeEnv::from_artifact_set_for_checking(
+                &defs,
+                &BTreeSet::new(),
+                EnvOptions::default(),
+            )
             .unwrap(),
-    ] {
-        assert_eq!(
-            field(&env, "test.CurrencyBearing", "currency").0,
-            Type::Json
-        );
-    }
+        ],
+        |env| {
+            assert_eq!(
+                field(&env, "test.CurrencyBearing", "currency").0,
+                Type::Json
+            );
+        },
+    );
     assert!(matches!(
         ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default()),
         Err(e) if matches!(e.first(), Some(EnvError::Unresolved { name, .. }) if name == "iso4217.currency_code")
@@ -126,23 +129,25 @@ fn derivation_fails_closed() {
             |e| matches!(e, EnvError::MemberCollision { record, member } if record == "crm.Customer" && member == "email"),
         ),
     ];
-    for (mutate, expect) in cases {
+    crate::check_property(cases, |(mutate, expect)| {
         let mut model = Model::retail();
         mutate(&mut model);
         assert!(derive(&model).iter().any(expect));
-    }
+    });
 }
 
 #[test]
 fn interface_parent_read_contracts_intersect_independently_of_parent_order() {
-    let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},{"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
-    let first = model.env();
-    model.interfaces[2].extends.reverse();
-    assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
-    assert_eq!(
-        first.record("test.Both").unwrap().fields["state"].ty,
-        Type::enumeration(["b"])
-    );
+    crate::check_property(["b", "d", "shared"], |common| {
+        let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},{"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#.replace("\"b\"",&format!("\"{common}\"")).as_str()).unwrap();
+        let first = model.env();
+        model.interfaces[2].extends.reverse();
+        assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
+        assert_eq!(
+            first.record("test.Both").unwrap().fields["state"].ty,
+            Type::enumeration([common])
+        );
+    });
 }
 
 fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
@@ -153,14 +158,12 @@ fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
 
 #[test]
 fn inherited_interface_link_intersections_keep_fields_and_inverses() {
-    for (raw_objects, want_sources) in [
-        ("[]", false),
-        (
-            r#"[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]"#,
-            true,
-        ),
-    ] {
-        let mut model = inherited_owner_model(&serde_json::from_str(raw_objects).unwrap());
+    crate::check_property([false, true], |want_sources| {
+        let mut types = Vec::new();
+        if want_sources {
+            types.push(serde_json::json!({"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}));
+        }
+        let mut model = inherited_owner_model(&serde_json::Value::Array(types));
         let first = model.env();
         model.interfaces[4].extends.reverse();
         assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
@@ -182,32 +185,37 @@ fn inherited_interface_link_intersections_keep_fields_and_inverses() {
                     .contains_key("sources")
             );
         }
-    }
+    });
 }
 
 #[test]
 fn intersections_created_while_merging_inverses_get_their_own_inverse_roles() {
-    let env = inherited_owner_model(&serde_json::from_str(r#"[{"name":"test.SourceA","links":[{"id":"to_a","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.SourceB","links":[{"id":"to_b","target":"test.TargetB","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.Note","links":[{"id":"about","target":"test.SourceA","cardinality":{"to":"one","from":"many"},"inverse":"notes"}]}]"#).unwrap()).env();
-    let Type::Record(owner) = &env.record("test.Both").unwrap().fields["owner"].ty else {
-        panic!("required reference")
-    };
-    let Type::List(sources) = &env.record(owner).unwrap().fields["sources"].ty else {
-        panic!("expected sources")
-    };
-    let Type::Record(source) = &**sources else {
-        panic!("record")
-    };
-    assert!(env.record(source).unwrap().fields.contains_key("notes"));
-    let shared: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.Tracked","properties":[{"id":"tracked_at","type":{"kind":"text"}}]}],"objectTypes":[{"name":"test.Target"},{"name":"test.Base","properties":[{"id":"base_id","type":{"kind":"text"}}]},{"name":"test.SubA","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]},{"name":"test.SubB","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]}]}"#).unwrap();
-    let se = shared.env();
-    let Type::List(elem) = &se.record("test.Target").unwrap().fields["items"].ty else {
-        panic!("expected shared inverse list")
-    };
-    let Type::Record(en) = &**elem else {
-        panic!("record")
-    };
-    let ef = &se.record(en).unwrap().fields;
-    assert!(ef.contains_key("base_id") && ef.contains_key("tracked_at"));
+    crate::check_property(
+        ["test.SourceA", "test.Primary", "test.Base"],
+        |source_type| {
+            let env = inherited_owner_model(&serde_json::from_str(r#"[{"name":"test.SourceA","links":[{"id":"to_a","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.SourceB","links":[{"id":"to_b","target":"test.TargetB","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.Note","links":[{"id":"about","target":"test.SourceA","cardinality":{"to":"one","from":"many"},"inverse":"notes"}]}]"#.replace("test.SourceA",source_type).as_str()).unwrap()).env();
+            let Type::Record(owner) = &env.record("test.Both").unwrap().fields["owner"].ty else {
+                panic!("required reference")
+            };
+            let Type::List(sources) = &env.record(owner).unwrap().fields["sources"].ty else {
+                panic!("expected sources")
+            };
+            let Type::Record(source) = &**sources else {
+                panic!("record")
+            };
+            assert!(env.record(source).unwrap().fields.contains_key("notes"));
+            let shared: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.Tracked","properties":[{"id":"tracked_at","type":{"kind":"text"}}]}],"objectTypes":[{"name":"test.Target"},{"name":"test.Base","properties":[{"id":"base_id","type":{"kind":"text"}}]},{"name":"test.SubA","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]},{"name":"test.SubB","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]}]}"#).unwrap();
+            let se = shared.env();
+            let Type::List(elem) = &se.record("test.Target").unwrap().fields["items"].ty else {
+                panic!("expected shared inverse list")
+            };
+            let Type::Record(en) = &**elem else {
+                panic!("record")
+            };
+            let ef = &se.record(en).unwrap().fields;
+            assert!(ef.contains_key("base_id") && ef.contains_key("tracked_at"));
+        },
+    );
 }
 
 #[test]
@@ -215,13 +223,13 @@ fn structured_properties_inherited_from_two_parents_keep_both_parents_members() 
     let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"address","type":{"kind":"record","members":[{"id":"city","type":{"kind":"text"}}]}}]},{"name":"test.Right","properties":[{"id":"address","type":{"kind":"record","members":[{"id":"city","type":{"kind":"text"}},{"id":"zip","type":{"kind":"text"}}]}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
     let first = model.env();
     model.interfaces[2].extends.reverse();
-    for env in [&first, &model.env()] {
+    crate::check_property([&first, &model.env()], |env| {
         let Type::Record(addr) = &env.record("test.Both").unwrap().fields["address"].ty else {
             panic!("structured record")
         };
         let m = &env.record(addr).unwrap().fields;
         assert!(m.contains_key("city") && m.contains_key("zip"));
-    }
+    });
 }
 
 #[test]
@@ -290,10 +298,106 @@ fn val_env_v2_binds_currency_sources_and_preserves_v1_projection() {
 
 #[test]
 fn val_env_schema_member_paths_do_not_alias_nested_or_array_records() {
-    let schema: norn_ir::JsonValue = serde_json::from_str(r#"{"type":"object","properties":{"a.b":{"type":"object","properties":{},"additionalProperties":false},"a":{"type":"object","properties":{"b":{"type":"object","properties":{},"additionalProperties":false}},"additionalProperties":false}},"additionalProperties":false}"#).unwrap();
-    let schema = norn_expr::schema::Schema::parse(&schema, "schema").unwrap();
-    let mut records = std::collections::BTreeMap::new();
-    let root = schema.expression_type("root", &mut records);
-    assert_eq!(records.len(), 4);
-    assert_eq!(root, Type::Record("root".into()));
+    crate::check_property(["root", "object", "parent"], |root_id| {
+        let schema: norn_ir::JsonValue = serde_json::from_str(r#"{"type":"object","properties":{"a.b":{"type":"object","properties":{},"additionalProperties":false},"a":{"type":"object","properties":{"b":{"type":"object","properties":{},"additionalProperties":false}},"additionalProperties":false}},"additionalProperties":false}"#).unwrap();
+        let schema = norn_expr::schema::Schema::parse(&schema, "schema").unwrap();
+        let mut records = std::collections::BTreeMap::new();
+        let root = schema.expression_type(root_id, &mut records);
+        assert_eq!(records.len(), 4);
+        assert_eq!(root, Type::Record(root_id.into()));
+    });
+}
+
+#[test]
+fn decimal_binding_v1_refusal_and_v3_owner_hashing() {
+    use norn_expr::env::TypeEnvVersion;
+    use norn_ir::InterfaceName;
+
+    let binding = Type::DecimalBinding {
+        group: "mass".into(),
+    };
+    crate::check_property(
+        [
+            binding.clone(),
+            binding.clone().optional(),
+            binding.clone().list(),
+            binding.clone().list().optional(),
+            binding.optional().list(),
+        ],
+        |ty| {
+            let env = ZenTypeEnv::input_only(
+                BTreeMap::from([("qty".to_owned(), ty)]),
+                EnvOptions::default(),
+            )
+            .expect("env");
+            assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
+            assert_eq!(
+                env.reference_at_version(TypeEnvVersion::V2)
+                    .expect("v2")
+                    .version,
+                2
+            );
+            assert_eq!(
+                env.reference_at_version(TypeEnvVersion::V3)
+                    .expect("v3")
+                    .version,
+                3
+            );
+        },
+    );
+
+    let make_iface = |name: &str, extends: &[&str], bindings: &[(&str, &str)]| -> InterfaceDef {
+        let properties: Vec<_> = bindings
+            .iter()
+            .map(|(id, group)| {
+                serde_json::json!({"id": id, "type": {"kind": "decimal-binding", "group": group}})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "extends": extends,
+            "properties": properties,
+        }))
+        .expect("interface")
+    };
+    let parent = make_iface("toy.Parent", &[], &[("x", "g"), ("y", "g")]);
+    let child_inherited = make_iface("toy.Child", &["toy.Parent"], &[]);
+    let child_redeclared = make_iface("toy.Child", &["toy.Parent"], &[("x", "g")]);
+    let build = |interfaces: &[InterfaceDef]| {
+        let defs = norn_expr::EntityDefinitions {
+            interfaces,
+            ..Default::default()
+        };
+        ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
+            .expect("env")
+            .bind_interface_self(&InterfaceName("toy.Child".to_owned()))
+            .expect("self")
+    };
+    let inherited = build(&[parent.clone(), child_inherited]);
+    let redeclared = build(&[parent, child_redeclared]);
+    assert_eq!(inherited.reference().expect("ref").version, 3);
+    assert!(inherited.reference_at_version(TypeEnvVersion::V1).is_err());
+    assert_ne!(
+        inherited.to_canonical_value(),
+        redeclared.to_canonical_value()
+    );
+    assert_ne!(
+        inherited.content_sha256().expect("sha"),
+        redeclared.content_sha256().expect("sha")
+    );
+    assert_eq!(
+        inherited
+            .reference_at_version(TypeEnvVersion::V2)
+            .expect("v2"),
+        redeclared
+            .reference_at_version(TypeEnvVersion::V2)
+            .expect("v2")
+    );
+    let v2 = String::from_utf8(
+        inherited
+            .canonical_json_at_version(TypeEnvVersion::V2)
+            .expect("v2 json"),
+    )
+    .expect("utf8");
+    assert!(!v2.contains("decimalBindingOwners"));
 }

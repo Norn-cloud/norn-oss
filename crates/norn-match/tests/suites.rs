@@ -11,15 +11,13 @@
     reason = "test oracle and fixtures"
 )]
 mod cases {
-    use std::collections::BTreeMap;
-
-    use norn_ir::ZenExpression;
     use norn_ir::entity_v2::property::DecimalLiteral;
     use norn_ir::jdm::{
-        JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableInput, JdmTableRow,
+        JdmDecisionTableContent, JdmGraph, JdmHitPolicy, JdmNode, JdmTableInput, JdmTableOutput,
+        JdmTableRow,
     };
-    use norn_ir::v2::core::Block;
-    use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ValueId};
+    use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, Param, UnOp};
+    use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ParamId, ValueId};
     use norn_ir::v2::matching::{Arm, Exhaustiveness, HitPolicyV3, MatchTable, Pat};
     use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
     use norn_match::decimal::{format_units, to_units_exact};
@@ -28,49 +26,47 @@ mod cases {
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
         compile_match, eval_match, eval_match_all, step_match,
     };
-    use norn_testkit::proptest::prelude::*;
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs, tuples};
 
     const ENUM: [&str; 3] = ["a", "b", "c"];
-
     type RawArm = (bool, i64, i64, u8, u8, Option<(i128, i128)>, bool);
 
     fn id(at: usize) -> ArmId {
         ArmId::from_raw(u32::try_from(at).unwrap())
     }
-
+    fn vid(raw: u32) -> ValueId {
+        ValueId::from_raw(raw)
+    }
     fn dec(text: &str) -> DecimalLiteral {
         DecimalLiteral(text.to_owned())
     }
-
-    fn decimal_column(scale: u8, lo: &str, hi: &str) -> CoreType {
-        CoreType::Decimal(Box::new(DecimalTy {
+    fn irng(lo: i64, hi: i64) -> IntRange {
+        IntRange { lo, hi }
+    }
+    fn dec_col(scale: u8, lo: &str, hi: &str) -> CoreType {
+        let ty = DecimalTy {
             scale,
             lo: dec(lo),
             hi: dec(hi),
             rounding: None,
-        }))
+        };
+        CoreType::Decimal(Box::new(ty))
     }
-
-    fn int_column() -> Vec<CoreType> {
-        vec![CoreType::Int(IntRange { lo: 0, hi: 7 })]
+    fn int_col() -> Vec<CoreType> {
+        vec![CoreType::Int(irng(0, 7))]
     }
-
     fn arm(pats: Vec<Pat>, guarded: bool) -> Arm {
         let body = Block {
             lets: Vec::new(),
-            result: ValueId::from_raw(0),
+            result: vid(0),
         };
-        Arm {
-            pats,
-            guard: guarded.then(|| body.clone()),
-            body,
-        }
+        let guard = guarded.then(|| body.clone());
+        Arm { pats, guard, body }
     }
-
-    fn table(hit_policy: HitPolicyV3, columns: Vec<CoreType>, arms: Vec<Arm>) -> MatchTable {
+    fn tbl(hit_policy: HitPolicyV3, columns: Vec<CoreType>, arms: Vec<Arm>) -> MatchTable {
         let mut ids = IdxVec::new();
-        for arm in arms {
-            ids.push(arm).unwrap();
+        for item in arms {
+            ids.push(item).unwrap();
         }
         MatchTable {
             hit_policy,
@@ -78,652 +74,653 @@ mod cases {
             arms: ids,
         }
     }
-
     fn holds(pat: &Pat, value: &Value) -> bool {
-        let units = |text: &DecimalLiteral| to_units_exact(text.as_str(), 9).expect("fits");
+        let u = |t: &DecimalLiteral| to_units_exact(t.as_str(), 9).expect("fits");
         match (pat, value) {
             (Pat::Wild, _) | (Pat::None, Value::Absent) => true,
-            (Pat::Bool { value: want }, Value::Bool(got)) => want == got,
-            (Pat::IntRange(range), Value::Int(got)) => (range.lo..=range.hi).contains(got),
-            (Pat::DecInterval { lo, hi, .. }, Value::Decimal(got)) => {
-                (units(lo)..=units(hi)).contains(&units(got))
+            (Pat::Bool { value: w }, Value::Bool(g)) => w == g,
+            (Pat::IntRange(r), Value::Int(g)) => (r.lo..=r.hi).contains(g),
+            (Pat::DecInterval { lo, hi, .. }, Value::Decimal(g)) => (u(lo)..=u(hi)).contains(&u(g)),
+            (Pat::EnumIn { values }, Value::Enum(g)) | (Pat::TextIn { values }, Value::Text(g)) => {
+                values.contains(g)
             }
-            (Pat::EnumIn { values }, Value::Enum(got))
-            | (Pat::TextIn { values }, Value::Text(got)) => values.contains(got),
-            (Pat::Some { inner }, Value::Present(got)) => holds(inner, got),
+            (Pat::Some { inner }, Value::Present(g)) => holds(inner, g),
             _ => false,
         }
     }
-
-    fn arm_holds(arm: &Arm, values: &[Value]) -> bool {
-        arm.pats
-            .iter()
-            .zip(values)
-            .all(|(pat, value)| holds(pat, value))
+    fn arm_holds(row: &Arm, values: &[Value]) -> bool {
+        row.pats.iter().zip(values).all(|(p, v)| holds(p, v))
     }
-
-    fn first_match(
-        table: &MatchTable,
-        values: &[Value],
-        guard: impl Fn(usize) -> bool,
-    ) -> Option<ArmId> {
-        table
-            .arms
-            .iter()
-            .enumerate()
-            .find(|(at, arm)| arm_holds(arm, values) && (arm.guard.is_none() || guard(*at)))
-            .map(|(at, _)| id(at))
+    fn one(values: &std::collections::BTreeSet<String>) -> String {
+        assert_eq!(values.len(), 1);
+        values.first().unwrap().clone()
     }
-
     fn replay(pat: &Pat) -> Value {
         match pat {
             Pat::Bool { value } => Value::Bool(*value),
-            Pat::IntRange(range) => {
-                assert_eq!(range.lo, range.hi);
-                Value::Int(range.lo)
+            Pat::IntRange(r) => {
+                assert_eq!(r.lo, r.hi);
+                Value::Int(r.lo)
             }
             Pat::DecInterval { lo, hi, .. } => {
                 assert_eq!(lo, hi);
                 Value::Decimal(lo.clone())
             }
-            Pat::EnumIn { values } => {
-                assert_eq!(values.len(), 1);
-                Value::Enum(values.first().unwrap().clone())
-            }
-            Pat::TextIn { values } => {
-                assert_eq!(values.len(), 1);
-                Value::Text(values.first().unwrap().clone())
-            }
+            Pat::EnumIn { values } => Value::Enum(one(values)),
+            Pat::TextIn { values } => Value::Text(one(values)),
             Pat::None => Value::Absent,
             Pat::Some { inner } => Value::Present(Box::new(replay(inner))),
             Pat::Wild => panic!("missing rows are concrete"),
         }
     }
-
-    fn columns() -> Vec<CoreType> {
-        vec![
-            CoreType::Int(IntRange { lo: 0, hi: 7 }),
-            CoreType::Enum {
-                values: ENUM.iter().map(|name| (*name).to_owned()).collect(),
-            },
-            CoreType::Option {
-                inner: Box::new(CoreType::Bool),
-            },
-            decimal_column(1, "0", "1.5"),
-        ]
-    }
-
-    fn domains() -> Vec<Vec<Value>> {
-        let present = |flag| Value::Present(Box::new(Value::Bool(flag)));
-        vec![
-            (0..8).map(Value::Int).collect(),
-            ENUM.iter()
-                .map(|name| Value::Enum((*name).to_owned()))
-                .collect(),
-            vec![Value::Absent, present(false), present(true)],
-            (0..=15)
-                .map(|units| Value::Decimal(format_units(units, 1)))
-                .collect(),
-        ]
-    }
-
     fn raw_arm(raw: &RawArm) -> Arm {
-        let (ranged, lo, hi, set, optional, interval, guarded) = raw;
+        let (ranged, lo, hi, set, opt, iv, guarded) = raw;
         let some = |inner| Pat::Some {
             inner: Box::new(inner),
         };
         let int = if *ranged {
-            Pat::IntRange(IntRange { lo: *lo, hi: *hi })
+            Pat::IntRange(irng(*lo, *hi))
         } else {
             Pat::Wild
         };
         let enumerated = if *set == 8 {
             Pat::Wild
         } else {
+            let bits = ENUM.iter().zip([1_u8, 2, 4]).filter(|(_, b)| set & b != 0);
             Pat::EnumIn {
-                values: ENUM
-                    .iter()
-                    .zip([1_u8, 2, 4])
-                    .filter(|(_, bit)| set & bit != 0)
-                    .map(|(name, _)| (*name).to_owned())
-                    .collect(),
+                values: bits.map(|(n, _)| (*n).to_owned()).collect(),
             }
         };
-        let optional = match optional {
+        let optional = match opt {
             0 => Pat::Wild,
             1 => Pat::None,
             2 => some(Pat::Bool { value: true }),
             3 => some(Pat::Bool { value: false }),
             _ => some(Pat::Wild),
         };
-        let decimal = interval.map_or(Pat::Wild, |(lo, hi)| Pat::DecInterval {
+        let decimal = iv.map_or(Pat::Wild, |(a, b)| Pat::DecInterval {
             scale: 2,
-            lo: format_units(lo, 2),
-            hi: format_units(hi, 2),
+            lo: format_units(a, 2),
+            hi: format_units(b, 2),
         });
         arm(vec![int, enumerated, optional, decimal], *guarded)
     }
-
-    fn positions(domains: &[Vec<Value>]) -> Vec<Vec<usize>> {
-        let mut out = vec![Vec::new()];
-        for domain in domains {
-            out = out
+    fn assert_match_table(raw: &[RawArm], policy: HitPolicyV3) {
+        let enums = ENUM.iter().map(|n| (*n).to_owned()).collect();
+        let opt = CoreType::Option {
+            inner: Box::new(CoreType::Bool),
+        };
+        let cols = vec![
+            CoreType::Int(irng(0, 7)),
+            CoreType::Enum { values: enums },
+            opt,
+            dec_col(1, "0", "1.5"),
+        ];
+        let t = tbl(policy, cols, raw.iter().map(raw_arm).collect());
+        let some = |f| Value::Present(Box::new(Value::Bool(f)));
+        let doms = vec![
+            (0..8).map(Value::Int).collect::<Vec<_>>(),
+            ENUM.iter().map(|n| Value::Enum((*n).to_owned())).collect(),
+            vec![Value::Absent, some(false), some(true)],
+            (0..=15)
+                .map(|u| Value::Decimal(format_units(u, 1)))
+                .collect(),
+        ];
+        let mut pts = vec![Vec::new()];
+        for dom in &doms {
+            pts = pts
                 .iter()
-                .flat_map(|prefix| {
-                    (0..domain.len()).map(move |at| {
-                        let mut next: Vec<usize> = prefix.clone();
-                        next.push(at);
-                        next
-                    })
-                })
+                .flat_map(|p| (0..dom.len()).map(move |at| [p.as_slice(), &[at]].concat()))
                 .collect();
         }
-        out
-    }
-
-    fn index_of(domains: &[Vec<Value>], point: &[usize]) -> usize {
-        point
+        let vals: Vec<Vec<Value>> = pts
             .iter()
-            .zip(domains)
-            .fold(0, |acc, (at, domain)| acc * domain.len() + at)
-    }
-
-    fn check_table(raw: &[RawArm], policy: HitPolicyV3) {
-        let table = table(policy, columns(), raw.iter().map(raw_arm).collect());
-        let domains = domains();
-        let points = positions(&domains);
-        let values: Vec<Vec<Value>> = points
-            .iter()
-            .map(|point| {
-                point
-                    .iter()
-                    .zip(&domains)
-                    .map(|(at, domain)| domain[*at].clone())
-                    .collect()
-            })
+            .map(|p| p.iter().zip(&doms).map(|(at, d)| d[*at].clone()).collect())
             .collect();
-        let guarded: Vec<bool> = table.arms.iter().map(|arm| arm.guard.is_some()).collect();
-        let matched: Vec<Vec<bool>> = values
+        let guarded: Vec<bool> = t.arms.iter().map(|a| a.guard.is_some()).collect();
+        let matched: Vec<Vec<bool>> = vals
             .iter()
-            .map(|value| table.arms.iter().map(|arm| arm_holds(arm, value)).collect())
+            .map(|v| t.arms.iter().map(|a| arm_holds(a, v)).collect())
             .collect();
-        let covered = |row: &Vec<bool>, below: usize| {
-            row.iter()
-                .zip(&guarded)
-                .take(below)
-                .any(|(hit, guarded)| *hit && !*guarded)
-        };
-        let report = analyze_match(&table, DEFAULT_BUDGET).unwrap();
+        let cov = |r: &Vec<bool>, n| r.iter().zip(&guarded).take(n).any(|(h, g)| *h && !*g);
+        let report = analyze_match(&t, DEFAULT_BUDGET).unwrap();
         let count = guarded.len();
         match &report.exhaustiveness {
-            Exhaustiveness::Exhaustive => assert!(matched.iter().all(|row| covered(row, count))),
+            Exhaustiveness::Exhaustive => assert!(matched.iter().all(|r| cov(r, count))),
             Exhaustiveness::Missing { rows } => {
                 for row in rows {
-                    let replayed: Vec<Value> = row.iter().map(replay).collect();
-                    assert!(values.contains(&replayed), "{row:?} is a domain value");
-                    let mut arms = table.arms.iter().zip(&guarded);
-                    assert!(!arms.any(|(arm, guarded)| !*guarded && arm_holds(arm, &replayed)));
+                    let rep: Vec<Value> = row.iter().map(replay).collect();
+                    assert!(vals.contains(&rep), "{row:?}");
+                    let hit = t
+                        .arms
+                        .iter()
+                        .zip(&guarded)
+                        .any(|(a, g)| !*g && arm_holds(a, &rep));
+                    assert!(!hit);
                 }
             }
             Exhaustiveness::TooLarge { bound } => panic!("small tables fit {bound} steps"),
         }
-        let reachable = |arm: usize| {
+        let reach = |a| {
             matched
                 .iter()
-                .any(|row| row[arm] && (policy == HitPolicyV3::Collect || !covered(row, arm)))
+                .any(|r| r[a] && (policy == HitPolicyV3::Collect || !cov(r, a)))
         };
-        let unreachable: Vec<ArmId> = (0..count).filter(|arm| !reachable(*arm)).map(id).collect();
-        assert_eq!(report.unreachable, unreachable);
+        let unreach: Vec<ArmId> = (0..count).filter(|a| !reach(*a)).map(id).collect();
+        assert_eq!(report.unreachable, unreach);
         let mut overlaps = Vec::new();
         if policy == HitPolicyV3::Unique {
-            for first in 0..count {
-                for later in first + 1..count {
-                    if matched.iter().any(|row| row[first] && row[later]) {
-                        overlaps.push([id(first), id(later)]);
+            for a in 0..count {
+                for b in a + 1..count {
+                    if matched.iter().any(|r| r[a] && r[b]) {
+                        overlaps.push([id(a), id(b)]);
                     }
                 }
             }
         }
         assert_eq!(report.overlaps, overlaps);
-        let compiled = compile_match(&table, DEFAULT_MAX_NODES).unwrap();
+        let dag = compile_match(&t, DEFAULT_MAX_NODES).unwrap();
         let collect = policy == HitPolicyV3::Collect;
-        let mut outcomes = Vec::with_capacity(values.len());
-        for (case, value) in values.iter().enumerate() {
-            let oracle = |arm: usize| !(arm + case).is_multiple_of(3);
-            let dag = eval_match_all(&compiled, value, |arm| {
-                oracle(usize::try_from(arm.raw()).unwrap())
-            });
+        let mut outcomes = Vec::with_capacity(vals.len());
+        for (case, val) in vals.iter().enumerate() {
+            let oracle = |a: usize| !(a + case).is_multiple_of(3);
+            let got = eval_match_all(&dag, val, |a| oracle(usize::try_from(a.raw()).unwrap()));
             let hits = (0..count).filter(|at| matched[case][*at] && (!guarded[*at] || oracle(*at)));
             let linear: Vec<ArmId> = hits.take(if collect { count } else { 1 }).map(id).collect();
-            assert_eq!(dag.unwrap(), linear);
+            assert_eq!(got.unwrap(), linear);
             if !collect {
-                outcomes.push(first_match(&table, value, |arm| arm % 2 == 0));
+                let first = (0..count)
+                    .find(|&at| matched[case][at] && (!guarded[at] || at % 2 == 0))
+                    .map(id);
+                outcomes.push(first);
             }
         }
-        for (point, outcome) in points.iter().zip(&outcomes) {
-            let inspected = compiled.inspected_columns(*outcome);
-            for (column, domain) in domains.iter().enumerate() {
-                if inspected.contains(&column) {
+        for (pt, outcome) in pts.iter().zip(&outcomes) {
+            let seen = dag.inspected_columns(*outcome);
+            for (col, dom) in doms.iter().enumerate() {
+                if seen.contains(&col) {
                     continue;
                 }
-                for alternative in 0..domain.len() {
-                    let mut moved = point.clone();
-                    moved[column] = alternative;
-                    assert_eq!(
-                        outcomes[index_of(&domains, &moved)],
-                        *outcome,
-                        "column {column}"
-                    );
+                for alt in 0..dom.len() {
+                    let mut moved = pt.clone();
+                    moved[col] = alt;
+                    let idx = moved
+                        .iter()
+                        .zip(&doms)
+                        .fold(0, |acc, (at, d)| acc * d.len() + at);
+                    assert_eq!(outcomes[idx], *outcome, "column {col}");
                 }
             }
         }
     }
-
-    fn raw_arms() -> impl Strategy<Value = Vec<RawArm>> {
-        let interval = prop::option::of((0_i128..170, 0_i128..170));
-        let raw = (
-            any::<bool>(),
-            0_i64..8,
-            0_i64..8,
-            0_u8..9,
-            0_u8..5,
-            interval,
-            any::<bool>(),
-        );
-        prop::collection::vec(raw, 0..7)
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-        #[test]
-        fn dag_and_report_agree_with_first_match(raw in raw_arms(), policy in 0_usize..3) {
-            let policies = [HitPolicyV3::First, HitPolicyV3::Unique, HitPolicyV3::Collect];
-            check_table(&raw, policies[policy]);
-        }
-    }
-
     #[test]
-    fn decimal_gaps_follow_the_column_scale() {
-        let interval = |lo: &str, hi: &str| Pat::DecInterval {
-            scale: 2,
+    fn dag_and_report_agree_with_first_match() {
+        use HitPolicyV3::{Collect, First, Unique};
+        let b = gs::booleans;
+        let n = |hi: i64| gs::integers().min_value(0).max_value(hi);
+        let u = |hi: u8| gs::integers().min_value(0).max_value(hi);
+        let span = || gs::integers::<i128>().min_value(0).max_value(169);
+        let iv = || gs::optional(tuples!(span(), span()));
+        let arm = tuples!(b(), n(7), n(7), u(8), u(4), iv(), b());
+        Hegel::new(|tc| {
+            let raw: Vec<RawArm> = tc.draw(gs::vecs(&arm).max_size(6));
+            assert_match_table(
+                &raw,
+                tc.draw(gs::sampled_from(vec![First, Unique, Collect])),
+            );
+        })
+        .settings(Settings::new().test_cases(64).derandomize(true))
+        .run();
+    }
+    fn interval(scale: u8, lo: &str, hi: &str) -> Pat {
+        Pat::DecInterval {
+            scale,
             lo: dec(lo),
             hi: dec(hi),
-        };
-        let arms = || {
-            vec![
-                arm(vec![interval("0", "1.00")], false),
-                arm(vec![interval("1.01", "2")], false),
-            ]
-        };
-        let witness = Pat::DecInterval {
-            scale: 3,
-            lo: dec("1.005"),
-            hi: dec("1.005"),
-        };
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![witness]],
-        };
-        for (scale, expected) in [(2, Exhaustiveness::Exhaustive), (3, missing)] {
-            let tbl = table(
-                HitPolicyV3::First,
-                vec![decimal_column(scale, "0", "2")],
-                arms(),
-            );
-            assert_eq!(
-                analyze_match(&tbl, DEFAULT_BUDGET).unwrap().exhaustiveness,
-                expected
-            );
-        }
-        let fine = table(
-            HitPolicyV3::First,
-            vec![decimal_column(3, "0", "2")],
-            arms(),
-        );
-        let compiled = compile_match(&fine, DEFAULT_MAX_NODES).unwrap();
-        for (text, expected) in [
-            ("1.005", Ok(None)),
-            ("1.010", Ok(Some(id(1)))),
-            ("1.0005", Err(MatchError::BadValue { column: 0 })),
-        ] {
-            assert_eq!(
-                eval_match(&compiled, &[Value::Decimal(dec(text))], |_| true),
-                expected
-            );
         }
     }
-
+    fn ex(t: &MatchTable) -> Exhaustiveness {
+        analyze_match(t, DEFAULT_BUDGET).unwrap().exhaustiveness
+    }
     #[test]
-    fn text_literals_always_need_a_default() {
-        let lits = |names: &[&str]| Pat::TextIn {
-            values: names.iter().map(|name| (*name).to_owned()).collect(),
+    fn decimal_gaps_text_budgets_and_guards() {
+        use {Exhaustiveness as X, HitPolicyV3 as P, MatchError as M};
+        let missing = |pat| X::Missing {
+            rows: vec![vec![pat]],
         };
-        let text = |max_bytes| vec![CoreType::Text { max_bytes }];
-        let open = table(
-            HitPolicyV3::First,
-            text(8),
-            vec![arm(vec![lits(&["", "a", "b"])], false)],
-        );
-        let closed = table(
-            HitPolicyV3::First,
-            text(8),
-            vec![arm(vec![lits(&["a"])], false), arm(vec![Pat::Wild], false)],
-        );
-        let only_empty = table(
-            HitPolicyV3::First,
-            text(0),
-            vec![arm(vec![lits(&[""])], false)],
-        );
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![lits(&["c"])]],
+        let at_sc = |sc| {
+            let a0 = arm(vec![interval(2, "0", "1.00")], false);
+            let a1 = arm(vec![interval(2, "1.01", "2")], false);
+            tbl(P::First, vec![dec_col(sc, "0", "2")], vec![a0, a1])
         };
-        for (tbl, expected) in [
-            (&open, missing),
-            (&closed, Exhaustiveness::Exhaustive),
-            (&only_empty, Exhaustiveness::Exhaustive),
-        ] {
-            assert_eq!(
-                analyze_match(tbl, DEFAULT_BUDGET).unwrap().exhaustiveness,
-                expected
-            );
-        }
-        let compiled = compile_match(&open, DEFAULT_MAX_NODES).unwrap();
-        for (sample, expected) in [
+        let w = interval(3, "1.005", "1.005");
+        assert_eq!(ex(&at_sc(2)), X::Exhaustive);
+        assert_eq!(ex(&at_sc(3)), missing(w));
+        let dag = compile_match(&at_sc(3), DEFAULT_MAX_NODES).unwrap();
+        let bad0 = Err(M::BadValue { column: 0 });
+        norn_testkit::finite::check_property(
+            [
+                ("1.005", Ok(None)),
+                ("1.010", Ok(Some(id(1)))),
+                ("1.0005", bad0.clone()),
+            ],
+            |(s, want)| assert_eq!(eval_match(&dag, &[Value::Decimal(dec(s))], |_| true), want),
+        );
+        let lits = |ns: &[&str]| Pat::TextIn {
+            values: ns.iter().map(|n| (*n).into()).collect(),
+        };
+        let txt = |mb, ps: Vec<Pat>| {
+            let arms = ps.into_iter().map(|p| arm(vec![p], false)).collect();
+            tbl(P::First, vec![CoreType::Text { max_bytes: mb }], arms)
+        };
+        let open = txt(8, vec![lits(&["", "a", "b"])]);
+        assert_eq!(ex(&open), missing(lits(&["c"])));
+        assert_eq!(ex(&txt(8, vec![lits(&["a"]), Pat::Wild])), X::Exhaustive);
+        assert_eq!(ex(&txt(0, vec![lits(&[""])])), X::Exhaustive);
+        let dag = compile_match(&open, DEFAULT_MAX_NODES).unwrap();
+        for (s, want) in [
             ("c", Ok(None)),
             ("zzz", Ok(None)),
             ("a", Ok(Some(id(0)))),
-            ("too many bytes", Err(MatchError::BadValue { column: 0 })),
+            ("too many bytes", bad0),
         ] {
-            assert_eq!(
-                eval_match(&compiled, &[Value::Text(sample.to_owned())], |_| true),
-                expected
-            );
+            assert_eq!(eval_match(&dag, &[Value::Text(s.into())], |_| true), want);
         }
-    }
-
-    #[test]
-    fn budgets_stop_adversarial_tables() {
-        let columns = vec![CoreType::Int(IntRange { lo: 0, hi: 63 }); 6];
         let arms = (0..48_i64)
             .map(|at| {
-                let pats = (0..6)
-                    .map(|column| {
-                        if at % 6 == column {
-                            Pat::IntRange(IntRange {
-                                lo: at,
-                                hi: at + 15,
-                            })
-                        } else {
-                            Pat::Wild
-                        }
-                    })
-                    .collect();
-                arm(pats, at % 2 == 0)
+                let mut ps = vec![Pat::Wild; 6];
+                ps[usize::try_from(at % 6).unwrap()] = Pat::IntRange(irng(at, at + 15));
+                arm(ps, at % 2 == 0)
             })
             .collect();
-        let tbl = table(HitPolicyV3::Unique, columns, arms);
-        for (bound, expected) in [(1_usize, 1_u64), (32_usize, 32_u64)] {
-            assert_eq!(
-                compile_match(&tbl, bound),
-                Err(MatchError::TooLarge { bound: expected })
-            );
+        let adv = tbl(P::Unique, vec![CoreType::Int(irng(0, 63)); 6], arms);
+        for b in [1_usize, 32] {
+            let want = Err(M::TooLarge {
+                bound: u64::try_from(b).unwrap(),
+            });
+            assert_eq!(compile_match(&adv, b), want);
         }
-        for (budget, expect_too_large) in [(10, true), (DEFAULT_BUDGET, false)] {
-            let report = analyze_match(&tbl, budget).unwrap();
-            assert_eq!(
-                matches!(report.exhaustiveness, Exhaustiveness::TooLarge { .. }),
-                expect_too_large
-            );
+        for (b, big) in [(10, true), (DEFAULT_BUDGET, false)] {
+            let got = analyze_match(&adv, b).unwrap().exhaustiveness;
+            assert_eq!(matches!(got, X::TooLarge { .. }), big);
         }
-    }
-
-    #[test]
-    fn guards_hand_back_and_errors_are_typed() {
-        let guarded = table(
-            HitPolicyV3::First,
-            int_column(),
+        let guarded = tbl(
+            P::First,
+            int_col(),
             vec![arm(vec![Pat::Wild], true), arm(vec![Pat::Wild], false)],
         );
-        let report = analyze_match(&guarded, DEFAULT_BUDGET).unwrap();
-        assert_eq!(report.exhaustiveness, Exhaustiveness::Exhaustive);
-        let compiled = compile_match(&guarded, DEFAULT_MAX_NODES).unwrap();
-        let mut cursor = MatchCursor::new(&compiled, &[Value::Int(3)]).unwrap();
+        assert_eq!(ex(&guarded), X::Exhaustive);
+        let dag = compile_match(&guarded, DEFAULT_MAX_NODES).unwrap();
+        let mut cur = MatchCursor::new(&dag, &[Value::Int(3)]).unwrap();
+        let (pr, sel) = (Err(M::GuardProtocol), Ok(EvalStep::Selected(id(1))));
+        let g0 = Ok(EvalStep::Guard(id(0)));
+        for (a, e) in [
+            (Some(true), pr.clone()),
+            (None, g0),
+            (None, pr),
+            (Some(false), sel.clone()),
+            (None, sel),
+        ] {
+            assert_eq!(step_match(&mut cur, a), e);
+        }
+        let only_g = tbl(P::First, int_col(), vec![arm(vec![Pat::Wild], true)]);
+        assert_eq!(ex(&only_g), missing(Pat::IntRange(irng(3, 3))));
         assert_eq!(
-            step_match(&mut cursor, Some(true)),
-            Err(MatchError::GuardProtocol)
-        );
-        assert_eq!(step_match(&mut cursor, None), Ok(EvalStep::Guard(id(0))));
-        assert_eq!(
-            step_match(&mut cursor, None),
-            Err(MatchError::GuardProtocol)
-        );
-        assert_eq!(
-            step_match(&mut cursor, Some(false)),
-            Ok(EvalStep::Selected(id(1)))
-        );
-        assert_eq!(step_match(&mut cursor, None), Ok(EvalStep::Selected(id(1))));
-        let only_guarded = table(
-            HitPolicyV3::First,
-            int_column(),
-            vec![arm(vec![Pat::Wild], true)],
-        );
-        let report = analyze_match(&only_guarded, DEFAULT_BUDGET).unwrap();
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![Pat::IntRange(IntRange { lo: 3, hi: 3 })]],
-        };
-        assert_eq!(report.exhaustiveness, missing);
-        assert_eq!(
-            MatchCursor::new(&compiled, &[Value::Int(8)]).err(),
-            Some(MatchError::BadValue { column: 0 })
+            MatchCursor::new(&dag, &[Value::Int(8)]).err(),
+            Some(M::BadValue { column: 0 })
         );
         assert_eq!(
-            MatchCursor::new(&compiled, &[]).err(),
-            Some(MatchError::ValueCount {
+            MatchCursor::new(&dag, &[]).err(),
+            Some(M::ValueCount {
                 expected: 1,
                 found: 0
             })
         );
+        let (a0, c0, z) = (id(0), 0, "z".to_owned());
         let enums = vec![CoreType::Enum {
-            values: ["a".to_owned()].into(),
+            values: ["a".into()].into(),
         }];
-        let cases = [
-            (
-                int_column(),
-                vec![Pat::Wild, Pat::Wild],
-                MatchError::Arity { arm: id(0) },
-            ),
-            (
-                int_column(),
-                vec![Pat::Bool { value: true }],
-                MatchError::PatternType {
-                    arm: id(0),
-                    column: 0,
-                },
-            ),
-            (
-                enums,
-                vec![Pat::EnumIn {
-                    values: ["z".to_owned()].into(),
-                }],
-                MatchError::UnknownVariant {
-                    arm: id(0),
-                    column: 0,
-                    variant: "z".to_owned(),
-                },
-            ),
-            (
-                vec![CoreType::Date],
-                vec![Pat::Wild],
-                MatchError::UnsupportedColumn { column: 0 },
-            ),
-        ];
-        for (columns, pats, error) in cases {
-            let bad = table(HitPolicyV3::First, columns, vec![arm(pats, false)]);
-            assert_eq!(analyze_match(&bad, DEFAULT_BUDGET), Err(error));
-        }
+        let chk = |cs, ps, e| {
+            assert_eq!(
+                analyze_match(&tbl(P::First, cs, vec![arm(ps, false)]), DEFAULT_BUDGET),
+                Err(e)
+            );
+        };
+        chk(int_col(), vec![Pat::Wild; 2], M::Arity { arm: a0 });
+        chk(
+            int_col(),
+            vec![Pat::Bool { value: true }],
+            M::PatternType {
+                arm: a0,
+                column: c0,
+            },
+        );
+        chk(
+            enums,
+            vec![Pat::EnumIn {
+                values: [z.clone()].into(),
+            }],
+            M::UnknownVariant {
+                arm: a0,
+                column: c0,
+                variant: z,
+            },
+        );
+        chk(
+            vec![CoreType::Date],
+            vec![Pat::Wild],
+            M::UnsupportedColumn { column: c0 },
+        );
     }
 
-    fn jdm_table(
-        hit_policy: JdmHitPolicy,
-        fields: &[&str],
-        rows: &[&[&str]],
+    fn lit_ty(value: &Literal) -> CoreType {
+        match value {
+            Literal::Int(n) => CoreType::Int(irng(*n, *n)),
+            Literal::Text(t) => CoreType::Text {
+                max_bytes: u32::try_from(t.len()).unwrap(),
+            },
+            Literal::Decimal(r) => {
+                let sc = r.as_str().split_once('.').map_or(0, |(_, f)| f.len());
+                dec_col(u8::try_from(sc).unwrap(), r.as_str(), r.as_str())
+            }
+            Literal::Bool(_) | Literal::Enum(_) | Literal::Date(_) | Literal::None => {
+                CoreType::Bool
+            }
+        }
+    }
+    fn mk_prog(param: Option<&CoreType>, ops: &[Op]) -> CoreProgram {
+        let (mut params, mut lets) = (IdxVec::new(), Vec::new());
+        if let Some(ty) = param {
+            params
+                .push(Param {
+                    name: "$".into(),
+                    ty: ty.clone(),
+                })
+                .unwrap();
+            let op = Op::Param {
+                param: ParamId::from_raw(0),
+            };
+            lets.push(Let {
+                id: vid(0),
+                ty: ty.clone(),
+                op,
+            });
+        }
+        for op in ops {
+            let ty = if let Op::Const { value } = op {
+                lit_ty(value)
+            } else if matches!(op, Op::Unwrap { .. }) {
+                if let Some(CoreType::Option { inner }) = param {
+                    (**inner).clone()
+                } else {
+                    CoreType::Bool
+                }
+            } else {
+                CoreType::Bool
+            };
+            lets.push(Let {
+                id: vid(u32::try_from(lets.len()).unwrap()),
+                ty,
+                op: op.clone(),
+            });
+        }
+        let body = Block {
+            result: vid(u32::try_from(lets.len() - 1).unwrap()),
+            lets,
+        };
+        CoreProgram {
+            params,
+            tables: IdxVec::new(),
+            body,
+        }
+    }
+    fn cc(value: Literal) -> CoreProgram {
+        mk_prog(None, &[Op::Const { value }])
+    }
+    fn cmp(ty: &CoreType, fun: BinOp, value: Literal) -> CoreProgram {
+        mk_prog(
+            Some(ty),
+            &[
+                Op::Const { value },
+                Op::Bin {
+                    fun,
+                    lhs: vid(0),
+                    rhs: vid(1),
+                },
+            ],
+        )
+    }
+    fn jtbl(
+        hp: JdmHitPolicy,
+        fs: &[&str],
+        rs: &[&[Option<CoreProgram>]],
     ) -> JdmDecisionTableContent {
-        let inputs = fields
-            .iter()
-            .map(|field| JdmTableInput {
-                id: (*field).to_owned(),
-                name: None,
-                field: Some((*field).to_owned()),
-                column_type: None,
-            })
-            .collect();
-        let rules = rows
-            .iter()
-            .enumerate()
-            .map(|(at, cells)| JdmTableRow {
+        let inp = |f: &&str| JdmTableInput {
+            id: (*f).into(),
+            name: None,
+            field: Some((*f).into()),
+            column_type: None,
+        };
+        let row = |(at, cs): (usize, &&[Option<CoreProgram>])| {
+            let cells = fs
+                .iter()
+                .zip(*cs)
+                .filter_map(|(f, c)| c.clone().map(|p| ((*f).into(), p)));
+            JdmTableRow {
                 id: format!("r{at}"),
                 description: None,
-                cells: fields
-                    .iter()
-                    .zip(cells.iter())
-                    .map(|(field, cell)| ((*field).to_owned(), ZenExpression((*cell).to_owned())))
-                    .collect(),
-            })
-            .collect();
+                cells: cells.collect(),
+            }
+        };
         JdmDecisionTableContent {
-            hit_policy,
-            inputs,
+            hit_policy: hp,
+            inputs: fs.iter().map(inp).collect(),
             outputs: Vec::new(),
-            rules,
+            rules: rs.iter().enumerate().map(row).collect(),
             input_field: None,
             output_path: None,
             execution_mode: None,
             pass_through: None,
         }
     }
-
+    fn arm_pats(t: &MatchTable) -> Vec<Vec<Pat>> {
+        t.arms.iter().map(|a| a.pats.clone()).collect()
+    }
     #[test]
-    fn jdm_literal_tables_lower_to_checked_match_tables() {
-        let columns = jdm_columns();
-        let rows: [&[&str]; 3] = [
-            &["< 100", "\"gold\""],
-            &["[100..500)", ""],
-            &[">= 500", "'gold', 'silver'"],
+    fn jdm_tables_lower_and_refuse_invalid_cells() {
+        use {
+            BinOp as B, CellReason as R, CoreType as T, JdmHitPolicy as H, Literal as L,
+            LowerError as E,
+        };
+        let tier = T::Enum {
+            values: ["gold".into(), "silver".into()].into(),
+        };
+        let cols = vec![dec_col(2, "0", "1000"), tier];
+        let (fs, dv) = (["amount", "tier"], |s: &str| L::Decimal(dec(s)));
+        let bin = |fun, lhs, rhs| Op::Bin {
+            fun,
+            lhs: vid(lhs),
+            rhs: vid(rhs),
+        };
+        let lit = |value: Literal| Op::Const { value };
+        let (gold, silver) = (L::Text("gold".into()), L::Text("silver".into()));
+        let pair = |ty: &T, (o1, v1), (o2, v2), join| {
+            mk_prog(
+                Some(ty),
+                &[
+                    lit(v1),
+                    bin(o1, 0, 1),
+                    lit(v2),
+                    bin(o2, 0, 3),
+                    bin(join, 2, 4),
+                ],
+            )
+        };
+        let r0 = [
+            Some(cmp(&cols[0], B::Lt, dv("100"))),
+            Some(cmp(&cols[1], B::Eq, gold.clone())),
         ];
-        let content = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &rows);
-        let lowered = lower_decision_table(&content, &columns).unwrap();
+        let r1 = [
+            Some(pair(
+                &cols[0],
+                (B::Ge, dv("100")),
+                (B::Lt, dv("500")),
+                B::And,
+            )),
+            None,
+        ];
+        let r2 = [
+            Some(cmp(&cols[0], B::Ge, dv("500"))),
+            Some(pair(&cols[1], (B::Eq, gold), (B::Eq, silver), B::Or)),
+        ];
+        let content = jtbl(H::First, &fs, &[&r0, &r1, &r2]);
+        let lowered = lower_decision_table(&content, &cols).unwrap();
+        let ts = |ns: &[&str]| Pat::EnumIn {
+            values: ns.iter().map(|n| (*n).into()).collect(),
+        };
+        let want = [
+            vec![interval(2, "0.00", "99.99"), ts(&["gold"])],
+            vec![interval(2, "100.00", "499.99"), Pat::Wild],
+            vec![interval(2, "500.00", "1000.00"), ts(&["gold", "silver"])],
+        ];
         assert_eq!(lowered.rows, ["r0", "r1", "r2"]);
-        let interval = |lo: &str, hi: &str| Pat::DecInterval {
-            scale: 2,
-            lo: dec(lo),
-            hi: dec(hi),
-        };
-        let tiers = |names: &[&str]| Pat::EnumIn {
-            values: names.iter().map(|name| (*name).to_owned()).collect(),
-        };
-        let pats: Vec<Vec<Pat>> = lowered
-            .table
-            .arms
-            .iter()
-            .map(|arm| arm.pats.clone())
-            .collect();
-        assert_eq!(
-            pats,
-            [
-                vec![interval("0.00", "99.99"), tiers(&["gold"])],
-                vec![interval("100.00", "499.99"), Pat::Wild],
-                vec![interval("500.00", "1000.00"), tiers(&["gold", "silver"])],
-            ]
-        );
-        let report = analyze_match(&lowered.table, DEFAULT_BUDGET).unwrap();
-        let missing = Exhaustiveness::Missing {
-            rows: vec![vec![interval("49.99", "49.99"), tiers(&["silver"])]],
-        };
-        assert_eq!(report.exhaustiveness, missing);
-        let compiled = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
-        for (amount, tier, expected) in [
+        assert_eq!(arm_pats(&lowered.table), want);
+        let miss = vec![vec![interval(2, "49.99", "49.99"), ts(&["silver"])]];
+        assert_eq!(ex(&lowered.table), Exhaustiveness::Missing { rows: miss });
+        let dag = compile_match(&lowered.table, DEFAULT_MAX_NODES).unwrap();
+        for (a, t, e) in [
             ("120.50", "silver", Ok(Some(id(1)))),
             ("49.99", "silver", Ok(None)),
             ("600.00", "gold", Ok(Some(id(2)))),
         ] {
-            let values = [Value::Decimal(dec(amount)), Value::Enum(tier.to_owned())];
-            assert_eq!(eval_match(&compiled, &values, |_| true), expected);
+            let pts = [Value::Decimal(dec(a)), Value::Enum(t.into())];
+            assert_eq!(eval_match(&dag, &pts, |_| true), e);
         }
-        let types: BTreeMap<String, CoreType> = ["amount", "tier"]
-            .into_iter()
-            .map(str::to_owned)
-            .zip(columns.iter().cloned())
-            .collect();
+        let types = fs.map(String::from).into_iter().zip(cols.clone()).collect();
+        let node = JdmNode::DecisionTableNode {
+            id: "t".into(),
+            name: "t".into(),
+            position: None,
+            content,
+        };
         let graph = JdmGraph {
             content_type: None,
-            nodes: vec![JdmNode::DecisionTableNode {
-                id: "table".to_owned(),
-                name: "table".to_owned(),
-                position: None,
-                content,
-            }],
+            nodes: vec![node],
             edges: Vec::new(),
             imports: Vec::new(),
             settings: None,
         };
-        assert_eq!(
-            lower_graph(&graph, &types),
-            [("table".to_owned(), Ok(lowered))]
+        assert_eq!(lower_graph(&graph, &types), [("t".into(), Ok(lowered))]);
+        let opt = T::Option {
+            inner: Box::new(T::Int(irng(0, 9))),
+        };
+        let un = |fun, arg| Op::Un { fun, arg: vid(arg) };
+        let null_c = mk_prog(Some(&opt), &[un(UnOp::IsSome, 0), un(UnOp::Not, 1)]);
+        let s_ops = [
+            un(UnOp::IsSome, 0),
+            Op::Unwrap { value: vid(0) },
+            lit(L::Int(2)),
+            bin(B::Gt, 2, 3),
+            lit(L::Int(5)),
+            bin(B::Le, 2, 5),
+            bin(B::And, 4, 6),
+            bin(B::And, 1, 7),
+        ];
+        let opt_r = [&[Some(null_c)][..], &[Some(mk_prog(Some(&opt), &s_ops))]];
+        let opt_l = lower_decision_table(&jtbl(H::Unique, &["n"], &opt_r), &[opt]).unwrap();
+        let some_p = Pat::Some {
+            inner: Box::new(Pat::IntRange(irng(3, 5))),
+        };
+        assert_eq!(arm_pats(&opt_l.table), [vec![Pat::None], vec![some_p]]);
+        let lt = |t: &JdmDecisionTableContent, c: &[T]| lower_decision_table(t, c);
+        let bad_c = |r: &[Option<CoreProgram>]| lt(&jtbl(H::First, &fs, &[r]), &cols).unwrap_err();
+        let is_r = |e, w| matches!(e, E::UnsupportedCell { reason, .. } if reason == w);
+        assert!(is_r(bad_c(&[None, Some(cc(L::Bool(true)))]), R::NotLiteral));
+        let unrepresentable = |raw| {
+            assert!(is_r(
+                bad_c(&[Some(cmp(&cols[0], B::Eq, dv(raw))), None]),
+                R::Unrepresentable
+            ));
+        };
+        norn_testkit::finite::check_property(
+            [
+                "01",
+                "01.25",
+                "0.00000000000000000000000000001",
+                "79228162514264337593543950336",
+            ],
+            unrepresentable,
         );
-    }
-
-    fn jdm_columns() -> Vec<CoreType> {
-        let tier = CoreType::Enum {
-            values: ["gold".to_owned(), "silver".to_owned()].into(),
+        let ty = [T::Bool];
+        let out = |i: &str, f: &str| JdmTableOutput {
+            id: i.into(),
+            field: f.into(),
+            name: None,
+            column_type: None,
         };
-        vec![decimal_column(2, "0", "1000"), tier]
-    }
-
-    #[test]
-    fn jdm_options_lower_and_non_literal_cells_are_refused() {
-        let columns = jdm_columns();
-        let optional = vec![CoreType::Option {
-            inner: Box::new(CoreType::Int(IntRange { lo: 0, hi: 9 })),
-        }];
-        let cells: [&[&str]; 2] = [&["null"], &["(2..5]"]];
-        let option_table = jdm_table(JdmHitPolicy::Unique, &["n"], &cells);
-        let lowered = lower_decision_table(&option_table, &optional).unwrap();
-        let some = Pat::Some {
-            inner: Box::new(Pat::IntRange(IntRange { lo: 3, hi: 5 })),
-        };
-        let pats: Vec<Vec<Pat>> = lowered
-            .table
-            .arms
-            .iter()
-            .map(|arm| arm.pats.clone())
-            .collect();
-        assert_eq!(pats, [vec![Pat::None], vec![some]]);
-        let refused = [(
-            JdmHitPolicy::First,
-            "gold",
-            cell_error("gold", CellReason::NotLiteral),
-        )];
-        for (policy, cell, error) in refused {
-            let rows: [&[&str]; 1] = [&["", cell]];
-            let content = jdm_table(policy, &["amount", "tier"], &rows);
-            assert_eq!(lower_decision_table(&content, &columns), Err(error));
+        let bt = cmp(&ty[0], B::Eq, L::Bool(true));
+        let bf = cmp(&ty[0], B::Eq, L::Bool(false));
+        for f in ["n + 1", "f(x)", "$", "#", "a..b", "true", "1a"] {
+            let t = jtbl(H::First, &[f], &[&[Some(bt.clone())]]);
+            assert_eq!(lt(&t, &ty), Err(E::ExpressionColumn { input: f.into() }));
         }
-        let rows: [&[&str]; 1] = [&["> x", ""]];
-        let content = jdm_table(JdmHitPolicy::First, &["amount", "tier"], &rows);
-        let error = LowerError::UnsupportedCell {
-            row: "r0".to_owned(),
-            input: "amount".to_owned(),
-            cell: "> x".to_owned(),
-            reason: CellReason::Unrepresentable,
+        let mut t = jtbl(H::First, &["r.flag"], &[&[Some(bt.clone())]]);
+        t.outputs.push(out("out", "result"));
+        let mut bad = t.clone();
+        bad.rules[0].cells = [("r.falg".into(), bf.clone())].into();
+        assert!(matches!(lt(&bad, &ty), Err(E::UnknownColumn { .. })));
+        for cid in ["r.flag", "_id", "_description", " "] {
+            t.outputs[0].id = cid.into();
+            assert!(matches!(lt(&t, &ty), Err(E::InvalidOutput { .. })));
+        }
+        t.outputs[0] = out("out", "result");
+        let mut lo = |p| {
+            t.rules[0].cells.insert("out".into(), p);
+            lt(&t, &ty)
         };
-        assert_eq!(lower_decision_table(&content, &columns), Err(error));
-    }
-
-    fn cell_error(cell: &str, reason: CellReason) -> LowerError {
-        LowerError::UnsupportedCell {
-            row: "r0".to_owned(),
-            input: "tier".to_owned(),
-            cell: cell.to_owned(),
-            reason,
+        for val in [
+            L::Text("a.b,c".into()),
+            dv("7922816251426433759354395033.5"),
+            dv("-7922816251426433759354395033.5"),
+            dv("0.0000000000000000000000000001"),
+        ] {
+            let arms = lo(cc(val.clone())).unwrap().table.arms;
+            assert_eq!(arms.get(id(0)).unwrap().body.lets[0].op, lit(val));
+        }
+        for raw in include_str!("fixtures/invalid-outputs.txt").lines().skip(3) {
+            assert!(matches!(lo(cc(dv(raw))), Err(E::UnsupportedCell { .. })));
+        }
+        assert!(matches!(lo(bt.clone()), Err(E::UnsupportedCell { .. })));
+        let mut t = jtbl(H::First, &["r.flag"], &[&[Some(bt)], &[Some(bf)]]);
+        t.outputs = vec![out("out", "result"), out("fee", "amount")];
+        let amts = ["2.50", "0.75"];
+        for (row, amt) in t.rules.iter_mut().zip(amts) {
+            row.cells.insert("out".into(), cc(L::Bool(true)));
+            row.cells.insert("fee".into(), cc(dv(amt)));
+        }
+        for (idx, arm) in lt(&t, &ty).unwrap().table.arms.iter().enumerate() {
+            let sl = |off| vid(u32::try_from(idx * 3 + off).unwrap());
+            let amt = amts[idx];
+            let m = [
+                ("result".into(), T::Bool),
+                ("amount".into(), dec_col(2, amt, amt)),
+            ]
+            .into();
+            let f = [("result".into(), sl(0)), ("amount".into(), sl(1))].into();
+            assert_eq!(arm.body.lets[1].op, lit(dv(amt)));
+            assert_eq!(arm.body.lets[2].ty, T::Record { members: m });
+            assert_eq!(
+                (arm.body.result, &arm.body.lets[2].op),
+                (sl(2), &Op::Record { fields: f })
+            );
+        }
+        let bad_f = ["result", " result ", "a.b", "fee[]", ""].map(|f| ("fee", f));
+        for (cid, fld) in bad_f
+            .into_iter()
+            .chain([("out", "amount"), ("r.flag", "amount")])
+        {
+            t.outputs[1] = out(cid, fld);
+            assert!(matches!(lt(&t, &ty), Err(E::InvalidOutput { .. })));
         }
     }
 }

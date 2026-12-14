@@ -19,7 +19,11 @@ export const Purchase = Norn.type({
     immutable: ["received", "cancelled"], transitions: [
       { id: "approve", from: ["draft"], to: "approved" },
       { id: "receive", from: ["approved"], to: "received",
-        guards: [Norn.expression(Order, x => x.received === x.ordered)] },
+        guards: [{ params: [], body: { lets: [
+          {id: 0, ty: {kind: "quantity", amount: {scale: 0, lo: "-79228162514264337593543950335", hi: "79228162514264337593543950335"}, unit: {system: "ucum", code: "1"}}, op: {kind: "read", path: {alias: "self", property: "received"}}},
+          {id: 1, ty: {kind: "quantity", amount: {scale: 0, lo: "-79228162514264337593543950335", hi: "79228162514264337593543950335"}, unit: {system: "ucum", code: "1"}}, op: {kind: "read", path: {alias: "self", property: "ordered"}}},
+          {id: 2, ty: {kind: "bool"}, op: {kind: "bin", fun: "eq", lhs: 0, rhs: 1}},
+        ], result: 2 } }] },
       { id: "cancel", from: ["draft", "approved"], to: "cancelled" },
     ] }],
 })
@@ -32,7 +36,7 @@ export const PositiveOrder = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/stress/purchase.ts" },
     scope: { root: { kind: "entity", id: "stress.Purchase" }, objectTypes: ["stress.Purchase"] },
     subject: "stress.Purchase", modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.ordered > 0" } },
+    response: { kind: "predicate", expression: Norn.expression(Order, self => self.ordered > 0) } },
 })
 export const ReceiptLimit = Norn.law({
   id: "stress.purchase_receipt_limit.law", title: "Receipts stay within the order", version: "1.0.0",
@@ -42,7 +46,7 @@ export const ReceiptLimit = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/stress/purchase.ts" },
     scope: { root: { kind: "entity", id: "stress.Purchase" }, objectTypes: ["stress.Purchase"] },
     subject: "stress.Purchase", modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.received >= 0 and self.received <= self.ordered" } },
+    response: { kind: "predicate", expression: Norn.expression(Order, self => self.received >= 0 && self.received <= self.ordered) } },
 })
 
 export const CreatePurchase = Norn.action({
@@ -107,7 +111,7 @@ export const ReceiptBalance = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "fixtures/stress/purchase.ts" },
     scope: { root: { kind: "entity", id: "stress.ReceiptLine" }, objectTypes: ["stress.ReceiptLine"] },
     subject: "stress.ReceiptLine", modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.delivered == self.accepted + self.rejected" } },
+    response: { kind: "predicate", expression: Norn.expression(Line, self => self.delivered === self.accepted + self.rejected) } },
 })
 export const InspectReceipt = Norn.action({
   id: "stress.receipt.inspect", title: "Record receipt inspection", version: "1.0.0",

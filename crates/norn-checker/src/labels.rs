@@ -626,7 +626,11 @@ pub(crate) fn check_label_set<'a>(
             .filter_map(|artifact| decode(&artifact.payload).ok().map(|root| (artifact, root)))
             .collect();
         catalogs.sort_by(|a, b| {
-            (&a.0.artifact_id, &a.0.version).cmp(&(&b.0.artifact_id, &b.0.version))
+            (a.1.layer_rank(), &a.0.artifact_id, &a.0.version).cmp(&(
+                b.1.layer_rank(),
+                &b.0.artifact_id,
+                &b.0.version,
+            ))
         });
         catalogs
     };
@@ -642,7 +646,7 @@ pub(crate) fn check_label_set<'a>(
     let declared = declared_targets(artifacts.iter());
     let mut findings = missing_labels(&declared, &installed, &catalogs);
     lint_lexicon(&installed, &catalogs, &mut findings);
-    let mut owners: BTreeMap<(&LabelTarget, String), &str> = BTreeMap::new();
+    let mut owners: BTreeMap<(u8, &LabelTarget, String), &str> = BTreeMap::new();
     for (artifact, root) in &catalogs {
         let visible = declared_targets(views.known(artifact).pool().iter().copied());
         for (index, entry) in root.entries.iter().enumerate() {
@@ -660,7 +664,7 @@ pub(crate) fn check_label_set<'a>(
                 ));
             }
             for tag in entry.label.0.keys() {
-                let slot = (&entry.target, tag.to_ascii_lowercase());
+                let slot = (root.layer_rank(), &entry.target, tag.to_ascii_lowercase());
                 match owners.get(&slot) {
                     Some(owner) if *owner != artifact.artifact_id => findings.push(finding(
                         CONFLICTING_LABEL,
@@ -701,7 +705,20 @@ fn lint_lexicon(
     catalogs: &[(&ArtifactEnvelope, LabelCatalogRoot)],
     findings: &mut Vec<Diagnostic>,
 ) {
-    let layers = || installed.iter().chain(catalogs).map(|(_, root)| root);
+    let mut ordered: Vec<_> = installed
+        .iter()
+        .chain(catalogs)
+        .map(|(artifact, root)| {
+            (
+                root.layer_rank(),
+                &artifact.artifact_id,
+                &artifact.version,
+                root,
+            )
+        })
+        .collect();
+    ordered.sort_by(|left, right| (&left.0, left.1, left.2).cmp(&(&right.0, right.1, right.2)));
+    let layers = || ordered.iter().map(|(_, _, _, root)| *root);
     if !layers().any(|root| {
         !root.glossary.is_empty() || root.entries.iter().any(|entry| !entry.aliases.is_empty())
     }) {

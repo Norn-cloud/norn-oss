@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::law_support::classify_law_support;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, LawIR};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR};
 use serde_json::{Map, Value, json};
 
 /// Whether `norn-kernel` enforces this law on every commit.
@@ -218,72 +218,18 @@ pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, bu
 /// object; it skips any other.
 pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(String, String)> {
     let mut checked = BTreeSet::new();
-    for artifact in artifacts
-        .iter()
-        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
-    {
-        let payload = artifact.payload.to_json_value();
-        let ext = member(&payload, "extensions").and_then(|ext| member(ext, V2_SLOT));
-        let (Some(JsonValue::Object(_)), Some(ext)) = (member(&payload, "objectType"), ext) else {
-            continue;
-        };
-        let invariants = member(ext, "object").and_then(|object| member(object, "invariants"));
-        let ledgers = items(member(ext, "ledgers"))
-            .iter()
-            .filter_map(|ledger| member(ledger, "law"));
-        for rule in items(member(ext, "laws"))
-            .iter()
-            .chain(items(invariants))
-            .chain(ledgers)
+    for (artifact, payload) in crate::v2_ext::extensions(artifacts) {
+        if artifact.kind() != ArtifactKind::Entity
+            || !payload.get("objectType").is_some_and(Value::is_object)
         {
-            let triggered = items(member(rule, "slice"))
-                .iter()
-                .map(|entry| member(entry, "key"))
-                .any(|key| matches!(key, Some(JsonValue::String(key)) if key == "triggerObject"));
-            if let (true, Some(JsonValue::String(id))) = (triggered, member(rule, "ruleId")) {
-                checked.insert((artifact.artifact_id.clone(), id.clone()));
+            continue;
+        }
+        for (_, rule) in crate::v2_ext::laws(&payload) {
+            let triggered = !crate::v2_ext::trigger(&rule).is_empty();
+            if triggered && let Some(id) = rule.get("ruleId").and_then(Value::as_str) {
+                checked.insert((artifact.artifact_id.clone(), id.to_owned()));
             }
         }
     }
     checked
-}
-
-/// The `norn.v2/1.0.0` extension slot.
-const V2_SLOT: &str = "norn.v2/1.0.0";
-
-fn member<'a>(value: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
-    match value {
-        JsonValue::Object(members) => members.get(key),
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::String(_)
-        | JsonValue::Array(_) => None,
-    }
-}
-
-fn items(value: Option<&JsonValue>) -> &[JsonValue] {
-    match value {
-        Some(JsonValue::Array(items)) => items,
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Object(_),
-        )
-        | None => &[],
-    }
-}
-
-#[cfg(test)] #[rustfmt::skip] mod tests {
-    #[test]
-    fn admitted_v2_laws_are_enforced_only_when_the_commit_path_binds_their_trigger_object() {
-        for (rules, enforced) in [(&[][..], 2), (&["object/invariants/0"][..], 1), (&["object/invariants/0", "ledgers/0/law"][..], 0)] {
-            let mut doc: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/v2/stock.json")).expect("fixture");
-            for rule in rules { *doc.pointer_mut(&format!("/0/payload/extensions/norn.v2~11.0.0/{rule}/slice/0/key")).expect("slice") = "triggerAfter".into(); }
-            let v2: Vec<_> = super::classify_law_honesty(&serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(doc).expect("envelopes")).into_iter().filter(|entry| entry.reason.as_deref().is_some_and(|reason| reason.starts_with("v2 core program"))).collect();
-            assert_eq!((v2.len(), v2.iter().filter(|entry| entry.enforcement == super::LawEnforcementStatus::Enforced).count()), (2, enforced), "{rules:?} {v2:?}");
-        }
-    }
 }

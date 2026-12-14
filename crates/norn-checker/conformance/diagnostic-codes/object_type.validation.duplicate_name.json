@@ -1,7 +1,0 @@
-{
-  "code": "object_type.validation.duplicate_name",
-  "message": "object type {name} is already defined at index {index}",
-  "severity": "error",
-  "since": "0.1.0",
-  "tier": "T2"
-}

@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use super::expr::{Binding, CompareOp, Expr, LogicalOp, Scope};
-use super::expr_type::resolve_binding;
+use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::value_schema::ValueSchema;
 
 /// `scope` with every read `condition` proves non-null when it evaluates to
@@ -25,10 +25,10 @@ pub(crate) fn narrowed_scope(condition: &Expr, holds: bool, scope: &Scope) -> Op
             let Some(binding) = current.get(name) else {
                 continue;
             };
-            let Ok((rendered, _)) = resolve_binding(Some(binding), name, path) else {
+            let Ok((resolved, _)) = resolve_binding(Some(binding), name, path) else {
                 continue;
             };
-            if !is_literal_read_path(&rendered) {
+            if !is_literal_read_path(&resolved) {
                 continue;
             }
             with_schema(binding, narrow_schema(binding.schema(), path))
@@ -79,11 +79,14 @@ fn collect<'e>(expr: &'e Expr, holds: bool, out: &mut Vec<(&'e str, &'e [String]
     }
 }
 
-/// Whether `rendered` is a dotted identifier path, the only reads ZEN keys
-/// by name. Closure elements and computed inline values never narrow here.
-fn is_literal_read_path(rendered: &str) -> bool {
-    !rendered.is_empty()
-        && rendered.split('.').all(|segment| {
+/// Whether `resolved` is a dotted identifier path. Closure elements and
+/// computed inline values never narrow here.
+fn is_literal_read_path(resolved: &ResolvedBinding) -> bool {
+    let ResolvedBinding::Path { segments } = resolved else {
+        return false;
+    };
+    !segments.is_empty()
+        && segments.iter().all(|segment| {
             let mut chars = segment.chars();
             chars
                 .next()
@@ -126,7 +129,8 @@ fn narrow_schema(schema: &ValueSchema, path: &[String]) -> ValueSchema {
 
 fn with_schema(binding: &Binding, schema: ValueSchema) -> Binding {
     match binding {
-        Binding::Zen { zen, .. } => Binding::Zen {
+        Binding::Zen { zen, limits, .. } => Binding::Zen {
+            limits: *limits,
             zen: zen.clone(),
             schema,
         },

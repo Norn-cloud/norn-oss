@@ -157,62 +157,17 @@ impl FromStr for Number {
     type Err = ExprError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let invalid = |reason: &str| ExprError::InvalidNumber {
-            input: input.to_owned(),
-            reason: reason.to_owned(),
-        };
-        if !is_json_decimal(input) {
-            return Err(invalid(
-                "expected a JSON decimal `-?(0|[1-9][0-9]*)(.[0-9]+)?` without exponent",
-            ));
-        }
-        let canonical = canonicalize(input);
-        let engine = crate::convert::canonical_engine_number(input).map_err(|message| {
-            ExprError::InvalidNumber {
+        norn_ir::Decimal::parse_wire(input)
+            .map(|value| Self(value.canonical()))
+            .map_err(|error| ExprError::InvalidNumber {
                 input: input.to_owned(),
-                reason: message,
-            }
-        })?;
-        if engine != canonical {
-            return Err(invalid(
-                "not exactly representable by the expression engine",
-            ));
-        }
-        Ok(Self(canonical))
+                reason: error.to_string(),
+            })
     }
 }
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-fn is_json_decimal(input: &str) -> bool {
-    norn_ir::Decimal::is_wire_decimal(input)
-}
-
-/// Canonical text of a grammar-valid decimal: trailing fractional zeros and
-/// negative zero removed.
-fn canonicalize(input: &str) -> String {
-    let (negative, unsigned) = match input.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, input),
-    };
-    let magnitude = match unsigned.split_once('.') {
-        Some((int, frac)) => {
-            let frac = frac.trim_end_matches('0');
-            if frac.is_empty() {
-                int.to_owned()
-            } else {
-                format!("{int}.{frac}")
-            }
-        }
-        None => unsigned.to_owned(),
-    };
-    if negative && magnitude.bytes().any(|b| b != b'0' && b != b'.') {
-        format!("-{magnitude}")
-    } else {
-        magnitude
     }
 }

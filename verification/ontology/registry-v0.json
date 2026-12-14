@@ -24,11 +24,15 @@
         },
         "projectionContract": {
           "path": "projection-contract.json",
-          "sha256": "d54c7a4e65fcf7e995cd192ded606dfe716e8d7c61a589b821856bda9535a262"
+          "sha256": "a931096ee89f3bcacb9e2782a65ba2987847a513864d14bc5db79a9e60aa2f68"
         },
         "proofObligations": {
           "path": "proof-obligations.json",
-          "sha256": "b9efce63e07a4e2c52a0061057cdfd05e62ebdd1cff3fcdd43089ece0420ebc2"
+          "sha256": "63bbc482e80a4b20fa9ef0d99533a873f77ba2902d4c4e6e34c41d410e8b9b5b"
+        },
+        "semanticReport": {
+          "path": "semantic-check-report.json",
+          "sha256": "94299c5f5b72f15dcb3093a57f92b643f5bab8ace37388c9df0a36c32d569843"
         }
       }
     },
@@ -51,11 +55,11 @@
         },
         "projectionContract": {
           "path": "projection-contract.json",
-          "sha256": "643773dfc0f5044698f0b77ce5f234e33e111b152dce44e216e37a9fb15ba51e"
+          "sha256": "63e25969f145463ed4c191da454fb1e75506e4336ac417a0b53eafc6c1773536"
         },
         "proofObligations": {
           "path": "proof-obligations.json",
-          "sha256": "4d50be62a8aa6c1e62dd648e11eb54325de5622f5a4c610226c43ffbfde8a53a"
+          "sha256": "8384f91edb39e45579e0c7da52cb97b30cd11ad8cf0be3c6c5e9102b0617d9cb"
         }
       }
     }

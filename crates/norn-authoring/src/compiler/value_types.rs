@@ -540,10 +540,12 @@ impl PropertyType {
     }
 }
 
-/// Resolves a pinned registry value type name (`core.*`, `iso8601.*`, etc.),
-/// returning `None` for local or unknown names.
+/// Resolves a pinned registry value type name (`core.*`,
+/// `core.time.{date,instant,dst_policy}`, `iso8601.*`, etc.), returning `None`
+/// for local or unknown names.
 ///
-/// Mirrors `REGISTRY_VALUE_TYPES` in `tools/norn-ts/src/compiler/value-types.ts`.
+/// Mirrors `REGISTRY_VALUE_TYPES` in `tools/norn-ts/src/compiler/value-types.ts`, plus the
+/// UTC instant, calendar date, and DST policy enum in `registry/core/artifacts/core.time.json`.
 #[must_use]
 pub(crate) fn registry_value_type(name: &str) -> Option<PropertyType> {
     match name {
@@ -563,9 +565,18 @@ pub(crate) fn registry_value_type(name: &str) -> Option<PropertyType> {
         | "isco08.occupation_code"
         | "esco.occupation_uri" => Some(PropertyType::text()),
         "core.money_amount" | "core.quantity" => Some(PropertyType::decimal(6, None)),
-        "iso8601.date" => Some(PropertyType::Date),
-        "iso8601.timestamp" => Some(PropertyType::Timestamp {
+        "iso8601.date" | "core.time.date" => Some(PropertyType::Date),
+        "iso8601.timestamp" | "core.time.instant" => Some(PropertyType::Timestamp {
             timezone: TimezonePolicy::Utc,
+        }),
+        "core.time.dst_policy" => Some(PropertyType::Enum {
+            values: ["reject", "earlier", "later"]
+                .into_iter()
+                .map(|value| EnumValue {
+                    value: value.to_owned(),
+                    description: None,
+                })
+                .collect(),
         }),
         _ => None,
     }
@@ -622,4 +633,30 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
             .saturating_add(1);
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+    #[test]
+    fn registry_value_types_match_the_core_time_registry_artifact()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = include_str!("../../../../registry/core/artifacts/core.time.json");
+        let doc: Value = serde_json::from_str(raw)?;
+        let defs = doc["payload"]["propertyTypes"]
+            .as_array()
+            .ok_or("propertyTypes")?;
+        let assert_oracle =
+            |name: &str, ty: Value, expected: &Value| assert_eq!(&ty, expected, "{name}");
+        let mut count = 0usize;
+        for def in defs {
+            let name = def["name"].as_str().ok_or("name")?;
+            if let Some(ty) = super::registry_value_type(name) {
+                assert_oracle(name, ty.to_json(), def.get("type").ok_or(name)?);
+                count = count.saturating_add(1);
+            }
+        }
+        assert!(count >= 3, "{count}");
+        Ok(())
+    }
 }

@@ -5,8 +5,7 @@
 //! `cargo test -p norn-cell-do --test suites <name>::` runs one former binary.
 //! A `#[path]` module owns its directory as a crate root does, so each suite's
 //! own `mod` and `#[path]` helpers resolve as they did when it was a binary.
-//! A new suite is a new module here: `scripts/codemods/fold_integration_tests.py`
-//! keeps this list and every reference to it in step.
+//! Register each new suite here and use its module path in test filters.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -21,6 +20,8 @@ mod datafusion_backend;
 mod governed;
 #[path = "support/hosted.rs"]
 mod hosted;
+#[path = "support/property.rs"]
+mod property;
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -36,12 +37,9 @@ mod quint_itf;
 )]
 #[path = "support/step_cell.rs"]
 mod step_cell;
-use step_cell::action_cell;
+#[path = "support/storage.rs"]
+mod storage;
 
-#[path = "action_steps.rs"]
-mod action_steps;
-#[path = "actions.rs"]
-mod actions;
 #[cfg(feature = "duckdb")]
 #[path = "analytics_backend.rs"]
 mod analytics_backend;
@@ -51,56 +49,25 @@ mod analytics_profile;
 #[cfg(feature = "datafusion")]
 #[path = "analytics_profile_datafusion.rs"]
 mod analytics_profile_datafusion;
-#[cfg(feature = "duckdb")]
-#[path = "analytics_records.rs"]
-mod analytics_records;
-#[cfg(feature = "datafusion")]
-#[path = "analytics_records_datafusion.rs"]
-mod analytics_records_datafusion;
 
-#[path = "answers.rs"]
-mod answers;
-#[path = "approval_fencing_quint.rs"]
-mod approval_fencing_quint;
 #[path = "approval_recovery.rs"]
 mod approval_recovery;
 #[path = "approvals.rs"]
 mod approvals;
-#[path = "automations_u1.rs"]
-mod automations_u1;
-#[path = "conformance_reference.rs"]
-mod conformance_reference;
-#[path = "connections.rs"]
-mod connections;
-#[path = "decisions.rs"]
-mod decisions;
-#[path = "declared_reads.rs"]
-mod declared_reads;
 #[path = "definitions.rs"]
 mod definitions;
-#[path = "evaluate.rs"]
-mod evaluate;
 #[path = "faults.rs"]
 mod faults;
-#[path = "held_back.rs"]
-mod held_back;
+#[path = "federation.rs"]
+mod federation;
 #[path = "hosted_install.rs"]
 mod hosted_install;
-
 #[path = "hosted_timers_quint.rs"]
 mod hosted_timers_quint;
-#[path = "inbox.rs"]
-mod inbox;
 #[path = "independent_approval.rs"]
 mod independent_approval;
-
 #[path = "journal_from_memory.rs"]
 mod journal_from_memory;
-#[path = "marking_lineage.rs"]
-mod marking_lineage;
-#[path = "mcp.rs"]
-mod mcp;
-
 #[path = "observations_load.rs"]
 mod observations_load;
 #[cfg(feature = "duckdb")]
@@ -109,27 +76,12 @@ mod olapd_credentials;
 #[cfg(feature = "datafusion")]
 #[path = "olapd_credentials_datafusion.rs"]
 mod olapd_credentials_datafusion;
-#[path = "optimize_compose.rs"]
-mod optimize_compose;
-#[path = "provision.rs"]
-mod provision;
 #[path = "question_steps.rs"]
 mod question_steps;
-#[path = "read_policy.rs"]
-mod read_policy;
-
-#[path = "reopen_after_migration.rs"]
-mod reopen_after_migration;
-#[path = "runs.rs"]
-mod runs;
-#[path = "scenarios.rs"]
-mod scenarios;
 #[path = "server.rs"]
 mod server;
 #[path = "source_freshness.rs"]
 mod source_freshness;
-#[path = "tenant_actions.rs"]
-mod tenant_actions;
 #[path = "tenant_isolation.rs"]
 mod tenant_isolation;
 #[path = "timers.rs"]
@@ -138,5 +90,3 @@ mod timers;
 mod tokens;
 #[path = "v2_routes.rs"]
 mod v2_routes;
-#[path = "views.rs"]
-mod views;

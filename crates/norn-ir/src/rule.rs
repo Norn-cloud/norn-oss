@@ -4,12 +4,11 @@
 //! covers both executable generations:
 //!
 //! - **RuleIR v1** (`ruleVersion` [`RULE_IR_V1_VERSION`]): the closed decision
-//!   table ([`RuleDecisionV1`]) that `norn-engine`'s closed evaluator
-//!   (`RuleCondition`) still runs until a later change replaces it.
+//!   table ([`RuleDecisionV1`]) with typed conditions.
 //! - **RuleIR v2** (`ruleVersion` [`RULE_IR_V2_VERSION`]): a GoRules JDM graph
 //!   ([`JdmGraph`]) under the Norn profile, with ZEN Expression cells
 //!   and the [`RuleContractV2`] it implements. Evaluation
-//!   lands with `norn_expr::decision`.
+//!   runs in `norn_expr::decision`.
 //!
 //! # The decision contract
 //!
@@ -27,8 +26,7 @@
 //!
 //! The envelope's [`crate::RulePayload`] stays the lenient wire root (unknown
 //! or malformed members become checker diagnostics); `norn-checker` decodes it
-//! into [`RuleRoot`]. The pre-closed legacy form (`appliesTo`, `expression`,
-//! `severity`) exists only on the lenient root.
+//! into [`RuleRoot`]. Unversioned source-expression members are unknown fields.
 
 use std::collections::BTreeMap;
 
@@ -36,21 +34,33 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
-use crate::ZenExpression;
 use crate::action::ActionCommandChildMerge;
 use crate::jdm::JdmGraph;
 use crate::members::{EmptyList, JsonFalse, WholeNumber, present_non_null};
+use crate::v2::core::CoreProgram;
 
 /// `ruleVersion` of a closed decision-table rule (RuleIR v1).
 pub const RULE_IR_V1_VERSION: &str = "0.1";
 /// `ruleVersion` of a JDM decision-graph rule (RuleIR v2).
 pub const RULE_IR_V2_VERSION: &str = "2.0";
 
+/// Version discriminator for decision envelopes. Typed Core programs use
+/// their own payload and version contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DecisionVersion {
+    /// Closed decisions and tables.
+    #[serde(rename = "0.1")]
+    Closed,
+    /// Decision graphs.
+    #[serde(rename = "2.0")]
+    Graph,
+}
+
 /// Members of a decide graph's `inputSchema`: the declared input slice and the
-/// triggering event ().
+/// triggering event.
 pub const DECIDE_INPUT_MEMBERS: [&str; 2] = ["slice", "event"];
 /// Members of a decide graph's `outputSchema`: the fact changes, commands, and
-/// timers the decision emits ().
+/// timers the decision emits.
 pub const DECIDE_OUTPUT_MEMBERS: [&str; 3] = ["facts", "commands", "timers"];
 /// Optional members a decide graph's `outputSchema` may additionally declare.
 pub const DECIDE_OPTIONAL_OUTPUT_MEMBERS: [&str; 1] = ["links"];
@@ -168,10 +178,10 @@ pub struct RuleSourceCommand {
     pub modified_property: String,
     /// Source fields whose values are derived from the decide input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub fields: BTreeMap<String, ZenExpression>,
+    pub fields: BTreeMap<String, CoreProgram>,
     /// Owner-scoped child-table desired sets derived from the decide input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub child_merges: Vec<ActionCommandChildMerge>,
+    pub child_merges: Vec<ActionCommandChildMerge<CoreProgram>>,
 }
 
 /// One declared principal input of a `decide` rule (PRINCIPAL-INPUT-1,
@@ -328,8 +338,7 @@ pub struct RuleRowV1 {
     pub label: Option<String>,
 }
 
-/// RuleIR v1 closed-operator condition, mirroring the conditions the
-/// `norn-engine` closed evaluator runs (`RuleCondition`).
+/// Closed set of conditions for a RuleIR v1 decision table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RuleConditionV1 {

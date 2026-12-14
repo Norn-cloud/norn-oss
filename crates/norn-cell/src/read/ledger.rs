@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
-use super::{StoreReader, decode_receipts, entry_hash, next, receipt_by_key, to_i64, to_u64};
+use super::{HostReader, decode_receipts, entry_hash, next, receipt_by_key, to_i64, to_u64};
 use crate::codec::hash_json;
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
 use crate::error::CellError;
@@ -98,7 +98,7 @@ impl LedgerHead {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// The next commit sequence number.
     pub(crate) fn next_commit_seq(&self) -> Result<u64, CellError> {
         let last: i64 = self.conn.query_row(

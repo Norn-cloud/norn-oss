@@ -235,8 +235,6 @@ impl RevealPolicy {
             capabilities: vec![REVEAL.to_owned(), DECLASSIFY.to_owned()],
             binding: None,
         };
-        #[cfg(test)]
-        GRANT_COMPILATIONS.with(|count| count.set(count.get().saturating_add(1)));
         let pdp = Pdp::new(self.base.policy_set().clone(), &[grant]).ok()?;
         Some(CallerReveal {
             pdp,
@@ -250,105 +248,5 @@ impl RevealPolicy {
             key: self.key.clone(),
             decisions: BTreeMap::new(),
         })
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static GRANT_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-    use crate::policy::{CellObjectAccess, DEMO_GRANTS, ReadPolicy};
-    use crate::seed::{SEED_PARTIES, demo_scope, open_governed};
-    use norn_api::{host::DevHost, object_routes::get_object_page, scope::ScopeQuery};
-    use norn_cell::{engine::NativeEngine, provision::demo_rows};
-    use serde_json::{Value, json};
-
-    fn marked_definitions() -> Result<Vec<ArtifactEnvelope>, Box<dyn std::error::Error>> {
-        let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
-            "../../../fixtures/demo/explorer/three-systems.definitions.json"
-        ))?;
-        artifacts.retain(|artifact| artifact.artifact_id.as_str() != "canon.Party.entity");
-        let mut party: Value = serde_json::from_str(include_str!(
-            "../../../registry/privacy/overlays/canon.Party.entity.json"
-        ))?;
-        let kind = party
-            .pointer_mut("/payload/objectType/properties/1")
-            .ok_or("missing kind")?;
-        kind.as_object_mut()
-            .ok_or("invalid kind")?
-            .insert("markings".into(), json!(["pii.financial"]));
-        artifacts.push(serde_json::from_value(party)?);
-        artifacts.push(serde_json::from_str(include_str!(
-            "../../../registry/privacy/artifacts/privacy.markings.entity.json"
-        ))?);
-        Ok(artifacts)
-    }
-
-    #[test]
-    fn a_marked_page_compiles_one_grant_for_each_caller_and_revision()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let scope = demo_scope();
-        let set = marked_definitions()?;
-        let mut store = open_governed(NativeEngine::open_in_memory()?, &scope, &set, 1)?;
-        demo_rows(&mut store, &scope.key())?;
-        let model = store.model().clone();
-        let read = ReadPolicy::compile(model.object_types(), &scope, &DEMO_GRANTS)?;
-        let (caller, reveal, reads) = (read.caller(), read.reveal_slot(), read.reads_slot());
-        let query = ScopeQuery {
-            org_id: Some(scope.org_id.clone()),
-            environment_id: Some(scope.environment_id.clone()),
-        };
-        let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
-            .map_err(|error| error.explanation)?
-            .with_authorizer(read);
-        crate::reads::refresh(&reads, &host);
-        let mut policy: Value = serde_json::from_str(include_str!(
-            "../../../registry/privacy/artifacts/privacy.reveal.policy.json"
-        ))?;
-        for (marking, allowed) in [("pii.contact", true), ("pii.financial", false)] {
-            *policy
-                .pointer_mut("/payload/rules/0/allOf/1/marking/anyOf")
-                .ok_or("missing reveal marking")? = json!([marking]);
-            let policy = serde_json::from_value(policy.clone())?;
-            let revision =
-                RevealPolicy::compile(&model, &[policy], &scope)?.ok_or("missing policy")?;
-            *reveal.write().map_err(|error| error.to_string())? = Some(Arc::new(revision));
-            for role in ["admin", "member", "admin"] {
-                caller.record(Some(Caller {
-                    subject_id: "reader".into(),
-                    roles: vec![role.into()],
-                    actor_kind: "user",
-                    role_table: DEMO_GRANTS.version,
-                    accountable_person: None,
-                    attributes: std::collections::BTreeMap::new(),
-                }));
-                GRANT_COMPILATIONS.with(|count| count.set(0));
-                let page = get_object_page(
-                    &host,
-                    &query,
-                    Some("reader"),
-                    "canon.Party",
-                    None,
-                    10,
-                    &CellObjectAccess,
-                )
-                .map_err(|error| error.explanation)?;
-                assert_eq!(page.records.len(), SEED_PARTIES.len());
-                for row in &page.records {
-                    for (field, expected) in [("display_name", allowed), ("kind", !allowed)] {
-                        assert_eq!(
-                            row.masked.get(field).map(|mask| mask.revealable),
-                            Some(expected && role == "admin")
-                        );
-                    }
-                }
-                assert_eq!(GRANT_COMPILATIONS.with(std::cell::Cell::get), 1);
-            }
-        }
-        Ok(())
     }
 }

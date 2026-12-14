@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
+mod typed;
+
 /// Maximum AST recursion depth permitted during normalization (guaranteed termination).
 const MAX_DEPTH: usize = 64;
 
@@ -80,15 +82,6 @@ impl CanonicalNormalizer {
     #[must_use]
     pub fn normalize(source: &str) -> NormalizedExpr {
         let mut var_map = BTreeMap::new();
-        Self::normalize_with_var_map(source, &mut var_map)
-    }
-
-    /// Normalize `source` using a caller-supplied `var_map` so multiple
-    /// same-scope predicates share identical slot indices for shared field paths.
-    pub(crate) fn normalize_with_var_map(
-        source: &str,
-        var_map: &mut BTreeMap<String, usize>,
-    ) -> NormalizedExpr {
         let trimmed = source.trim();
         let tokens = tokenize(trimmed);
         let mut parser = Parser {
@@ -100,9 +93,21 @@ impl CanonicalNormalizer {
             Some(ast) if parser.pos == tokens.len() => ast,
             _ => RawAst::Raw(trimmed.to_owned()),
         };
+        Self::from_ast(trimmed, raw_ast, &mut var_map)
+    }
+
+    fn from_ast(
+        trimmed: &str,
+        raw_ast: RawAst,
+        var_map: &mut BTreeMap<String, usize>,
+    ) -> NormalizedExpr {
         let simplified = simplify_raw(raw_ast, 0);
         let mut next_slot = var_map.len();
         let alpha = alpha_rename(simplified, var_map, &mut next_slot);
+        Self::finish(trimmed, alpha, var_map)
+    }
+
+    fn finish(trimmed: &str, alpha: NormExpr, var_map: &BTreeMap<String, usize>) -> NormalizedExpr {
         let expr = canonicalize(alpha, 0);
         let mut thresholds = Vec::new();
         collect_thresholds(&expr, &mut thresholds);

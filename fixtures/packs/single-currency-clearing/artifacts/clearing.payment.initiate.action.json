@@ -68,7 +68,45 @@
     ],
     "derive": [
       {
-        "expression": "actor.subjectId",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "self",
+                    "property": "actor"
+                  }
+                },
+                "ty": {
+                  "kind": "record",
+                  "members": {
+                    "subjectId": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "field": "subjectId",
+                  "kind": "field",
+                  "record": 0
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 1
+          },
+          "params": []
+        },
         "field": "maker_id",
         "inputRequired": false
       }

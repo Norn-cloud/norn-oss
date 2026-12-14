@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use norn_cell::compute::{ALL_MEMBERS, QueryResult, RowVisibilityRole};
 use norn_cell::engine::SqlEngine;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{CellError, CellStore, KnowledgeCutoff, ObjectRecord, StoreReader};
+use norn_cell::{CellError, HostReader, HostStore, KnowledgeCutoff, ObjectRecord};
 use norn_checker::metric::compute::QuestionPlan;
 
 /// Synthetic gate record for whole-type probes and flat loaded-dataset rows.
@@ -24,7 +24,7 @@ fn gate_record(grain: &str, id: &str, scope: &str) -> ObjectRecord {
 /// and every concrete subtype descendant in `store.model()`, since the
 /// analytical mirror for `grain` includes rows of every descendant subtype.
 pub(super) fn grain_admitted<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     grain: &str,
     scope: &str,
     visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -43,7 +43,7 @@ pub(super) fn grain_admitted<E: SqlEngine>(
 /// Check `LinkedTargetProbe` `ALL_MEMBERS` clearance across the declared linked
 /// target type and every concrete subtype descendant in `store.model()`.
 pub(super) fn linked_targets_admitted<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
     scope: &str,
     visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -70,7 +70,7 @@ pub(super) fn linked_targets_admitted<E: SqlEngine>(
 /// scan bound) proceed only under the policy-backed unconditional whole-type
 /// clearance verified by [`linked_targets_admitted`].
 pub(super) fn linked_rows_admitted<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
     result: &QueryResult,
     visible: &mut (dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError> + '_),
@@ -112,7 +112,7 @@ pub(super) fn linked_rows_admitted<E: SqlEngine>(
 }
 
 fn snapshot_to_record(
-    reader: &StoreReader<'_, impl SqlEngine>,
+    reader: &HostReader<'_, impl SqlEngine>,
     grain: &str,
     scope: &str,
     version: u64,
@@ -146,7 +146,7 @@ fn snapshot_to_record(
 /// - For effective-time `as_of` snapshot questions, preserves effective-time
 ///   incarnation lookup bounded by `(known_as_of, cutoff)`.
 fn resolve_mirrored_member<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     (world, grain, scope): (&str, &str, &str),
     (id, version): (&str, u64),
     (known_as_of, cutoff, is_as_of): (u64, Option<KnowledgeCutoff>, bool),
@@ -217,7 +217,7 @@ fn resolve_mirrored_member<E: SqlEngine>(
 /// synthetic empty-attribute records. Then count disputed members
 /// (SOURCE-AGREE-1) with the exact engine's own function.
 pub(super) fn finish_answer<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
     result: &mut QueryResult,
     cutoff: Option<KnowledgeCutoff>,

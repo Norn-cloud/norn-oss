@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CellError,
     engine::{SqlEngine, params},
-    read::StoreReader,
+    read::HostReader,
 };
 
 /// The table holding every revision of every retained definition.
@@ -424,7 +424,7 @@ fn at(
     row.map(record).transpose()
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Revision `revision` of retained definition `id`, or its latest when
     /// `revision` is `None`.
     ///

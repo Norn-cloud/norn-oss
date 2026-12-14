@@ -1,7 +1,0 @@
-{
-  "code": "law.validation.unsupported_temporal",
-  "message": "law temporal shape is unsupported: {detail}",
-  "severity": "error",
-  "since": "0.2.0",
-  "tier": "T2"
-}

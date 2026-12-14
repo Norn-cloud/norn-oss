@@ -1,5 +1,5 @@
 //! Structured normative declarations. Data only; these are not authorization grants.
-use crate::{IrVersion01, LawIR, ZenExpression};
+use crate::{IrVersion01, LawIR, v2::core::CoreProgram};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -107,9 +107,15 @@ pub struct WithinTiming {
     pub trigger: String,
     /// What a trigger does while an activation is already open.
     pub retrigger: RetriggerPolicy,
-    /// Optional committed-state predicate that closes an open activation unpaid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel: Option<ZenExpression>,
+    /// A total Boolean program over the committed input snapshot bound as `self`.
+    /// When true it closes an open activation unpaid.
+    #[serde(
+        default,
+        deserialize_with = "crate::members::present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "CoreProgram")]
+    pub cancel: Option<CoreProgram>,
     /// Principal or role answerable for discharge; grants no authority.
     pub accountable: String,
     /// Business calendar for the deadline. No calendar is admitted yet: refuses.
@@ -479,27 +485,40 @@ pub(crate) fn valid_locale_tag(tag: &str) -> bool {
 #[cfg(test)]
 mod locale_properties {
     use super::valid_locale_tag;
-    use proptest::prelude::*;
+    use hegel::generators::from_regex;
 
-    proptest! {
-        #[test]
-        fn accepted_locale_tags_have_bcp47_syntax(tag in "[a-zA-Z0-9_-]{0,60}") {
+    #[test]
+    fn accepted_locale_tags_have_bcp47_syntax() {
+        crate::assert_hegel(256, |tc| {
+            let tag = tc.draw(from_regex("[a-zA-Z0-9_-]{0,60}"));
             if valid_locale_tag(&tag) {
-                prop_assert!(language_tags::LanguageTag::parse(&tag).is_ok());
+                assert!(language_tags::LanguageTag::parse(&tag).is_ok());
             }
-        }
+        });
+    }
 
-        #[test]
-        fn generated_language_tags_are_case_insensitive(language in "[a-z]{2,3}", extlang in "[a-z]{3}", script in "[A-Z][a-z]{3}", region in "[A-Z]{2}", variant in "[a-z]{5,8}", extension in "[a-z0-9]{2,8}", private in "[a-z0-9]{1,8}") {
+    #[test]
+    fn generated_language_tags_are_case_insensitive() {
+        crate::assert_hegel(256, |tc| {
+            let language = tc.draw(from_regex("[a-z]{2,3}"));
+            let extlang = tc.draw(from_regex("[a-z]{3}"));
+            let script = tc.draw(from_regex("[A-Z][a-z]{3}"));
+            let region = tc.draw(from_regex("[A-Z]{2}"));
+            let variant = tc.draw(from_regex("[a-z]{5,8}"));
+            let extension = tc.draw(from_regex("[a-z0-9]{2,8}"));
+            let private = tc.draw(from_regex("[a-z0-9]{1,8}"));
             let base = format!("{language}-{extlang}-{script}-{region}-{variant}");
             let tag = format!("{base}-a-{extension}-x-{private}");
-            prop_assert!(valid_locale_tag(&tag));
-            prop_assert!(valid_locale_tag(&tag.to_ascii_uppercase()));
-            prop_assert!(language_tags::LanguageTag::parse(&tag).is_ok());
-            for duplicate in [format!("{base}-{variant}"), format!("{base}-a-{extension}-a-{extension}")] {
-                prop_assert!(language_tags::LanguageTag::parse(&duplicate).is_ok());
-                prop_assert!(!valid_locale_tag(&duplicate));
+            assert!(valid_locale_tag(&tag));
+            assert!(valid_locale_tag(&tag.to_ascii_uppercase()));
+            assert!(language_tags::LanguageTag::parse(&tag).is_ok());
+            for duplicate in [
+                format!("{base}-{variant}"),
+                format!("{base}-a-{extension}-a-{extension}"),
+            ] {
+                assert!(language_tags::LanguageTag::parse(&duplicate).is_ok());
+                assert!(!valid_locale_tag(&duplicate));
             }
-        }
+        });
     }
 }

@@ -26,7 +26,119 @@
     },
     "rationale": "Within a lexicographic tier, objective weights must be >= 0 (#48).",
     "response": {
-      "expression": "(self.weight ?? 0) >= 0",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "weight"
+                }
+              },
+              "ty": {
+                "inner": {
+                  "hi": "9223372036854775807",
+                  "kind": "int",
+                  "lo": "-9223372036854775808"
+                },
+                "kind": "option"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "is-some",
+                "kind": "un"
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "cond": 1,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    }
+                  ],
+                  "result": 3
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 2,
+                      "op": {
+                        "kind": "unwrap",
+                        "value": 0
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    }
+                  ],
+                  "result": 2
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 5,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 6,
+              "op": {
+                "fun": "ge",
+                "kind": "bin",
+                "lhs": 4,
+                "rhs": 5
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 6
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

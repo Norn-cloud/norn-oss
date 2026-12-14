@@ -174,7 +174,8 @@ impl Abs {
         match (self, value) {
             (Self::Bool, Value::Bool(_))
             | (Self::Instant, Value::Instant(_))
-            | (Self::Duration, Value::Duration(_)) => true,
+            | (Self::Duration, Value::Duration(_))
+            | (Self::Json, Value::Record(_)) => true,
             (Self::Json, Value::Json(raw)) => norn_ir::RuntimeValue::from_json_text(raw)
                 .is_ok_and(|parsed| limits.check_runtime_value(&parsed).is_ok()),
             (Self::Int { lo, hi }, Value::Int(n)) => (lo..=hi).contains(&n),
@@ -219,17 +220,44 @@ impl Abs {
     /// The fuel one structural walk of a value of this shape costs.
     #[must_use]
     pub fn weight(&self) -> u64 {
+        let (nodes, text) = self.walk_cost();
+        nodes.saturating_add(text)
+    }
+
+    /// Keep structural work separate from the extra unit per 64 text bytes.
+    /// A list shares one canonical byte limit across all of its descendants.
+    /// NFC can shrink the original text. Each normalized UTF-8 byte accounts
+    /// for at most two decomposed scalars (ASCII is stable, other scalars
+    /// occupy at least two bytes and decompose to at most four). Each original
+    /// scalar contributes at least one of those and occupies at most four bytes.
+    fn walk_cost(&self) -> (u64, u64) {
         match self {
-            Self::Text { max_bytes } => {
-                1_u64.saturating_add(u64::from(*max_bytes).checked_div(64).unwrap_or(0))
+            Self::Text { max_bytes } => (1, u64::from(*max_bytes).checked_div(64).unwrap_or(0)),
+            Self::Opt { inner, .. } => {
+                let (nodes, text) = inner.walk_cost();
+                (nodes.saturating_add(1), text)
             }
-            Self::Opt { inner, .. } => inner.weight().saturating_add(1),
-            Self::List { max_len, elem } => u64::from(*max_len)
-                .saturating_mul(elem.weight())
-                .saturating_add(1),
-            Self::Record(members) => members
-                .values()
-                .fold(1, |sum: u64, member| sum.saturating_add(member.weight())),
+            Self::List { max_len, elem } => {
+                let (nodes, text) = elem.walk_cost();
+                let len = u64::from(*max_len);
+                let text_cap = norn_ir::ValueLimits::DEFAULT
+                    .hard_collection_max_canonical_bytes
+                    .saturating_mul(8)
+                    .checked_div(64)
+                    .unwrap_or(u64::MAX);
+                (
+                    len.saturating_mul(nodes).saturating_add(1),
+                    len.saturating_mul(text).min(text_cap),
+                )
+            }
+            Self::Record(members) => {
+                members
+                    .values()
+                    .fold((1_u64, 0_u64), |(nodes, text), member| {
+                        let (n, t) = member.walk_cost();
+                        (nodes.saturating_add(n), text.saturating_add(t))
+                    })
+            }
             Self::Bool
             | Self::Int { .. }
             | Self::Dec { .. }
@@ -238,7 +266,7 @@ impl Abs {
             | Self::Instant
             | Self::Date { .. }
             | Self::Duration
-            | Self::Json => 1,
+            | Self::Json => (1, 0),
         }
     }
 
@@ -486,7 +514,7 @@ pub(crate) fn fit(
         (Abs::Currency, CoreType::Currency) => Abs::Currency,
         (Abs::Instant, CoreType::Instant) => Abs::Instant,
         (Abs::Duration, CoreType::Duration) => Abs::Duration,
-        (Abs::Json, CoreType::JsonExt) => Abs::Json,
+        (Abs::Json | Abs::Record(_), CoreType::JsonExt) => Abs::Json,
         (Abs::Date { lo, hi }, CoreType::Date) => Abs::Date { lo: *lo, hi: *hi },
         (Abs::Int { lo, hi }, CoreType::Int(range)) => {
             let (lo, hi) = within(
@@ -581,7 +609,8 @@ pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
         | (value @ Value::Instant(_), CoreType::Instant)
         | (value @ Value::Duration(_), CoreType::Duration)
         | (value @ Value::Date(_), CoreType::Date)
-        | (value @ Value::None, CoreType::Option { .. }) => Ok(value),
+        | (value @ Value::None, CoreType::Option { .. })
+        | (value @ Value::Record(_), CoreType::JsonExt) => Ok(value),
         (Value::Json(raw), CoreType::JsonExt) => {
             let limits = norn_ir::ValueLimits::DEFAULT;
             let parsed =
@@ -674,23 +703,64 @@ fn core_value_to_canonical(value: &Value) -> norn_canonical::JsonValue {
 }
 
 fn core_list_bytes_within(items: &[Value], max_bytes: u64) -> bool {
-    let canonical =
-        norn_canonical::JsonValue::Array(items.iter().map(core_value_to_canonical).collect());
-    norn_canonical::serialize_json(&canonical)
-        .is_ok_and(|bytes| u64::try_from(bytes.len()).is_ok_and(|len| len <= max_bytes))
+    core_list_bytes(items).is_some_and(|len| len <= max_bytes)
 }
 
-fn abs_list_worst_canonical_bytes(max_len: u32, elem: &Abs) -> u64 {
+/// Keep the outer array when measuring a single element so depth and
+/// normalization checks are identical to the final collection's.
+pub(crate) fn core_list_bytes(items: &[Value]) -> Option<u64> {
+    let canonical =
+        norn_canonical::JsonValue::Array(items.iter().map(core_value_to_canonical).collect());
+    u64::try_from(norn_canonical::serialize_json(&canonical).ok()?.len()).ok()
+}
+
+pub(crate) fn abs_list_worst_canonical_bytes(max_len: u32, elem: &Abs) -> u64 {
+    abs_list_worst_canonical_bytes_at(max_len, elem, 0)
+}
+
+fn abs_list_worst_canonical_bytes_at(max_len: u32, elem: &Abs, depth: usize) -> u64 {
+    if depth > norn_canonical::MAX_JSON_NESTING_DEPTH {
+        return u64::MAX;
+    }
     if max_len == 0 {
         return 2;
     }
-    let elem_bytes = abs_worst_canonical_bytes(elem);
+    let Some(child_depth) = depth
+        .checked_add(1)
+        .filter(|next| *next <= norn_canonical::MAX_JSON_NESTING_DEPTH)
+    else {
+        return u64::MAX;
+    };
+    let elem_bytes = abs_worst_canonical_bytes_at(elem, child_depth);
     u64::from(max_len)
         .saturating_mul(elem_bytes.saturating_add(1))
         .saturating_add(1)
 }
 
-fn abs_worst_canonical_bytes(abs: &Abs) -> u64 {
+fn record_keys_canonicalizable(fields: &BTreeMap<String, Abs>) -> bool {
+    let mut all_ascii = true;
+    for name in fields.keys() {
+        if !name.is_ascii() {
+            all_ascii = false;
+            break;
+        }
+    }
+    if all_ascii {
+        return true;
+    }
+    let skeleton = norn_canonical::JsonValue::Object(
+        fields
+            .keys()
+            .map(|name| (name.clone(), norn_canonical::JsonValue::Null))
+            .collect(),
+    );
+    norn_canonical::serialize_json(&skeleton).is_ok()
+}
+
+fn abs_worst_canonical_bytes_at(abs: &Abs, depth: usize) -> u64 {
+    if depth > norn_canonical::MAX_JSON_NESTING_DEPTH {
+        return u64::MAX;
+    }
     match abs {
         Abs::Bool | Abs::Currency => 5,
         Abs::Int { lo, hi } => {
@@ -712,17 +782,38 @@ fn abs_worst_canonical_bytes(abs: &Abs) -> u64 {
             })
             .max()
             .unwrap_or(2),
-        Abs::Opt { inner, .. } => abs_worst_canonical_bytes(inner).max(4),
-        Abs::List { max_len, elem } => abs_list_worst_canonical_bytes(*max_len, elem),
-        Abs::Record(fields) => fields.iter().fold(2_u64, |acc, (name, field)| {
-            let key = u64::try_from(name.len())
-                .unwrap_or(u64::MAX)
-                .saturating_mul(6)
-                .saturating_add(3);
-            acc.saturating_add(key)
-                .saturating_add(abs_worst_canonical_bytes(field))
-                .saturating_add(1)
-        }),
+        Abs::Opt { may_none, inner } => {
+            let inner_bytes = abs_worst_canonical_bytes_at(inner, depth);
+            if *may_none {
+                inner_bytes.max(4)
+            } else {
+                inner_bytes
+            }
+        }
+        Abs::List { max_len, elem } => abs_list_worst_canonical_bytes_at(*max_len, elem, depth),
+        Abs::Record(fields) => {
+            if fields.is_empty() {
+                return 2;
+            }
+            if !record_keys_canonicalizable(fields) {
+                return u64::MAX;
+            }
+            let Some(child_depth) = depth
+                .checked_add(1)
+                .filter(|next| *next <= norn_canonical::MAX_JSON_NESTING_DEPTH)
+            else {
+                return u64::MAX;
+            };
+            fields.iter().fold(2_u64, |acc, (name, field)| {
+                let key = u64::try_from(name.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(6)
+                    .saturating_add(3);
+                acc.saturating_add(key)
+                    .saturating_add(abs_worst_canonical_bytes_at(field, child_depth))
+                    .saturating_add(1)
+            })
+        }
         Abs::Json => u64::MAX,
     }
 }

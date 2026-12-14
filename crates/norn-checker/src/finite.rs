@@ -1,8 +1,10 @@
-//! Shared bounded finite-domain enumeration and expression evaluation.
+//! Shared bounded finite-domain enumeration and typed Core evaluation.
 use crate::table_analysis::{MAX_CONTEXTS, MAX_DOMAIN_BYTES, Unknown};
+use norn_expr::Value;
 use norn_expr::schema::Schema;
-use norn_expr::{EvaluationBudget, Expression, Value};
+use norn_ir::v2::core::CoreProgram;
 use serde_json::Value as Json;
+
 pub(crate) const EXPRESSION_FUEL: u64 = 1_000;
 
 #[derive(Default)]
@@ -78,7 +80,7 @@ pub(crate) fn domain(schema: &Schema) -> Result<Domain, Unknown> {
     Ok(out)
 }
 
-fn noncanonical(value: &Value) -> bool {
+pub(crate) fn noncanonical(value: &Value) -> bool {
     match value {
         Value::String(text) => norn_ir::canonical::nfc(text) != *text,
         Value::Array(items) => items.iter().any(noncanonical),
@@ -89,11 +91,34 @@ fn noncanonical(value: &Value) -> bool {
     }
 }
 
-pub(crate) fn expression(source: &str, context: &Value) -> Result<Value, Unknown> {
-    let value = Expression::compile(source)
-        .and_then(|compiled| compiled.evaluate(context, EvaluationBudget::new(EXPRESSION_FUEL)))
-        .map(|result| result.value().clone())
+/// Resolve a dotted path string (such as `input.tier` or `event.amount`) inside `context`.
+pub(crate) fn path_lookup(path: &str, context: &Value) -> Result<Value, Unknown> {
+    let mut current = context;
+    for segment in path.split('.') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            return Err(Unknown::Expression(format!("invalid field path {path:?}")));
+        }
+        let Value::Object(map) = current else {
+            return Ok(Value::Null);
+        };
+        current = match map.get(segment) {
+            Some(value) => value,
+            None => return Ok(Value::Null),
+        };
+    }
+    if noncanonical(current) {
+        return Err(Unknown::NonCanonicalIntermediate);
+    }
+    Ok(current.clone())
+}
+
+/// Admit and evaluate a typed [`CoreProgram`] against `context` under [`EXPRESSION_FUEL`].
+pub(crate) fn expression(program: &CoreProgram, context: &Value) -> Result<Value, Unknown> {
+    let admitted = crate::core_expr::admit_program_standalone(program, EXPRESSION_FUEL)
         .map_err(|error| Unknown::Expression(error.to_string()))?;
+    let (value, _) = crate::core_expr::eval_core_with_expr_context(&admitted, context)
+        .map_err(Unknown::Expression)?;
     if noncanonical(&value) {
         return Err(Unknown::NonCanonicalIntermediate);
     }

@@ -5,15 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Value};
+use norn_ir::RuntimeValue as Value;
 use norn_ir::{
     ArtifactEnvelope, EntityRoot, LifecycleOutcome, PropertyType, Transition, TransitionTrigger,
 };
 
 use super::closure::{Decided, InForce, Outcome};
 use super::eval::{
-    EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, eval_bool, evaluate_core_rule, expr_value_to_string,
-    rule_single_hop_fields,
+    EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, evaluate_lifecycle_rule, rule_single_hop_fields,
 };
 use super::{GoverningCoreRule, codes, finding};
 use crate::entity_artifacts::{Decoded, decode_v2};
@@ -353,7 +352,7 @@ fn evaluate_rows(
     for row in rows {
         let mut eval = RowEvaluation::default();
         for rule in relevant_rules {
-            match evaluate_core_rule(rule, row, work) {
+            match evaluate_lifecycle_rule(rule, row, work) {
                 Ok(true) => {}
                 Ok(false) => eval.failed.push(rule.id.clone()),
                 Err(EvalStop::Other) => eval.unknown.push(rule.id.clone()),
@@ -373,10 +372,10 @@ fn build_lifecycle_graph(
     work: &mut u64,
 ) -> Option<LifecycleGraph> {
     let property = chart.property.as_str();
-    let row_index: BTreeMap<Vec<(String, String)>, usize> = rows
+    let row_index: BTreeMap<_, usize> = rows
         .iter()
         .enumerate()
-        .map(|(idx, row)| (row_key(row), idx))
+        .map(|(idx, row)| (row_assignment(row), idx))
         .collect();
     let mut graph = LifecycleGraph {
         lawful_edges: Vec::new(),
@@ -405,7 +404,7 @@ fn build_lifecycle_graph(
             }
             let mut after = row.clone();
             after.insert(property.to_owned(), Value::String(transition.to.clone()));
-            let Some(&to) = row_index.get(&row_key(&after)) else {
+            let Some(&to) = row_index.get(&row_assignment(&after)) else {
                 continue;
             };
             record_transition_outcome(
@@ -780,7 +779,7 @@ fn report_unknown_exits<'a>(
 fn state_label_at(rows: &[BTreeMap<String, Value>], idx: usize, property: &str) -> String {
     rows.get(idx)
         .and_then(|r| r.get(property))
-        .map_or_else(String::new, expr_value_to_string)
+        .map_or_else(String::new, field_label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,7 +790,7 @@ enum GuardStatus {
 }
 
 fn evaluate_guards(
-    guards: &[norn_ir::ZenExpression],
+    guards: &[norn_ir::v2::core::CoreProgram],
     row: &BTreeMap<String, Value>,
     known_fields: &BTreeSet<&str>,
     work: &mut u64,
@@ -799,35 +798,21 @@ fn evaluate_guards(
     if guards.is_empty() {
         return Ok(GuardStatus::Enabled);
     }
-    let context = Value::object([("self", Value::Object(row.clone()))]);
     let mut unknown = false;
     for guard in guards {
-        let src = guard.as_str();
-        let Ok(self_reads) = norn_expr::expression_read_paths(src, "self") else {
-            unknown = true;
-            continue;
-        };
-        let reads_unknown_self = self_reads.iter().any(|path| {
-            path.len() != 1
-                || !path
-                    .first()
-                    .is_some_and(|head| known_fields.contains(head.as_str()))
-        });
-        let reads_external = ["input", "actor", "event", "slice", "aggregates", "clock"]
-            .iter()
-            .any(|root| {
-                norn_expr::expression_read_paths(src, root).map_or(true, |paths| !paths.is_empty())
-            });
-        if reads_unknown_self || reads_external {
+        if guard.read_paths().iter().any(|path| {
+            path.alias != "self"
+                || !path.hops.is_empty()
+                || !known_fields.contains(path.property.as_str())
+        }) {
             unknown = true;
             continue;
         }
-        let Ok(expr) = Expression::compile(src) else {
-            unknown = true;
-            continue;
-        };
-        if !eval_bool(&expr, &context, work)? {
-            return Ok(GuardStatus::Disabled);
+        match crate::lifecycle_guard::evaluate_runtime_row(guard, row, work) {
+            Ok(true) => {}
+            Ok(false) => return Ok(GuardStatus::Disabled),
+            Err(error) if error.contains("budget exhausted") => return Err(EvalStop::Budget),
+            Err(_) => unknown = true,
         }
     }
     Ok(if unknown {
@@ -897,15 +882,18 @@ fn build_rows(
     Some(rows)
 }
 
-fn row_key(row: &BTreeMap<String, Value>) -> Vec<(String, String)> {
-    row.iter()
-        .map(|(k, v)| (k.clone(), expr_value_to_string(v)))
-        .collect()
+fn field_label(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::String(text) => format!("{text:?}"),
+        Value::Number(_) | Value::Object(_) | Value::Array(_) => format!("{value:?}"),
+    }
 }
 
-fn row_assignment(row: &BTreeMap<String, Value>) -> BTreeMap<String, String> {
+fn row_assignment(row: &norn_ir::RuntimeObject) -> BTreeMap<String, String> {
     row.iter()
-        .map(|(k, v)| (k.clone(), expr_value_to_string(v)))
+        .map(|(k, v)| (k.clone(), field_label(v)))
         .collect()
 }
 

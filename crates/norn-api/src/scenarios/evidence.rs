@@ -26,7 +26,7 @@ pub(super) fn verify_proposal_boundary<E: SqlEngine>(
     }
     let _proposal_fixture_tag = fixture_key(scenario_id, 0);
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let head = store.verified_head().map_err(Refusal::host)?;
     if head.commits > 0
         && let Some(receipt) = store

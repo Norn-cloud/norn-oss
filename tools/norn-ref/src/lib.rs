@@ -16,6 +16,7 @@ mod ops;
 mod rational;
 mod state;
 mod store;
+mod tzdb;
 pub mod value;
 mod view;
 
@@ -29,14 +30,45 @@ pub use rational::Rat;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Fault {
     Code(&'static str),
+    /// Safe context for debugging. Only the stable code crosses the CLI boundary.
+    Input {
+        code: &'static str,
+        detail: String,
+    },
     Refused(String),
 }
 
 impl Fault {
+    fn number<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> Self {
+        move |error| Self::Input {
+            code,
+            detail: error.to_string(),
+        }
+    }
+
+    pub fn io(code: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |error| Self::Input {
+            code,
+            detail: error.kind().to_string(),
+        }
+    }
+
+    pub fn json(code: &'static str) -> impl FnOnce(serde_json::Error) -> Self {
+        move |error| Self::Input {
+            code,
+            detail: format!(
+                "{:?} at {}:{}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ),
+        }
+    }
+
     #[must_use]
     pub fn code(&self) -> &str {
         match self {
-            Self::Code(code) => code,
+            Self::Code(code) | Self::Input { code, .. } => code,
             Self::Refused(code) => code,
         }
     }
@@ -53,7 +85,7 @@ impl std::error::Error for Fault {}
 pub type Result<T> = std::result::Result<T, Fault>;
 
 fn decode<T: DeserializeOwned>(v: &Json) -> Result<T> {
-    serde_json::from_value(v.clone()).map_err(|_| Fault::Code("invalid-ir"))
+    serde_json::from_value(v.clone()).map_err(Fault::json("invalid-ir"))
 }
 
 fn optional<T: DeserializeOwned + Default>(v: &Json, name: &str) -> Result<T> {
@@ -72,14 +104,17 @@ fn string(v: &Json) -> Result<&str> {
     v.as_str().ok_or(Fault::Code("string"))
 }
 
+fn lookup_read(reads: &Json, p: &ir::Path) -> Option<Json> {
+    let mut current = reads.get(&p.alias);
+    for hop in &p.hops {
+        current = current.and_then(|v| v.get(hop));
+    }
+    current.and_then(|v| v.get(&p.property)).cloned()
+}
+
 fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
-    let read = |p: &ir::Path| {
-        let mut current = request["reads"].get(&p.alias);
-        for hop in &p.hops {
-            current = current.and_then(|v| v.get(hop));
-        }
-        Ok(current.and_then(|v| v.get(&p.property)).cloned())
-    };
+    let read = |p: &ir::Path| Ok(lookup_read(&request["reads"], p));
+    let peek = |p: &ir::Path| lookup_read(&request["reads"], p);
     let settings = optional::<Vec<ir::Setting>>(request, "settings")?;
     let today = request
         .get("today")
@@ -88,10 +123,16 @@ fn program(request: &Json, fuel: &mut u64) -> Result<Json> {
     let ctx = eval::Context {
         input: &request["input"],
         read: &read,
+        peek_read: &peek,
         settings: &settings,
         today,
     };
-    Ok(eval::rule(request.get("program").unwrap_or(request), &ctx, fuel)?.wire())
+    let program = if request.get("ruleVersion").is_some() {
+        request
+    } else {
+        request.get("program").unwrap_or(request)
+    };
+    Ok(eval::rule(program, &ctx, fuel)?.wire())
 }
 
 /// Execute one JSON request in a fresh evaluator.

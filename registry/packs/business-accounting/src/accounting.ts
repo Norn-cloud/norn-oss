@@ -277,11 +277,11 @@ const AccountSlice = Schema.Struct({
   owner_id: Schema.String, custodian_id: Schema.String, active: Schema.Boolean,
 })
 const PeriodSlice = Schema.Struct({
-  id: Schema.String, period_code: Schema.String, starts_at: Schema.String, ends_at: Schema.String,
+  id: Schema.String, period_code: Schema.String, starts_at: Norn.timestamp("utc"), ends_at: Norn.timestamp("utc"),
   timezone: Schema.optionalKey(Schema.NullOr(Schema.String)), status: Schema.String, org_party_id: Schema.String,
 })
 const JournalSlice = Schema.Struct({
-  id: Schema.String, entry_no: Schema.String, action: Schema.String, occurred_at: Schema.String, quantity: Money,
+  id: Schema.String, entry_no: Schema.String, action: Schema.String, occurred_at: Norn.timestamp("utc"), quantity: Money,
   unit: Schema.optionalKey(Schema.NullOr(Schema.String)), currency: Schema.NullOr(Schema.String),
   provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String,
   valuation_currency: Schema.String, period_id: Schema.String, is_reversal: Schema.Boolean,
@@ -294,13 +294,13 @@ const LineSlice = Schema.Struct({
 })
 const InvoiceSlice = Schema.Struct({
   id: Schema.String, invoice_no: Schema.String, invoice_kind: Schema.String, amount: Money,
-  currency: Schema.String, currency_code: Schema.String, due_date: Schema.String, invoice_date: Schema.String,
+  currency: Schema.String, currency_code: Schema.String, due_date: Norn.date(), invoice_date: Norn.date(),
   status: Schema.String, creditor_id: Schema.String, debtor_id: Schema.String, tax_category: Schema.String,
   prepared_by: Schema.String, approved_by: Schema.optionalKey(Schema.NullOr(Schema.String)),
   allocated_amount: Money, remaining_amount: Money,
 })
 const PaymentSlice = Schema.Struct({
-  id: Schema.String, payment_ref: Schema.String, action: Schema.String, occurred_at: Schema.String,
+  id: Schema.String, payment_ref: Schema.String, action: Schema.String, occurred_at: Norn.timestamp("utc"),
   quantity: Money, unit: Schema.optionalKey(Schema.NullOr(Schema.String)), currency: Schema.NullOr(Schema.String),
   provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String,
   is_reversal: Schema.Boolean, payment_direction: Schema.String, status: Schema.String,
@@ -308,7 +308,7 @@ const PaymentSlice = Schema.Struct({
 })
 const AllocationSlice = Schema.Struct({
   id: Schema.String, payment_id: Schema.String, invoice_id: Schema.String, action: Schema.String,
-  occurred_at: Schema.String, quantity: Money, unit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  occurred_at: Norn.timestamp("utc"), quantity: Money, unit: Schema.optionalKey(Schema.NullOr(Schema.String)),
   currency: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String,
   status: Schema.String, applied_quantity: Money,
 })
@@ -339,7 +339,7 @@ export const OpenAccount = Norn.action({
 })
 
 const OpenPeriodInput = Schema.Struct({
-  id: Schema.String, period_code: Schema.String, starts_at: Schema.String, ends_at: Schema.String,
+  id: Schema.String, period_code: Schema.String, starts_at: Norn.timestamp("utc"), ends_at: Norn.timestamp("utc"),
   timezone: Schema.optionalKey(Schema.NullOr(Schema.String)), org_party_id: Schema.String,
 })
 export const OpenFiscalPeriod = Norn.action({
@@ -371,7 +371,7 @@ export const ClosePeriod = Norn.action({
 
 const JournalInput = Schema.Struct({
   id: Schema.String, entry_no: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String, period_id: Schema.String,
-  occurred_at: Schema.String, quantity: Money, currency: Schema.String, prepared_by: Schema.String,
+  occurred_at: Norn.timestamp("utc"), quantity: Money, currency: Schema.String, prepared_by: Schema.String,
   action: Schema.String, valuation_currency: Schema.String,
 })
 const JournalContext = Schema.Struct({
@@ -531,7 +531,7 @@ export const PostJournalEntry = Norn.action({
 
 const ReversalInput = Schema.Struct({
   id: Schema.String, entry_no: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String, period_id: Schema.String,
-  occurred_at: Schema.String, reverses_id: Schema.String, prepared_by: Schema.String,
+  occurred_at: Norn.timestamp("utc"), reverses_id: Schema.String, prepared_by: Schema.String,
   is_reversal: Schema.Boolean, action: Schema.String, quantity: Money,
   currency: Schema.String, valuation_currency: Schema.String,
 })
@@ -648,7 +648,7 @@ export const PostJournalReversal = Norn.action({
 
 const InvoiceInput = Schema.Struct({
   id: Schema.String, invoice_no: Schema.String, invoice_kind: Schema.Literals(invoiceKinds),
-  amount: Money, currency: Schema.String, currency_code: Schema.String, due_date: Schema.String, invoice_date: Schema.String,
+  amount: Money, currency: Schema.String, currency_code: Schema.String, due_date: Norn.date(), invoice_date: Norn.date(),
   creditor_id: Schema.String, debtor_id: Schema.String, tax_category: Schema.Literals(taxCategories),
   prepared_by: Schema.String, remaining_amount: Money,
 })
@@ -702,7 +702,7 @@ export const VoidInvoice = Norn.action({
 
 const PaymentInput = Schema.Struct({
   id: Schema.String, payment_ref: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String, payment_direction: Schema.Literals(paymentDirections),
-  quantity: Money, currency: Schema.String, occurred_at: Schema.String, prepared_by: Schema.String,
+  quantity: Money, currency: Schema.String, occurred_at: Norn.timestamp("utc"), prepared_by: Schema.String,
   action: Schema.String,
 })
 const PaymentContext = Schema.Struct({
@@ -742,7 +742,7 @@ export const SettlePayment = Norn.action({
 
 const AllocationInput = Schema.Struct({
   id: Schema.String, payment_id: Schema.String, invoice_id: Schema.String, provider_id: Schema.String, receiver_id: Schema.String, resource_id: Schema.String, quantity: Money,
-  action: Schema.String, occurred_at: Schema.String, currency: Schema.String, applied_state: Schema.String, applied_quantity: Money,
+  action: Schema.String, occurred_at: Norn.timestamp("utc"), currency: Schema.String, applied_state: Schema.String, applied_quantity: Money,
 })
 const ApplyContext = Schema.Struct({
   input: AllocationInput, slice: Schema.Struct({ invoice: InvoiceSlice, payment: PaymentSlice }),
@@ -860,7 +860,7 @@ export const ReleasePaymentAllocation = Norn.action({
 
 const CreditApplicationInput = Schema.Struct({
   id: Schema.String, credit_invoice_id: Schema.String, target_invoice_id: Schema.String, quantity: Money,
-  currency: Schema.String, applied_at: Schema.String,
+  currency: Schema.String, applied_at: Norn.timestamp("utc"),
 })
 export const CreditApplication = Norn.type({
   name: "accounting.CreditApplication", title: "Direct credit note application", version,

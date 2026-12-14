@@ -260,119 +260,85 @@ fn response_text(reader: impl std::io::Read, is_sse: bool) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
-    fn call(
-        key: &str,
-        trace: Option<&str>,
-        intent: Option<&str>,
-        digest: Option<&str>,
-    ) -> RemoteCommand {
+    fn call(key: &str, t: Option<&str>, i: Option<&str>, d: Option<&str>) -> RemoteCommand {
         RemoteCommand::Call {
             name: "sales_order.approve".into(),
             idempotency_key: key.into(),
-            trace_id: trace.map(str::to_owned),
-            intent_ref: intent.map(str::to_owned),
-            session_digest: digest.map(str::to_owned),
+            trace_id: t.map(str::to_owned),
+            intent_ref: i.map(str::to_owned),
+            session_digest: d.map(str::to_owned),
         }
     }
 
     #[test]
-    fn call_preserves_exact_arguments_and_operation_identity() -> Result<(), String> {
-        let body = request(
-            &call("operation-1", None, None, None),
-            r#"{"amount":12345678901234567890.123456789}"#,
-        )?;
-        assert!(body.contains("12345678901234567890.123456789"));
-        let value: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        assert_eq!(
-            value.pointer("/params/_meta/norn~1idempotencyKey"),
-            Some(&json!("operation-1"))
-        );
-        assert_eq!(value.pointer("/params/_meta/norn~1trace"), None);
-        let response =
-            r#"{"jsonrpc":"2.0","id":1,"result":{"amount":12345678901234567890.123456789}}"#;
-        let stream = format!("event: message\r\ndata: {response}\r\n\r\n");
-        assert_eq!(response_text(stream.as_bytes(), true)?, response);
-        Ok(())
+    fn remote_call_round_trip() {
+        crate::test_support::assert_hegel(12, |tc| {
+            let key = tc.draw(gs::from_regex("[a-z0-9-]{1,40}"));
+            let digits = tc.draw(gs::from_regex("[0-9]{1,9}"));
+            let trace = tc.draw(gs::booleans());
+            let digest = tc.draw(gs::from_regex("[a-f0-9]{64}"));
+            let lines = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+            let digest = format!("sha256:{digest}");
+            let args = format!(r#"{{"amount":12345678901234567890.{digits}}}"#);
+            let cmd = if trace {
+                call(&key, Some(&key), Some("decision:dec_abc"), Some(&digest))
+            } else {
+                call(&key, None, None, None)
+            };
+            let overflow = format!(r#"{{"amount":12345678901234567890.{digits}0000000001}}"#);
+            assert!(request(&cmd, &overflow).is_err());
+            let body = request(&cmd, &args)?;
+            assert!(body.contains(&args));
+            let value: Value = serde_json::from_str(&body)?;
+            let meta = |p: &str| value.pointer(&format!("/params/_meta/norn~1{p}")).cloned();
+            assert_eq!(meta("idempotencyKey"), Some(json!(key)));
+            let expected =
+                json!({"traceId":key,"intentRef":"decision:dec_abc","sessionDigest":digest});
+            assert_eq!(meta("trace"), trace.then_some(expected));
+            assert!(request(&call(&key, Some("  "), None, None), &args).is_err());
+            assert!(request(&call(&key, Some(&key), None, Some(&digits)), &args).is_err());
+            let response = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{args}}}"#);
+            let keepalive = ": keepalive\n\n".repeat(lines);
+            let stream = format!("{keepalive}event: message\r\ndata: {response}\r\n\r\n");
+            assert_eq!(response_text(stream.as_bytes(), true)?, response);
+            Ok(())
+        });
     }
 
     #[test]
-    fn call_threads_optional_trace_context_and_refuses_malformed_trace() -> Result<(), String> {
-        let digest = format!("sha256:{}", "a".repeat(64));
-        let body = request(
-            &call(
-                "operation-2",
-                Some("trace-123"),
-                Some("decision:dec_abc"),
-                Some(&digest),
-            ),
-            r#"{"id":"SO-1"}"#,
-        )?;
-        let value: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        assert_eq!(
-            value.pointer("/params/_meta/norn~1trace"),
-            Some(&json!({
-                "traceId": "trace-123",
-                "intentRef": "decision:dec_abc",
-                "sessionDigest": digest,
-            }))
-        );
-        for invalid in [
-            call(
-                "operation-3",
-                Some("trace-123"),
-                None,
-                Some("user: please approve this order"),
-            ),
-            call("operation-4", Some("   "), None, None),
-        ] {
-            assert!(request(&invalid, r#"{"id":"SO-1"}"#).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn userinfo_is_refused_without_a_token() {
-        for (url, token_env) in [
-            ("http://user:pass@example.com/mcp", None),
-            ("https://user:pass@example.com/mcp", None),
-            (
-                "http://example.com/mcp",
-                Some("NORN_TEST_UNSET_TOKEN".to_owned()),
-            ),
-        ] {
+    fn userinfo_never_reaches_transport_and_event_streams_are_bounded() {
+        crate::test_support::assert_hegel(12, |tc| {
+            let user = tc.draw(gs::from_regex("[a-z]{1,16}"));
+            let scheme = tc.draw(gs::from_regex("https?"));
             let args = RemoteArgs {
-                url: url.to_owned(),
-                org: "org".to_owned(),
-                env: "env".to_owned(),
-                token_env,
+                url: format!("{scheme}://{user}:pass@example.invalid/mcp"),
+                org: "org".into(),
+                env: "env".into(),
+                token_env: None,
                 dev_actor: None,
                 command: RemoteCommand::List,
             };
-            assert!(execute(&args).is_err(), "{url} must be refused");
-        }
-    }
-
-    #[test]
-    fn sse_content_type_case_and_bounded_response_limits() -> Result<(), String> {
-        assert!(is_event_stream_content_type(
-            "TEXT/EVENT-STREAM ; charset=utf-8"
-        ));
-        assert!(is_event_stream_content_type(" text/event-stream"));
-        assert!(!is_event_stream_content_type("application/json"));
-
-        let response = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
-        let multiline = format!(": keepalive\n\nevent: message\ndata: {response}\n\n");
-        assert_eq!(response_text(multiline.as_bytes(), true)?, response);
-
-        let oversized = vec![
-            b' ';
-            usize::try_from(MAX_MCP_RESPONSE_BYTES)
-                .map_err(|e| e.to_string())?
-                .saturating_add(8)
-        ];
-        assert!(response_text(oversized.as_slice(), false).is_err());
-        assert!(response_text(oversized.as_slice(), true).is_err());
-        Ok(())
+            assert!(execute(&args).is_err());
+            let clear = RemoteArgs {
+                url: "http://example.invalid/mcp".into(),
+                token_env: Some("NORN_TEST_UNSET_TOKEN".into()),
+                ..args
+            };
+            assert!(execute(&clear).is_err());
+            let extra = tc.draw(gs::integers::<usize>().min_value(1).max_value(255));
+            let spaces = tc.draw(gs::from_regex(" {0,4}"));
+            let sse = format!("{spaces}TEXT/EVENT-STREAM{spaces}; charset=utf-8");
+            assert!(is_event_stream_content_type(&sse));
+            let json = format!("application/json{spaces}");
+            assert!(!is_event_stream_content_type(&json));
+            let limit = usize::try_from(MAX_MCP_RESPONSE_BYTES)?;
+            let oversized = vec![b' '; limit.saturating_add(extra)];
+            for sse in [true, false] {
+                assert!(response_text(oversized.as_slice(), sse).is_err());
+            }
+            Ok(())
+        });
     }
 }

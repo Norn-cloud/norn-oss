@@ -841,43 +841,70 @@ fn render_refusal(code: &str, message: &str, as_json: bool) -> CommandOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators as gs;
 
     #[test]
     fn milp_rostering_economics_refusal_and_confinement() {
-        let Ok(d) = tempfile::tempdir() else { return };
-        let run = |p: PathBuf| {
-            let a = OptimizeArgs {
-                problem: Some(p),
-                economics: None,
-                json: true,
+        crate::test_support::assert_hegel(12, |tc| {
+            let cost_a = tc.draw(gs::integers::<u16>().min_value(1).max_value(500));
+            let delta = tc.draw(gs::integers::<u16>().min_value(1).max_value(500));
+            let swap = tc.draw(gs::booleans());
+            let (ca, cb) = if swap {
+                (f64::from(cost_a.saturating_add(delta)), f64::from(cost_a))
+            } else {
+                (f64::from(cost_a), f64::from(cost_a.saturating_add(delta)))
             };
-            execute_with_boundary(&a, d.path())
-        };
-        let (r_p, e_p) = (d.path().join("r.json"), d.path().join("e.json"));
-        let s = r#"{"kind":"milp","variables":[{"name":"a","kind":"binary"},{"name":"b","kind":"binary"}],"constraints":[{"name":"c","sense":"ge","rhs":1.0,"terms":{"a":1.0,"b":1.0}}],"stages":[{"tier":"operational_target","label":"w","sense":"minimize","constant":0.0,"epsilonTolerance":0.0,"terms":{"a":40.0,"b":65.0}}]}"#;
-        let e = r#"{"kind":"economics","decisionEconomics":{"decisionId":"triage"}}"#;
-        assert!(std::fs::write(&r_p, s).is_ok() && std::fs::write(&e_p, e).is_ok());
-        let (o1, o2) = (run(r_p.clone()), run(r_p));
-        let j: Value = serde_json::from_str(&o1.stdout).unwrap_or(Value::Null);
-        assert_eq!((o1.exit_code, o1.stdout == o2.stdout), (0, true));
-        assert_eq!(j.get("status").and_then(Value::as_str), Some("optimal"));
-        assert_eq!(
-            j.get("receiptSha256").and_then(Value::as_str).map(str::len),
-            Some(64)
-        );
-        assert_eq!(
-            (
-                j.pointer("/solution/a").and_then(Value::as_f64),
-                j.pointer("/solution/b").and_then(Value::as_f64)
-            ),
-            (Some(1.0), Some(0.0))
-        );
-        let rf = run(e_p);
-        let rj: Value = serde_json::from_str(&rf.stdout).unwrap_or(Value::Null);
-        assert_eq!(
-            (rf.exit_code, rj.get("code").and_then(Value::as_str)),
-            (1, Some("optimize.economics.undeclared_asymmetric_risk"))
-        );
-        assert_eq!(run(PathBuf::from("../out.json")).exit_code, 2);
+            let both = tc.draw(gs::booleans());
+            let rhs = if both { 2.0 } else { 1.0 };
+            let escape = tc.draw(gs::from_regex("[.][.]/[a-z]{3,8}[.]json").fullmatch(true));
+            let d = tempfile::tempdir()?;
+            let run = |p: PathBuf| {
+                execute_with_boundary(
+                    &OptimizeArgs {
+                        problem: Some(p),
+                        economics: None,
+                        json: true,
+                    },
+                    d.path(),
+                )
+            };
+            let (r_p, e_p) = (d.path().join("r.json"), d.path().join("e.json"));
+            let s = serde_json::json!({"kind":"milp","variables":[{"name":"a","kind":"binary"},{"name":"b","kind":"binary"}],"constraints":[{"name":"c","sense":"ge","rhs":rhs,"terms":{"a":1.0,"b":1.0}}],"stages":[{"tier":"operational_target","label":"w","sense":"minimize","constant":0.0,"epsilonTolerance":0.0,"terms":{"a":ca,"b":cb}}]});
+            let e = r#"{"kind":"economics","decisionEconomics":{"decisionId":"triage"}}"#;
+            std::fs::write(&r_p, s.to_string())?;
+            std::fs::write(&e_p, e)?;
+            let (o1, o2) = (run(r_p.clone()), run(r_p));
+            let j: Value = serde_json::from_str(&o1.stdout).unwrap_or(Value::Null);
+            assert_eq!((o1.exit_code, o1.stdout == o2.stdout), (0, true));
+            assert_eq!(
+                (
+                    j["status"].as_str(),
+                    j["receiptSha256"].as_str().map(str::len)
+                ),
+                (Some("optimal"), Some(64))
+            );
+            let want = if both {
+                (Some(1.0), Some(1.0))
+            } else if ca < cb {
+                (Some(1.0), Some(0.0))
+            } else {
+                (Some(0.0), Some(1.0))
+            };
+            assert_eq!(
+                (
+                    j.pointer("/solution/a").and_then(Value::as_f64),
+                    j.pointer("/solution/b").and_then(Value::as_f64)
+                ),
+                want
+            );
+            let rf = run(e_p);
+            let rj: Value = serde_json::from_str(&rf.stdout).unwrap_or(Value::Null);
+            assert_eq!(
+                (rf.exit_code, rj["code"].as_str()),
+                (1, Some("optimize.economics.undeclared_asymmetric_risk"))
+            );
+            assert_eq!(run(PathBuf::from(&escape)).exit_code, 2);
+            Ok(())
+        });
     }
 }

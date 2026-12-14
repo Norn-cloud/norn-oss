@@ -25,7 +25,7 @@ use norn_cell::compute::{
 use norn_cell::reactive::DecodeBudget;
 use norn_cell::source_provenance::InstanceSourceProvenance;
 use norn_cell::system::GENESIS_HASH;
-use norn_cell::{CellError, CellStore, MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{CellError, HostReader, HostStore, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{DataQualityFinding, FactRef, MaskPolicy, RuntimeValue};
 use serde::Serialize;
@@ -540,7 +540,7 @@ fn withhold_cutoff_receipt(
 
 /// Project one [`QuestionAnswer`] under and `Sources`-gated cursor keying (`for_step` keys non-genesis handles).
 pub(crate) fn project_answer<E: SqlEngine>(
-    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     (actor, question, key, plan): (&str, &str, &[u8], &QuestionPlan),
     (state, for_step): (&RowDisclosureState, bool),
     mut answer: QuestionAnswer,
@@ -574,7 +574,7 @@ pub(crate) fn project_answer<E: SqlEngine>(
 
 /// Core 08: project one simulated [`ForkQuestionResult`].
 pub(crate) fn project_fork_answer<E: SqlEngine>(
-    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     (actor, question, key, plan): (&str, &str, &[u8], &QuestionPlan),
     state: &RowDisclosureState,
     mut fork: ForkQuestionResult,
@@ -621,7 +621,7 @@ pub(crate) fn project_fork_answer<E: SqlEngine>(
 
 /// Project one [`NumericTrace`] under PRIVACY-1 redaction and cursor keying.
 pub(crate) fn project_trace<E: SqlEngine>(
-    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &CellStore<E>),
+    (host, runtime, store): (&DevHost<E>, &dyn QuestionRuntime<E>, &HostStore<E>),
     (actor, question, world_name, plan): (&str, &str, &str, &QuestionPlan),
     (key, lineage): (&[u8], &str),
     state: &RowDisclosureState,
@@ -667,7 +667,7 @@ pub(crate) fn project_trace<E: SqlEngine>(
 /// snapshot with no label on any of its properties. Fails closed on unknown
 /// types, incomplete snapshots, or unbounded summaries.
 pub(crate) fn mirror_unlabeled<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
 ) -> bool {
     let Ok(properties) = reader.model().effective_property_types(object_type) else {
@@ -680,7 +680,7 @@ pub(crate) fn mirror_unlabeled<E: SqlEngine>(
     })
 }
 
-fn unlabeled<E: SqlEngine>(reader: &StoreReader<'_, E>, object_type: &str) -> bool {
+fn unlabeled<E: SqlEngine>(reader: &HostReader<'_, E>, object_type: &str) -> bool {
     match reader.dataset_manifest(MAIN_WORLD, object_type) {
         Ok(Some(current)) => reader
             .effective_dataset_markings(&current.manifest)
@@ -694,7 +694,7 @@ fn unlabeled<E: SqlEngine>(reader: &StoreReader<'_, E>, object_type: &str) -> bo
 /// may leave unprojected at this reader's snapshot.
 fn stored_values_leave<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
 ) -> Result<bool, Refusal> {
     if let Some(current) = reader
@@ -715,7 +715,7 @@ fn stored_values_leave<E: SqlEngine>(
 /// inherited Run question source grants, Cell disclosure, and `analytics_source`.
 pub(crate) fn admit_export<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     access: &dyn crate::object_routes::ObjectAccess,
     actor: Option<&str>,
     object_type: &str,
@@ -756,7 +756,7 @@ pub(crate) fn admit_export<E: SqlEngine>(
 /// every retained source row through [`discloses_source`].
 pub(crate) fn project_source_lineage<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     fact: &FactRef,
     budget: &mut DecodeBudget,
 ) -> Result<Option<DisclosedSourceLineage>, Refusal> {
@@ -784,7 +784,7 @@ pub(crate) struct VersionProjection<'a> {
 /// unmarked mapping lineage.
 pub(crate) fn project_object_version<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     actor: &str,
     input: VersionProjection<'_>,
     budget: &mut DecodeBudget,

@@ -1,9 +1,8 @@
 # Contributing
 
-Discuss substantial changes in an issue before implementation. Keep patches focused,
-include tests for changed behavior, and run `moon run scripts:core` before you push. Install the pre-push hook, which
-runs `cargo fmt` and `cargo clippy --fix` and stops a push that leaves fixes
-uncommitted: `ln -sf ../../scripts/dev/pre-push .git/hooks/pre-push`.
+Discuss substantial changes in an issue. Include tests and run `moon run scripts:core`.
+Install merge checks with `cargo install --locked --path crates/norn-skeleton-guard --bin norn-gate`
+and `bun scripts/ci/install-githooks.ts`. Preview with `norn-gate local --merge --base origin/main`.
 
 Contributions must be your original work or carry documented compatible rights.
 Do not submit customer data, credentials, vendor schemas, or extracted vendor code.
@@ -17,10 +16,10 @@ another contributor. GitHub records your account, agreement version and assent.
 ## Changing workflows and CI gates
 
 Changes to `.github/`, `scripts/ci/`, the Moon configuration and
-`crates/norn-skeleton-guard/` need an approving review from a code owner
+`crates/norn-skeleton-guard/` need approval from a code owner
 (`.github/CODEOWNERS`). Workflows of pull requests from forks run on
 GitHub-hosted runners only, and only after a maintainer approves the run.
-`docs/repo-settings.toml` lists the backing repository settings.
+`norn-gate registry repo-settings` lists the repository settings.
 
 ## Contributor licence agreement — version 1
 

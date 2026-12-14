@@ -1,10 +1,10 @@
 //! Resolve retained root identities across ontology revisions.
 
 use super::{
-    CellError, FACT_VALUES, SqlEngine, SqlRow, StoreReader, params, to_i64, unproven_snapshot,
+    CellError, FACT_VALUES, HostReader, SqlEngine, SqlRow, params, to_i64, unproven_snapshot,
 };
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     pub(crate) fn root_type_or_self<'a>(
         &'a self,
         object_type: &'a str,

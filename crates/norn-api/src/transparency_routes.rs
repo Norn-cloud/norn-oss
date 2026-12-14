@@ -137,7 +137,7 @@ pub fn get_checkpoint<E: SqlEngine>(
     )?;
     let guard = host.cell()?;
     let checkpoint = guard
-        .store()
+        .owner()
         .transparency_checkpoint()
         .map_err(map_transparency_error)?;
     let sth_json = checkpoint_json(&checkpoint).map_err(Refusal::host)?;
@@ -183,7 +183,7 @@ pub fn get_inclusion<E: SqlEngine>(
     let index = usize::try_from(query.index)
         .map_err(|_overflow| Refusal::invalid("index is out of platform range"))?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let checkpoint = store
         .transparency_checkpoint()
         .map_err(map_transparency_error)?;
@@ -244,7 +244,7 @@ pub fn get_consistency<E: SqlEngine>(
         actor,
     )?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let checkpoint = store
         .transparency_checkpoint()
         .map_err(map_transparency_error)?;

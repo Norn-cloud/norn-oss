@@ -1,8 +1,11 @@
 //! Shared workspace guard suite for the command line and integration tests.
 
+mod dispatch;
+use dispatch::{check_dependencies, check_soundness_guard, check_zen_guard};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+mod base;
+use base::base_test_loc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -29,6 +32,10 @@ use crate::workspace_policy::{self as policy, Findings, Members, read};
 use crate::{Violation, violation, workspace_files};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
+pub(crate) fn registered(name: &str) -> bool {
+    GUARDS.iter().any(|guard| guard.name == name)
+}
+
 const IR_SRC: &str = "crates/norn-ir/src";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -81,7 +88,7 @@ guards! {
     TestLoc, "test-loc", SourceMetrics, FullScan;
     LintPin, "lint-pin", SourceMetrics, FullScan;
     Laws, "laws", FullScan;
-    Quality, "quality", FullScan;
+    Quality, "quality", FullScan, WorkspaceFiles;
     BaselineShrink, "baseline-shrink-only";
     ScriptHygiene, "script-hygiene", WorkspaceFiles;
     RuntimeReachability, "runtime-reachability", FullScan;
@@ -91,12 +98,17 @@ guards! {
     ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
     NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
     NoWireUsize, crate::no_wire_usize::GUARD, FullScan;
-    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD;
+    FixtureByteBudget, crate::ci::size_budget::FIXTURE_GUARD, WorkspaceFiles;
+    JsonKinds, crate::json_kinds::GUARD, WorkspaceFiles;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
+    SharedFixture, crate::shared_fixture::GUARD, FullScan;
+    GateFunctionLength, "guard-function-length", FullScan;
+    DevOnlyImport, "dev-only-import", FullScan;
+    DiagnosticRegistry, "diagnostic-registry", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
     DatalogLaws, "datalog-laws", FullScan;
@@ -104,7 +116,17 @@ guards! {
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
+    ProofPins, crate::proofs::GUARD;
+    V2ArtifactParity, crate::v2_artifact_parity::GUARD;
+    NoHardcodedLocaleMaps, crate::locale_maps::GUARD, WorkspaceFiles;
+    NornStyle, crate::norn_style::GUARD, FullScan;
+    HegelOnlyProperties, crate::property_tools::GUARD, WorkspaceFiles;
     RustFormat, crate::rust_format::GUARD;
+    TypeScript, crate::typescript::GUARD, WorkspaceFiles;
+    TsrsOnly, crate::typescript::tsrs_only::GUARD, WorkspaceFiles;
+    TypedInputs, crate::typed_inputs::GUARD, WorkspaceFiles;
+    ToolToml, crate::typed_inputs::FILES_GUARD, WorkspaceFiles;
+    YamlPolicy, crate::yaml_policy::GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -170,6 +192,8 @@ pub struct GuardReport {
     pub total_violations: usize,
     /// Source scan counters.
     pub scan: ScanStats,
+    pub examples: std::collections::BTreeMap<String, usize>,
+    pub json_kinds: std::collections::BTreeMap<String, usize>,
     /// Explanation for using Cargo-free mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_fallback: Option<String>,
@@ -185,6 +209,22 @@ struct Workspace<'a> {
 }
 
 impl Workspace<'_> {
+    /// Start independent work before other guards wait on shared metrics or the module graph.
+    fn schedule(&self) -> Vec<(usize, GuardSpec)> {
+        let mut queue: Vec<_> = self.chosen.iter().copied().enumerate().collect();
+        queue.sort_by_key(|(_, spec)| {
+            !matches!(
+                spec.id,
+                Guard::TypeScript
+                    | Guard::RustFormat
+                    | Guard::DatalogLaws
+                    | Guard::NonDocComments
+                    | Guard::Quality
+            )
+        });
+        queue
+    }
+
     fn needs(&self, input: Input) -> bool {
         self.chosen
             .iter()
@@ -267,9 +307,6 @@ impl Workspace<'_> {
             let quoted = || message.split('`').nth(1);
             let path = match entry.rule {
                 "script-not-allowed"
-                | "script-allowlist-stale"
-                | "script-strict-mode"
-                | "script-dangerous-bash"
                 | "proof-hygiene"
                 | "alchemy-only-iac"
                 | "non-doc-comment"
@@ -282,14 +319,26 @@ impl Workspace<'_> {
                 | "no-stub-boundary-args"
                 | "no-wire-usize"
                 | "fixture-byte-budget"
+                | "json-kinds"
                 | "actor-link-read-boundary"
                 | "no-precondition-error-coercion"
                 | "obligations-subtype-writer-match"
                 | "verus-manifest"
+                | "v2-artifact-parity"
+                | "no-hardcoded-locale-maps"
+                | "hegel-only-properties"
+                | "example-test"
+                | "guard-function-length"
                 | "rust-format"
+                | "typescript"
+                | "tsrs-only"
+                | "diagnostic-registry"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
+                | "cli-contract"
+                | "documentation-path"
+                | "documentation-profile"
                 | "markdown-file-type"
                 | "markdown-unlisted"
                 | "markdown-ceiling"
@@ -441,16 +490,30 @@ impl Workspace<'_> {
         files: &[workspace_files::Entry],
     ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
         if id == Guard::RustFormat {
-            return crate::rust_format::check(self.root, self.options.base, |path| {
-                self.selected(path)
-            });
+            return crate::rust_format::check(
+                available_jobs(self.options.jobs),
+                self.options.cache,
+                self.root,
+                self.options.base,
+                |path| self.selected(path),
+            );
         }
-        let allowlist = &self.config.script_hygiene.allowlist;
+        if id == Guard::TypeScript {
+            return crate::typescript::check(self.root, self.options.cache, files);
+        }
+        if id == Guard::TsrsOnly {
+            return Ok((crate::typescript::tsrs_only::check(self.root, files)?, None));
+        }
+        if id == Guard::YamlPolicy {
+            return crate::yaml_policy::check(
+                self.root,
+                self.options.base,
+                self.options.cache,
+                files,
+            );
+        }
         if id == Guard::ScriptHygiene {
-            return Ok((
-                crate::script_hygiene::check(self.root, allowlist, files)?,
-                None,
-            ));
+            return Ok((crate::script_hygiene::check(self.root, files)?, None));
         }
         let Some(base) = self.options.base else {
             return Ok((Vec::new(), Some("Git comparison base")));
@@ -459,7 +522,6 @@ impl Workspace<'_> {
             crate::baseline_shrink::check(
                 self.root,
                 base,
-                allowlist,
                 &self.config.runtime_reachability.baseline,
                 &self.config.production_ast,
             )?,
@@ -489,8 +551,20 @@ impl Workspace<'_> {
                 Ok(crate::check_norn_ir_validators(&found))
             }
             Guard::IrValidators => Ok(Vec::new()),
-            Guard::Laws => crate::laws::check(self.root, inputs.summaries),
-            Guard::Quality => crate::quality::check(self.root, inputs.graph()),
+            Guard::Laws => crate::laws::check(self.root, inputs.summaries, &crate::laws::load()),
+            Guard::DevOnlyImport => {
+                crate::dependency_manifest::dev_imports(self.root, inputs.graph())
+            }
+            Guard::GateFunctionLength => Ok(crate::ci::lint::gate_lengths(inputs.summaries)),
+            Guard::Quality => {
+                let mut out = crate::quality::check(self.root, inputs.graph())?;
+                let mut audit = crate::examples::check(self.root, inputs.files)?;
+                out.append(&mut audit.findings);
+                if inputs.examples.set(audit).is_err() {
+                    return Err("duplicate test audit".into());
+                }
+                Ok(out)
+            }
             Guard::RuntimeReachability => crate::runtime_reachability::check(
                 self.root,
                 &self.config.runtime_reachability.baseline,
@@ -498,7 +572,7 @@ impl Workspace<'_> {
             ),
             Guard::ProofHygiene => workspace_files::proof(self.root, inputs.files, inputs.graph()),
             Guard::AlchemyOnlyIac => workspace_files::alchemy(self.root, inputs.files),
-            Guard::SpecLinks => workspace_files::spec_links(self.root),
+            Guard::SpecLinks => crate::specs::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::V2RuntimeReachability => Ok(crate::v2_reachability::check(inputs.graph())),
             Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
@@ -510,14 +584,22 @@ impl Workspace<'_> {
             | Guard::DeadVariants
             | Guard::DisclosureBoundary
             | Guard::NoStubBoundaryArgs
-            | Guard::NoWireUsize => Ok(source_guards::check(
-                self.root,
-                &self.config.production_ast,
-                &[guard.name],
-                inputs.graph(),
-            )?
-            .remove(guard.name)
-            .unwrap_or_default()),
+            | Guard::NoWireUsize => inputs
+                .production_checks
+                .get_or_init(|| {
+                    let names: Vec<_> = self.chosen.iter().map(|spec| spec.name).collect();
+                    source_guards::check(
+                        self.root,
+                        &self.config.production_ast,
+                        &names,
+                        inputs.graph(),
+                    )
+                })
+                .as_ref()
+                .map_err(Clone::clone)?
+                .get(guard.name)
+                .cloned()
+                .ok_or_else(|| format!("missing source check for {}", guard.name)),
             _ => Err(format!("{} is outside the cached guard stage", guard.name)),
         }
     }
@@ -531,14 +613,27 @@ impl Workspace<'_> {
         id: Guard,
         guard: &Path,
         inputs: &Inputs<'_>,
-        metadata: Option<&Metadata>,
     ) -> Result<Vec<Violation>, String> {
         match id {
-            Guard::WorkspacePolicy => policy::guard_workspace(guard, inputs.members, metadata),
+            Guard::WorkspacePolicy => {
+                policy::guard_workspace(guard, inputs.members, inputs.metadata)
+            }
             Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
-            Guard::DatalogLaws => crate::datalog_laws::check(self.root, inputs.graph()),
+            Guard::DatalogLaws => crate::datalog_laws::check(
+                self.root,
+                inputs.graph(),
+                inputs.summaries,
+                &crate::laws::load(),
+            ),
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn check_typed(&self, id: Guard, files: &[workspace_files::Entry]) -> Findings {
+        if id == Guard::ToolToml {
+            return Ok(crate::typed_inputs::tool_files(self.root, files));
+        }
+        crate::typed_inputs::check(self.root, files, self.options.cache, self.options.jobs)
     }
 
     fn check(&self, spec: GuardSpec, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
@@ -546,103 +641,158 @@ impl Workspace<'_> {
         let root = self.root;
         let guard = root.join(GUARD_DIR);
         let baseline = || read(&guard.join("baseline.json"));
-        let selected = |path: &Path| self.selected(path);
-        let metadata = inputs.metadata;
-        let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
+        let mut record = |(findings, reason)| {
+            skipped = reason;
+            findings
+        };
         let findings = if spec.inputs.contains(&Input::SourceMetrics)
             && let Some(out) =
                 self.check_source_guard(spec.id, &guard, &baseline, inputs.metrics(root)?)?
         {
             out
         } else {
-            match spec.id {
-                Guard::ScriptHygiene | Guard::BaselineShrink | Guard::RustFormat => {
-                    let (out, skip) = self.check_repo_guard(spec.id, inputs.files)?;
-                    skipped = skip;
-                    out
-                }
-                Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
-                    let (out, skip) = check_dependencies(spec.id, metadata)?;
-                    skipped = skip;
-                    out
-                }
-                Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
-                Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
-                Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
-                    policy::wasm_targets(root)?
-                }
-                Guard::DefaultMembers => policy::default_members(inputs.members, inputs.defaults),
-                Guard::JiffClockBans if global("clippy.toml") => policy::jiff_bans(root)?,
-                Guard::TzdbPin
-                    if ["vendor", "crates"]
-                        .iter()
-                        .any(|dir| self.overlaps(Path::new(dir))) =>
-                {
-                    crate::tzdb_pin::check_tzdb_bundles(root)
-                }
-                Guard::ZenPin | Guard::ZenProvenance => {
-                    let (out, skip) = check_zen_guard(spec.id, root, inputs)?;
-                    skipped = skip;
-                    out
-                }
-                Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
-                Guard::CiProfile
-                    if global(".config/nextest.toml")
-                        || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
-                {
-                    policy::ci_profile(root, &guard)?
-                }
-                Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
-                    self.check_layout_guard(spec.id, &guard, inputs, metadata)?
-                }
-                Guard::ActorLinkReadBoundary
-                | Guard::NoPreconditionErrorCoercion
-                | Guard::ObligationsSubtypeWriterMatch
-                | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
-                Guard::FixtureByteBudget => crate::ci::size_budget::check_directories(root)?,
-                Guard::Laws
-                | Guard::IrValidators
-                | Guard::Quality
-                | Guard::RuntimeReachability
-                | Guard::ProofHygiene
-                | Guard::AlchemyOnlyIac
-                | Guard::Perf
-                | Guard::Money
-                | Guard::DeadVariants
-                | Guard::ProductionConstructedVariants
-                | Guard::NoStubBoundaryArgs
-                | Guard::NoWireUsize
-                | Guard::DisclosureBoundary
-                | Guard::SpecLinks
-                | Guard::RouteAuthz
-                | Guard::V2RuntimeReachability
-                | Guard::TomlFirst => self.check_cached(spec, inputs)?,
-                Guard::Ring0Boundary => {
-                    let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
-                    skipped = skip;
-                    out
-                }
-                Guard::NonDocComments
-                | Guard::Ring0WasmTargets
-                | Guard::JiffClockBans
-                | Guard::TzdbPin
-                | Guard::CiProfile => Vec::new(),
-                Guard::RawJson
-                | Guard::Ratchets
-                | Guard::LocCap
-                | Guard::TestLoc
-                | Guard::LintPin => return Err(format!("missing inputs for {}", spec.name)),
-            }
+            self.dispatch_guard(spec, inputs, &guard, &baseline, &mut record)?
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+
+    fn dispatch_guard(
+        &self,
+        spec: GuardSpec,
+        inputs: &Inputs<'_>,
+        guard: &Path,
+        baseline: &dyn Fn() -> Result<String, String>,
+        record: &mut dyn FnMut((Vec<Violation>, Option<&'static str>)) -> Vec<Violation>,
+    ) -> Findings {
+        let root = self.root;
+        let selected = |path: &Path| self.selected(path);
+        let global = |path: &str| selected(Path::new(path));
+        Ok(match spec.id {
+            Guard::ScriptHygiene
+            | Guard::BaselineShrink
+            | Guard::RustFormat
+            | Guard::TypeScript
+            | Guard::TsrsOnly
+            | Guard::YamlPolicy => record(self.check_repo_guard(spec.id, inputs.files)?),
+            Guard::SkeletonDependencies | Guard::AscentNoClock | Guard::Ring0Io => {
+                record(check_dependencies(spec.id, inputs.metadata, root)?)
+            }
+            Guard::BoundaryFiles => policy::check_member_layout(root, inputs.members, selected),
+            Guard::NornStyle => self.check_style(inputs.summaries)?,
+            Guard::MarkdownBudget => self.check_markdown_budget(inputs.files)?,
+            Guard::SharedFixture => crate::shared_fixture::check(root, inputs.summaries)?,
+            Guard::DiagnosticRegistry => crate::diagnostic_registry::check(root)?,
+            Guard::Ring0WasmTargets if global("crates/norn-checker-wasm/moon.yml") => {
+                policy::wasm_targets(root)?
+            }
+            Guard::DefaultMembers => policy::default_members(inputs.members, inputs.defaults),
+            Guard::JiffClockBans if global("clippy.toml") => policy::jiff_bans(root)?,
+            Guard::TzdbPin
+                if ["vendor", "crates"]
+                    .iter()
+                    .any(|dir| self.overlaps(Path::new(dir))) =>
+            {
+                crate::tzdb_pin::check_tzdb_bundles(root)
+            }
+            Guard::ZenPin | Guard::ZenProvenance => record(check_zen_guard(spec.id, root, inputs)?),
+            Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
+            Guard::CiProfile
+                if global(".config/nextest.toml")
+                    || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
+            {
+                policy::ci_profile(root, guard)?
+            }
+            Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
+                self.check_layout_guard(spec.id, guard, inputs)?
+            }
+            Guard::ActorLinkReadBoundary
+            | Guard::NoPreconditionErrorCoercion
+            | Guard::ObligationsSubtypeWriterMatch
+            | Guard::VerusManifest
+            | Guard::V2ArtifactParity
+            | Guard::NoHardcodedLocaleMaps
+            | Guard::HegelOnlyProperties
+            | Guard::ProofPins => check_soundness_guard(spec.id, root, inputs.files)?,
+            Guard::FixtureByteBudget => {
+                crate::ci::size_budget::check_directories(root, inputs.files)?
+            }
+            Guard::TypedInputs | Guard::ToolToml => self.check_typed(spec.id, inputs.files)?,
+            Guard::JsonKinds => self.check_json(inputs)?,
+            Guard::Laws
+            | Guard::DevOnlyImport
+            | Guard::GateFunctionLength
+            | Guard::IrValidators
+            | Guard::Quality
+            | Guard::RuntimeReachability
+            | Guard::ProofHygiene
+            | Guard::AlchemyOnlyIac
+            | Guard::Perf
+            | Guard::Money
+            | Guard::DeadVariants
+            | Guard::ProductionConstructedVariants
+            | Guard::NoStubBoundaryArgs
+            | Guard::NoWireUsize
+            | Guard::DisclosureBoundary
+            | Guard::SpecLinks
+            | Guard::RouteAuthz
+            | Guard::V2RuntimeReachability
+            | Guard::TomlFirst => self.check_cached(spec, inputs)?,
+            Guard::Ring0Boundary => record(self.check_ring0_boundary(inputs, &baseline()?)?),
+            Guard::NonDocComments
+            | Guard::Ring0WasmTargets
+            | Guard::JiffClockBans
+            | Guard::TzdbPin
+            | Guard::CiProfile => Vec::new(),
+            Guard::RawJson | Guard::Ratchets | Guard::LocCap | Guard::TestLoc | Guard::LintPin => {
+                return Err(format!("missing inputs for {}", spec.name));
+            }
+        })
+    }
+
+    fn check_style(&self, summaries: &Summaries) -> Findings {
+        let mut findings =
+            crate::norn_style::check(self.root, GUARDS.iter().map(|guard| guard.name))?;
+        for (path, summary) in summaries {
+            if self.selected(path) {
+                findings.extend(
+                    summary
+                        .facts
+                        .lint
+                        .iter()
+                        .map(|hit| hit.violation(path))
+                        .filter(|finding| {
+                            finding.rule != "guard-function-length"
+                                && !crate::ci::lint::is_advisory(finding)
+                        }),
+                );
+            }
+        }
+        Ok(findings)
+    }
+
+    fn check_json(&self, inputs: &Inputs<'_>) -> Findings {
+        let report = crate::json_kinds::check(
+            self.root,
+            self.options.cache,
+            self.options.jobs,
+            inputs.files,
+        )?;
+        if inputs.json_kinds.set(report.counts).is_err() {
+            return Err("duplicate JSON classification".into());
+        }
+        Ok(report.findings)
     }
 
     fn check_markdown_budget(
         &self,
         files: &[crate::workspace_files::Entry],
     ) -> Result<Vec<Violation>, String> {
+        if self.root.join(GUARD_DIR).join("src/release.rs").is_file() {
+            crate::release::check(self.root)?;
+        }
+        crate::baseline_shrink::frozen_lines(self.root, self.options.base, "release/examples.rs")?;
         markdown::check_files(
             self.root,
             &read(&self.root.join(MARKDOWN_BASELINE))?,
@@ -651,62 +801,6 @@ impl Workspace<'_> {
         )
         .map_err(|err| err.to_string())
     }
-}
-
-fn check_soundness_guard(
-    id: Guard,
-    root: &Path,
-    files: &[crate::workspace_files::Entry],
-) -> Result<Vec<Violation>, String> {
-    if id == Guard::ActorLinkReadBoundary {
-        crate::soundness_guards::check_actor_link_read_boundary(root, files)
-    } else if id == Guard::NoPreconditionErrorCoercion {
-        crate::soundness_guards::check_no_precondition_error_coercion(root)
-    } else if id == Guard::ObligationsSubtypeWriterMatch {
-        crate::soundness_guards::check_obligations_subtype_writer_match(root, files)
-    } else if id == Guard::VerusManifest {
-        crate::soundness_guards::check_verus_manifest(root, files)
-    } else {
-        Ok(Vec::new())
-    }
-}
-
-fn check_zen_guard(
-    id: Guard,
-    root: &Path,
-    inputs: &Inputs<'_>,
-) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let metadata = inputs.metadata;
-    if id == Guard::ZenPin {
-        let skip = metadata.is_none().then_some("resolved zen dependency");
-        Ok((policy::zen_vendor(root, metadata)?, skip))
-    } else {
-        let skip = metadata.is_none().then_some("resolved zen consumers");
-        Ok((
-            policy::zen_provenance(root, inputs.members, metadata)?,
-            skip,
-        ))
-    }
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "only resolved dependency guards reach this function"
-)]
-fn check_dependencies(
-    id: Guard,
-    metadata: Option<&Metadata>,
-) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-    let Some(metadata) = metadata else {
-        return Ok((Vec::new(), Some("resolved dependency graph")));
-    };
-    let findings = match id {
-        Guard::SkeletonDependencies => crate::check_dependencies(metadata),
-        Guard::AscentNoClock => crate::ascent::check(metadata),
-        Guard::Ring0Io => policy::ring0_io(metadata)?,
-        _ => return Err("unknown dependency guard".to_owned()),
-    };
-    Ok((findings, None))
 }
 
 fn cargo_disabled(stderr: &str) -> bool {
@@ -728,10 +822,13 @@ fn cargo_disabled(stderr: &str) -> bool {
 
 struct Inputs<'a> {
     metadata: Option<&'a Metadata>,
+    examples: OnceLock<crate::examples::Audit>,
+    json_kinds: OnceLock<std::collections::BTreeMap<String, usize>>,
     metrics: OnceLock<Result<SourceMetrics, String>>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
     summaries: &'a Summaries,
+    production_checks: OnceLock<Result<source_guards::Checks, String>>,
     graph: OnceLock<ModuleGraph<'a>>,
     files: &'a [workspace_files::Entry],
 }
@@ -777,30 +874,6 @@ impl WorkspaceMetadata {
             members,
             defaults,
         })
-    }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "reads the trusted base revision's test LOC baseline"
-)]
-fn base_test_loc(root: &Path, base: Option<&str>) -> Result<Option<String>, String> {
-    let Some(base) = base else {
-        return Ok(None);
-    };
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["show", &format!("{base}:{TEST_LOC_BASELINE}")])
-        .output()
-        .map_err(|err| format!("read {base}:{TEST_LOC_BASELINE}: {err}"))?;
-    if output.status.success() {
-        String::from_utf8(output.stdout)
-            .map(Some)
-            .map_err(|err| err.to_string())
-    } else {
-        Ok(Some(
-            serde_json::json!({ "rust": {}, "ts": {} }).to_string(),
-        ))
     }
 }
 
@@ -852,14 +925,18 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         let files = join(inventory_task, "workspace files")?;
         let inputs = Inputs {
             metadata: metadata.cargo.as_ref(),
+            examples: OnceLock::new(),
+            json_kinds: OnceLock::new(),
             metrics: OnceLock::new(),
             members: &metadata.members,
             defaults: &metadata.defaults,
             summaries: &summaries,
+            production_checks: OnceLock::new(),
             graph: OnceLock::new(),
             files: &files,
         };
         let workers = available_jobs(options.jobs).min(workspace.chosen.len().max(1));
+        let queue = workspace.schedule();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut checks = std::thread::scope(|scope| {
             let tasks: Vec<_> = (0..workers)
@@ -867,8 +944,8 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
                     scope.spawn(|| {
                         let mut checks = Vec::new();
                         loop {
-                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&spec) = workspace.chosen.get(index) else {
+                            let position = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(index, spec)) = queue.get(position) else {
                                 break;
                             };
                             let report = workspace
@@ -896,6 +973,8 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
             elapsed_ms: started.elapsed().as_millis(),
             total_violations,
             scan,
+            examples: inputs.examples.into_inner().unwrap_or_default().counts,
+            json_kinds: inputs.json_kinds.into_inner().unwrap_or_default(),
             cargo_fallback: metadata.fallback,
             checks,
         })

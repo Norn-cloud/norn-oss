@@ -26,7 +26,57 @@
     },
     "rationale": "BI-ADD-1: every metric slice must carry a non-zero denominator; zero-denominator slices refuse rather than synthesizing zero or infinity.",
     "response": {
-      "expression": "self.denominator != 0",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "denominator"
+                }
+              },
+              "ty": {
+                "hi": "79228162514264337593543.950335",
+                "kind": "decimal",
+                "lo": "-79228162514264337593543.950335",
+                "scale": 6
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "ne",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -1,94 +1,27 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ConnectorPayload",
-  "type": "object",
-  "properties": {
-    "auth": {
-      "$ref": "#/$defs/ConnectorAuth"
-    },
-    "commands": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ConnectorCommand"
-      }
-    },
-    "connectorVersion": {
-      "$ref": "#/$defs/IrVersion01"
-    },
-    "cursor": {
-      "$ref": "#/$defs/ConnectorCursor"
-    },
-    "customStepHookIds": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "customStepHooks": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ConnectorCustomStepHook"
-      }
-    },
-    "deadLetterPolicy": {
-      "$ref": "#/$defs/DeadLetterPolicy"
-    },
-    "extensions": {
-      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      }
-    },
-    "mappings": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ConnectorMapping"
-      }
-    },
-    "proposal": {
-      "$ref": "#/$defs/ProposalMetadata"
-    },
-    "resources": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ConnectorResource"
-      }
-    },
-    "supportedVersions": {
-      "$ref": "#/$defs/ConnectorSupportedVersions"
-    }
-  },
-  "additionalProperties": false,
-  "required": [
-    "connectorVersion",
-    "auth",
-    "resources",
-    "mappings"
-  ],
   "$defs": {
     "ActionCommandOperation": {
       "description": "Closed set of outbound command operations.",
       "oneOf": [
         {
+          "const": "submit",
           "description": "Submit an existing source document.",
-          "type": "string",
-          "const": "submit"
+          "type": "string"
         },
         {
+          "const": "create",
           "description": "Create a source document.",
-          "type": "string",
-          "const": "create"
+          "type": "string"
         },
         {
+          "const": "update",
           "description": "Update an existing source document.",
-          "type": "string",
-          "const": "update"
+          "type": "string"
         },
         {
+          "const": "cancel",
           "description": "Cancel an existing source document.",
-          "type": "string",
-          "const": "cancel"
+          "type": "string"
         }
       ]
     },
@@ -97,24 +30,23 @@
       "oneOf": [
         {
           "description": "Accept any visible key value permitted by its placement.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "raw"
+              "const": "raw",
+              "type": "string"
             }
           },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
           "description": "Require two non-empty visible components separated by this string.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "pair"
+              "const": "pair",
+              "type": "string"
             },
             "separator": {
               "type": "string"
@@ -123,13 +55,14 @@
           "required": [
             "kind",
             "separator"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ApiKeyHeader": {
+      "additionalProperties": false,
       "description": "One further secret header of an API-key connector. Secrets are references only.",
-      "type": "object",
       "properties": {
         "name": {
           "description": "HTTP header name, e.g. `DD-APPLICATION-KEY`.",
@@ -147,24 +80,24 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "secretRef"
-      ]
+      ],
+      "type": "object"
     },
     "ApiKeyPlacement": {
       "description": "Where an API key is sent.",
       "oneOf": [
         {
+          "const": "header",
           "description": "Place the key in an HTTP header.",
-          "type": "string",
-          "const": "header"
+          "type": "string"
         },
         {
+          "const": "query",
           "description": "Place the key in a query parameter.",
-          "type": "string",
-          "const": "query"
+          "type": "string"
         }
       ]
     },
@@ -172,22 +105,24 @@
       "description": "How the connector authenticates to its source. Secrets are references only.",
       "oneOf": [
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "none"
-            }
-          },
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
           },
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
           "required": [
             "kind"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "authId": {
               "type": "string"
@@ -203,21 +138,18 @@
               ]
             },
             "kind": {
-              "type": "string",
-              "const": "oauth2"
+              "const": "oauth2",
+              "type": "string"
             },
             "scopes": {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "tokenUrl": {
               "type": "string"
             }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
           },
           "required": [
             "kind",
@@ -225,23 +157,25 @@
             "authorizationUrl",
             "tokenUrl",
             "scopes"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "authId": {
               "type": "string"
             },
             "extraHeaders": {
               "description": "Further secret headers, e.g. an application key beside the API key.",
-              "type": "array",
               "items": {
                 "$ref": "#/$defs/ApiKeyHeader"
-              }
+              },
+              "type": "array"
             },
             "format": {
-              "description": "Optional validation/format contract for the resolved key material.\nOmission preserves legacy raw-key connector profiles.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/ApiKeyFormat"
@@ -249,11 +183,12 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Optional validation/format contract for the resolved key material.\nOmission preserves legacy raw-key connector profiles."
             },
             "kind": {
-              "type": "string",
-              "const": "api_key"
+              "const": "api_key",
+              "type": "string"
             },
             "name": {
               "type": "string"
@@ -272,29 +207,27 @@
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "authId",
             "placement",
             "name",
             "secretRef"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ConnectorChildMergeProfile": {
+      "additionalProperties": false,
       "description": "Merge rules for one source child-table field.",
-      "type": "object",
       "properties": {
         "conflictKeyFields": {
           "description": "Unique business-key fields checked against desired and foreign rows.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "field": {
           "description": "Parent field holding the child rows.",
@@ -309,16 +242,16 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "field",
         "ownershipField",
         "rowKeyField"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorCommand": {
+      "additionalProperties": false,
       "description": "A typed command capability admitted by a connector definition.\n\n`endpoint` is relative to the host-bound connection URL and may contain\n`{doctype}` and `{name}` path bindings. `doctypes` may be empty when the\naction itself already narrows the target document type.",
-      "type": "object",
       "properties": {
         "actionId": {
           "description": "Optional action id to narrow this capability; omitted means any action.",
@@ -329,38 +262,37 @@
         },
         "bodyFields": {
           "description": "Allowlisted input fields that may be copied into the outbound body.\n`*` admits all action fields; caller-supplied guard fields remain rejected.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "conflicts": {
           "description": "Source error classifications for known write conflicts.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ConnectorConflictRule"
-          }
+          },
+          "type": "array"
         },
         "doctypes": {
           "description": "Optional target document type allowlist; empty means action-authorized types.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "endpoint": {
           "description": "Relative endpoint path, with `{doctype}` / `{name}` path bindings.",
           "type": "string"
         },
         "fixedBody": {
-          "description": "Fixed fields supplied by the connector declaration. Reserved fields\nfrom lifecycle/idempotency contracts always override these values.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "description": "Fixed fields supplied by the connector declaration. Reserved fields\nfrom lifecycle/idempotency contracts always override these values.",
+          "type": "object"
         },
         "idempotency": {
-          "description": "Optional remote idempotency and receipt contract.",
           "anyOf": [
             {
               "$ref": "#/$defs/ConnectorIdempotencyProfile"
@@ -368,10 +300,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional remote idempotency and receipt contract."
         },
         "lifecycle": {
-          "description": "Optional source document version and lifecycle contract.",
           "anyOf": [
             {
               "$ref": "#/$defs/ConnectorLifecycleProfile"
@@ -379,58 +311,59 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional source document version and lifecycle contract."
         },
         "mergeProfiles": {
           "description": "Child tables that this command may merge by declared ownership.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ConnectorChildMergeProfile"
-          }
+          },
+          "type": "array"
         },
         "method": {
-          "description": "HTTP verb used for this command.",
-          "$ref": "#/$defs/HttpMethod"
+          "$ref": "#/$defs/HttpMethod",
+          "description": "HTTP verb used for this command."
         },
         "operation": {
-          "description": "Closed source operation matched to ActionIR.",
-          "$ref": "#/$defs/ActionCommandOperation"
+          "$ref": "#/$defs/ActionCommandOperation",
+          "description": "Closed source operation matched to ActionIR."
         }
       },
-      "additionalProperties": false,
       "required": [
         "operation",
         "endpoint",
         "method"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorConflictCategory": {
       "description": "Typed conflict categories surfaced from a source response.",
       "oneOf": [
         {
+          "const": "duplicate",
           "description": "Source rejected a command because its idempotency key already exists.",
-          "type": "string",
-          "const": "duplicate"
+          "type": "string"
         },
         {
+          "const": "unique",
           "description": "Source rejected a declared unique-key constraint.",
-          "type": "string",
-          "const": "unique"
+          "type": "string"
         },
         {
+          "const": "version",
           "description": "Source rejected a stale optimistic version.",
-          "type": "string",
-          "const": "version"
+          "type": "string"
         }
       ]
     },
     "ConnectorConflictRule": {
+      "additionalProperties": false,
       "description": "A source-specific conflict response mapped to a stable connector outcome.",
-      "type": "object",
       "properties": {
         "category": {
-          "description": "Stable connector conflict category.",
-          "$ref": "#/$defs/ConnectorConflictCategory"
+          "$ref": "#/$defs/ConnectorConflictCategory",
+          "description": "Stable connector conflict category."
         },
         "errorType": {
           "description": "Optional source error type discriminator.",
@@ -440,19 +373,21 @@
           ]
         },
         "status": {
-          "description": "HTTP status that activates this classification.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "HTTP status that activates this classification."
         }
       },
-      "additionalProperties": false,
       "required": [
         "status",
         "category"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorCursor": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Durable sync cursor over a declared resource.",
-      "type": "object",
       "properties": {
         "cursorId": {
           "type": "string"
@@ -464,24 +399,24 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "cursorId",
         "resourceId",
         "storageKey"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorCustomStepHook": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "A capability-scoped custom step hook installed from an extension.",
-      "type": "object",
       "properties": {
         "errorSchema": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         },
         "extensionVersion": {
           "type": "string"
@@ -490,35 +425,32 @@
           "type": "string"
         },
         "inputSchema": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         },
         "installId": {
           "type": "string"
         },
         "outputSchema": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         },
         "requiredServices": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "scopeCapabilities": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         }
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
       },
       "required": [
         "hookId",
@@ -529,15 +461,16 @@
         "inputSchema",
         "outputSchema",
         "errorSchema"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorIdempotencyProfile": {
+      "additionalProperties": false,
       "description": "Declarative remote idempotency contract for one command capability.",
-      "type": "object",
       "properties": {
         "createLookup": {
-          "description": "Lookup used to reconcile a create by its unique idempotency key.",
-          "$ref": "#/$defs/ConnectorLookup"
+          "$ref": "#/$defs/ConnectorLookup",
+          "description": "Lookup used to reconcile a create by its unique idempotency key."
         },
         "headerName": {
           "description": "Optional header carrying the key on writes and reconciliation reads.",
@@ -558,32 +491,32 @@
           "type": "string"
         },
         "receipt": {
-          "description": "Child-table receipt columns and parent linkage.",
-          "$ref": "#/$defs/ConnectorReceiptContract"
+          "$ref": "#/$defs/ConnectorReceiptContract",
+          "description": "Child-table receipt columns and parent linkage."
         },
         "receiptLookup": {
-          "description": "Lookup used to find a prior immutable receipt, globally or for a target.",
-          "$ref": "#/$defs/ConnectorLookup"
+          "$ref": "#/$defs/ConnectorLookup",
+          "description": "Lookup used to find a prior immutable receipt, globally or for a target."
         }
       },
-      "additionalProperties": false,
       "required": [
         "keyField",
         "receipt",
         "createLookup",
         "receiptLookup"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorKeysetProfile": {
+      "additionalProperties": false,
       "description": "Typed HTTP query and ordering contract for a keyset resource sweep.",
-      "type": "object",
       "properties": {
         "fields": {
           "description": "Fields requested from the source.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "fieldsParam": {
           "description": "Query parameter carrying projected fields.",
@@ -606,8 +539,8 @@
           "type": "string"
         },
         "pageSize": {
-          "description": "Maximum number of rows per source page.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Maximum number of rows per source page."
         },
         "sizeParam": {
           "description": "Query parameter carrying maximum page size.",
@@ -622,7 +555,6 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "filtersParam",
         "orFilterParam",
@@ -634,15 +566,16 @@
         "tieBreakerField",
         "fields",
         "pageSize"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorLifecycleProfile": {
+      "additionalProperties": false,
       "description": "Numeric source-document lifecycle fields and statuses.",
-      "type": "object",
       "properties": {
         "cancelledStatus": {
-          "description": "Numeric status after cancellation.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Numeric status after cancellation."
         },
         "documentPath": {
           "description": "JSON Pointer to the source document in a response.",
@@ -653,23 +586,22 @@
           "type": "string"
         },
         "initialStatus": {
-          "description": "Numeric status for a newly created/initial document.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Numeric status for a newly created/initial document."
         },
         "statusField": {
           "description": "Numeric document status field.",
           "type": "string"
         },
         "submittedStatus": {
-          "description": "Numeric status after submit.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Numeric status after submit."
         },
         "versionField": {
           "description": "Version field used for optimistic mutation guards.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "documentPath",
         "identityField",
@@ -678,11 +610,12 @@
         "initialStatus",
         "submittedStatus",
         "cancelledStatus"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorLookup": {
+      "additionalProperties": false,
       "description": "Configured query used to find existing records or receipts.",
-      "type": "object",
       "properties": {
         "endpoint": {
           "description": "Relative request endpoint, with optional path bindings.",
@@ -690,10 +623,10 @@
         },
         "fields": {
           "description": "Projection fields to request from the source.",
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "fieldsParam": {
           "description": "Query parameter carrying the serialized field projection.",
@@ -701,10 +634,10 @@
         },
         "filters": {
           "description": "Declared filters evaluated for each reconciliation context.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ConnectorLookupFilter"
-          }
+          },
+          "type": "array"
         },
         "filtersParam": {
           "description": "Query parameter carrying the serialized filters array.",
@@ -719,11 +652,10 @@
           "type": "string"
         },
         "maxResults": {
-          "description": "Maximum number of results needed to detect ambiguity.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Maximum number of results needed to detect ambiguity."
         }
       },
-      "additionalProperties": false,
       "required": [
         "endpoint",
         "itemsPath",
@@ -732,11 +664,12 @@
         "fieldsParam",
         "limitParam",
         "maxResults"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorLookupFilter": {
+      "additionalProperties": false,
       "description": "One equality filter in a configured lookup. When `entity` is present, the\nquery encoder emits the four-element child-table tuple; otherwise it emits\na normal three-element filter tuple.",
-      "type": "object",
       "properties": {
         "entity": {
           "description": "Optional child doctype prefix for source-specific child-table filters.",
@@ -750,58 +683,58 @@
           "type": "string"
         },
         "operator": {
+          "default": "=",
           "description": "Filter operator; defaults to equality.",
-          "type": "string",
-          "default": "="
+          "type": "string"
         },
         "value": {
-          "description": "Runtime context member used as the filter value.",
-          "$ref": "#/$defs/ConnectorLookupValue"
+          "$ref": "#/$defs/ConnectorLookupValue",
+          "description": "Runtime context member used as the filter value."
         }
       },
-      "additionalProperties": false,
       "required": [
         "field",
         "value"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorLookupValue": {
       "description": "Runtime value inserted into a declarative lookup filter.",
       "oneOf": [
         {
+          "const": "idempotency_key",
           "description": "Stable command idempotency key.",
-          "type": "string",
-          "const": "idempotency_key"
+          "type": "string"
         },
         {
+          "const": "operation",
           "description": "Operation name such as `create` or `cancel`.",
-          "type": "string",
-          "const": "operation"
+          "type": "string"
         },
         {
+          "const": "action_id",
           "description": "Action identifier.",
-          "type": "string",
-          "const": "action_id"
+          "type": "string"
         },
         {
+          "const": "document_type",
           "description": "Target source doctype.",
-          "type": "string",
-          "const": "document_type"
+          "type": "string"
         },
         {
+          "const": "target_name",
           "description": "Target source document name; omitted for global lookup.",
-          "type": "string",
-          "const": "target_name"
+          "type": "string"
         },
         {
+          "const": "parent_type",
           "description": "Parent doctype for a receipt row.",
-          "type": "string",
-          "const": "parent_type"
+          "type": "string"
         },
         {
+          "const": "parent_field",
           "description": "Parent child-table field for a receipt row.",
-          "type": "string",
-          "const": "parent_field"
+          "type": "string"
         }
       ]
     },
@@ -809,12 +742,14 @@
       "description": "One source-path-to-object mapping over a declared resource.",
       "oneOf": [
         {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "description": "Map a source value onto an object field.",
-          "type": "object",
           "properties": {
             "kind": {
-              "type": "string",
-              "const": "field"
+              "const": "field",
+              "type": "string"
             },
             "resourceId": {
               "type": "string"
@@ -829,27 +764,27 @@
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "resourceId",
             "sourcePath",
             "targetObjectKind",
             "targetField"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "description": "Map a source value onto an object's external identity.",
-          "type": "object",
           "properties": {
             "externalSource": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "external_id"
+              "const": "external_id",
+              "type": "string"
             },
             "resourceId": {
               "type": "string"
@@ -861,16 +796,14 @@
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "resourceId",
             "sourcePath",
             "targetObjectKind",
             "externalSource"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
@@ -878,20 +811,20 @@
       "description": "Pagination numbering convention for a paginated resource.",
       "oneOf": [
         {
+          "const": "page",
           "description": "The parameter is a one-based page number (the default for older roots).",
-          "type": "string",
-          "const": "page"
+          "type": "string"
         },
         {
+          "const": "offset",
           "description": "The parameter is a zero-based row offset.",
-          "type": "string",
-          "const": "offset"
+          "type": "string"
         }
       ]
     },
     "ConnectorReceiptContract": {
+      "additionalProperties": false,
       "description": "Receipt child-table schema and the columns needed for lookup and recovery.",
-      "type": "object",
       "properties": {
         "actionIdField": {
           "description": "Optional child row field storing the action id.",
@@ -957,7 +890,6 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "doctype",
         "tableField",
@@ -966,13 +898,16 @@
         "parentField",
         "parentTypeField",
         "parentTableField"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorResource": {
       "description": "One source resource the connector reads.",
       "oneOf": [
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "endpoint": {
               "type": "string"
@@ -981,8 +916,8 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "paginated"
+              "const": "paginated",
+              "type": "string"
             },
             "method": {
               "$ref": "#/$defs/HttpMethod"
@@ -992,7 +927,6 @@
               "type": "boolean"
             },
             "pageMode": {
-              "description": "Numbering convention; omitted roots default to one-based pages.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/ConnectorPageMode"
@@ -1000,13 +934,13 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Numbering convention; omitted roots default to one-based pages."
             },
             "pageParam": {
               "type": "string"
             },
             "pageSize": {
-              "description": "Declared page size, used for requests and short-page exhaustion.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/WholeNumber"
@@ -1014,13 +948,13 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Declared page size, used for requests and short-page exhaustion."
             },
             "pageSizeParam": {
               "type": "string"
             },
             "pageStart": {
-              "description": "Starting page number or row offset; defaults by `pageMode`.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/WholeNumber"
@@ -1028,21 +962,19 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Starting page number or row offset; defaults by `pageMode`."
             },
             "queryParams": {
-              "description": "Fixed query parameters declared by the source profile. String\nvalues may contain `{doctype}` and `{name}` bindings.",
-              "type": "object",
               "additionalProperties": {
                 "type": "string"
-              }
+              },
+              "description": "Fixed query parameters declared by the source profile. String\nvalues may contain `{doctype}` and `{name}` bindings.",
+              "type": "object"
             },
             "resourceId": {
               "type": "string"
             }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
           },
           "required": [
             "kind",
@@ -1051,10 +983,13 @@
             "method",
             "pageParam",
             "itemsPath"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "cursorParam": {
               "type": "string"
@@ -1066,8 +1001,8 @@
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "cursor"
+              "const": "cursor",
+              "type": "string"
             },
             "missingItemsIsEmpty": {
               "description": "Treat a missing item path as an empty page. A present non-array\nvalue is always an invalid response.",
@@ -1077,18 +1012,15 @@
               "type": "string"
             },
             "queryParams": {
-              "description": "Fixed source query parameters; values may include path bindings.",
-              "type": "object",
               "additionalProperties": {
                 "type": "string"
-              }
+              },
+              "description": "Fixed source query parameters; values may include path bindings.",
+              "type": "object"
             },
             "resourceId": {
               "type": "string"
             }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
           },
           "required": [
             "kind",
@@ -1097,10 +1029,13 @@
             "cursorParam",
             "nextCursorPath",
             "itemsPath"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "endpoint": {
               "type": "string"
@@ -1109,7 +1044,6 @@
               "type": "string"
             },
             "keyset": {
-              "description": "Optional compound-key paging contract for safe delta scans.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/ConnectorKeysetProfile"
@@ -1117,22 +1051,23 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Optional compound-key paging contract for safe delta scans."
             },
             "kind": {
-              "type": "string",
-              "const": "delta"
+              "const": "delta",
+              "type": "string"
             },
             "missingItemsIsEmpty": {
               "description": "Treat a missing item path as an empty page. A present non-array\nvalue is always an invalid response.",
               "type": "boolean"
             },
             "queryParams": {
-              "description": "Fixed source query parameters; values may include path bindings.",
-              "type": "object",
               "additionalProperties": {
                 "type": "string"
-              }
+              },
+              "description": "Fixed source query parameters; values may include path bindings.",
+              "type": "object"
             },
             "resourceId": {
               "type": "string"
@@ -1144,9 +1079,6 @@
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "resourceId",
@@ -1154,17 +1086,20 @@
             "sinceParam",
             "updatedAtPath",
             "itemsPath"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "eventType": {
               "type": "string"
             },
             "kind": {
-              "type": "string",
-              "const": "webhook"
+              "const": "webhook",
+              "type": "string"
             },
             "payloadPath": {
               "type": "string"
@@ -1173,58 +1108,56 @@
               "type": "string"
             }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
           "required": [
             "kind",
             "resourceId",
             "eventType",
             "payloadPath"
-          ]
+          ],
+          "type": "object"
         },
         {
-          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
           "properties": {
             "columns": {
-              "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "type": "array"
             },
             "delimiter": {
               "$ref": "#/$defs/CsvDelimiter"
             },
             "kind": {
-              "type": "string",
-              "const": "csv_import"
+              "const": "csv_import",
+              "type": "string"
             },
             "resourceId": {
               "type": "string"
             }
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
           },
           "required": [
             "kind",
             "resourceId",
             "delimiter",
             "columns"
-          ]
+          ],
+          "type": "object"
         }
       ]
     },
     "ConnectorSupportedVersions": {
+      "additionalProperties": false,
       "description": "Runtime check that the remote source reports a supported set of app majors.",
-      "type": "object",
       "properties": {
         "components": {
           "description": "Allowed major versions for each reported application.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/ConnectorVersionComponent"
-          }
+          },
+          "type": "array"
         },
         "endpoint": {
           "description": "Relative endpoint used to read source versions.",
@@ -1239,17 +1172,17 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "endpoint",
         "responsePath",
         "components",
         "requireMatchingMajors"
-      ]
+      ],
+      "type": "object"
     },
     "ConnectorVersionComponent": {
+      "additionalProperties": false,
       "description": "One source application and its accepted major versions.",
-      "type": "object",
       "properties": {
         "app": {
           "description": "Source application's reported name (for example `frappe`).",
@@ -1257,86 +1190,86 @@
         },
         "majors": {
           "description": "Accepted numeric major versions.",
-          "type": "array",
           "items": {
             "$ref": "#/$defs/WholeNumber"
-          }
+          },
+          "type": "array"
         }
       },
-      "additionalProperties": false,
       "required": [
         "app",
         "majors"
-      ]
+      ],
+      "type": "object"
     },
     "CsvDelimiter": {
       "description": "Field delimiter of a CSV import.",
-      "type": "string",
       "enum": [
         ",",
         ";",
         "\t"
-      ]
+      ],
+      "type": "string"
     },
     "DeadLetterPolicy": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Where records that keep failing go.",
-      "type": "object",
       "properties": {
         "maxFailures": {
-          "description": "Positive failure count before a record is dead-lettered.",
-          "$ref": "#/$defs/WholeNumber"
+          "$ref": "#/$defs/WholeNumber",
+          "description": "Positive failure count before a record is dead-lettered."
         },
         "route": {
           "$ref": "#/$defs/DeadLetterRoute"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "maxFailures",
         "route"
-      ]
+      ],
+      "type": "object"
     },
     "DeadLetterRoute": {
       "description": "Dead-letter destinations.",
-      "type": "string",
       "enum": [
         "ledger",
         "queue"
-      ]
+      ],
+      "type": "string"
     },
     "HttpMethod": {
       "description": "HTTP method of a paginated resource.",
       "oneOf": [
         {
+          "const": "GET",
           "description": "Read or call using HTTP GET.",
-          "type": "string",
-          "const": "GET"
+          "type": "string"
         },
         {
+          "const": "POST",
           "description": "Create or call using HTTP POST.",
-          "type": "string",
-          "const": "POST"
+          "type": "string"
         },
         {
+          "const": "PUT",
           "description": "Replace/update a source resource using HTTP PUT.",
-          "type": "string",
-          "const": "PUT"
+          "type": "string"
         },
         {
+          "const": "DELETE",
           "description": "Delete or cancel a source resource using HTTP DELETE.",
-          "type": "string",
-          "const": "DELETE"
+          "type": "string"
         }
       ]
     },
     "IrVersion01": {
       "description": "The only IR `0.1` version literal of the connector, widget, customization,\npolicy, derived, and setting roots and of ontology business packs.",
-      "type": "string",
       "enum": [
         "0.1"
-      ]
+      ],
+      "type": "string"
     },
     "JsonValue": {
       "anyOf": [
@@ -1347,37 +1280,39 @@
           "type": "boolean"
         },
         {
-          "type": "number",
-          "format": "double"
+          "format": "double",
+          "type": "number"
         },
         {
           "type": "string"
         },
         {
-          "type": "array",
           "items": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "array"
         },
         {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/JsonValue"
-          }
+          },
+          "type": "object"
         }
       ]
     },
     "ProposalActor": {
       "description": "Who proposed a definition.",
-      "type": "string",
       "enum": [
         "agent",
         "user"
-      ]
+      ],
+      "type": "string"
     },
     "ProposalMetadata": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
       "description": "Preview-proposal metadata carried by agent- or user-proposed connector and\nwidget definitions.",
-      "type": "object",
       "properties": {
         "mode": {
           "$ref": "#/$defs/ProposalMode"
@@ -1392,27 +1327,92 @@
           "type": "string"
         }
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/JsonValue"
-      },
       "required": [
         "mode",
         "proposedBy"
-      ]
+      ],
+      "type": "object"
     },
     "ProposalMode": {
       "description": "How a proposal may be applied. Only previews exist today.",
-      "type": "string",
       "enum": [
         "preview"
-      ]
+      ],
+      "type": "string"
     },
     "WholeNumber": {
       "description": "A non-negative integral JSON number.\n\nIR JSON numbers are binary64 ([`JsonValue::Number`]), so a count written\nas `3` and one decoded as `3.0` are the same value. This accepts any\nintegral, non-negative number up to 2^53 (the exact-integer range of\nbinary64), matching the validators' `fract() == 0.0` checks; each member's\nlower bound stays a checker rule.",
-      "type": "integer",
       "format": "uint64",
       "maximum": 9007199254740992,
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "auth": {
+      "$ref": "#/$defs/ConnectorAuth"
+    },
+    "commands": {
+      "items": {
+        "$ref": "#/$defs/ConnectorCommand"
+      },
+      "type": "array"
+    },
+    "connectorVersion": {
+      "$ref": "#/$defs/IrVersion01"
+    },
+    "cursor": {
+      "$ref": "#/$defs/ConnectorCursor"
+    },
+    "customStepHookIds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "customStepHooks": {
+      "items": {
+        "$ref": "#/$defs/ConnectorCustomStepHook"
+      },
+      "type": "array"
+    },
+    "deadLetterPolicy": {
+      "$ref": "#/$defs/DeadLetterPolicy"
+    },
+    "extensions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Reserved extension slots keyed by `<name>/<semver>`.",
+      "type": "object"
+    },
+    "mappings": {
+      "items": {
+        "$ref": "#/$defs/ConnectorMapping"
+      },
+      "type": "array"
+    },
+    "proposal": {
+      "$ref": "#/$defs/ProposalMetadata"
+    },
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/ConnectorResource"
+      },
+      "type": "array"
+    },
+    "supportedVersions": {
+      "$ref": "#/$defs/ConnectorSupportedVersions"
+    }
+  },
+  "required": [
+    "connectorVersion",
+    "auth",
+    "resources",
+    "mappings"
+  ],
+  "title": "ConnectorPayload",
+  "type": "object"
 }

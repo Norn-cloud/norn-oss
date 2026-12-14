@@ -237,10 +237,10 @@ pub(crate) struct ExplicitScope<'a> {
     pub(crate) env: Option<&'a str>,
 }
 
-pub(super) struct NornAppManifest {
-    pub(super) sources: Vec<PathBuf>,
-    pub(super) org_id: Option<String>,
-    pub(super) environment_id: Option<String>,
+pub(crate) struct NornAppManifest {
+    pub(crate) sources: Vec<PathBuf>,
+    pub(crate) org_id: Option<String>,
+    pub(crate) environment_id: Option<String>,
 }
 
 enum JsonSourceEntry {
@@ -263,7 +263,7 @@ pub(super) struct CompileSourceOptions<'a> {
     pub(super) provenance_root: Option<&'a Path>,
 }
 
-pub(super) fn read_norn_manifest_from_dir(
+pub(crate) fn read_norn_manifest_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<Option<NornAppManifest>, String> {

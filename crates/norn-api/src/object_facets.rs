@@ -334,6 +334,7 @@ pub fn get_object_facets_within<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn row(status: Option<&str>) -> BTreeMap<String, RuntimeValue> {
@@ -343,21 +344,23 @@ mod tests {
             .collect()
     }
 
-    proptest::proptest! {
-        /// A property is free text exactly when it has a long value, or when three or more
-        /// counted rows each hold a different value; any shared short value keeps it a category.
-        #[test]
-        fn free_text_is_long_or_one_value_per_row(values in proptest::collection::vec(proptest::option::of("[a-c]{1,2}"), 0..9), long in proptest::bool::ANY) {
-            let mut rows: Vec<BTreeMap<String, RuntimeValue>> = values.iter().map(|value| row(value.as_deref())).collect();
-            if long { rows.push(row(Some(&"x".repeat(MAX_CATEGORY_CHARS + 1)))); }
-            let mut facet = FacetCounts::default();
-            for values in &rows {
-                facet.add(values.get("status"), false);
-            }
-            let present: Vec<&String> = values.iter().flatten().collect();
-            let distinct: BTreeSet<&String> = present.iter().copied().collect();
-            let expected = long || (rows.len() >= 3 && present.len() >= 3 && distinct.len() == present.len());
-            proptest::prop_assert_eq!(facet.free_text(), expected);
+    #[hegel::test(crate::hegel_cases(256))]
+    fn free_text_is_long_or_one_value_per_row(tc: hegel::TestCase) {
+        let values = tc.draw(gs::vecs(gs::optional(gs::from_regex("[a-c]{1,2}"))).max_size(8));
+        let long = tc.draw(gs::booleans());
+        let mut rows: Vec<BTreeMap<String, RuntimeValue>> =
+            values.iter().map(|value| row(value.as_deref())).collect();
+        if long {
+            rows.push(row(Some(&"x".repeat(MAX_CATEGORY_CHARS + 1))));
         }
+        let mut facet = FacetCounts::default();
+        for values in &rows {
+            facet.add(values.get("status"), false);
+        }
+        let present: Vec<&String> = values.iter().flatten().collect();
+        let distinct: BTreeSet<&String> = present.iter().copied().collect();
+        let expected =
+            long || (rows.len() >= 3 && present.len() >= 3 && distinct.len() == present.len());
+        assert_eq!(facet.free_text(), expected);
     }
 }

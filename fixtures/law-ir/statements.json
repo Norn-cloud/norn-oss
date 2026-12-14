@@ -11,7 +11,7 @@
       "rationale": "No order ships unpaid.",
       "severity": "error"
     },
-    "sentence": "In {\"objectTypes\":[\"erpnext.SalesOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.SalesOrder\" shall never satisfy \"self.status == 'shipped' and self.paid == false\"",
+    "sentence": "In {\"objectTypes\":[\"erpnext.SalesOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.SalesOrder\" shall never satisfy {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"status\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"open\",\"shipped\"]}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"enum\",\"value\":\"shipped\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"shipped\"]}},{\"id\":2,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}},{\"id\":7,\"op\":{\"cond\":2,\"kind\":\"if\",\"otherwise\":{\"lets\":[{\"id\":6,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"bool\",\"value\":false}},\"ty\":{\"kind\":\"bool\"}}],\"result\":6},\"then\":{\"lets\":[{\"id\":3,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"paid\"}},\"ty\":{\"kind\":\"bool\"}},{\"id\":4,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"bool\",\"value\":false}},\"ty\":{\"kind\":\"bool\"}},{\"id\":5,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":3,\"rhs\":4},\"ty\":{\"kind\":\"bool\"}}],\"result\":5}},\"ty\":{\"kind\":\"bool\"}}],\"result\":7},\"params\":[]}",
     "statementVersion": "0.1"
   },
   {
@@ -26,7 +26,7 @@
       "rationale": "Approved PO amount never changes from the exact approval snapshot.",
       "severity": "error"
     },
-    "sentence": "In {\"objectTypes\":[\"erpnext.PurchaseOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, When \"self.status == 'approved'\", \"erpnext.PurchaseOrder\" shall never satisfy \"self.amount != self.approved_amount\"",
+    "sentence": "In {\"objectTypes\":[\"erpnext.PurchaseOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, When {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"status\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"approved\",\"draft\"]}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"enum\",\"value\":\"approved\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"approved\"]}},{\"id\":2,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]}, \"erpnext.PurchaseOrder\" shall never satisfy {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"amount\"}},\"ty\":{\"hi\":\"9223372036854775807\",\"kind\":\"int\",\"lo\":\"-9223372036854775808\"}},{\"id\":1,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"approved_amount\"}},\"ty\":{\"hi\":\"9223372036854775807\",\"kind\":\"int\",\"lo\":\"-9223372036854775808\"}},{\"id\":2,\"op\":{\"fun\":\"ne\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]}",
     "statementVersion": "0.1"
   },
   {
@@ -41,7 +41,7 @@
       "rationale": "Every request eventually reaches a terminal state within 30 days.",
       "severity": "error"
     },
-    "sentence": "In {\"commitments\":[\"erpnext.Request\"],\"objectTypes\":[\"erpnext.Request\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.Request\" shall eventually satisfy \"self.status == 'accepted' or self.status == 'rejected'\" within \"2592000000\" ms",
+    "sentence": "In {\"commitments\":[\"erpnext.Request\"],\"objectTypes\":[\"erpnext.Request\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.Request\" shall eventually satisfy {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"status\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"accepted\",\"rejected\",\"requested\"]}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"enum\",\"value\":\"accepted\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"accepted\"]}},{\"id\":2,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}},{\"id\":7,\"op\":{\"cond\":2,\"kind\":\"if\",\"otherwise\":{\"lets\":[{\"id\":4,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"status\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"accepted\",\"rejected\",\"requested\"]}},{\"id\":5,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"enum\",\"value\":\"rejected\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"rejected\"]}},{\"id\":6,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":4,\"rhs\":5},\"ty\":{\"kind\":\"bool\"}}],\"result\":6},\"then\":{\"lets\":[{\"id\":3,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"bool\",\"value\":true}},\"ty\":{\"kind\":\"bool\"}}],\"result\":3}},\"ty\":{\"kind\":\"bool\"}}],\"result\":7},\"params\":[]} within \"2592000000\" ms",
     "statementVersion": "0.1"
   },
   {
@@ -56,7 +56,7 @@
       "rationale": "An order stays open until paid (strong until).",
       "severity": "error"
     },
-    "sentence": "In {\"objectTypes\":[\"erpnext.SalesOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.SalesOrder\" shall until \"self.paid == true\" satisfy \"self.status == 'open'\"",
+    "sentence": "In {\"objectTypes\":[\"erpnext.SalesOrder\"],\"root\":{\"id\":\"erpnext\",\"kind\":\"app\"}}, \"erpnext.SalesOrder\" shall until {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"paid\"}},\"ty\":{\"kind\":\"bool\"}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"bool\",\"value\":true}},\"ty\":{\"kind\":\"bool\"}},{\"id\":2,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]} satisfy {\"body\":{\"lets\":[{\"id\":0,\"op\":{\"kind\":\"read\",\"path\":{\"alias\":\"self\",\"property\":\"status\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"open\",\"shipped\"]}},{\"id\":1,\"op\":{\"kind\":\"const\",\"value\":{\"kind\":\"enum\",\"value\":\"open\"}},\"ty\":{\"kind\":\"enum\",\"values\":[\"open\"]}},{\"id\":2,\"op\":{\"fun\":\"eq\",\"kind\":\"bin\",\"lhs\":0,\"rhs\":1},\"ty\":{\"kind\":\"bool\"}}],\"result\":2},\"params\":[]}",
     "statementVersion": "0.1"
   },
   {

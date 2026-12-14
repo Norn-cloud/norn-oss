@@ -19,9 +19,76 @@
       "description": "The value view of an economic event: one signed amount on one account. A positive amount is a debit and a negative one a credit; the side is presentation only and is never stored. The effects posted together balance (core.law.value_conservation).",
       "invariants": [
         {
-          "expression": "self.amount != 0",
+          "classification": "integrity",
           "id": "non_zero_amount",
-          "message": "A ledger effect amount must be non-zero."
+          "message": "A ledger effect amount must be non-zero.",
+          "rule": {
+            "output": {
+              "kind": "bool"
+            },
+            "params": {},
+            "program": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "self",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "decimal",
+                        "value": "0"
+                      }
+                    },
+                    "ty": {
+                      "hi": "79228162514264337593543.950335",
+                      "kind": "decimal",
+                      "lo": "-79228162514264337593543.950335",
+                      "scale": 6
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "fun": "ne",
+                      "kind": "bin",
+                      "lhs": 0,
+                      "rhs": 1
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  }
+                ],
+                "result": 2
+              },
+              "params": []
+            },
+            "ruleId": "non_zero_amount",
+            "ruleVersion": "3",
+            "slice": [
+              {
+                "key": "triggerObject",
+                "name": "self",
+                "objectType": "core.LedgerEffect"
+              }
+            ]
+          }
         }
       ],
       "links": [

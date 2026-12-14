@@ -4,7 +4,7 @@
 //! A question over a native-only type has an empty [`RequiredSources`] set and
 //! keeps native-only `Exact` behavior. When one or more installed `Mapping`
 //! artifacts target the question's grain (or its subtypes/supertypes or linked
-//! time target), [`CellStore::required_sources_for_plan_at`] derives every
+//! time target), [`HostStore::required_sources_for_plan_at`] derives every
 //! required `(source, dataset)` pair from the definitions and `source.Connection`
 //! objects active at that frontier (never reading live connections during
 //! historical evaluation). [`evaluate_freshness`] fails closed to
@@ -31,7 +31,7 @@ pub(crate) use self::mapping_bindings::{init_mapping_binding_table, record_mappi
 use super::{AsOfReader, Freshness, Frontier, QueryContext, Watermark};
 use crate::engine::SqlEngine;
 use crate::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
-use crate::{CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, ObjectRecord};
+use crate::{CellError, HostStore, KnowledgeCutoff, MAIN_WORLD, ObjectRecord};
 
 /// Internal host-written sync-report mapping; never an external pull feed.
 const HOST_REPORT_MAPPING: &str = "norn.connect.mapping";
@@ -460,7 +460,7 @@ fn bindings_to_required(bindings: &RequiredBindings) -> RequiredSources {
     RequiredSources(out)
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     fn has_connection_type(&self) -> bool {
         self.model()
             .object_types()

@@ -7,7 +7,7 @@ use norn_kernel::{FactKey, FactVersion, PredicateObject, PredicateQuery};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::MAIN_WORLD;
 
 /// The slice profile's canonical byte ceiling, the read bound for a predicate
@@ -25,7 +25,7 @@ pub(crate) fn slice_bytes() -> u64 {
 /// of stored candidate bytes; a larger type is an incomplete enumeration
 /// (`None`), which fails the read closed.
 pub(crate) fn predicate_objects<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     predicate: &PredicateQuery,
     limit: usize,
     max_bytes: u64,

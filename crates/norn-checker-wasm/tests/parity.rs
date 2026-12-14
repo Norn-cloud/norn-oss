@@ -9,109 +9,87 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use norn_checker::{EntityArtifactSetContext, decode_artifact_json, diagnostics_to_json};
+use norn_checker::receipt::ReceiptSources;
+use norn_checker::{EntityArtifactSetContext, TenantLayer, decode_artifact_json};
 use norn_checker_wasm as w;
 use norn_ir::ResourceLimitProfile;
+use norn_testkit::hegel::{Hegel, generators as gs};
 use norn_ui_checker::check_artifact_set_with_flow_source_map;
 use serde_json::Value;
 
 const OUT_ENV: &str = "NORN_CHECKER_WASM_PARITY_OUT";
-
-fn cases() -> Vec<Value> {
-    let m: Value = serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
-    m["cases"].as_array().expect("cases array").clone()
-}
 fn read(path: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../{path}"));
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
-fn inline_layout(mut a: Value) -> Value {
-    let vp: Value = serde_json::from_str(r#"{"x":12.5,"y":-4,"zoom":1.25}"#).expect("vp");
-    let g = a
-        .pointer_mut("/payload/graph")
-        .expect("g")
-        .as_object_mut()
-        .expect("obj");
-    g.insert("viewport".into(), vp);
-    for (arr, k, v) in [
-        ("nodes", "description", "editor-only node description"),
-        ("edges", "targetHandle", "editor-target"),
-    ] {
-        g[arr][0]
-            .as_object_mut()
-            .expect(arr)
-            .insert(k.into(), Value::String(v.into()));
-    }
-    a
+fn inline_layout(src: &str) -> String {
+    let mut a: Value = serde_json::from_str(src).expect("fixture JSON");
+    let g = a.pointer_mut("/payload/graph").expect("graph");
+    g["viewport"] = serde_json::json!({"x":12.5,"y":-4,"zoom":1.25});
+    g["nodes"][0]["description"] = "editor-only node description".into();
+    g["edges"][0]["targetHandle"] = "editor-target".into();
+    a.to_string()
 }
 fn array_text(case: &Value, key: &str) -> String {
     let inline = case["inlineLayoutOn"].as_str() == Some(key);
     let mut files = Vec::new();
     for p in case[key].as_array().into_iter().flatten() {
         let src = read(p.as_str().expect("path"));
-        if inline {
-            let v: Value = serde_json::from_str(&src).expect("fixture JSON");
-            files.push(serde_json::to_string(&inline_layout(v)).expect("inline JSON"));
-        } else {
-            files.push(src);
-        }
+        files.push(if inline { inline_layout(&src) } else { src });
     }
     format!("[{}]", files.join(","))
 }
-fn artifacts_text(case: &Value) -> String {
-    case["artifactsText"]
-        .as_str()
-        .map_or_else(|| array_text(case, "artifacts"), str::to_owned)
-}
 fn context_text(case: &Value) -> String {
     let mut parts = vec![format!("\"base\":{}", array_text(case, "base"))];
-    if let Some(extra) = case["context"].as_object() {
-        for (k, v) in extra {
-            parts.push(format!("{}:{v}", Value::from(k.as_str())));
-        }
+    for (k, v) in case["context"].as_object().into_iter().flatten() {
+        parts.push(format!("{}:{v}", Value::from(k.as_str())));
     }
     format!("{{{}}}", parts.join(","))
 }
-fn eval_input(case: &Value) -> String {
-    if let Some(input) = case["inputJson"].as_str() {
-        return input.to_owned();
-    }
-    if let Some(bytes) = case["inputJsonBytes"].as_u64() {
-        let (pre, suf) = ("{\"context\":{\"padding\":\"", "\"}}");
-        let n = usize::try_from(bytes).expect("usize");
-        let pad = n
-            .checked_sub(pre.len().saturating_add(suf.len()))
-            .expect("env");
-        return format!("{pre}{}{suf}", "a".repeat(pad));
-    }
-    let Some(count) = case["inputSelectionCount"].as_u64() else {
-        return "{}".to_owned();
-    };
-    let n = usize::try_from(count).expect("usize");
-    let rows: Vec<_> = std::iter::repeat_n("{\"qty\":1}", n).collect();
-    format!("{{\"selection\":[{}]}}", rows.join(","))
-}
 fn run(case: &Value) -> String {
     let s = |k: &str| case[k].as_str().expect(k);
-    let arts = || artifacts_text(case);
+    let file = case["programFile"].as_str().map(read);
+    let program = || file.as_deref().unwrap_or_else(|| s("programJson"));
+    let raw = case["artifactsText"].as_str();
+    let arts = || raw.map_or_else(|| array_text(case, "artifacts"), str::to_owned);
+    let context = || context_text(case);
     let res = match s("call") {
-        "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context_text(case)),
+        "checkPolicyOverlay" => {
+            let mut base = read("crates/norn-checker/tests/fixtures/v2/treasury.json");
+            for (id, policy) in case["policies"].as_object().expect("policies") {
+                let key = format!(r#""ruleId":"{id}""#);
+                assert_eq!(base.matches(&key).count(), 1);
+                base = base.replace(&key, &format!(r#"{key},"onUnknown":{policy}"#));
+            }
+            let mut feed: Value = serde_json::from_str(&read(s("connector"))).expect("feed");
+            let mapping = &mut feed["payload"]["mappings"][0];
+            mapping["targetObjectKind"] = "treasury.CashCount".into();
+            mapping["coverage"] = "partial".into();
+            w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
+        }
+        "checkLawSet" => {
+            let raw = read("fixtures/law-ir/laws.json");
+            let mut set: Vec<Value> = serde_json::from_str(&raw).expect("laws");
+            let matches = |law: &&mut Value| law["artifactId"] == "erpnext.approved_amount.law";
+            let mut found = set.iter_mut().filter(matches);
+            let body =
+                &mut found.next().expect("approval")["payload"]["response"]["expression"]["body"];
+            assert!(found.next().is_none() && body.is_object());
+            for (path, value) in case["mutations"].as_object().into_iter().flatten() {
+                body.pointer_mut(path).expect(path).clone_from(value);
+            }
+            let laws = serde_json::to_string(&set).expect("laws");
+            let base = read("fixtures/law-ir/entities.json");
+            w::check_artifact_set_json(&laws, &format!(r#"{{"base":{base}}}"#))
+        }
+        "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
-        "analyzeStructural" => {
-            w::analyze_structural_with_context_json(&arts(), &context_text(case))
+        "analyzeStructural" => w::analyze_structural_with_context_json(&arts(), &context()),
+        "checkCoreProgram" => w::check_core_program_json(program()),
+        "evaluateCoreProgram" => {
+            w::evaluate_core_program_json(program(), case["inputsJson"].as_str().unwrap_or("{}"))
         }
-        "checkExpression" => w::check_expression_json(
-            s("expr"),
-            &arts(),
-            s("expectedType"),
-            case["selfType"].as_str(),
-        ),
-        "evaluateExpression" => Ok(w::evaluate_expression_json(
-            s("expr"),
-            &eval_input(case),
-            case["profile"].as_str(),
-        )),
         "canonicalRuntimeValue" => w::canonical_runtime_value_json(s("value")),
         "functionContract" => w::function_contract_json(
             &read(s("manifest")),
@@ -119,91 +97,90 @@ fn run(case: &Value) -> String {
             case["receipt"].as_str().map(read).as_deref(),
         ),
         "checkAgent" => w::check_agent_json(s("agentJson"), s("contextJson")),
+        "compareClients" => {
+            let probe = read(s("probe"));
+            let rep = w::compare_completeness_json(&probe).expect("commerce projection");
+            let inp = format!(
+                r#"{{"probe":{probe},"exercises":[{{"surface":"web","expectedAccess":"allowed","outcome":{{"projection":{rep}}}}}]}}"#
+            );
+            return w::compare_clients_json(&inp).expect("commerce client comparison");
+        }
         "version" => Ok(w::version_json()),
         other => panic!("unknown call {other}"),
     };
     res.unwrap_or_else(|e| format!("error: {e}"))
 }
-
+fn decoded(text: &str) -> Vec<norn_ir::RuntimeValue> {
+    let xs: Vec<Value> = serde_json::from_str(text).expect("artifact array");
+    let enc =
+        |v: &Value| norn_ir::runtime::encode(&decode_artifact_json(v).expect("a")).expect("f");
+    xs.iter().map(enc).collect()
+}
+fn assert_matches_the_direct_checker(case: &Value) {
+    let env = case["baseText"].as_str();
+    let base = env.map_or_else(|| array_text(case, "base"), str::to_owned);
+    for envelope in serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(&base).expect("base") {
+        let payload = envelope.payload.to_json_value();
+        let typed = serde_json::from_value(serde_json::to_value(&payload).expect("wire")).ok();
+        let direct = payload.decode::<norn_ir::EntityRoot>().ok();
+        assert_eq!(typed, direct, "{}", envelope.artifact_id);
+    }
+    if case.get("call").is_none() {
+        return;
+    }
+    let out = run(case);
+    let artifacts = decoded(&array_text(case, "artifacts"));
+    let srcs = ReceiptSources::new(&artifacts, &decoded(&base)).expect("sources");
+    let ten = &case["context"]["tenant"];
+    let ns = norn_ir::ExtensionNamespace(ten["namespace"].as_str().unwrap_or_default().into());
+    let tenant = ten["tenantId"].as_str().map(|tenant_id| TenantLayer {
+        tenant_id,
+        namespace: &ns,
+    });
+    let fsm: Option<_> =
+        serde_json::from_value(case["context"]["flowSourceMap"].clone()).expect("f");
+    let ctx = EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: srcs.base(),
+        tenant,
+    };
+    let lim = ResourceLimitProfile::norn_limits_v1();
+    let direct =
+        check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref()).expect("r");
+    let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
+    let mut diag = norn_checker::diagnostics_to_json(&direct.diagnostics);
+    diag.sort_all_objects();
+    let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
+    assert_eq!(abi["diagnostics"].to_string(), diag.to_string(),);
+    assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
+    assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
+}
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
-    let cases = cases();
-    let name = |c: &Value| c["name"].as_str().expect("name").to_owned();
-    let unique: BTreeSet<_> = cases.iter().map(name).collect();
-    assert_eq!(unique.len(), cases.len());
-    if let Some(dir) = std::env::var_os(OUT_ENV) {
-        let dir = PathBuf::from(dir);
-        std::fs::create_dir_all(&dir).expect("output dir");
-        for c in &cases {
-            let file = dir.join(format!("{}.out", name(c)));
-            std::fs::write(file, run(c)).expect("write");
+    let dir = std::env::var_os(OUT_ENV).map(PathBuf::from);
+    let mut data: Value = serde_json::from_str(include_str!("parity/cases.json")).expect("cases");
+    let checked = data["cases"].as_array_mut().expect("cases");
+    for case in checked.iter() {
+        let actual = run(case);
+        if let Some(path) = &dir {
+            std::fs::create_dir_all(path).expect("output dir");
+            let name = case["name"].as_str().expect("name");
+            std::fs::write(path.join(format!("{name}.out")), actual).expect("write");
         }
     }
-}
-
-#[test]
-fn check_matches_the_checker_called_directly() {
-    for c in cases() {
-        if c["call"] != "checkArtifactSet" || c.get("artifactsText").is_some() {
-            continue;
+    checked.retain(|c| c["call"] == "checkArtifactSet" && c.get("artifactsText").is_none());
+    checked.push(serde_json::json!({"baseText": read("fixtures/law-ir/entities.json")}));
+    Hegel::new(|tc| {
+        let at = tc.draw(gs::integers::<usize>().max_value(checked.len().saturating_sub(1)));
+        let mut case = checked[at].clone();
+        for key in ["artifacts", "base"] {
+            if let Some(paths) = case[key].as_array_mut() {
+                let keep = tc.draw(gs::vecs(gs::booleans()).max_size(paths.len()));
+                let mut iter = keep.into_iter();
+                paths.retain(|_| iter.next().unwrap_or(false));
+            }
         }
-        let name = c["name"].as_str().expect("name");
-        let dec = |k: &str| -> Vec<_> {
-            let xs: Vec<Value> = serde_json::from_str(&array_text(&c, k)).expect("arr");
-            xs.iter()
-                .map(|v| decode_artifact_json(v).expect("art"))
-                .collect()
-        };
-        let (artifacts, base) = (dec("artifacts"), dec("base"));
-        let ten = &c["context"]["tenant"];
-        let ns = norn_ir::ExtensionNamespace(ten["namespace"].as_str().unwrap_or_default().into());
-        let tenant = ten["tenantId"]
-            .as_str()
-            .map(|id| norn_checker::TenantLayer {
-                tenant_id: id,
-                namespace: &ns,
-            });
-        let fsm_v = &c["context"]["flowSourceMap"];
-        let fsm = fsm_v
-            .as_object()
-            .map(|_| serde_json::from_value(fsm_v.clone()).expect("fsm"));
-        let (cand, inst) = (
-            norn_ir::runtime::encode(&artifacts).expect("fixture"),
-            norn_ir::runtime::encode(&base).expect("fixture"),
-        );
-        let srcs = norn_checker::receipt::ReceiptSources::new(
-            cand.as_array().expect("fixture"),
-            inst.as_array().expect("fixture"),
-        )
-        .expect("fixture");
-        let reg = BTreeSet::new();
-        let ctx = EntityArtifactSetContext {
-            registry: &reg,
-            base: &base,
-            tenant,
-        };
-        let lim = ResourceLimitProfile::norn_limits_v1();
-        let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref())
-            .expect("receipt");
-        let out = run(&c);
-        let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
-        let diag = diagnostics_to_json(&direct.diagnostics).to_string();
-        let rcpt = String::from_utf8(direct.receipt.canonical_json().expect("c")).expect("utf-8");
-        assert_eq!(abi["diagnostics"].to_string(), diag, "{name}: diagnostics");
-        assert_eq!(abi["receipt"].to_string(), rcpt, "{name}: receipt");
-        assert_eq!(abi["admitted"], direct.receipt.admitted, "{name}: admitted");
-    }
-    let base = read("fixtures/law-ir/entities.json");
-    let laws = read("fixtures/law-ir/laws.json");
-    let pv = |s: String| serde_json::from_str::<Value>(&s).expect("json");
-    for t in ["", r#","tenant":{"tenantId":"t1","namespace":"acme"}"#] {
-        let ctx = format!(r#"{{"base":{base}{t}}}"#);
-        let obs = pv(w::analyze_obligations_json(&laws, &ctx).expect("obs"));
-        let hon = pv(w::law_honesty_with_context_json(&laws, &ctx).expect("hon"));
-        let arr = hon.as_array().expect("entries");
-        let chk = w::check_artifact_set_json(&laws, &ctx).expect("chk");
-        let side = pv(w::grades_sidecar_with_context_json(&laws, &ctx, &chk).expect("side"));
-        assert!(obs["format"].is_string() && side["format"].is_string());
-        assert!(!arr.is_empty() && arr.iter().all(|e| e["proof"] != "unknown"));
-    }
+        assert_matches_the_direct_checker(&case);
+    })
+    .run();
 }

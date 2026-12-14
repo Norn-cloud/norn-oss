@@ -12,7 +12,7 @@ use norn_ir::{
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
 use crate::model::Model;
-use crate::store::{CellStore, InstalledDefinitionInput, InstalledDefinitionSet};
+use crate::store::{HostStore, InstalledDefinitionInput, InstalledDefinitionSet};
 use crate::system::META;
 
 fn refused(reason: String) -> CellError {
@@ -203,8 +203,9 @@ pub(crate) fn check_active_model(
 }
 
 /// Refuse to serve the `active` definitions unless `model` is the model they
-/// recorded, the cell is bound to a scope they lie in, and `model` is their
-/// projection (reopen and replayed provisioning, once history verifies).
+/// recorded, the cell is bound to a scope they lie in, `model` is their
+/// projection, and live seal metadata agrees with the committed active install
+/// (reopen and replayed provisioning, once history verifies).
 pub(crate) fn verify_active<E: SqlEngine>(
     engine: &E,
     model: &Model,
@@ -215,7 +216,222 @@ pub(crate) fn verify_active<E: SqlEngine>(
     bind_model(
         model,
         &scoped_artifacts(&active.canonical_set, "active", &scope)?,
-    )
+    )?;
+    HostStore::read_pack_seal(engine, active)?;
+    Ok(())
+}
+
+fn valid_pack_seal_policy(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn verify_pack_seal_ledger<E: SqlEngine>(
+    engine: &E,
+    reader: &crate::read::HostReader<'_, E>,
+    receipt: &crate::store::Receipt,
+    record: &crate::export::ExportRecord,
+    commit_seq: u64,
+) -> Result<(), CellError> {
+    const PAGE_SIZE: usize = 128;
+    let corrupt = || CellError::LedgerCorrupt {
+        seq: commit_seq,
+        reason: "pack seal binding disagrees with active install".to_owned(),
+    };
+    let mut entries = Vec::with_capacity(record.entries.len());
+    let mut after = receipt.body.first_event_seq.saturating_sub(1);
+    while entries.len() < record.entries.len() {
+        let remaining = record.entries.len().saturating_sub(entries.len());
+        let page = reader.ledger_page(after, remaining.min(PAGE_SIZE))?;
+        let Some(last) = page.last() else {
+            return Err(corrupt());
+        };
+        after = last.seq;
+        entries.extend(page);
+    }
+    if entries != record.entries {
+        return Err(corrupt());
+    }
+    let mut prev_hash = if receipt.body.first_event_seq == 1 {
+        crate::system::GENESIS_HASH.to_owned()
+    } else {
+        engine
+            .query_optional(
+                &format!(
+                    "SELECT \"hash\" FROM \"{}\" WHERE \"seq\" = ?1 LIMIT 1",
+                    crate::system::LEDGER,
+                ),
+                params![crate::read::to_i64(
+                    receipt.body.first_event_seq.saturating_sub(1),
+                    "seq"
+                )?],
+                |row| row.get::<String>(0),
+            )?
+            .ok_or_else(corrupt)?
+    };
+    for (index, (entry, batch_event)) in entries.into_iter().zip(&record.batch.events).enumerate() {
+        let offset = u64::try_from(index).map_err(|_error| corrupt())?;
+        let expected_seq = receipt
+            .body
+            .first_event_seq
+            .checked_add(offset)
+            .ok_or_else(corrupt)?;
+        if entry.seq != expected_seq
+            || entry.commit_seq != commit_seq
+            || entry.world != receipt.body.world
+            || entry.fork_pin != receipt.body.fork_pin
+            || entry.prev_hash != prev_hash
+            || entry.event != *batch_event
+        {
+            return Err(corrupt());
+        }
+        prev_hash = entry.hash;
+    }
+    if prev_hash != receipt.body.ledger_head {
+        return Err(corrupt());
+    }
+    Ok(())
+}
+
+fn verify_pack_seal_record<E: SqlEngine>(
+    engine: &E,
+    active: &InstalledDefinitionSet,
+    record: &crate::export::ExportRecord,
+) -> Result<(), CellError> {
+    let corrupt = || CellError::LedgerCorrupt {
+        seq: active.commit_seq,
+        reason: "pack seal binding disagrees with active install".to_owned(),
+    };
+    if active.version == 0 || active.commit_seq == 0 {
+        return Err(corrupt());
+    }
+    let receipt_rows = engine.query(
+        &format!(
+            "SELECT \"commit_seq\", \"world\", \"idempotency_key\", \"request_hash\", \"receipt\", \"receipt_hash\" FROM \"{}\" WHERE \"commit_seq\" = ?1 LIMIT 1",
+            crate::system::RECEIPT,
+        ),
+        params![crate::read::to_i64(active.commit_seq, "commit_seq")?],
+    )?;
+    let receipt = crate::read::decode_receipts(receipt_rows)?
+        .into_iter()
+        .find(|item| item.body.commit_seq == active.commit_seq)
+        .ok_or_else(corrupt)?;
+    let mut versions = Vec::with_capacity(2);
+    if active.version > 1 {
+        let previous =
+            crate::read::definition_by_version(engine, active.version.saturating_sub(1))?
+                .ok_or_else(corrupt)?;
+        if previous.commit_seq >= active.commit_seq {
+            return Err(corrupt());
+        }
+        versions.push(previous);
+    }
+    let version_index = versions.len();
+    versions.push(active.clone());
+    let installed_model = HostStore::<E>::verify_definition_install_model(
+        &versions,
+        version_index,
+        &receipt,
+        record,
+    )?;
+    if receipt.body.definitions_version != active.version
+        || receipt.body.first_event_seq == 0
+        || receipt.body.request_hash != crate::codec::hash_json(&record.batch)?
+        || record.entries.len() != record.batch.events.len()
+        || record.entries.is_empty()
+    {
+        return Err(corrupt());
+    }
+    let reader = crate::read::HostReader::new(engine, &installed_model);
+    verify_pack_seal_ledger(engine, &reader, &receipt, record, active.commit_seq)
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    /// Read the current seal fingerprint independently of historical receipts.
+    /// # Errors
+    /// Invalid store format or unreadable binding metadata.
+    pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
+        Self::read_binding(&self.conn, "packSealPolicy")
+    }
+
+    /// Compare live seal metadata with the hash-checked active install and its
+    /// committed receipt and ledger event before reopening or installing.
+    /// A missing metadata row alone cannot establish an unsealed cell.
+    ///
+    /// # Errors
+    /// Missing, corrupt or inconsistent installation evidence.
+    pub fn read_pack_seal(
+        engine: &E,
+        active: &InstalledDefinitionSet,
+    ) -> Result<Option<String>, CellError> {
+        let pin = Self::read_binding(engine, "packSealPolicy")?;
+        let corrupt = || CellError::LedgerCorrupt {
+            seq: active.commit_seq,
+            reason: "pack seal binding disagrees with active install".to_owned(),
+        };
+        if pin
+            .as_deref()
+            .is_some_and(|value| !valid_pack_seal_policy(value))
+        {
+            return Err(corrupt());
+        }
+        let record =
+            crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
+        let install = record.definition_install.as_ref().ok_or_else(corrupt)?;
+        let recorded = install
+            .diff
+            .get("packSealPolicy")
+            .map(|value| value.as_str().ok_or_else(corrupt))
+            .transpose()?;
+        if &install.installed != active
+            || record.bindings.get("packSealPolicy") != pin.as_ref()
+            || recorded != pin.as_deref()
+            || ((active.version <= 1 || pin.is_none())
+                && install.diff.get("packSealOverride").is_some())
+        {
+            return Err(corrupt());
+        }
+        verify_pack_seal_record(engine, active, &record)?;
+        Ok(pin)
+    }
+}
+
+/// Pin the provisioning host's policy alongside scope in the first transaction.
+/// Only trusted host admission authenticates a signature. The store prevents
+/// subsequent writers from silently omitting or replacing the policy binding.
+pub(crate) fn check_install_policy<E: SqlEngine>(
+    engine: &E,
+    input: &InstalledDefinitionInput,
+    provisioning: bool,
+) -> Result<(), CellError> {
+    let proposed = input
+        .diff
+        .get("packSealPolicy")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| valid_pack_seal_policy(s))
+                .ok_or_else(|| refused("invalid pack seal policy".into()))
+        })
+        .transpose()?;
+    if (provisioning || proposed.is_none()) && input.diff.get("packSealOverride").is_some() {
+        return Err(refused("unexpected pack seal override".into()));
+    }
+    if provisioning {
+        if let Some(value) = proposed {
+            engine.execute(
+                &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),
+                params!["binding:packSealPolicy", value],
+            )?;
+        }
+    } else {
+        let pinned = HostStore::read_binding(engine, "packSealPolicy")?;
+        if pinned.as_deref() != proposed {
+            return Err(refused("pack seal policy missing or changed".into()));
+        }
+    }
+    Ok(())
 }
 
 /// Bind the cell to `scope` inside the transaction that first activates
@@ -520,7 +736,7 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Check a definition candidate against the current version and live
     /// values, under the cell's bound scope, returning the exact version/layout
     /// preview installation would retain. This performs SQL reads only.

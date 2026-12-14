@@ -168,7 +168,7 @@ pub(crate) fn gate<E: SqlEngine>(
     cell: &ActionCell<E>,
     action_id: &str,
 ) -> Result<Option<Gate>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     for definition in crate::approval_definitions::active_approvals_in(&reader)? {
         let payload: Value = serde_json::from_str(&definition.payload).map_err(Refusal::host)?;
         if payload.get("action").and_then(Value::as_str) == Some(action_id) {
@@ -327,7 +327,7 @@ pub(crate) fn binding<E: SqlEngine>(
         return Ok(Binding::Step(attempt.clone()));
     }
     if cell
-        .store()
+        .owner()
         .read()
         .flow_run(MAIN_WORLD, &row.run_id)
         .map_err(Refusal::host)?
@@ -336,7 +336,7 @@ pub(crate) fn binding<E: SqlEngine>(
         return Ok(Binding::Direct);
     }
     Ok(
-        crate::flow_driver::attempt_of_run(cell.store(), &row.run_id, &held.call.idempotency_key)?
+        crate::flow_driver::attempt_of_run(cell.owner(), &row.run_id, &held.call.idempotency_key)?
             .map_or(Binding::Ended, Binding::Step),
     )
 }
@@ -353,7 +353,7 @@ pub(crate) fn attempt_live<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<bool, Refusal> {
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -366,7 +366,7 @@ pub(crate) fn attempt_live<E: SqlEngine>(
     }
     match binding(cell, &row, &held)? {
         Binding::Direct => Ok(true),
-        Binding::Step(attempt) => attempt.waiting(cell.store()),
+        Binding::Step(attempt) => attempt.waiting(cell.owner()),
         Binding::Ended => Ok(false),
     }
 }
@@ -423,7 +423,7 @@ pub(crate) fn require_requester<E: SqlEngine>(
     attempt: Option<&StepAttempt>,
 ) -> Result<(), Refusal> {
     let row = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -486,7 +486,7 @@ pub(crate) fn hold<E: SqlEngine>(
     let id = command_id(gate, parked_call)?;
     let decision_id = crate::decisions::decision_id(&id, 1)?;
     if let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision_id)
         .map_err(Refusal::host)?
@@ -494,7 +494,7 @@ pub(crate) fn hold<E: SqlEngine>(
         return resolved(&row);
     }
     let unparked = cell
-        .store()
+        .owner()
         .read()
         .pending_command(&id)
         .map_err(Refusal::host)?
@@ -503,12 +503,12 @@ pub(crate) fn hold<E: SqlEngine>(
         park(cell, gate, parked_call, &id)?;
     }
     let parked = cell
-        .store()
+        .owner()
         .read()
         .pending_command(&id)
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a parked call is missing"))?;
-    let Some(decision) = crate::decisions::open_decision(cell.store(), &parked)? else {
+    let Some(decision) = crate::decisions::open_decision(cell.owner(), &parked)? else {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             crate::decisions::decision_codes::RESOLVED,
@@ -637,7 +637,7 @@ pub(crate) fn approved_call<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<Option<(HeldCall, CallState)>, Refusal> {
     let Some(row) = cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -656,7 +656,7 @@ pub(crate) fn approved_state<E: SqlEngine>(
     row: &norn_cell::decision_ledger::ApprovedCall,
 ) -> Result<(HeldCall, CallState), Refusal> {
     let held = cell
-        .store()
+        .owner()
         .read()
         .outbox_command(&row.command_id)
         .map_err(Refusal::host)?
@@ -693,19 +693,19 @@ pub(crate) fn approved_state<E: SqlEngine>(
             ));
         }
         (None, None) => match &held.call.attempt {
-            Some(attempt) if !attempt.waiting(cell.store())? => {
+            Some(attempt) if !attempt.waiting(cell.owner())? => {
                 CallState::Refused(approval_codes::ATTEMPT_ENDED.to_owned())
             }
             _waiting_or_direct => CallState::NotExecuted,
         },
         (None, Some(Some(record))) => {
             let seq = crate::actions::record_commit_seq(
-                cell.store(),
+                cell.owner(),
                 &held.call.action,
                 &held.call.idempotency_key,
             )?;
             let consumed = cell
-                .store()
+                .owner()
                 .read()
                 .approval_consumed_at(MAIN_WORLD, seq)
                 .map_err(Refusal::host)?;
@@ -736,7 +736,7 @@ pub(crate) fn approving_decision<E: SqlEngine>(
 ) -> Result<Option<String>, Refusal> {
     let decision_id = crate::decisions::decision_id(command, 1)?;
     let row = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision_id)
         .map_err(Refusal::host)?;
@@ -758,7 +758,7 @@ pub(crate) fn recorded_refusal<E: SqlEngine>(
     decision_id: &str,
 ) -> Result<Option<Refusal>, Refusal> {
     Ok(cell
-        .store()
+        .owner()
         .read()
         .approved_call(MAIN_WORLD, decision_id)
         .map_err(Refusal::host)?
@@ -980,18 +980,15 @@ fn compare(actual: &RuntimeValue, op: &str, expected: &Value) -> Option<bool> {
 mod tests {
     //! APPROVAL-WHEN-1: which calls a narrowed approval holds.
     use super::*;
+    use hegel::generators as gs;
     use norn_kernel::cell_host::FactVersion;
     use serde_json::json;
 
-    fn gate(when: Option<Value>) -> Gate {
-        let mut payload = json!({ "action": "purchasing.request.submit" });
-        if let (Some(when), Some(object)) = (when, payload.as_object_mut()) {
-            object.insert("when".to_owned(), when);
-        }
+    fn gate(when: &Value) -> Gate {
         Gate {
             definition: "purchasing.large_requests".to_owned(),
             revision: 1,
-            payload,
+            payload: json!({"action":"purchasing.request.submit","when":when}),
         }
     }
 
@@ -1006,12 +1003,8 @@ mod tests {
     }
 
     fn put_at(object_type: &str, key: &str, values: Value) -> FactWrite {
-        let values = if let RuntimeValue::Object(values) = RuntimeValue::from_json(values).unwrap()
-        {
-            values
-        } else {
-            RuntimeObject::new()
-        };
+        let object = RuntimeValue::from_json(values).unwrap();
+        let values = object.as_object().unwrap().clone();
         FactWrite {
             key: FactKey::new(object_type, key),
             expected: FactVersion(1),
@@ -1019,55 +1012,80 @@ mod tests {
         }
     }
 
-    /// The kernel's call record, naming `key` of a purchase request as the
-    /// call's target.
-    fn call_of(key: &str) -> FactWrite {
-        put_at(
-            "norn.ActionCall",
-            "purchasing.request.submit/k1",
-            json!({ "amount": "1",
-                "object": { "objectType": "purchasing.PurchaseRequest", "key": key } }),
-        )
-    }
-
-    /// a parked call keeps its input's exact spelling, and an
-    /// `exactInput` that is anything but that encoding never falls back to
-    /// the normalized `input`.
-    #[test]
-    fn a_parked_call_reads_back_its_exact_input_or_none() {
+    #[hegel::test(crate::hegel_cases(64))]
+    fn a_parked_call_reads_back_its_exact_input_or_none(tc: hegel::TestCase) {
+        let source = include_str!("../tests/fixtures/parked-approval.json");
         let parked = |exact: Value| {
-            RuntimeValue::from_json(json!({
-                "definition": "ops.gate", "revision": 1, "action": "ops.act",
-                "input": { "title": "caf\u{e9}" }, "idempotencyKey": "k1",
-                "requester": { "subject": "user:a", "actorKind": "user", "roles": [],
-                    "roleTable": "fixtures/1", "accountablePerson": "a" },
-                "exactInput": exact
-            }))
-            .unwrap()
+            let mut value: Value = serde_json::from_str(source).unwrap();
+            *value.get_mut("exactInput").unwrap() = exact;
+            RuntimeValue::from_json(value).unwrap()
         };
-        let decomposed = URL_SAFE_NO_PAD.encode(r#"{"title":"cafe\u0301"}"#);
-        let read = held_call(&parked(json!(decomposed))).map(|held| held.call.input);
-        let title = read.as_ref().and_then(|input| input.get("title"));
-        assert_eq!(title, Some(&RuntimeValue::String("cafe\u{301}".to_owned())));
+        let title = tc.draw(gs::from_regex("[a-zA-Z\u{e9}\u{301}\u{202e} ]{0,12}"));
+        let encoded = URL_SAFE_NO_PAD.encode(json!({ "title": title }).to_string());
+        let call = held_call(&parked(json!(encoded))).unwrap().call;
+        let read = call.input.get("title");
+        assert_eq!(read, Some(&RuntimeValue::String(title)));
         assert_eq!(held_call(&parked(Value::Null)), None);
-        assert_eq!(held_call(&parked(json!(1))), None);
+        let number = tc.draw(gs::integers::<i64>());
+        assert_eq!(held_call(&parked(json!(number))), None);
+        let parts = || {
+            hegel::tuples!(
+                crate::ints::<u8>(0, 127),
+                crate::ints::<u8>(0, 2),
+                crate::ints::<u8>(0, 2)
+            )
+        };
+        let (first, second) = (tc.draw(parts()), tc.draw(parts()));
+        let id = |(bits, pin, trace): (u8, u8, u8)| {
+            let part = |mask: u8| if bits & mask == 0 { "a" } else { "b" };
+            let mut active = gate(&Value::Null);
+            active.definition = part(1).into();
+            active.revision = if bits & 2 == 0 { 1 } else { 2 };
+            let mut call = call.clone();
+            call.action = part(4).into();
+            call.binding.action_digest = part(8).into();
+            call.idempotency_key = part(16).into();
+            call.requester.subject = part(32).into();
+            call.input =
+                RuntimeObject::from([("title".into(), RuntimeValue::String(part(64).into()))]);
+            call.binding.definitions_version = [None, Some(1), Some(2)][usize::from(pin)];
+            let traced = [None, Some("x"), Some("y")][usize::from(trace)];
+            call.trace = traced.map(|id| serde_json::from_value(json!({ "traceId": id })).unwrap());
+            command_id(&active, &call).unwrap()
+        };
+        assert_eq!(id(first), id(first));
+        assert_eq!(
+            id(first) == id(second),
+            first == second,
+            "{first:?} {second:?}"
+        );
     }
 
-    /// `when` reads the call's target, never whichever write sorts
-    /// first; a target with no proposed values holds the call.
-    #[test]
-    fn when_reads_the_target_record_by_its_exact_key() {
-        let large = gate(Some(
-            json!({ "property": "amount", "op": "gt", "value": "1000" }),
-        ));
+    #[hegel::test(crate::hegel_cases(6))]
+    fn when_reads_the_target_record_by_its_exact_key(tc: hegel::TestCase) {
+        let generated = tc.draw(gs::from_regex("law_[a-z]{4,10}"));
+        let large = gate(&json!({"property":"amount","op":"gt","value":"1000"}));
         let pr = |key, amount| put_at("purchasing.PurchaseRequest", key, json!({"amount": amount}));
         let line = || put_at("purchasing.Line", "A-1", json!({ "amount": "5" }));
-        let call = || call_of("PR-9");
-        let target = vec![call(), line(), pr("PR-1", "3"), pr("PR-9", "2500.00")];
+        let object = json!({"objectType":"purchasing.PurchaseRequest","key":generated.as_str()});
+        let record = json!({"amount":"1","object":object});
+        let call = || {
+            put_at(
+                "norn.ActionCall",
+                "purchasing.request.submit/k1",
+                record.clone(),
+            )
+        };
+        let target = vec![
+            call(),
+            line(),
+            pr("PR-1", "3"),
+            pr(generated.as_str(), "2500.00"),
+        ];
         for (writes, why) in [
             (target, "the target's 2500 waits"),
             (vec![call(), line()], "no target values: held"),
-            (vec![pr("PR-9", "5")], "no call record: held"),
+            (vec![pr(generated.as_str(), "5")], "no call record: held"),
         ] {
             assert!(applies(&large, &writes, typed), "{why}");
         }

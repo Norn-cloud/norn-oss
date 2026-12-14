@@ -137,7 +137,7 @@ fn law_pin<E: SqlEngine>(
     cell: &ActionCell<E>,
     law_id: &str,
 ) -> Option<norn_ir::DataQualityRuleRef> {
-    cell.store()
+    cell.owner()
         .model()
         .law_artifacts()
         .iter()
@@ -157,20 +157,21 @@ fn law_pin<E: SqlEngine>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "DIAG-DISCLOSE-1 unit checks")]
 mod tests {
+    use hegel::generators as gs;
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
     use norn_cell::decision_ledger::DecisionRequest;
     use norn_cell::engine::NativeEngine;
     use norn_cell::flow_run::RunStarter;
-    use norn_cell::{CellStore, Model};
+    use norn_cell::{HostStore, Model};
     use norn_ir::RuntimeValue;
     use norn_kernel::{CommandId, Generation};
 
     use super::*;
     use crate::approvals::{HeldCall, ParkedCall};
     use crate::authz::{AccessRequest, Authorizer, DenyAll};
-    use crate::scope::CellScope;
+    use crate::scope::demo_scope;
 
     struct RecordingAuthorizer {
         allowed: BTreeSet<String>,
@@ -193,22 +194,15 @@ mod tests {
 
     fn host_with(allowed: &[&str]) -> (DevHost<NativeEngine>, Arc<Mutex<Vec<String>>>) {
         let model = Model::from_definitions(&[], &[]).unwrap();
-        let store = CellStore::open_in_memory(model).unwrap();
+        let store = HostStore::open_in_memory(model).unwrap();
         let queried = Arc::new(Mutex::new(Vec::new()));
         let authorizer = RecordingAuthorizer {
             allowed: allowed.iter().map(|s| (*s).to_owned()).collect(),
             queried: Arc::clone(&queried),
         };
-        let host = DevHost::from_store(
-            store,
-            CellScope {
-                org_id: "org_demo".into(),
-                environment_id: "dev".into(),
-            },
-            |command| command.payload.clone(),
-        )
-        .unwrap()
-        .with_authorizer(authorizer);
+        let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone())
+            .unwrap()
+            .with_authorizer(authorizer);
         (host, queried)
     }
 
@@ -275,47 +269,37 @@ mod tests {
         }
     }
 
-    /// DIAG-DISCLOSE-1: an approval decision binds solely to its parked call's
-    /// action and a flow decision solely to `DECISION_REFUSAL_ACTION`. Denying
-    /// that action redacts the refusal even when the caller holds grants on the
-    /// other and on the chosen option's `effect.action`.
-    #[test]
-    fn decisions_bind_solely_to_their_decider_law_action() {
-        let held = "constitution.melt.convert";
-        for (call, bound, other, subject) in [
-            (
-                Some(held),
-                held,
-                DECISION_REFUSAL_ACTION,
-                Some("decision/dec_test"),
-            ),
-            (None, DECISION_REFUSAL_ACTION, "ops.refund.approve", None),
-        ] {
-            let decision = sample_decision(call);
-            assert_eq!(decider_law_action(&decision), bound);
-            let (host, queried) = host_with(&[other, "ops.refund.approve"]);
-            let cell = host.cell().unwrap();
-            let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                .expect_err("unevaluable decider law must refuse");
-            assert_eq!(refused.status, StatusCode::FORBIDDEN);
-            assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
+    #[hegel::test(crate::hegel_cases(16))]
+    fn decider_detail_discloses_iff_its_bound_action_is_granted(tc: hegel::TestCase) {
+        const HELD: &str = "constitution.melt.release";
+        let held = tc.draw(gs::booleans());
+        let grants = tc.draw(gs::vecs(gs::booleans()).min_size(3).max_size(3));
+        let candidates = [HELD, DECISION_REFUSAL_ACTION, "ops.refund.approve"];
+        let allowed: Vec<&str> = candidates
+            .iter()
+            .zip(&grants)
+            .filter_map(|(action, granted)| granted.then_some(*action))
+            .collect();
+        let decision = sample_decision(held.then_some(HELD));
+        let bound = if held { HELD } else { DECISION_REFUSAL_ACTION };
+        assert_eq!(decider_law_action(&decision), bound);
+        let (host, queried) = host_with(&allowed);
+        let cell = host.cell().unwrap();
+        let refused = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
+            .expect_err("unevaluable decider law must refuse");
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert_eq!(refused.code, decision_codes::LAW_NOT_SATISFIED);
+        assert_eq!(*queried.lock().unwrap(), vec![bound]);
+        if allowed.contains(&bound) {
+            let reason = refused.reason.expect("explicit grant discloses reason");
+            assert_eq!(reason.law, "ops.refund.finance_limit");
+            assert!(reason.values.is_empty());
+            if held {
+                assert_eq!(reason.subject, "decision/dec_test");
+            }
+        } else {
             assert!(refused.reason.is_none());
             assert_eq!(refused.explanation, Refusal::UNPROVEN_DETAIL);
-            assert_eq!(*queried.lock().unwrap(), vec![bound]);
-            let (host, queried) = host_with(&[bound]);
-            let cell = host.cell().unwrap();
-            let disclosed = check_answer(&host, "user:admin", &cell, &decision, &sample_body())
-                .expect_err("unevaluable decider law must refuse");
-            assert_eq!(*queried.lock().unwrap(), vec![bound]);
-            let reason = disclosed.reason.expect("explicit grant discloses reason");
-            assert_eq!(reason.law, "ops.refund.finance_limit");
-            assert!(
-                reason.values.is_empty(),
-                "an unevaluated law copies no values"
-            );
-            if let Some(subject) = subject {
-                assert_eq!(reason.subject, subject);
-            }
         }
     }
 }

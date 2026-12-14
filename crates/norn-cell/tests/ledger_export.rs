@@ -6,31 +6,54 @@
     reason = "integration-test assertions"
 )]
 
-//! Per-commit export, independent integrity verification, and interrupted-upload recovery.
-
 use super::common;
+use crate::hegel_support::{assert_hegel, draw};
 
 use norn_cell::export::{Exporter, MANIFEST_PATH, object_path};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, StoreOptions};
+use norn_cell::{CommitBatch, HostStore, StoreOptions};
 use serde_json::json;
 
 fn blob_path(dir: &std::path::Path, hash: &str) -> std::path::PathBuf {
     dir.join(object_path(hash).expect("path").as_ref())
 }
 
-fn journal_rec(store: &CellStore, seq: u64) -> norn_cell::export::ExportRecord {
+fn journal_rec(store: &HostStore, seq: u64) -> norn_cell::export::ExportRecord {
     store.export_record(seq).expect("journal").expect("record")
 }
 
-#[tokio::test]
-async fn cold_resume_requires_the_exact_local_journal_and_remote_head() {
+#[test]
+fn ledger_export_preserves_original_event_bytes_and_chain() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert_hegel(4, |tc| {
+        let payload = draw(&tc, "[a-z0-9]{1,100}");
+        runtime.block_on(cold_resume_requires_the_exact_local_journal_and_remote_head(&payload));
+        publication_phases_share_the_native_envelope_validation(&payload);
+        runtime.block_on(
+            export_verifies_original_ledger_and_empty_event_commits_independently(&payload),
+        );
+        runtime.block_on(changed_blob_missing_blob_and_modified_manifest_are_detected(&payload));
+        runtime.block_on(
+            restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(&payload),
+        );
+        runtime
+            .block_on(hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(&payload));
+    });
+}
+
+async fn cold_resume_requires_the_exact_local_journal_and_remote_head(payload: &str) {
     use norn_cell::export::ExportError;
 
     let directory = tempfile::tempdir().expect("export directory");
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("cell");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     store.bind("scope", "org_demo/dev").expect("scope");
-    let input = batch(Some("resume"), vec![json!({"type":"created"})]);
+    let input = batch(
+        Some("resume"),
+        vec![json!({"type":"created", "payload":payload})],
+    );
     store.commit(&input).expect("commit");
     store.commit(&batch(None, vec![])).expect("zero-event");
     let mut exporter = Exporter::local(directory.path()).expect("exporter");
@@ -52,7 +75,7 @@ async fn cold_resume_requires_the_exact_local_journal_and_remote_head() {
         Err(ExportError::SequenceMismatch)
     ));
 
-    let mut foreign = CellStore::open_in_memory(common::corpus_model()).expect("foreign cell");
+    let mut foreign = HostStore::open_in_memory(common::corpus_model()).expect("foreign cell");
     foreign
         .bind("scope", "org_other/dev")
         .expect("foreign scope");
@@ -97,14 +120,16 @@ fn batch(key: Option<&str>, events: Vec<serde_json::Value>) -> CommitBatch {
     }
 }
 
-#[test]
-fn publication_phases_share_the_native_envelope_validation() {
+fn publication_phases_share_the_native_envelope_validation(payload: &str) {
     use norn_cell::export::{ExportError, ExportManifest};
 
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("cell");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("cell");
     store.bind("scope", "org_demo/dev").expect("scope");
     store
-        .commit(&batch(None, vec![json!({"type":"created"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"created", "payload":payload})],
+        ))
         .expect("first");
     store.commit(&batch(None, vec![])).expect("empty batch");
     let (first, second) = (journal_rec(&store, 1), journal_rec(&store, 2));
@@ -147,14 +172,13 @@ fn publication_phases_share_the_native_envelope_validation() {
     assert!(matches!(forged, Err(ExportError::ManifestMismatch)));
 }
 
-#[tokio::test]
-async fn export_verifies_original_ledger_and_empty_event_commits_independently() {
+async fn export_verifies_original_ledger_and_empty_event_commits_independently(payload: &str) {
     let directory = tempfile::tempdir().expect("export directory");
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("store");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     let batches = [
         batch(
             Some("one"),
-            vec![json!({"type":"created", "amount":"12.30"})],
+            vec![json!({"type":"created", "amount":"12.30", "payload":payload})],
         ),
         batch(None, vec![]),
         batch(None, vec![]),
@@ -205,12 +229,14 @@ async fn export_verifies_original_ledger_and_empty_event_commits_independently()
     );
 }
 
-#[tokio::test]
-async fn changed_blob_missing_blob_and_modified_manifest_are_detected() {
+async fn changed_blob_missing_blob_and_modified_manifest_are_detected(payload: &str) {
     let directory = tempfile::tempdir().expect("export directory");
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("store");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     store
-        .commit(&batch(None, vec![json!({"type":"created"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"created", "payload":payload})],
+        ))
         .expect("commit");
     let record = journal_rec(&store, 1);
     let mut exporter = Exporter::local(directory.path()).expect("exporter");
@@ -233,16 +259,18 @@ async fn changed_blob_missing_blob_and_modified_manifest_are_detected() {
     assert!(exporter.verify().await.is_err());
 }
 
-#[tokio::test]
-async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates() {
+async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicates(payload: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let (path, export_dir) = (
         directory.path().join("cell.sqlite"),
         directory.path().join("export"),
     );
     let mut store =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("s");
-    let first = batch(Some("one"), vec![json!({"type":"first"})]);
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("s");
+    let first = batch(
+        Some("one"),
+        vec![json!({"type":"first", "payload":payload})],
+    );
     store.commit(&first).expect("commit");
     let record = journal_rec(&store, 1);
     let mut exporter = Exporter::local(&export_dir).expect("exporter");
@@ -257,7 +285,7 @@ async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicate
     drop(store);
     std::fs::remove_dir(export_dir.join(MANIFEST_PATH)).expect("storage repaired");
     let mut store =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("r");
+        HostStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("r");
     store.commit(&first).expect("idempotent redelivery");
     let mut restarted = Exporter::local(&export_dir).expect("restarted exporter");
     assert_eq!(
@@ -284,12 +312,14 @@ async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicate
     );
 }
 
-#[tokio::test]
-async fn hash_chained_envelope_rejects_changed_receipts_scope_and_sequences() {
+async fn hash_chained_envelope_rejects_changed_receipts_scope_and_sequences(payload: &str) {
     let directory = tempfile::tempdir().expect("directory");
-    let mut store = CellStore::open_in_memory(common::corpus_model()).expect("store");
+    let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
     store
-        .commit(&batch(None, vec![json!({"type":"first"})]))
+        .commit(&batch(
+            None,
+            vec![json!({"type":"first", "payload":payload})],
+        ))
         .expect("commit");
     store
         .commit(&batch(None, vec![json!({"type":"second"})]))

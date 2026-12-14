@@ -7,6 +7,9 @@ use norn_api::host::DevHost;
 use norn_cell::engine::SqlEngine;
 
 pub(super) fn route_of(path: &str) -> Option<Route> {
+    if path == norn_api::label_routes::LABELS_PATH {
+        return Some(Route::Labels);
+    }
     if let Some(view) = path.strip_prefix(norn_api::view_routes::VIEW_PREFIX) {
         return (!view.is_empty() && !view.contains('/')).then_some(Route::View);
     }
@@ -38,10 +41,77 @@ pub(super) fn serve<E: SqlEngine>(
     })
 }
 
+/// The `ETag` of a `200` `GET /v1/labels` answer, and whether `if_none_match`
+/// names it: the host then answers `304 Not Modified` with no body.
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub(crate) fn labels_validator(
+    path: &str,
+    if_none_match: Option<&str>,
+    response: &Response,
+) -> Option<(String, bool)> {
+    if path != norn_api::label_routes::LABELS_PATH || response.status != 200 {
+        return None;
+    }
+    let document = serde_json::from_str::<serde_json::Value>(&response.body).ok()?;
+    let etag = document.get("etag")?.as_str()?.to_owned();
+    let not_modified = norn_api::label_routes::etag_matches(if_none_match, &etag);
+    Some((etag, not_modified))
+}
+
+/// Dispatch `GET /v1/views/{viewId}` and `GET /v1/labels?locale=<bcp47>`.
+pub(super) fn read<E: norn_cell::engine::SqlEngine>(
+    host: Option<&norn_api::host::DevHost<E>>,
+    actor: Option<&str>,
+    route: Option<Route>,
+    request: &super::Request<'_>,
+) -> Result<String, norn_api::refusal::Refusal> {
+    if route == Some(Route::Labels) {
+        return labels(host, actor, request);
+    }
+    view(host, actor, request)
+}
+
+/// `GET /v1/labels?locale=<bcp47>`: resolved layered label catalog with fail-closed
+/// `Operation::ReadDefinitions` authorization and deterministic `ETag`.
+fn labels<E: norn_cell::engine::SqlEngine>(
+    host: Option<&norn_api::host::DevHost<E>>,
+    actor: Option<&str>,
+    request: &super::Request<'_>,
+) -> Result<String, norn_api::refusal::Refusal> {
+    use norn_api::refusal::Refusal;
+    if request.method != "GET" {
+        return Err(Refusal::new(
+            http::StatusCode::METHOD_NOT_ALLOWED,
+            "route.method_not_allowed",
+            "the route does not accept this method",
+            "labels are read with GET",
+        ));
+    }
+    let mut fields = super::parse(
+        request.query,
+        &["orgId", "environmentId", "locale", "version"],
+    )?;
+    let version = fields
+        .remove("version")
+        .map(|raw| {
+            raw.parse::<u64>()
+                .map_err(|_invalid| Refusal::invalid("version must be a non-negative integer"))
+        })
+        .transpose()?;
+    let query = norn_api::label_routes::LabelsQuery {
+        org_id: fields.remove("orgId"),
+        environment_id: fields.remove("environmentId"),
+        locale: fields.remove("locale").unwrap_or_default(),
+        version,
+    };
+    let catalog = norn_api::label_routes::get_labels(super::cell(host)?, &query, actor)?;
+    serde_json::to_string(&catalog).map_err(Refusal::host)
+}
+
 /// `GET /v1/views/{viewId}`: one `Norn.view` of the active definitions,
 /// executed under the caller's read and reveal clearance, scoped by the
 /// query string; the percent-decoded id must be UTF-8.
-pub(super) fn view<E: norn_cell::engine::SqlEngine>(
+fn view<E: norn_cell::engine::SqlEngine>(
     host: Option<&norn_api::host::DevHost<E>>,
     actor: Option<&str>,
     request: &super::Request<'_>,

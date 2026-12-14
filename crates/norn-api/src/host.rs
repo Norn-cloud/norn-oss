@@ -3,6 +3,8 @@ mod definition_cache;
 mod dispute_resolve;
 use definition_cache::{CachedCatalog, CachedRetained, CachedViewResults, CachedViews};
 mod install_backfill;
+mod pack_seal;
+pub use pack_seal::PackSeal;
 mod source_capture;
 use crate::{
     action_admission::Serving,
@@ -11,7 +13,7 @@ use crate::{
     scope::{CellScope, ScopeQuery},
 };
 use norn_cell::{
-    CellError, CellStore, InstalledDefinitionInput, InstalledDefinitionSet, Model,
+    CellError, HostStore, InstalledDefinitionInput, InstalledDefinitionSet, Model,
     engine::SqlEngine,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
@@ -26,6 +28,7 @@ pub(crate) type ActionCell<E> = norn_cell::SqliteCell<FactEvent, RuntimeObject, 
 pub struct DevHost<E: SqlEngine> {
     pub(crate) scope: CellScope,
     pub(crate) authorizer: Arc<dyn Authorizer>,
+    pack_seal: Option<PackSeal>,
     definitions: RwLock<()>,
     pub(crate) cell: Mutex<Option<ActionCell<E>>>,
     /// Requests waiting for [`Self::cell`]; a load yields to them between
@@ -190,7 +193,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// # Errors
     /// Blank scope or a store bound to a different tenant refuses.
     pub fn from_store(
-        store: CellStore<E>,
+        store: HostStore<E>,
         scope: CellScope,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
@@ -202,6 +205,7 @@ impl<E: SqlEngine> DevHost<E> {
         Ok(Self {
             scope,
             authorizer,
+            pack_seal: None,
             definitions: RwLock::new(()),
             cell: Mutex::new(Some(cell)),
             waiting: std::sync::atomic::AtomicUsize::new(0),
@@ -280,7 +284,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// # Errors
     /// The cell is unavailable or its ledger does not verify.
     pub fn verified_head(&self) -> Result<norn_cell::LedgerHead, Refusal> {
-        self.cell()?.store().verified_head().map_err(Refusal::host)
+        self.cell()?.owner().verified_head().map_err(Refusal::host)
     }
     /// Hold the epoch through authorization and projection.
     /// # Errors
@@ -313,13 +317,7 @@ impl<E: SqlEngine> DevHost<E> {
         epoch
     }
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
-        let physical = norn_kernel::authz::ScopeKey {
-            org: self.scope.org_id.clone(),
-            environment: Some(self.scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
+        let physical = self.scope.authz_key();
         let access = request.access;
         let matches = access.scope() == Some(&physical)
             && access.resource().scope == physical
@@ -353,7 +351,7 @@ impl<E: SqlEngine> DevHost<E> {
         let cell = guard
             .as_ref()
             .ok_or_else(|| Refusal::host("the cell is unavailable"))?;
-        Refusal::check_scrub(cell.store().scrub_status())?;
+        Refusal::check_scrub(cell.owner().scrub_status())?;
         Ok(CellGuard(guard))
     }
 
@@ -613,7 +611,7 @@ impl<E: SqlEngine> DevHost<E> {
         let footprints = self.observing_raw(|cell| {
             inputs
                 .iter()
-                .map(|input| cell.store().read().mapping_footprint(input))
+                .map(|input| cell.owner().read().mapping_footprint(input))
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let Ok(footprints) = footprints else {
@@ -753,7 +751,7 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         Ok(cell
-            .store()
+            .owner()
             .model()
             .object_types()
             .any(|declared| declared.name.as_str() == name))
@@ -793,7 +791,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Option<RuntimeObject>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .object(norn_cell::MAIN_WORLD, object_type, key)
             .map(|row| row.map(|row| row.values))
@@ -808,7 +806,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn object_type_names(&self) -> Result<Vec<String>, Refusal> {
         let cell = self.cell()?;
         Ok(cell
-            .store()
+            .owner()
             .model()
             .object_types()
             .map(|object_type| object_type.name.as_str().to_owned())
@@ -822,7 +820,7 @@ impl<E: SqlEngine> DevHost<E> {
     /// Poisoned synchronization or a type the engine cannot lower refuses.
     pub fn analytics_tables(&self) -> Result<Vec<norn_cell::analytics::TableSchema>, Refusal> {
         self.cell()?
-            .store()
+            .owner()
             .analytics_tables()
             .map_err(Refusal::host)
     }
@@ -839,7 +837,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<Option<norn_cell::retained::RetainedDefinitionRecord>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .retained_definition(id, None)
             .map_err(Refusal::host)
@@ -852,7 +850,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .active_definitions_version()
             .map_err(Refusal::host)
@@ -865,7 +863,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub fn active_definitions(&self) -> Result<Option<InstalledDefinitionSet>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        cell.store()
+        cell.owner()
             .read()
             .installed_definitions(None)
             .map_err(Refusal::host)
@@ -902,7 +900,7 @@ impl<E: SqlEngine> DevHost<E> {
         candidate_model: Model,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_definitions_with(Some(candidate_model), input, expected_version, check, &[])
     }
@@ -934,7 +932,7 @@ impl<E: SqlEngine> DevHost<E> {
         candidate_model: Option<Model>,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(
@@ -959,7 +957,7 @@ impl<E: SqlEngine> DevHost<E> {
         model: Model,
         input: InstalledDefinitionInput,
         expected_version: u64,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
         self.install_with_model(input, Some(expected_version), check, riding, |_, _| {
@@ -971,14 +969,16 @@ impl<E: SqlEngine> DevHost<E> {
         &self,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
-        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
-        check(cell.store())?;
-        let candidate_model = model(&input.canonical_set, serves_actions(cell.store().model()))?;
+        check(cell.owner())?;
+        let mut input = input;
+        self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
+        let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
         let installed = if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)
         } else {
@@ -1009,7 +1009,7 @@ impl<E: SqlEngine> DevHost<E> {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
         let types: Vec<norn_ir::ObjectTypeDef> =
-            cell.store().model().object_types().cloned().collect();
+            cell.owner().model().object_types().cloned().collect();
         self.authorizer.model_changed(&types);
     }
 }
@@ -1139,52 +1139,69 @@ fn groupable(
     clippy::indexing_slicing,
     reason = "page framing scenarios"
 )]
-#[rustfmt::skip]
 mod page_tests {
     use super::*;
-    use crate::pull::{PullProfile, Row, observation};
+    use crate::pull::{Row, observation};
+    use hegel::generators as gs;
     use norn_cell::mapping_bundle::MappingInput;
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    fn row(id: &str) -> Observed<RuntimeValue> {
-        let profile = PullProfile { source: "erpnext".into(), pipeline: "norn-pull/1".into(), feeds: Vec::new(), token: None };
-        let row = Row { dataset: "items".into(), source_id: id.into(), version: "1".into(), payload: RuntimeValue::Object(std::collections::BTreeMap::new()) };
-        observation(&profile, &row, 0).expect("sealed")
+    fn entry(id: &str, dataset: &str) -> (Observed<RuntimeValue>, MappingInput) {
+        let profile = json!({"source": "erpnext", "pipeline": "norn-pull/1", "feeds": []});
+        let input = json!({"mapping": "erpnext.rest.mapping", "dataset": dataset,
+            "connectorInstance": "sandbox", "partition": dataset, "recordedAt": "2026-11-12T00:00:00.000Z"});
+        let row = Row {
+            dataset: "items".into(),
+            source_id: id.into(),
+            version: "1".into(),
+            payload: RuntimeValue::Object(BTreeMap::new()),
+        };
+        let sealed = observation(&serde_json::from_value(profile).expect("profile"), &row, 0);
+        let input = serde_json::from_value(input).expect("input");
+        (sealed.expect("sealed"), input)
     }
 
-    fn input(dataset: &str) -> MappingInput {
-        MappingInput { mapping: "erpnext.rest.mapping".into(), dataset: dataset.into(), connector_instance: "sandbox".into(), partition: dataset.into(), recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-12T00:00:00.000Z".into()) }
-    }
-
-    /// OBS-PAGE-1 / INGEST-GROUP-1 / S2: splits at bound, dataset change, and
-    /// repeated key; groups independent interleaved datasets; keeps batch order
-    /// for overlapping inputs.
-    #[test]
-    fn pages_framing_splits_groups_and_keeps_order() {
-        let (items, bins) = (input("items"), input("bins"));
-        let many: Vec<_> = (0..1_200).map(|n| (row(&format!("r{n}")), items.clone())).collect();
-        assert_eq!(pages(&many, true).iter().map(|(_, p)| p.len()).collect::<Vec<_>>(), vec![PAGE_ROWS; 1_200 / PAGE_ROWS]);
-        for (case, batch, expected) in [
-            ("mixed", vec![(row("x"), items.clone()), (row("y"), items.clone()), (row("x"), items.clone()), (row("z"), bins), (row("z"), items)], vec![("items", vec!["x", "y"]), ("items", vec!["x"]), ("bins", vec!["z"]), ("items", vec!["z"])]),
-            ("overlapping", vec![(row("a1"), input("first")), (row("b"), input("second")), (row("a2"), input("first"))], vec![("first", vec!["a1"]), ("second", vec!["b"]), ("first", vec!["a2"])]),
-        ] {
-            let framed: Vec<(&str, Vec<&str>)> = pages(&batch, false).into_iter().map(|(inp, page)| (inp.dataset.as_str(), page.iter().map(|(_, r)| r.provenance.source_id.as_str()).collect())).collect();
-            assert_eq!(framed, expected, "{case}");
+    #[hegel::test(crate::hegel_cases(256))]
+    fn framing_preserves_order_identity_and_bounds(tc: hegel::TestCase) {
+        let keys = norn_testkit::hegel::tuples!(crate::ints::<u8>(0, 2), crate::ints::<u16>(0, 79));
+        let rows = tc.draw(gs::vecs(keys).max_size(149));
+        let (independent, shared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let count = tc.draw(crate::ints::<usize>(1, 1200));
+        let prefix = |d: u8| {
+            if shared {
+                String::new()
+            } else {
+                format!("{d}:")
+            }
+        };
+        let entries = rows
+            .iter()
+            .map(|&(d, k)| entry(&format!("{}{k}", prefix(d)), &d.to_string()));
+        let batch: Vec<_> = entries.collect();
+        let framed = pages(&batch, independent);
+        let mut indices = Vec::new();
+        for (dataset, page) in &framed {
+            assert!(!page.is_empty() && page.len() <= PAGE_ROWS);
+            assert!(page.windows(2).all(|p| p[0].0 < p[1].0));
+            let mut ids = BTreeSet::new();
+            for (i, r) in page {
+                assert!(*dataset == &batch[*i].1 && ids.insert(&r.provenance.source_id));
+                indices.push(*i);
+            }
         }
-        let (cases, events) = (input("case"), input("event"));
-        let mut batch = Vec::new();
-        for case in 0..30 {
-            batch.push((row(&format!("c{case}")), cases.clone()));
-            for event in 0..3 { batch.push((row(&format!("c{case}#{event}")), events.clone())); }
+        let clash = |&(d, k): &(u8, u16)| rows.iter().any(|&(e, j)| k == j && d != e);
+        let overlap = shared && rows.iter().any(clash);
+        if independent && !overlap {
+            indices.sort_unstable();
+            let mut s = BTreeSet::new();
+            let mut order: Vec<_> = framed.iter().map(|(d, _)| &d.dataset).collect();
+            order.dedup();
+            let first = batch.iter().map(|b| &b.1.dataset).filter(|&d| s.insert(d));
+            assert!(order.into_iter().eq(first));
         }
-        let framed = pages(&batch, true);
-        assert_eq!((framed.len(), page_count(&batch)), (2, 60));
-        assert_eq!((framed[0].0.dataset.as_str(), framed[0].1.len(), framed[1].0.dataset.as_str(), framed[1].1.len()), ("case", 30, "event", 90));
-        for (_, page) in &framed { assert!(page.windows(2).all(|p| p[0].0 < p[1].0)); }
-        let mut idx: Vec<usize> = framed.iter().flat_map(|(_, p)| p.iter().map(|(at, _)| *at)).collect();
-        idx.sort_unstable();
-        assert_eq!(idx, (0..batch.len()).collect::<Vec<_>>());
-        batch.push((row("c0"), cases));
-        let framed = pages(&batch, true);
-        assert_eq!((framed.len(), framed[1].1.len(), framed[1].0.dataset.as_str()), (3, 1, "case"));
+        assert!(indices.into_iter().eq(0..batch.len()));
+        let many: Vec<_> = (0..count).map(|i| entry(&i.to_string(), "items")).collect();
+        assert_eq!(pages(&many, true).len(), count.div_ceil(PAGE_ROWS));
     }
 }

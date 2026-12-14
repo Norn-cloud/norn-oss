@@ -8,7 +8,7 @@ use serde_json::Value;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::syntax::{Namespace, Record, Scope, decimal_scale, is_zen_identifier};
+use super::syntax::{Namespace, Record, Scope, decimal_scale, is_core_identifier};
 use crate::compiler::types::CompileError;
 
 const MAX_TYPE_DEPTH: usize = 16;
@@ -65,7 +65,7 @@ fn nested(scope: &Scope, input: P<Node>, depth: usize) -> Result<CoreType, Compi
         ("record", [members]) => {
             let mut out = BTreeMap::new();
             for (member, value, prop) in scope.entries(*members)? {
-                if !is_zen_identifier(member) {
+                if !is_core_identifier(member) {
                     return Err(CompileError::new(
                         "NORN-V2-NAME",
                         format!("record member {member:?} is not an identifier"),

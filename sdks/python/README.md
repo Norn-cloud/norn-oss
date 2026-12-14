@@ -5,10 +5,10 @@ A Python client for a Norn cell, generated from the frozen OpenAPI document
 in, so it cannot drift from the document.
 
 ```sh
-sdks/python/run-demo.sh WORKDIR   # generate into WORKDIR/client, type-check, run the demo
+bun sdks/python/run-demo.ts WORKDIR # generate WORKDIR/client, type-check, run demo
 ```
 
-`run-demo.sh` needs Python 3.11 or later, Bun and a built `norn-dev-host`
+`run-demo.ts` needs Python 3.11 or later, Bun and a built `norn-dev-host`
 (`NORN_DEV_HOST_BIN`). The generated package is `WORKDIR/client/norn_client`;
 put `WORKDIR/client` on `PYTHONPATH`. It is not published to a package index
 yet.

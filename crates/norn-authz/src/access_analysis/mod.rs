@@ -61,7 +61,7 @@ pub struct AnalysisQuery<'a> {
     pub stage: RequestStage,
     /// The policy pin the caller's lineage was computed under.
     pub policy_pin: &'a str,
-    /// The row's concrete type and every supertype and interface it is.
+    /// The row's concrete type and its full supertype and interface lineage.
     pub lineage: &'a BTreeSet<String>,
 }
 
@@ -212,10 +212,10 @@ fn grant_covers(
     stage: RequestStage,
     grant: &Governing<'_>,
     rule: &Governing<'_>,
-    role: &str,
+    caller_role: &str,
 ) -> bool {
     let implied_role = |granted: &[String]| {
-        granted.iter().any(|name| name == role)
+        granted.iter().any(|name| name == caller_role)
             || stage != RequestStage::ReferenceSlice
                 && rule.conditions.iter().any(|condition| {
                     matches!(condition, AccessCondition::Role(other)

@@ -1,18 +1,13 @@
 //! `Norn.*` intrinsic calls, `unsafeZen` escapes, and array/string method-call
 //! lowering split out of [`super::flow_syntax_expr`].
 
-use std::collections::HashSet;
-
-use serde_json::Value;
 use tsrs_ast::{Kind, Node};
 use tsrs_checker::{Checker, is_tuple_type_exported};
 use tsrs_core::P;
 
-use crate::checker::resolve::list_nodes;
-
 use super::expr::{BinaryOp, BinderId, CallFn, ClosureFn, Expr};
 use super::flow_syntax::{DecisionHooks, Env, SyntaxCompiler};
-use super::types::{CompileError, diagnostic_for_node};
+use super::types::CompileError;
 use super::value_schema::ExpansionBudget;
 
 struct CallSpec<'a> {
@@ -90,9 +85,11 @@ impl SyntaxCompiler<'_> {
                 .map(Some);
         }
         if spec.id == "@norn/authoring#Norn.unsafeZen" {
-            return self
-                .data_unsafe_zen(spec.node, spec.args, spec.env, checker, expansion, hooks)
-                .map(Some);
+            return Err(CompileError::new(
+                "NORN-AUTHORING-UNSAFE-ZEN",
+                "unsafeZen is removed; use typed TypeScript authoring",
+                spec.node,
+            ));
         }
         match spec.id {
             "@norn/authoring#Norn.byteLength" => {
@@ -148,6 +145,28 @@ impl SyntaxCompiler<'_> {
                     CallFn::Floor,
                     vec![self.data(a0, spec.env, checker, expansion, hooks)?],
                 )))
+            }
+            "@norn/authoring#Norn.tryMul" => {
+                let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
+                if lowered.len() != 2 {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "Norn.tryMul takes two numbers",
+                        spec.node,
+                    ));
+                }
+                Ok(Some(Expr::call(CallFn::TryMul, lowered)))
+            }
+            "@norn/authoring#Norn.nearestQuotients" => {
+                let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
+                if lowered.len() != 2 {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-EXPRESSION",
+                        "Norn.nearestQuotients takes a numerator and a denominator",
+                        spec.node,
+                    ));
+                }
+                Ok(Some(Expr::call(CallFn::NearestQuotients, lowered)))
             }
             "@norn/authoring#Norn.sum" => {
                 let lowered = self.lower_args(spec.args, spec.env, checker, expansion, hooks)?;
@@ -312,63 +331,6 @@ impl SyntaxCompiler<'_> {
                 d.into_timestamp(),
             ],
         )))
-    }
-
-    fn data_unsafe_zen(
-        &mut self,
-        e: P<Node>,
-        args: &[P<Node>],
-        env: &Env,
-        checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
-        hooks: Option<&mut (dyn DecisionHooks + '_)>,
-    ) -> Result<Expr, CompileError> {
-        let type_args = list_nodes(e.as_call_expression().type_arguments());
-        let (Some(&a0), Some(&t0)) = (args.first(), type_args.first()) else {
-            return Err(CompileError::new(
-                "NORN-FLOW-TYPE",
-                "unsafeZen<T> requires its declared result type and literal ZEN text",
-                e,
-            ));
-        };
-        let Value::String(text) = self.scalar(a0, checker, expansion)? else {
-            return Err(CompileError::new(
-                "NORN-FLOW-TYPE",
-                "unsafeZen<T> requires its declared result type and literal ZEN text",
-                e,
-            ));
-        };
-        if self.forbid_unsafe_zen {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "unsafeZen is forbidden (--forbid-unsafe-zen); replace it with typed TypeScript authoring",
-                e,
-            ));
-        }
-        if env.values().any(|b| matches!(b, Expr::Bound { .. })) {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "a raw decision escape cannot refer to lexical closure bindings",
-                e,
-            ));
-        }
-        let Some(h) = hooks.filter(|h| h.supports_escape()) else {
-            return Err(CompileError::new(
-                "NORN-AUTHORING-UNSAFE-ZEN",
-                "raw ZEN cannot be embedded in typed expressions",
-                e,
-            ));
-        };
-        self.warnings.push(diagnostic_for_node(
-            e,
-            "NORN-AUTHORING-UNSAFE-ZEN",
-            "unsafeZen bypasses typed authoring; replace it with plain TypeScript",
-        ));
-        let ty = checker.get_type_from_type_node_exported(t0);
-        let schema = self
-            .schema_budget
-            .value_schema(checker, expansion, ty, e, &HashSet::new())?;
-        h.on_escape(e, &text, schema)
     }
 
     fn data_method_call(

@@ -1,6 +1,7 @@
 //! PROOF-GUARANTEE-1 / PROOF-BIND-1: typed results, never proof authority.
 use super::evidence::{EvidenceRecord, EvidenceTool};
 use crate::UnitRef;
+use crate::integer_text;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -306,74 +307,39 @@ fn nonblank_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
     Ok(text)
 }
 
-mod integer_text {
-    use serde::{Deserialize, Deserializer, Serializer};
-    pub(super) fn schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        fn magnitude(maximum: u64) -> String {
-            let digits = maximum.to_string();
-            let mut alternatives = vec!["[1-9][0-9]{0,17}".to_owned(), digits.clone()];
-            let mut prefix = String::new();
-            for (index, digit) in digits.bytes().enumerate() {
-                let lower = if index == 0 { b'1' } else { b'0' };
-                if digit > lower {
-                    alternatives.push(format!(
-                        "{}[{}-{}][0-9]{{{}}}",
-                        prefix,
-                        char::from(lower),
-                        char::from(digit.saturating_sub(1)),
-                        digits.len().saturating_sub(index).saturating_sub(1)
-                    ));
-                }
-                prefix.push(char::from(digit));
-            }
-            format!("({})", alternatives.join("|"))
-        }
-        schemars::json_schema!({"type": "string", "pattern": format!("^(0|{}|-{})(?![\\s\\S])",
-            magnitude(i64::MAX.unsigned_abs()), magnitude(i64::MIN.unsigned_abs()))})
-    }
-    pub(super) fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
-    }
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        let value: i64 = text.parse().map_err(serde::de::Error::custom)?;
-        if value.to_string() != text {
-            return Err(serde::de::Error::custom("canonical integer text required"));
-        }
-        Ok(value)
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "typed wire contract fixtures")]
 mod tests {
     use super::{GuaranteeLevel, GuaranteeScalar, GuaranteeVerdict};
-    use proptest::prelude::*;
+    use hegel::generators as gs;
     use serde_json::json;
 
+    fn refused<T: serde::de::DeserializeOwned>(value: &serde_json::Value) {
+        assert!(
+            serde_json::from_value::<T>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
+
+    fn refused_coefficient(coefficient: &serde_json::Value) {
+        refused::<GuaranteeScalar>(&json!({"coefficient":coefficient,"scale":0,"unit":null}));
+    }
+
     #[test]
-    fn unknown_requires_reason_and_levels_never_accept_proved() {
-        for value in [
+    fn unknown_requires_a_nonblank_reason_and_coefficients_are_canonical_integer_text() {
+        let verdicts = [
             json!({"kind":"unknown"}),
             json!({"kind":"proved"}),
             json!({"kind":"bounded-pass","reason":"extra"}),
-        ] {
-            assert!(
-                serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err(),
-                "{value}"
-            );
-        }
-        assert!(serde_json::from_value::<GuaranteeLevel>(json!({"kind":"proved"})).is_err());
-        assert_eq!(
-            serde_json::from_value::<GuaranteeVerdict>(
-                json!({"kind":"unknown","reason":"compiler timeout"})
-            )
-            .expect("explicit reason"),
-            GuaranteeVerdict::Unknown {
-                reason: "compiler timeout".into()
-            }
-        );
-        for coefficient in [
+        ];
+        crate::check_property(verdicts.iter(), refused::<GuaranteeVerdict>);
+        refused::<GuaranteeLevel>(&json!({"kind":"proved"}));
+        let blank = |reason: &str| {
+            refused::<GuaranteeVerdict>(&json!({"kind":"unknown", "reason":reason}));
+            refused::<GuaranteeLevel>(&json!({"kind":"unknown", "reason":reason}));
+        };
+        crate::check_property(["", " ", "\t\n", "\u{2003}"], blank);
+        let coefficients = [
             json!(1),
             json!(1.25),
             json!("1.25"),
@@ -383,44 +349,45 @@ mod tests {
             json!("1\n"),
             json!("9223372036854775808"),
             json!("-9223372036854775809"),
-        ] {
-            assert!(
-                serde_json::from_value::<GuaranteeScalar>(
-                    json!({"coefficient":coefficient,"scale":0,"unit":null})
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_reasons_refuse_empty_and_whitespace() {
-        for reason in ["", " ", "\t\n", "\u{2003}"] {
-            let value = json!({"kind":"unknown", "reason":reason});
-            assert!(serde_json::from_value::<GuaranteeVerdict>(value.clone()).is_err());
-            assert!(serde_json::from_value::<GuaranteeLevel>(value).is_err());
-        }
-        for coefficient in [i64::MIN, i64::MAX] {
-            let value = GuaranteeScalar {
-                coefficient,
-                scale: 0,
-                unit: None,
-            };
+        ];
+        crate::check_property(coefficients.iter(), refused_coefficient);
+        crate::assert_hegel(128, |tc| {
+            blank(&tc.draw(gs::text().alphabet(" \t\n\r\u{2003}").max_size(6)));
+            let reason = tc.draw(gs::from_regex("[ -~]{0,8}[!-~][ -~]{0,8}"));
+            let unknown = json!({"kind":"unknown","reason":reason});
+            let decoded = serde_json::from_value::<GuaranteeVerdict>(unknown);
             assert_eq!(
-                serde_json::from_slice::<GuaranteeScalar>(
-                    &norn_canonical::serialize_json_verbatim(&value).expect("encode")
-                )
-                .expect("decode"),
-                value
+                decoded.expect("explicit reason"),
+                GuaranteeVerdict::Unknown { reason }
             );
-        }
+            let n = tc.draw(gs::integers::<i64>());
+            let magnitude = n.unsigned_abs();
+            let beyond = tc.draw(gs::integers::<u64>().min_value(9_223_372_036_854_775_808));
+            let digit = tc.draw(gs::integers::<u8>().max_value(9));
+            let malformed = match tc.draw(gs::integers::<u8>().max_value(5)) {
+                0 => json!(n),
+                1 => json!(format!("+{magnitude}")),
+                2 => json!(format!("0{magnitude}")),
+                3 => json!(format!("{n}.{digit}")),
+                4 => json!(format!("{n}\n")),
+                _ => json!(format!(
+                    "{}{beyond}",
+                    if beyond == 9_223_372_036_854_775_808 {
+                        ""
+                    } else {
+                        "-"
+                    }
+                )),
+            };
+            refused_coefficient(&malformed);
+        });
     }
 
     #[test]
     fn ineligible_goals_require_unknown_on_both_wire_boundaries() {
         use super::GoalGuarantee;
         let unknown = json!({"kind":"unknown","reason":"outside qualified fragment"});
-        for eligible in [false, true] {
+        crate::check_property([false, true], |eligible| {
             for verdict in [
                 unknown.clone(),
                 json!({"kind":"bounded-pass"}),
@@ -443,7 +410,7 @@ mod tests {
                     assert_eq!(serde_json::to_value(&constructed).is_ok(), valid);
                 }
             }
-        }
+        });
     }
 
     fn valid_document() -> super::GuaranteesDocument {
@@ -460,26 +427,33 @@ mod tests {
             ]
         })).expect("coherent complete inventory")
     }
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(32))]
-        #[test]
-        fn document_count_boundaries_match_generated_inventories(
-            flags in prop::collection::vec(any::<bool>(), 0..8),
-            wrong_total in any::<bool>(), wrong_eligible in any::<bool>(), discharged in 0..10_u32,
-            duplicate_index in any::<bool>(), offset in any::<u16>(),
-        ) {
+    #[test]
+    fn document_count_boundaries_match_generated_inventories() {
+        crate::assert_hegel(32, |tc| {
+            let flags = tc.draw(gs::vecs(gs::booleans()).max_size(7));
+            let wrong_total = tc.draw(gs::booleans());
+            let wrong_eligible = tc.draw(gs::booleans());
+            let discharged = tc.draw(gs::integers::<u32>().max_value(9));
+            let duplicate_index = tc.draw(gs::booleans());
+            let offset = tc.draw(gs::integers::<u16>());
             let mut document = valid_document();
             let template = document.goals.get(1).expect("Unknown template").clone();
-            document.goals = flags.iter().enumerate().map(|(index, eligible)| {
-                let mut goal = template.clone();
-                goal.index = u32::from(offset).checked_add(
-                    u32::try_from(index).expect("bounded index").checked_mul(2).expect("bounded spacing")
-                ).expect("bounded offset");
-                goal.eligible = *eligible;
-                goal
-            }).collect();
+            document.goals = flags
+                .iter()
+                .enumerate()
+                .map(|(index, eligible)| {
+                    let mut goal = template.clone();
+                    let spacing = u32::try_from(index).ok().and_then(|i| i.checked_mul(2));
+                    goal.index = spacing
+                        .and_then(|s| s.checked_add(offset.into()))
+                        .expect("bounded");
+                    goal.eligible = *eligible;
+                    goal
+                })
+                .collect();
             document.total = u32::try_from(flags.len()).expect("bounded inventory");
-            document.eligible = u32::try_from(flags.iter().filter(|flag| **flag).count()).expect("bounded inventory");
+            document.eligible = u32::try_from(flags.iter().filter(|flag| **flag).count())
+                .expect("bounded inventory");
             document.discharged = 0;
             let mut wire = serde_json::to_value(&document).expect("valid generated inventory");
             let duplicate = duplicate_index && document.goals.len() > 1;
@@ -488,23 +462,47 @@ mod tests {
                 document.goals.get_mut(1).expect("second goal").index = first;
                 wire["goals"][1]["index"] = json!(first);
             }
-            let valid = !wrong_total && !wrong_eligible && discharged <= document.eligible && !duplicate;
-            document.total = document.total.checked_add(u32::from(wrong_total)).expect("bounded count");
-            document.eligible = document.eligible.checked_add(u32::from(wrong_eligible)).expect("bounded count");
+            let valid =
+                !wrong_total && !wrong_eligible && discharged <= document.eligible && !duplicate;
+            document.total = document
+                .total
+                .checked_add(u32::from(wrong_total))
+                .expect("bounded count");
+            document.eligible = document
+                .eligible
+                .checked_add(u32::from(wrong_eligible))
+                .expect("bounded count");
             document.discharged = discharged;
             *wire.get_mut("total").expect("count") = json!(document.total);
             *wire.get_mut("eligible").expect("count") = json!(document.eligible);
             *wire.get_mut("discharged").expect("count") = json!(document.discharged);
-            prop_assert_eq!(serde_json::to_value(&document).is_ok(), valid);
-            prop_assert_eq!(serde_json::from_value::<super::GuaranteesDocument>(wire).is_ok(), valid);
-        }
+            assert_eq!(serde_json::to_value(&document).is_ok(), valid);
+            assert_eq!(
+                serde_json::from_value::<super::GuaranteesDocument>(wire).is_ok(),
+                valid
+            );
+        });
+    }
 
-        #[test]
-        fn guarantee_scalar_roundtrip_preserves_exact_coefficient(coefficient in any::<i64>(), scale in 0..=28_u32) {
-            let value = GuaranteeScalar { coefficient, scale,
-                unit: Some(crate::UnitRef { system: crate::UnitSystem::Ucum, code: "g".into() }) };
+    #[test]
+    fn guarantee_scalar_roundtrip_preserves_exact_coefficient() {
+        crate::assert_hegel(256, |tc| {
+            let coefficient = tc.draw(gs::integers::<i64>());
+            let scale = tc.draw(gs::integers::<u32>().max_value(28));
+            let unit = tc.draw(gs::booleans()).then(|| crate::UnitRef {
+                system: crate::UnitSystem::Ucum,
+                code: "g".into(),
+            });
+            let value = GuaranteeScalar {
+                coefficient,
+                scale,
+                unit,
+            };
             let bytes = norn_canonical::serialize_json_verbatim(&value).expect("wire bytes");
-            prop_assert_eq!(serde_json::from_slice::<GuaranteeScalar>(&bytes).expect("roundtrip"), value);
-        }
+            assert_eq!(
+                serde_json::from_slice::<GuaranteeScalar>(&bytes).expect("roundtrip"),
+                value
+            );
+        });
     }
 }

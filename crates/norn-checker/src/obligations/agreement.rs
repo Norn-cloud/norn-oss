@@ -12,20 +12,27 @@
 //! edge of the evaluator's 96-bit decimal range are always added, because the model
 //! assumes unbounded decimals: there the evaluator must give the exact value or refuse.
 //!
-//! Every input runs through `norn_expr::Expression`, plain and exact (VAL-EXACT-1). Inside
-//! the engine range both must equal the model; beyond it the exact evaluator, the one the
-//! runtime uses for decimal reads, must equal the model or refuse. Any other answer is a
-//! `Mismatch`. No answer here is a proof: agreement checks the model, not the rule.
+//! Core inputs run through `norn_core::eval` after agreement-specific admission. Inside
+//! the engine range the evaluator must equal the model; beyond it the evaluator must equal
+//! the model or fail closed on arithmetic overflow. Any other answer is a `Mismatch`. No
+//! answer here is a proof: agreement checks the model, not the rule.
 
 use super::finite;
 use super::transition::{self, Affine};
-use norn_expr::{Evaluation, EvaluationBudget, ExprError, Expression, Number, Value};
+use norn_ir::v2::core::CoreProgram;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
+mod typed;
 pub use rules::{
     Rule, RuleEnforcement, RuleKind, RuleProtection, Verdict, fields, rules,
     rules_with_base_and_pin_findings, rules_with_pin_findings, verdict, verdict_with,
+};
+pub use typed::RuleExpression;
+use typed::core_read_matches_field;
+pub(super) use typed::{
+    admit_agreement, core_comparisons, core_read_matches_scale, evaluate_core_bool, literal_scale,
+    operand,
 };
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
@@ -267,8 +274,8 @@ pub enum Shape {
 /// The checker's symbolic model of one expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
-    /// The ZEN source the evaluator runs.
-    pub source: String,
+    /// Exact evaluator input.
+    pub source: RuleExpression,
     /// The record the expression reads: `self` or `input`.
     pub root: String,
     /// The common scale of every value.
@@ -338,31 +345,43 @@ impl Model {
         }
     }
 
+    fn arithmetic_limit(&self) -> i128 {
+        self.symbols
+            .values()
+            .map(|(_, field)| field.limit)
+            .max()
+            .unwrap_or(ENGINE_LIMIT)
+    }
+
     /// Whether some intermediate value at `point` may exceed the engine range.
     #[must_use]
     pub fn beyond_engine(&self, point: &Point) -> bool {
-        point
-            .values()
-            .any(|value| value.saturating_abs() > ENGINE_LIMIT)
+        let limit = self.arithmetic_limit();
+        self.symbols.iter().any(|(symbol, (_, field))| {
+            point
+                .get(symbol)
+                .is_some_and(|value| value.saturating_abs() > field.limit)
+        }) || point.values().any(|value| value.saturating_abs() > limit)
             || self
                 .affines()
                 .iter()
-                .any(|affine| affine_magnitude(affine, point) > ENGINE_LIMIT)
+                .any(|affine| affine_magnitude(affine, point) > limit)
     }
 }
 
-/// The record root and field names `source` reads.
-fn reads(source: &str) -> Result<(String, BTreeSet<String>), String> {
-    let pattern = regex_lite::Regex::new(r"\b(self|input)\.([A-Za-z_][A-Za-z_0-9]*)")
-        .map_err(|_error| "read pattern")?;
+/// The record root and field names `program` reads.
+fn reads(program: &CoreProgram) -> Result<(String, BTreeSet<String>), String> {
     let mut roots = BTreeSet::new();
     let mut names = BTreeSet::new();
-    for found in pattern.captures_iter(source) {
-        let (Some(root), Some(name)) = (found.get(1), found.get(2)) else {
-            return Err("read pattern".into());
-        };
-        roots.insert(root.as_str().to_owned());
-        names.insert(name.as_str().to_owned());
+    for path in program.read_paths() {
+        if !path.hops.is_empty() {
+            return Err("linked field reads are unsupported".into());
+        }
+        if path.alias != "self" && path.alias != "input" {
+            return Err(format!("unsupported read root `{}`", path.alias));
+        }
+        roots.insert(path.alias);
+        names.insert(path.property.0);
     }
     let mut roots = roots.into_iter();
     let root = roots.next().unwrap_or_else(|| "self".to_owned());
@@ -372,25 +391,12 @@ fn reads(source: &str) -> Result<(String, BTreeSet<String>), String> {
     Ok((root, names))
 }
 
-/// The scale of a constant expression: its longest exact literal fraction.
-fn literal_scale(source: &str) -> Result<u32, String> {
-    let pattern =
-        regex_lite::Regex::new(r"[0-9]+\.([0-9]+)").map_err(|_error| "literal pattern")?;
-    let digits = pattern
-        .captures_iter(source)
-        .filter_map(|found| found.get(1))
-        .map(|fraction| fraction.as_str().trim_end_matches('0').len())
-        .max()
-        .unwrap_or(0);
-    u32::try_from(digits).map_err(|_error| "literal scale".into())
-}
-
-/// Lower `source` over typed `fields` into the checker's model.
+/// Lower `program` over typed `fields` into the checker's model.
 /// # Errors
-/// The reason the expression has no model: an untyped or mixed-scale read, syntax outside
-/// the lowering, or a shape that is neither a comparison conjunction nor additive.
-pub fn model(source: &str, fields: &BTreeMap<String, Field>) -> Result<Model, String> {
-    let (root, names) = reads(source)?;
+/// The reason the expression has no model: an untyped or mixed-scale read, Core constructs
+/// outside the lowering, or a shape that is neither a comparison conjunction nor additive.
+pub fn model(program: &CoreProgram, fields: &BTreeMap<String, Field>) -> Result<Model, String> {
+    let (root, names) = reads(program)?;
     if names.len() > MAX_SYMBOLS {
         return Err("expression reads too many fields".into());
     }
@@ -408,22 +414,41 @@ pub fn model(source: &str, fields: &BTreeMap<String, Field>) -> Result<Model, St
         lowering.insert(name.clone(), symbol.clone());
         symbols.insert(symbol, (name.clone(), field));
     }
+    let admitted = admit_agreement(program, &root)?;
+    for (path, ty) in admitted.read_types() {
+        let field = *fields
+            .get(path.property.as_str())
+            .ok_or("a read field has no numeric contract")?;
+        if !core_read_matches_field(ty, field) {
+            return Err("a Core read does not match its numeric contract".into());
+        }
+    }
     let scale = match scale {
         Some(scale) => scale,
-        None => literal_scale(source)?,
+        None => literal_scale(program)?,
     };
-    let scaled = finite::expression(source, &lowering, scale)?;
+    let scaled = finite::expression(program, &lowering, scale, &root)?;
     let set: BTreeSet<String> = symbols.keys().cloned().collect();
-    let predicate = scaled
-        .split(' ')
-        .any(|token| Operator::ALL.iter().any(|op| op.token() == token));
-    let shape = if predicate {
-        Shape::Predicate(comparisons(&scaled, &set)?)
-    } else {
-        Shape::Number(transition::affine(&scaled, &set)?)
+    let shape = match admitted.range() {
+        norn_core::Abs::Bool => Shape::Predicate(comparisons(&scaled, &set)?),
+        norn_core::Abs::Int { .. } | norn_core::Abs::Dec { .. } => {
+            Shape::Number(transition::affine(&scaled, &set)?)
+        }
+        norn_core::Abs::Currency
+        | norn_core::Abs::Text { .. }
+        | norn_core::Abs::Enum(_)
+        | norn_core::Abs::Instant
+        | norn_core::Abs::Date { .. }
+        | norn_core::Abs::Duration
+        | norn_core::Abs::Opt { .. }
+        | norn_core::Abs::List { .. }
+        | norn_core::Abs::Record(_)
+        | norn_core::Abs::Json => {
+            return Err("agreement program must return a Boolean or number".into());
+        }
     };
     Ok(Model {
-        source: source.to_owned(),
+        source: RuleExpression::Program(Box::new(program.clone())),
         root,
         scale,
         symbols,
@@ -725,7 +750,7 @@ impl Model {
 pub struct Mismatch {
     /// Field values, as decimal text.
     pub input: BTreeMap<String, String>,
-    /// `plain` or `exact`.
+    /// `core` or `compile`.
     pub evaluator: &'static str,
     /// The model's answer.
     pub model: String,
@@ -779,7 +804,7 @@ pub fn decimal(value: i128, scale: u32) -> String {
 }
 
 /// `value` at `scale` in the evaluator's canonical form: no trailing fraction zeros.
-fn canonical(value: i128, scale: u32) -> String {
+pub(super) fn canonical(value: i128, scale: u32) -> String {
     let text = decimal(value, scale);
     if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -788,83 +813,20 @@ fn canonical(value: i128, scale: u32) -> String {
     }
 }
 
-fn answer(result: &Result<Value, ExprError>) -> String {
-    match result {
-        Ok(Value::Bool(flag)) => flag.to_string(),
-        Ok(Value::Number(number)) => number.as_str().to_owned(),
-        Ok(other) => format!("{other:?}"),
-        Err(error) => format!("refused: {error}"),
-    }
-}
-
-fn equal(expected: Modelled, scale: u32, result: &Result<Value, ExprError>) -> bool {
-    match (expected, result) {
-        (Modelled::Bool(flag), Ok(Value::Bool(found))) => flag == *found,
-        (Modelled::Number(value), Ok(Value::Number(found))) => {
-            canonical(value, scale) == found.as_str()
-        }
-        (Modelled::Bool(_) | Modelled::Number(_), _) => false,
-    }
-}
-
 impl Report {
-    /// Runs one input through both evaluators and records the outcome.
-    fn run(&mut self, model: &Model, compiled: &Expression, point: &Point) -> bool {
-        let mut record = BTreeMap::new();
+    /// Runs one input through the admitted Core evaluator and records the outcome.
+    fn run(&mut self, model: &Model, core: &norn_core::AdmittedCore, point: &Point) -> bool {
         let mut input = BTreeMap::new();
         for (symbol, (field, contract)) in &model.symbols {
             let value = point.get(symbol).copied().unwrap_or(0);
-            let text = decimal(value, contract.scale);
-            let Ok(number) = text.parse::<Number>() else {
-                self.outside = self.outside.saturating_add(1);
-                return false;
-            };
-            record.insert(field.clone(), Value::Number(number));
-            input.insert(field.clone(), text);
+            input.insert(field.clone(), decimal(value, contract.scale));
         }
         let Some(expected) = model.value(point) else {
             self.outside = self.outside.saturating_add(1);
             return false;
         };
-        self.points = self.points.saturating_add(1);
-        let context = Value::object([(model.root.clone(), Value::Object(record))]);
-        let budget = EvaluationBudget::default();
-        let exact = compiled
-            .evaluate_exact_metered(&context, budget, None)
-            .result
-            .map(Evaluation::into_value);
-        let mut results = vec![("exact", exact)];
         let beyond = model.beyond_engine(point);
-        if !beyond {
-            let plain = compiled
-                .evaluate(&context, budget)
-                .map(Evaluation::into_value);
-            results.push(("plain", plain));
-        }
-        let mut agreed = true;
-        for (evaluator, result) in results {
-            if equal(expected, model.scale, &result) {
-                continue;
-            }
-            agreed = false;
-            if beyond && result.is_err() {
-                self.fail_closed = self.fail_closed.saturating_add(1);
-                continue;
-            }
-            self.mismatches.push(Mismatch {
-                input: input.clone(),
-                evaluator,
-                model: match expected {
-                    Modelled::Bool(flag) => flag.to_string(),
-                    Modelled::Number(value) => canonical(value, model.scale),
-                },
-                answer: answer(&result),
-            });
-        }
-        if agreed {
-            self.agreed = self.agreed.saturating_add(1);
-        }
-        true
+        self.run_core(model, core, input, expected, beyond)
     }
 }
 
@@ -882,14 +844,14 @@ pub fn check_with<S: Solver + ?Sized>(model: &Model, solver: &mut S) -> Report {
 
 fn checked<S: Solver + ?Sized>(model: &Model, solver: Option<&mut S>) -> Report {
     let mut report = Report::default();
-    let compiled = match Expression::compile(&model.source) {
-        Ok(compiled) => compiled,
+    let core = match typed::admit_agreement(model.source.as_program(), &model.root) {
+        Ok(core) => core,
         Err(error) => {
             report.mismatches.push(Mismatch {
                 input: BTreeMap::new(),
                 evaluator: "compile",
                 model: "a modelled expression".into(),
-                answer: error.to_string(),
+                answer: error,
             });
             return report;
         }
@@ -907,7 +869,7 @@ fn checked<S: Solver + ?Sized>(model: &Model, solver: Option<&mut S>) -> Report 
     let points: BTreeSet<Point> = points.into_iter().collect();
     let mut evaluated = Vec::new();
     for point in &points {
-        if report.run(model, &compiled, point) {
+        if report.run(model, &core, point) {
             evaluated.push(point);
         }
     }

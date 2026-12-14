@@ -41,8 +41,50 @@
         "source": {
           "dataset": "Rows"
         },
-        "sourceRecord": "input.id",
-        "subject": "input.id",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "toy.Row.entity",
           "interface": "toy.Identified.interface"

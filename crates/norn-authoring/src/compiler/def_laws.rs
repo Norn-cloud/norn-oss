@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value};
 use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
@@ -17,6 +18,9 @@ use super::def_helpers::{
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_norms::ExceptionTreeSpec;
 use super::expr::{TemporalKind, narrow_subject_schema};
+use super::law_core::{
+    LawSettingCore, SubjectCoreMember, core_program_to_json, setting_value_type_to_core,
+};
 use super::types::{
     CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked, is_string_literal_like,
 };
@@ -30,6 +34,12 @@ struct LawV2Subject {
     deps: Vec<Value>,
     settings: Vec<Value>,
 }
+
+type LawSettings = (
+    Vec<Value>,
+    Option<ObjectSchema>,
+    BTreeMap<String, LawSettingCore>,
+);
 
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_law(
@@ -235,7 +245,7 @@ impl DefinitionCompiler<'_> {
             Some(w) => Some(self.compile_law_timing(checker, w, &subj.self_schema)?),
             None => None,
         };
-        let mut condition: Option<String> = None;
+        let mut condition: Option<Value> = None;
         let mut response_self = subj.self_schema.clone();
         if let Some(when_node) = spec.get("when") {
             self.source_map.push(DefinitionSource {
@@ -243,12 +253,15 @@ impl DefinitionCompiler<'_> {
                 pointer: "/payload/condition".to_owned(),
                 at: self.at(when_node),
             });
-            let (expr, zen) = self.lambda_expr(checker, expansion, when_node, &subj.self_schema)?;
-            condition = Some(zen);
+            let (expr, program) =
+                self.lambda_core_expr(checker, expansion, when_node, &subj.self_schema)?;
+            condition = Some(core_program_to_json(&program, when_node)?);
             response_self = SubjectSchema {
                 schema: narrow_subject_schema(&expr, &subj.self_schema.schema),
                 temporal: subj.self_schema.temporal.clone(),
                 settings: subj.self_schema.settings.clone(),
+                core_fields: subj.self_schema.core_fields.clone(),
+                core_settings: subj.self_schema.core_settings.clone(),
             };
         }
         let exceptions = match spec.get("unless") {
@@ -271,7 +284,8 @@ impl DefinitionCompiler<'_> {
             pointer: "/payload/response/expression".to_owned(),
             at: self.at(resp_node),
         });
-        let resp_expr = self.lambda(checker, expansion, resp_node, &response_self)?;
+        let resp_program = self.lambda_core(checker, expansion, resp_node, &response_self)?;
+        let resp_expr = core_program_to_json(&resp_program, resp_node)?;
         let rationale = self.string(checker, Self::member(spec, "because", spec_arg)?)?;
         let payload = build_law_v2_payload(
             subj,
@@ -355,6 +369,7 @@ impl DefinitionCompiler<'_> {
             | ValueSchema::Array { .. }
             | ValueSchema::Nullable(_) => BTreeMap::new(),
         };
+        let mut core_fields = self_base.core_fields;
         if let Some(inv_node) = spec.get("inverses") {
             self.collect_law_inverses(
                 checker,
@@ -362,10 +377,11 @@ impl DefinitionCompiler<'_> {
                 inv_node,
                 &subject,
                 &mut self_props,
+                &mut core_fields,
                 &mut deps,
             )?;
         }
-        let (settings_json, settings_schema) = match spec.get("settings") {
+        let (settings_json, settings_schema, core_settings) = match spec.get("settings") {
             Some(settings_node) => self.compile_law_settings(
                 checker,
                 settings_node,
@@ -373,7 +389,7 @@ impl DefinitionCompiler<'_> {
                 options,
                 &mut deps,
             )?,
-            None => (Vec::new(), None),
+            None => (Vec::new(), None, BTreeMap::new()),
         };
         Ok(LawV2Subject {
             subject,
@@ -383,6 +399,8 @@ impl DefinitionCompiler<'_> {
                 schema: ValueSchema::object(ObjectSchema::record(self_props, &[])),
                 temporal: self_base.temporal,
                 settings: settings_schema,
+                core_fields,
+                core_settings,
             },
             deps,
             settings: settings_json,
@@ -396,9 +414,10 @@ impl DefinitionCompiler<'_> {
         temporal: &BTreeMap<String, TemporalKind>,
         options: &EnvelopeOptions,
         deps: &mut Vec<Value>,
-    ) -> Result<(Vec<Value>, Option<ObjectSchema>), CompileError> {
+    ) -> Result<LawSettings, CompileError> {
         let mut bindings = Vec::new();
         let mut fields = Vec::new();
+        let mut core_settings = BTreeMap::new();
         let mut seen_deps: HashSet<String> = deps
             .iter()
             .filter_map(|d| {
@@ -423,29 +442,42 @@ impl DefinitionCompiler<'_> {
             )?;
             let setting_node = Self::member(&entry, "setting", entry_node)?;
             let deref_setting = self.deref(checker, setting_node)?;
-            let (setting_key, inferred_vt) = if is_string_literal_like(deref_setting) {
-                (deref_setting.text().to_owned(), None)
-            } else {
-                let (s_call, s_members) = self.referenced(
-                    checker,
-                    setting_node,
-                    &[SETTING],
-                    "a Norn.setting definition (or settingKey string)",
-                )?;
-                let aid = self.string(checker, Self::member(&s_members, "id", s_call)?)?;
-                let ver = self.string(checker, Self::member(&s_members, "version", s_call)?)?;
-                let key = self.string(checker, Self::member(&s_members, "settingKey", s_call)?)?;
-                let vt = self.string(checker, Self::member(&s_members, "valueType", s_call)?)?;
-                if seen_deps.insert(aid.clone()) {
-                    let mut dep = Map::new();
-                    dep.insert("artifactId".to_owned(), Value::String(aid));
-                    dep.insert("kind".to_owned(), Value::String("setting".to_owned()));
-                    dep.insert("version".to_owned(), Value::String(ver));
-                    dep.insert("required".to_owned(), Value::Bool(true));
-                    deps.push(Value::Object(dep));
-                }
-                (key, Some(vt))
-            };
+            let (setting_key, inferred_vt, inferred_sample) =
+                if is_string_literal_like(deref_setting) {
+                    (deref_setting.text().to_owned(), None, None)
+                } else {
+                    let (s_call, s_members) = self.referenced(
+                        checker,
+                        setting_node,
+                        &[SETTING],
+                        "a Norn.setting definition (or settingKey string)",
+                    )?;
+                    let aid = self.string(checker, Self::member(&s_members, "id", s_call)?)?;
+                    let ver = self.string(checker, Self::member(&s_members, "version", s_call)?)?;
+                    let key =
+                        self.string(checker, Self::member(&s_members, "settingKey", s_call)?)?;
+                    let vt =
+                        self.string(checker, Self::member(&s_members, "valueType", s_call)?)?;
+                    let sample = s_members
+                        .get("value")
+                        .and_then(|v| self.deref(checker, v).ok())
+                        .and_then(|v| {
+                            if is_string_literal_like(v) || v.kind() == Kind::NumericLiteral {
+                                Some(v.text().to_owned())
+                            } else {
+                                None
+                            }
+                        });
+                    if seen_deps.insert(aid.clone()) {
+                        let mut dep = Map::new();
+                        dep.insert("artifactId".to_owned(), Value::String(aid));
+                        dep.insert("kind".to_owned(), Value::String("setting".to_owned()));
+                        dep.insert("version".to_owned(), Value::String(ver));
+                        dep.insert("required".to_owned(), Value::Bool(true));
+                        deps.push(Value::Object(dep));
+                    }
+                    (key, Some(vt), sample)
+                };
             let value_type = match (entry.get("valueType"), inferred_vt) {
                 (Some(vt_node), Some(inferred)) => {
                     let explicit = self.string(checker, vt_node)?;
@@ -472,6 +504,8 @@ impl DefinitionCompiler<'_> {
                     ));
                 }
             };
+            let core_ty = setting_value_type_to_core(&value_type, inferred_sample.as_deref())
+                .map_err(|msg| CompileError::new("NORN-FLOW-LITERAL", msg, entry_node))?;
             let field_schema = match value_type.as_str() {
                 "number" => ValueSchema::number(),
                 "text" => ValueSchema::text(),
@@ -558,9 +592,16 @@ impl DefinitionCompiler<'_> {
             b.insert("precedence".to_owned(), Value::Array(precedence));
             bindings.push(Value::Object(b));
             fields.push((alias.to_owned(), field_schema));
+            core_settings.insert(
+                alias.to_owned(),
+                LawSettingCore {
+                    alias: alias.to_owned(),
+                    ty: core_ty,
+                },
+            );
         }
         let schema = (!fields.is_empty()).then(|| ObjectSchema::record_ordered(fields, &[]));
-        Ok((bindings, schema))
+        Ok((bindings, schema, core_settings))
     }
 
     fn read_bare_property_read(
@@ -592,6 +633,10 @@ impl DefinitionCompiler<'_> {
         valid_read.ok_or_else(|| CompileError::new("NORN-FLOW-EXPRESSION", message, node))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "updates value, Core and dependency lists for inverses"
+    )]
     fn collect_law_inverses(
         &mut self,
         checker: &mut Checker,
@@ -599,6 +644,7 @@ impl DefinitionCompiler<'_> {
         inv_node: P<Node>,
         subject: &str,
         self_props: &mut BTreeMap<String, ValueSchema>,
+        core_fields: &mut BTreeMap<String, SubjectCoreMember>,
         deps: &mut Vec<Value>,
     ) -> Result<(), CompileError> {
         for (role, source_node) in self.record(checker, inv_node)?.iter() {
@@ -648,7 +694,21 @@ impl DefinitionCompiler<'_> {
                 false,
                 &mut inner_seen,
             )?;
+            let target_fields: BTreeMap<String, CoreType> = s_schema
+                .core_fields
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    SubjectCoreMember::Property(ty) => Some((k, ty)),
+                    SubjectCoreMember::LinkOne { .. } | SubjectCoreMember::LinkMany { .. } => None,
+                })
+                .collect();
             self_props.insert(role.to_owned(), ValueSchema::array(s_schema.schema));
+            core_fields.insert(
+                role.to_owned(),
+                SubjectCoreMember::LinkMany {
+                    fields: target_fields,
+                },
+            );
             let dep_id = format!("{s_name}.entity");
             if !deps
                 .iter()
@@ -800,78 +860,6 @@ impl DefinitionCompiler<'_> {
         obj.insert("property".to_owned(), Value::String(prop));
         Ok(Value::Object(obj))
     }
-
-    fn compile_law_body(
-        &mut self,
-        checker: &mut Checker,
-        expansion: &mut ExpansionBudget,
-        input: P<Node>,
-        artifact_id: &str,
-    ) -> Result<Value, CompileError> {
-        let members = self.record(checker, input)?;
-        let mut out = Map::new();
-        for (key, value) in members.iter() {
-            if key == "__proto__" {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "__proto__ is not a portable JSON member name",
-                    value.parent().unwrap_or(value),
-                ));
-            }
-            if key == "condition" {
-                let e = self.deref(checker, value)?;
-                let s = if is_string_literal_like(e) {
-                    e.text().to_owned()
-                } else {
-                    self.zen_at(
-                        checker,
-                        expansion,
-                        value,
-                        artifact_id,
-                        "/payload/condition",
-                        "self",
-                    )?
-                };
-                out.insert(key.to_owned(), Value::String(s));
-            } else if key == "response"
-                && self.deref(checker, value)?.kind() == Kind::ObjectLiteralExpression
-            {
-                let mut resp = Map::new();
-                for (field, member) in self.record(checker, value)?.iter() {
-                    if field == "__proto__" {
-                        return Err(CompileError::new(
-                            "NORN-FLOW-LITERAL",
-                            "__proto__ is not a portable JSON member name",
-                            member.parent().unwrap_or(member),
-                        ));
-                    }
-                    let v = if field == "expression" {
-                        let e = self.deref(checker, member)?;
-                        let s = if is_string_literal_like(e) {
-                            e.text().to_owned()
-                        } else {
-                            self.zen_at(
-                                checker,
-                                expansion,
-                                member,
-                                artifact_id,
-                                "/payload/response/expression",
-                                "self",
-                            )?
-                        };
-                        Value::String(s)
-                    } else {
-                        self.json(checker, expansion, member, 0)?
-                    };
-                    resp.insert(field.to_owned(), v);
-                }
-                out.insert(key.to_owned(), Value::Object(resp));
-            } else {
-                out.insert(key.to_owned(), self.json(checker, expansion, value, 0)?);
-            }
-        }
-        Ok(Value::Object(out))
-    }
 }
 
 fn read_law_modality(spec: &Members, spec_arg: P<Node>) -> Result<&'static str, CompileError> {
@@ -901,9 +889,9 @@ struct LawV2Fields<'a> {
     severity: &'a str,
     rationale: &'a str,
     modality: &'a str,
-    condition: Option<String>,
+    condition: Option<Value>,
     timing: Option<Value>,
-    resp_expr: String,
+    resp_expr: Value,
     exceptions: Vec<Value>,
     source_path: &'a str,
 }
@@ -941,7 +929,7 @@ fn build_law_v2_payload(subj: &LawV2Subject, f: LawV2Fields<'_>) -> Value {
     );
     let mut resp_obj = Map::new();
     resp_obj.insert("kind".to_owned(), Value::String("predicate".to_owned()));
-    resp_obj.insert("expression".to_owned(), Value::String(f.resp_expr));
+    resp_obj.insert("expression".to_owned(), f.resp_expr);
 
     let mut law_ir = Map::new();
     law_ir.insert("lawVersion".to_owned(), Value::String("0.1".to_owned()));
@@ -956,7 +944,7 @@ fn build_law_v2_payload(subj: &LawV2Subject, f: LawV2Fields<'_>) -> Value {
     law_ir.insert("scope".to_owned(), Value::Object(scope));
     law_ir.insert("subject".to_owned(), Value::String(subj.subject.clone()));
     if let Some(cond) = f.condition {
-        law_ir.insert("condition".to_owned(), Value::String(cond));
+        law_ir.insert("condition".to_owned(), cond);
     }
     law_ir.insert("modality".to_owned(), Value::Object(mod_obj));
     if let Some(t) = f.timing {

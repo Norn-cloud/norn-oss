@@ -216,6 +216,27 @@ pub enum Value {
 }
 
 impl Value {
+    /// Turn a decoded row field into an entry for the Core read map.
+    /// Optional reads are wrapped by the evaluator. A nullable field stored as
+    /// null has no entry, so use this only where presence probes are forbidden.
+    #[must_use]
+    pub fn into_snapshot_read(self) -> Option<Self> {
+        match self {
+            Self::None => None,
+            Self::Some(value) => Some(*value),
+            Self::Bool(_)
+            | Self::Int(_)
+            | Self::Dec(_)
+            | Self::Text(_)
+            | Self::Date(_)
+            | Self::Instant(_)
+            | Self::Duration(_)
+            | Self::List(_)
+            | Self::Record(_)
+            | Self::Json(_) => Some(self),
+        }
+    }
+
     pub(crate) fn num(&self) -> Option<Num> {
         match self {
             Self::Int(n) => Some(Num {

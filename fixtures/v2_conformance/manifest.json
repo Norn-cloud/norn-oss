@@ -1,12 +1,12 @@
 {
  "oracle": "norn.v2-conformance/1",
  "targets": [
-  {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
-  {"id": "wasm32", "runner": "scripts/ci/wasm-parity.sh", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
+  {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "typed_programs_and_refused_text_table"},
+  {"id": "wasm32", "runner": "scripts/ci/wasm-parity.ts", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
  ],
  "suites": [
-  {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
-  {"id": "core.lowering.fragment", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
+  {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "typed_programs_and_refused_text_table"},
+  {"id": "core.lowering.fragment", "file": "crates/norn-core/tests/lowering.rs", "test": "typed_programs_and_refused_text_table"},
   {"id": "core.calendar", "file": "crates/norn-core/tests/cases.rs", "test": "month_arithmetic_clamps_or_rejects_month_ends"},
   {"id": "core.checked-arithmetic", "file": "crates/norn-core/tests/cases.rs", "test": "checked_arithmetic_traps_where_the_analysis_says"},
   {"id": "core.division", "file": "crates/norn-core/tests/cases.rs", "test": "division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero"},
@@ -14,7 +14,6 @@
   {"id": "core.option-narrowing", "file": "crates/norn-core/tests/cases.rs", "test": "is_some_guards_narrow_options"},
   {"id": "core.fold-fuel", "file": "crates/norn-core/tests/cases.rs", "test": "fold_fuel_is_bounded_by_list_length_and_budget"},
   {"id": "core.admission", "file": "crates/norn-core/tests/cases.rs", "test": "admission_refuses_ill_formed_programs"},
-  {"id": "core.footprints", "file": "crates/norn-core/tests/cases.rs", "test": "footprints_fail_closed_on_undeclared_aliases_and_track_hops"},
   {"id": "core.soundness", "file": "crates/norn-core/tests/soundness.rs", "test": "admitted_programs_are_sound"},
   {"id": "match.first-match", "file": "crates/norn-match/tests/suites.rs", "test": "dag_and_report_agree_with_first_match"},
   {"id": "match.decimal-gaps", "file": "crates/norn-match/tests/suites.rs", "test": "decimal_gaps_follow_the_column_scale"},
@@ -35,21 +34,42 @@
   {"id": "shift2.blind-cashier", "file": "crates/norn-cell/tests/v2_blind_cashier.rs", "test": "blind_cashier_reconciles_without_spill_and_consumes_the_shift_once", "suites": ["ifc.totality-pc", "ifc.ring0-clearance", "claims.delta", "commit.replay"]}
  ],
  "parity": [
-  {"source": "root.a + root.b * 2", "c": null, "want": "5.5"},
-  {"source": "root.c ?? 7", "c": null, "want": "7"},
-  {"source": "root.c ?? 7", "c": 4, "want": "4"},
-  {"source": "root.c == null", "c": null, "want": true},
-  {"source": "root.c != null and root.a > 2", "c": 1, "want": true},
-  {"source": "root.a > 5 ? root.a : null", "c": null, "want": null},
-  {"source": "not (root.b < 1.5) or false", "c": null, "want": false},
-  {"source": "-root.a * root.a", "c": null, "want": "-9"}
+  {"c":null,"want":"5.5","program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-100.00","hi":"100.00"},"op":{"kind":"read","path":{"alias":"root","property":"b"}}},{"id":2,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":3,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"bin","fun":"mul","lhs":1,"rhs":2}},{"id":4,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"bin","fun":"add","lhs":0,"rhs":3}}],"result":4}}},
+  {"c":null,"want":"7","program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":0,"hi":9}},"op":{"kind":"read","path":{"alias":"root","property":"c"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"int","lo":0,"hi":9},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"int","lo":7,"hi":7},"op":{"kind":"const","value":{"kind":"int","value":7}}}],"result":3}}}],"result":4}}},
+  {"c":4,"want":"4","program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":0,"hi":9}},"op":{"kind":"read","path":{"alias":"root","property":"c"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"int","lo":0,"hi":9},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"int","lo":7,"hi":7},"op":{"kind":"const","value":{"kind":"int","value":7}}}],"result":3}}}],"result":4}}},
+  {"c":null,"want":true,"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":0,"hi":9}},"op":{"kind":"read","path":{"alias":"root","property":"c"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}}],"result":2}}},
+  {"c":1,"want":true,"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"int","lo":0,"hi":9}},"op":{"kind":"read","path":{"alias":"root","property":"c"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}},{"id":3,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":2,"rhs":3}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":1,"rhs":4}}],"result":5}}},
+  {"c":null,"want":null,"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}},{"id":1,"ty":{"kind":"int","lo":5,"hi":5},"op":{"kind":"const","value":{"kind":"int","value":5}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}},{"id":5,"ty":{"kind":"option","inner":{"kind":"int","lo":-10,"hi":10}},"op":{"kind":"if","cond":2,"then":{"lets":[{"id":3,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}}],"result":3},"otherwise":{"lets":[{"id":4,"ty":{"kind":"option","inner":{"kind":"int","lo":-10,"hi":10}},"op":{"kind":"const","value":{"kind":"none"}}}],"result":4}}}],"result":5}}},
+  {"c":null,"want":false,"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-100.00","hi":"100.00"},"op":{"kind":"read","path":{"alias":"root","property":"b"}}},{"id":1,"ty":{"kind":"decimal","scale":1,"lo":"1.5","hi":"1.5"},"op":{"kind":"const","value":{"kind":"decimal","value":"1.5"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"lt","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":2}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":3,"rhs":4}}],"result":5}}},
+  {"c":null,"want":"-9","program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"un","fun":"neg","arg":0}},{"id":2,"ty":{"kind":"int","lo":-10,"hi":10},"op":{"kind":"read","path":{"alias":"root","property":"a"}}},{"id":3,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"bin","fun":"mul","lhs":1,"rhs":2}}],"result":3}}}
+ ],
+ "builtins": [
+  {"op":"typedRule","want":[1,1,1,2,2,2,0,1,2,1,2,3]},
+  {"op":"firstMatch","score":-1,"want":true},
+  {"op":"firstMatch","score":0,"want":true},
+  {"op":"firstMatch","score":1,"want":false},
+  {"op":"dateAddMonths","start":"2024-01-31","months":1,"mode":"clamp","want":"2024-02-29"},
+  {"op":"dateAddMonths","start":"2024-01-31","months":1,"mode":"reject","want":{"trap":"date-overflow"}},
+  {"op":"dateAddMonths","start":"2023-03-31","months":-1,"mode":"clamp","want":"2023-02-28"},
+  {"op":"dateAddMonths","start":"0001-01-01","months":-1,"mode":"clamp","want":{"trap":"date-overflow"}},
+  {"op":"dateAddMonths","start":"9999-12-01","months":1,"mode":"reject","want":{"trap":"date-overflow"}},
+  {"op":"divRound","amount":"5.00","divisor":2,"scale":0,"rounding":"half_even","want":"2"},
+  {"op":"divRound","amount":"-5.00","divisor":2,"scale":0,"rounding":"half_away_from_zero","want":"-3"},
+  {"op":"divRound","amount":"-5.00","divisor":2,"scale":0,"rounding":"floor","want":"-3"},
+  {"op":"divRound","amount":"-5.00","divisor":2,"scale":0,"rounding":"toward_zero","want":"-2"},
+  {"op":"divRound","amount":"1","divisor":3,"scale":2,"rounding":"refuse","want":{"trap":"rounding-required"}},
+  {"op":"divRound","amount":"1","divisor":0,"scale":2,"rounding":"half_even","want":{"trap":"div-by-zero"}},
+  {"op":"divRound","amount":"1","divisor":8,"scale":3,"rounding":"refuse","want":"0.125"},
+  {"op":"divRound","amount":"79228162514264337593543950335","divisor":1,"scale":0,"rounding":"refuse","want":"79228162514264337593543950335"},
+  {"op":"divRound","amount":"79228162514264337593543950335","divisor":1,"scale":1,"rounding":"half_even","want":{"trap":"overflow"}}
  ],
  "unsupported": [
-  {"source": "root.a / 2", "construct": "construct"},
-  {"source": "root.z + 1", "construct": "column"},
-  {"source": "null", "construct": "null"},
-  {"source": "root.a + 'x'", "construct": "operand-types"},
-  {"source": "root.a < null", "construct": "null-compare"},
-  {"source": "root.a +", "construct": "syntax"}
+  {"source":"root.a / 2","construct":"text-body"},
+  {"source":"root.z + 1","construct":"text-body"},
+  {"source":"null","construct":"text-body"},
+  {"source":"root.a + 'x'","construct":"text-body"},
+  {"source":"root.a < null","construct":"text-body"},
+  {"source":"root.a +","construct":"text-body"},
+  {"source":"true","construct":"text-body"}
  ]
 }

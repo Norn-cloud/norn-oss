@@ -148,6 +148,7 @@ impl<'de> DeserializeSeed<'de> for NestedPrincipalSeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::generators as gs;
 
     fn pointer(refusal: &Refusal) -> Option<&str> {
         refusal
@@ -157,52 +158,41 @@ mod tests {
             .map(|span| span.pointer.as_str())
     }
 
-    #[test]
-    fn a_submitted_principal_member_refuses_400_at_its_pointer() {
-        for (body, nested, expected) in [
-            (
-                r#"{"principal":{"isApprover":true},"input":{}}"#,
-                Some("input"),
-                "/principal",
-            ),
-            (
-                r#"{"idempotencyKey":"k","input":{"amount":7,"principal":{"isApprover":true}}}"#,
-                Some("input"),
-                "/input/principal",
-            ),
-            (
-                r#"{"choice":"approve","principal":"user:eve"}"#,
-                None,
-                "/principal",
-            ),
-        ] {
-            let refusal = refuse_principal_member(body, nested).expect_err("refused");
-            assert_eq!(refusal.status, 400);
-            assert_eq!(refusal.code, codes::INVALID_REQUEST);
-            assert_eq!(pointer(&refusal), Some(expected));
-            let document = serde_json::to_string(&refusal).expect("refusal serializes");
-            assert!(!document.contains("isApprover") && !document.contains("user:eve"));
+    #[hegel::test(crate::hegel_cases(256))]
+    fn only_reserved_paths_refuse_without_echoing_input(tc: hegel::TestCase) {
+        use serde_json::json;
+        let top = tc.draw(gs::booleans());
+        let nested = tc.draw(gs::booleans());
+        let inspect = tc.draw(gs::booleans());
+        let trailing = tc.draw(gs::booleans());
+        let secret = tc.draw(gs::from_regex("private_[a-z]{12}"));
+        let array = tc.draw(gs::booleans());
+        let mut input = json!({"loan":{"principal":secret}});
+        if nested {
+            input["principal"] = json!({"actor":secret});
         }
-    }
-
-    #[test]
-    fn other_members_and_deeper_business_fields_are_left_to_the_decoder() {
-        for (body, nested) in [
-            (
-                r#"{"input":{"amount":"10.00"},"idempotencyKey":"k"}"#,
-                Some("input"),
-            ),
-            (
-                r#"{"input":{"loan":{"principal":"900.00"}}}"#,
-                Some("input"),
-            ),
-            (r#"{"principal":1} trailing"#, Some("input")),
-            (r#"{"input":[1, true, null, "principal"]}"#, Some("input")),
-            (r#"{"input":[{"principal":1}]}"#, Some("input")),
-            ("not json", Some("input")),
-            (r#"["principal"]"#, None),
-        ] {
-            assert!(refuse_principal_member(body, nested).is_ok(), "{body}");
+        let mut body = json!({"input":if array { json!([input]) } else { input }});
+        if top {
+            body["principal"] = json!(secret);
+        }
+        let text = body.to_string() + if trailing { "!" } else { "" };
+        let expected = if trailing {
+            None
+        } else if top {
+            Some("/principal")
+        } else if inspect && nested && !array {
+            Some("/input/principal")
+        } else {
+            None
+        };
+        let result = refuse_principal_member(&text, inspect.then_some("input"));
+        assert_eq!(result.is_err(), expected.is_some());
+        if let Err(err) = result {
+            assert_eq!(
+                (err.status, err.code.as_str(), pointer(&err)),
+                (400, codes::INVALID_REQUEST, expected)
+            );
+            assert!(!serde_json::to_string(&err).expect("wire").contains(&secret));
         }
     }
 }

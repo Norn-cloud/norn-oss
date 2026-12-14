@@ -55,6 +55,8 @@ export const SeedOrgUnit = Norn.action({
 export const SeedAccess = Norn.access({
   id: "directory.fixture.org_unit.access", title: "Scenario fixture authority", version,
   rules: [
+    { ruleId: "read_fixture", resourceType: OrgUnitFixture, actions: ["norn.read"],
+      scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["fixture_loader"] } }] },
     { ruleId: "seed_fixture", resourceType: OrgUnitFixture, actions: [SeedOrgUnit],
       scope: { dimensions: ["org", "environment"] }, allOf: [{ role: { anyOf: ["fixture_loader"] } }] },
     { ruleId: "seed_org_unit", resourceType: orgUnit, actions: [SeedOrgUnit],

@@ -3,7 +3,7 @@ use super::{
     storage::{CountedEngine, WriteCounter},
     *,
 };
-use hegel::generators as gs;
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw, gs};
 use norn_cell::MappingConflict;
 use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
 use norn_cell::{Consumption, SqliteCell};
@@ -30,6 +30,8 @@ use norn_kernel::{
 };
 use serde_json::{from_str, from_value};
 
+use crate::suites::core_builders;
+
 const MEAS: &str = "quality.Measurement";
 const MID: &str = "MEAS-1";
 const T0: u64 = 1_793_527_260_000;
@@ -41,28 +43,28 @@ type Delivery = Observed<Value>;
 #[rustfmt::skip]
 mod helpers {
     use super::*;
-    pub fn qc(s: CellStore) -> QCell { QCell::new(s, SCOPE, |_| BTreeMap::new()).expect("h") }
-    pub fn ost(p: &Path, m: Model) -> CellStore { CellStore::open(p, m, StoreOptions::default()).expect("o") }
+    pub fn qc(s: HostStore) -> QCell { QCell::new(s, SCOPE, |_| BTreeMap::new()).expect("h") }
+    pub fn ost(p: &Path, m: Model) -> HostStore { HostStore::open(p, m, StoreOptions::default()).expect("o") }
     pub fn vj(s: &str) -> Value { Value::from_json_text(s).expect("v") }
     pub fn mk(id: &str) -> FactKey { FactKey::new(MEAS, id) }
     pub fn sraw(r: &mut Delivery, k: &str, v: Value) { r.input.as_object_mut().expect("r").insert(k.into(), v); }
-    pub fn hrun(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { hegel::Hegel::new(f).settings(hegel::Settings::new().test_cases(n).derandomize(true).database(None)).run(); }
-    pub fn fnd(st: &CellStore, id: &str) -> Vec<DataQualityFinding> { st.read().observation_findings(MAIN_WORLD, MEAS, id).expect("f") }
-    pub fn auth(st: &CellStore, id: &str) -> Option<norn_cell::read::ObjectRecord> { st.read().authoritative_object(MAIN_WORLD, MEAS, id).expect("a") }
-    pub fn pg(st: &CellStore, w: &str) -> crate::AuthoritativePage { st.read().authoritative_page(w, MEAS, None, 10).expect("p") }
-    pub fn pend<E: SqlEngine>(st: &CellStore<E>) -> Vec<norn_cell::read::PendingObservation> { st.read().pending_observations().expect("q") }
+    pub fn assert_hegel(n: u64, f: impl Fn(hegel::TestCase) + Send + Sync + 'static) { hegel::Hegel::new(f).settings(hegel::Settings::new().test_cases(n).derandomize(true).database(None)).run(); }
+    pub fn fnd(st: &HostStore, id: &str) -> Vec<DataQualityFinding> { st.read().observation_findings(MAIN_WORLD, MEAS, id).expect("f") }
+    pub fn auth(st: &HostStore, id: &str) -> Option<norn_cell::read::ObjectRecord> { st.read().authoritative_object(MAIN_WORLD, MEAS, id).expect("a") }
+    pub fn pg(st: &HostStore, w: &str) -> crate::AuthoritativePage { st.read().authoritative_page(w, MEAS, None, 10).expect("p") }
+    pub fn pend<E: SqlEngine>(st: &HostStore<E>) -> Vec<norn_cell::read::PendingObservation> { st.read().pending_observations().expect("q") }
     pub fn fstr<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get("fact").and_then(|f| f.get(k)).and_then(Value::as_str) }
-    pub fn fevs(st: &CellStore) -> Vec<norn_cell::read::LedgerEntry> { st.read().ledger_page(0, 200).expect("l").into_iter().filter(|e| e.event.get("op").and_then(Value::as_str) == Some("data_quality_finding")).collect() }
-    pub fn inst(st: &mut CellStore, tag: &str, ts: u64, m: Model, arts: &[ArtifactEnvelope], prev: Option<u64>) { let mut i = install_input(tag, ts, &m); i.canonical_set = String::from_utf8(canonical_json_of(arts).expect("c")).expect("u"); st.install_definitions(m, i, prev, SCOPE).expect("i"); }
+    pub fn fevs(st: &HostStore) -> Vec<norn_cell::read::LedgerEntry> { st.read().ledger_page(0, 200).expect("l").into_iter().filter(|e| e.event.get("op").and_then(Value::as_str) == Some("data_quality_finding")).collect() }
+    pub fn inst(st: &mut HostStore, tag: &str, ts: u64, m: Model, arts: &[ArtifactEnvelope], prev: Option<u64>) { let mut i = install_input(tag, ts, &m); i.canonical_set = String::from_utf8(canonical_json_of(arts).expect("c")).expect("u"); st.install_definitions(m, i, prev, SCOPE).expect("i"); }
     pub fn fw_p(id: &str, v: u64, p: &str) -> FactWrite { FactWrite { key: mk(id), expected: FactVersion(v), mutation: FactMutation::Put { values: [("purity".into(), vj(p))].into() } } }
     pub fn binp() -> MappingInput { MappingInput { mapping: "quality.mapping".into(), dataset: "Rows".into(), connector_instance: "demo".into(), partition: "measurements".into(), recorded_at: UtcTimestamp("2026-11-01T10:01:00Z".into()) } }
     pub fn bsrc(name: &str, purity: &str, src: &str) -> Delivery { let mut r = braw(name, purity); sraw(&mut r, "source_id", Value::from(src)); r }
-    pub fn pbundle(st: &CellStore) -> (Delivery, MappingBundle) { let q = pend(st); assert_eq!(q.len(), 1); let o: Delivery = rdec(&q[0].observed).expect("o"); (o.clone(), rdec(&o.input).expect("b")) }
-    pub fn inj(st: &mut CellStore, r: &Delivery, i: &MappingInput) -> (String, bool) { st.inject_mapping_bundle(r, i).expect("i") }
+    pub fn pbundle(st: &HostStore) -> (Delivery, MappingBundle) { let q = pend(st); assert_eq!(q.len(), 1); let o: Delivery = rdec(&q[0].observed).expect("o"); (o.clone(), rdec(&o.input).expect("b")) }
+    pub fn inj(st: &mut HostStore, r: &Delivery, i: &MappingInput) -> (String, bool) { st.inject_mapping_bundle(r, i).expect("i") }
     pub fn perr(c: &mut QCell, id: &str) -> &'static str { etag(&c.process_mapping_bundle(id).expect_err("e")) }
-    pub fn inj_proc(p: &Path, mut st: CellStore, raw: &Delivery, inp: &MappingInput) -> (CellStore, String) { let (id, _) = inj(&mut st, raw, inp); let m = st.model().clone(); let mut c = qc(st); assert!(c.process_mapping_bundle(&id).expect("p")); drop(c); (ost(p, m), id) }
-    pub fn cstore(p: &Path, m: Model, ctr: &WriteCounter) -> CellStore<CountedEngine> { CellStore::from_engine(CountedEngine { inner: NativeEngine::open(p, StoreOptions::default()).expect("e"), counter: ctr.clone() }, m).expect("s") }
-    pub fn prov(st: &CellStore, w: &str, f: &FactRef, b: u64, ok: bool) -> Result<Option<crate::source_provenance::InstanceSourceProvenance>, CellError> { let lim = ReactiveLimits { max_scan: 100, max_candidate_bytes_per_commit: b, ..ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1()) }; st.read().instance_source_provenance(w, f, &mut DecodeBudget::new(&lim), |_| Ok(ok)) }
+    pub fn inj_proc(p: &Path, mut st: HostStore, raw: &Delivery, inp: &MappingInput) -> (HostStore, String) { let (id, _) = inj(&mut st, raw, inp); let m = st.model().clone(); let mut c = qc(st); assert!(c.process_mapping_bundle(&id).expect("p")); drop(c); (ost(p, m), id) }
+    pub fn cstore(p: &Path, m: Model, ctr: &WriteCounter) -> HostStore<CountedEngine> { HostStore::from_engine(CountedEngine { inner: NativeEngine::open(p, StoreOptions::default()).expect("e"), counter: ctr.clone() }, m).expect("s") }
+    pub fn prov(st: &HostStore, w: &str, f: &FactRef, b: u64, ok: bool) -> Result<Option<crate::source_provenance::InstanceSourceProvenance>, CellError> { let lim = ReactiveLimits { max_scan: 100, max_candidate_bytes_per_commit: b, ..ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1()) }; st.read().instance_source_provenance(w, f, &mut DecodeBudget::new(&lim), |_| Ok(ok)) }
     #[allow(clippy::wildcard_enum_match_arm, reason = "test classifier")]
     pub fn etag(e: &CellError) -> &'static str {
         match e {
@@ -78,6 +80,9 @@ mod helpers {
         let h = HashProfile::Norn1.hash_json(serde_json::to_string(&pay).expect("j")).expect("h");
         Observed { id: ObservationId("delivery".into()), provenance: Provenance { source: "synthetic-erpnext".into(), source_id: name.into(), mapping_version: "pipeline/1".into(), observed_at: LogicalTime::from_millis(T0) }, input: runtime_object! {"contract"=>"norn.raw_observation/v1","source"=>"synthetic-erpnext","source_id"=>name,"event_id"=>"1","source_version"=>"1","pipeline_version"=>"pipeline/1","kind"=>"upsert","extracted_at"=>T0,"payload"=>pay,"payload_digest"=>h} }
     }
+    pub fn purity_expr(hi: &str) -> serde_json::Value {
+        from_str(&format!(r#"{{"params":[],"body":{{"lets":[{{"id":0,"ty":{{"kind":"decimal","scale":6,"lo":"-79228162514264337593543.950335","hi":"79228162514264337593543.950335"}},"op":{{"kind":"read","path":{{"alias":"self","property":"purity"}}}}}},{{"id":1,"ty":{{"kind":"decimal","scale":6,"lo":"0.000000","hi":"0.000000"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"0.000000"}}}}}},{{"id":2,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}}},{{"id":3,"ty":{{"kind":"decimal","scale":6,"lo":"{hi}","hi":"{hi}"}},"op":{{"kind":"const","value":{{"kind":"decimal","value":"{hi}"}}}}}},{{"id":4,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"le","lhs":0,"rhs":3}}}},{{"id":5,"ty":{{"kind":"bool"}},"op":{{"kind":"bin","fun":"and","lhs":2,"rhs":4}}}}],"result":5}}}}"#)).expect("law")
+    }
     pub fn purity_host(path: &Path, warn: bool) -> QCell {
         static SEEDS: [OnceLock<SeededStore>; 2] = [const { OnceLock::new() }; 2];
         let sev = if warn { "warning" } else { "error" };
@@ -85,7 +90,7 @@ mod helpers {
             let obj: serde_json::Value = from_str(r#"{"name":"quality.Measurement","properties":[{"id":"purity","type":{"kind":"decimal","scale":6}}]}"#).expect("o");
             let arts: Vec<ArtifactEnvelope> = from_value(json!([
                 {"irVersion":"0.1","artifactId":"quality.Measurement.entity","kind":"entity","namespace":"quality","name":"Measurement","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":obj}},
-                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.purity >= 0 and self.purity <= 1"}}}
+                {"irVersion":"0.1","artifactId":"quality.purity.law","kind":"law","namespace":"quality","name":"purity","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"purity_in_range","owner":"quality.controls","severity":sev,"rationale":"Purity must be within zero and one","provenance":{"source":"authoring_sdk"},"subject":MEAS,"scope":{"root":{"kind":"entity","id":MEAS},"objectTypes":[MEAS]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":purity_expr("1.000000")}}}
             ])).expect("a");
             assert_eq!(norn_checker::check_artifact_set(&arts, &norn_checker::EntityArtifactSetContext { registry: &std::collections::BTreeSet::new(), base: &[], tenant: None }), []);
             let m = Model::from_definitions(&[from_value(obj).expect("o")], &[]).expect("m").with_governing_laws(&arts).expect("l");
@@ -100,7 +105,7 @@ mod helpers {
         let obs = Observed { id: ObservationId(del.into()), provenance: Provenance { source: "synthetic-erpnext".into(), source_id: "Stock Entry Measurement/MEAS-1".into(), observed_at: cell.now(), mapping_version: "synthetic.measurements@1".into() }, input: BTreeMap::from([("values".into(), Value::Object(vals.clone())), ("provenance".into(), renc(&prov).expect("e"))]) };
         assert!(cell.inject(&obs).expect("c") && !cell.inject(&obs).expect("d"));
         let pd = cell.observe().expect("o").expect("p");
-        let m = cell.store().model().clone();
+        let m = cell.owner().model().clone();
         let cat = TypeCatalog::new(m.object_types()).with_governing_laws(m.law_artifacts());
         let key = mk(MID);
         let sl = load_slice(cell, [key.clone()]).expect("s");
@@ -109,11 +114,11 @@ mod helpers {
         commit_observed_snapshot(cell, &cat, &sl, &turn, snap).expect("cap");
         if retry { assert!(matches!(commit_observed_snapshot(cell, &cat, &sl, &turn, snap), Err(ObservationCommitRefusal::Commit(CommitError::NotPending { .. })))); }
     }
-    pub fn bundle_store(path: &Path) -> CellStore {
+    pub fn bundle_store(path: &Path) -> HostStore {
         static SEED: OnceLock<SeededStore> = OnceLock::new();
         SEED.get_or_init(|| SeededStore::capture(|p| {
             let c = purity_host(p, false);
-            let prev = c.store().defs(None).expect("d");
+            let prev = c.owner().defs(None).expect("d");
             let mut arts: Vec<ArtifactEnvelope> = from_str(&prev.canonical_set).expect("a");
             let mut ent = serde_json::to_value(&arts[0]).expect("e");
             ent["payload"]["objectType"]["implements"] = json!(["quality.Measured"]);
@@ -131,13 +136,14 @@ mod helpers {
             map["dependencies"] = from_str(r#"[{"artifactId":"quality.source","kind":"source_schema","version":"1.0.0","required":true},{"artifactId":"quality.Measurement.entity","kind":"entity","version":"0.1.0","required":true},{"artifactId":"quality.Measured.interface","kind":"entity","version":"0.1.0","required":true}]"#).expect("d");
             map["payload"]["source"] = json!({"schemaId":"quality.source","version":"1.0.0","sha256":norn_checker::ArtifactRef::of(&senv).expect("p").sha256});
             map["payload"]["interfaces"] = json!(["quality.Measured.interface"]);
-            map["payload"]["maps"] = from_str(r#"[{"id":"measurement","source":{"dataset":"Rows"},"target":{"entity":"quality.Measurement.entity","interface":"quality.Measured.interface"},"subject":"input.name","sourceRecord":"input.name","properties":[{"property":"purity","value":"input.purity"}]}]"#).expect("m");
+            let meas_map = core_builders::object_map("measurement", "Rows", ("quality.Measurement.entity", "quality.Measured.interface"), (core_builders::read_input_text("name"), core_builders::read_input_text("name")), vec![core_builders::property_map("purity", core_builders::read_input_decimal("purity", 6))], Vec::new());
+            map["payload"]["maps"] = serde_json::to_value([&meas_map]).expect("m");
             arts.push(senv);
-            let mut alt = map.clone(); alt["artifactId"] = json!("quality.alternate"); alt["payload"]["maps"][0]["subject"] = json!("input.name + '-ALT'");
+            let mut alt = map.clone(); alt["artifactId"] = json!("quality.alternate"); alt["payload"]["maps"][0]["subject"] = serde_json::to_value(core_builders::suffix_input_text("name", "-ALT")).expect("s");
             arts.extend([from_value(alt).expect("a"), from_value(map).expect("m")]);
             let obj = serde_json::to_value(&arts[0]).expect("o")["payload"]["objectType"].clone();
             let m = Model::from_definitions_with_interfaces(&[from_value(obj).expect("o"), norn_cell::observed_tombstone_record_type()], &[], &[from_value(iface).expect("i")]).expect("m").with_governing_laws(&arts).expect("l");
-            let old = c.store().model().clone(); drop(c);
+            let old = c.owner().model().clone(); drop(c);
             let mut st = ost(p, old);
             inst(&mut st, "bundle", prev.installed_at.saturating_add(1), m, &arts, Some(prev.version));
             st
@@ -147,53 +153,54 @@ mod helpers {
 use helpers::*;
 
 #[rustfmt::skip]
-#[test]
-fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates() {
+#[hegel::test(cases(4))]
+fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
     let (seed, orig_id) = SeededStore::capture_with(|p| {
         let mut c = purity_host(p, false);
         capture(&mut c, "original", "1.20", true);
-        let orig = fnd(c.store(), MID)[0].id.clone();
-        let prev = c.store().defs(None).expect("d");
+        let orig = fnd(c.owner(), MID)[0].id.clone();
+        let prev = c.owner().defs(None).expect("d");
         let mut arts: Vec<ArtifactEnvelope> = from_str(&prev.canonical_set).expect("a");
-        let mut snap = c.store().model().definitions_snapshot();
+        let mut snap = c.owner().model().definitions_snapshot();
         let mut law = serde_json::to_value(&arts[1]).expect("l");
         law["version"] = json!("0.2.0");
-        law["payload"]["response"]["expression"] = json!("self.purity >= 0 and self.purity <= 0.5");
+    law["payload"]["response"]["expression"] = purity_expr("0.500000");
         arts[1] = from_value(law).expect("l");
         snap.law_artifacts = vec![arts[1].clone()];
-        let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.store().model().clone());
+        let (m, old) = (Model::from_snapshot(&snap).expect("m"), c.owner().model().clone());
         drop(c);
         let mut st = ost(p, old);
-        inst(&mut st, "tight", prev.installed_at + 1, m, &arts, Some(prev.version));
+        inst(&mut st, "tight", prev.installed_at.saturating_add(1), m, &arts, Some(prev.version));
         let mut c = qc(st);
-        capture(&mut c, "still-bad", "1.30", true);
-        assert!(fnd(c.store(), MID).iter().all(|f| f.status == FStatus::Open));
+        capture(&mut c, "still-bad", &format!("1.{fraction:02}"), true);
+        assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Open));
         (c.into_store(), orig)
     });
-    hrun(16, move |tc| {
+    assert_hegel(16, move |tc| {
         let frac = tc.draw(gs::integers::<u16>().min_value(501).max_value(999));
         let d = tempfile::tempdir().expect("d");
         let p = d.path().join("up.sqlite");
         let mut c = qc(seed.open(&p));
         capture(&mut c, "old-ok", &format!("0.{frac:03}"), true);
-        let fs = fnd(c.store(), MID);
+        let fs = fnd(c.owner(), MID);
         assert_eq!(fs.iter().find(|f| f.id == orig_id).expect("o").status, FStatus::Resolved);
-        assert!(fs.iter().any(|f| f.status == FStatus::Open) && auth(c.store(), MID).is_none());
+        assert!(fs.iter().any(|f| f.status == FStatus::Open) && auth(c.owner(), MID).is_none());
         capture(&mut c, "both-ok", "0.40", true);
-        assert!(fnd(c.store(), MID).iter().all(|f| f.status == FStatus::Resolved));
-        assert!(auth(c.store(), MID).is_some());
-        let ev = fevs(c.store()).into_iter().find(|e| fstr(&e.event, "id") == Some(&orig_id)).expect("ev");
+        assert!(fnd(c.owner(), MID).iter().all(|f| f.status == FStatus::Resolved));
+        assert!(auth(c.owner(), MID).is_some());
+        let ev = fevs(c.owner()).into_iter().find(|e| fstr(&e.event, "id") == Some(&orig_id)).expect("ev");
         assert_eq!(fstr(&ev.event, "status"), Some("open"));
         let sql = format!("UPDATE {} SET {} = {} + 1", quote_identifier("o:quality.Measurement"), quote_identifier(VERSION_COLUMN), quote_identifier(VERSION_COLUMN));
         NativeEngine::open(&p, StoreOptions::default()).expect("e").execute(&sql, &[]).expect("t");
-        assert!(c.store().read().observation_findings(MAIN_WORLD, MEAS, MID).is_err());
+        assert!(c.owner().read().observation_findings(MAIN_WORLD, MEAS, MID).is_err());
     });
 
     let dir = tempfile::tempdir().expect("d");
     let path = dir.path().join("cut.sqlite");
     let mut cell = purity_host(&path, false);
     capture(&mut cell, "init", "1.20", true);
-    let (model, ev) = (cell.store().model().clone(), fevs(cell.store())[0].event.clone());
+    let (model, ev) = (cell.owner().model().clone(), fevs(cell.owner())[0].event.clone());
     let orig: DataQualityFinding = rdec(ev.get("fact").expect("f")).expect("d");
     let rule = DataQualityRuleRef::Builtin { id: "test.capture.retry".into(), version: "1".into() };
     let finding = DataQualityFinding::v2(rule, orig.subjects, orig.severity, orig.message, orig.outcome, orig.provenance, orig.first_seen, orig.last_seen, orig.status).expect("f").with_evidence_digest(orig.evidence_digest.expect("d")).expect("id");
@@ -211,7 +218,7 @@ fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates() {
     assert_eq!(fevs(&st).iter().filter(|e| fstr(&e.event, "id") == Some(&finding.id)).count(), 1);
 
     let lp = dir.path().join("leg.sqlite");
-    let mut lst = ost(&lp, purity_host(&lp, false).store().model().clone());
+    let mut lst = ost(&lp, purity_host(&lp, false).owner().model().clone());
     for i in 0..65 {
         let cb = CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: lst.read().clock_floor().expect("c"), idempotency_key: Some(format!("l-{i}")), events: vec![ev.clone()], ..CommitBatch::default() };
         lst.commit(&cb).expect("l");
@@ -219,16 +226,16 @@ fn obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates() {
     let mut lc = qc(lst);
     capture(&mut lc, "first", "1.20", true);
     capture(&mut lc, "redel", "1.20", true);
-    let rd = lc.store().read();
-    let vcnt = fevs(lc.store()).iter().filter(|e| rd.verified_history_event(e).expect("p").is_some()).count();
-    assert_eq!((vcnt, fnd(lc.store(), MID).len()), (1, 1));
+    let rd = lc.owner().read();
+    let vcnt = fevs(lc.owner()).iter().filter(|e| rd.verified_history_event(e).expect("p").is_some()).count();
+    assert_eq!((vcnt, fnd(lc.owner(), MID).len()), (1, 1));
     assert!(rd.object(MAIN_WORLD, MEAS, MID).expect("o").is_some());
 }
 
 #[rustfmt::skip]
 #[test]
 fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
-    hrun(20, |tc| {
+    assert_hegel(20, |tc| {
         let sfx = tc.draw(gs::integers::<u16>());
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<usize>().min_value(2).max_value(4));
@@ -264,8 +271,8 @@ fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
         let (id, ins) = inj(&mut st, &raw, &inp);
         let mut cell = qc(st);
         assert_eq!((ins, cell.process_mapping_bundle(&id).expect("p")), (idx == 0, idx == 0));
-        assert!(fnd(cell.store(), MID).len() == 1 && auth(cell.store(), MID).is_none());
-        assert!(cell.store().obj(MAIN_WORLD, MEAS, MID).is_some() && fevs(cell.store()).len() == 1);
+        assert!(fnd(cell.owner(), MID).len() == 1 && auth(cell.owner(), MID).is_none());
+        assert!(cell.owner().obj(MAIN_WORLD, MEAS, MID).is_some() && fevs(cell.owner()).len() == 1);
         drop(cell);
         st = ost(&path, model.clone());
     }
@@ -284,14 +291,15 @@ fn mapping_bundle_identity_replay_mode_tamper_and_plan_parity() {
         let bef = st.read().dump().expect("d");
         let mut cell = qc(st);
         if del { assert!(cell.process_mapping_bundle(&id).expect("ok")); }
-        else { assert_eq!(perr(&mut cell, &id), "unsupported"); assert_eq!(cell.store().read().dump().expect("a"), bef); }
-        assert_eq!(pend(cell.store()).len(), usize::from(!del));
+        else { assert_eq!(perr(&mut cell, &id), "unsupported"); assert_eq!(cell.owner().read().dump().expect("a"), bef); }
+        assert_eq!(pend(cell.owner()).len(), usize::from(!del));
     }
 }
 
 #[rustfmt::skip]
-#[test]
-fn mapping_bundle_tamper_and_plan_parity() {
+#[hegel::test(cases(4))]
+fn mapping_bundle_tamper_and_plan_parity(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
     let dir = tempfile::tempdir().expect("d");
     for alt_out in [false, true] {
         let mut st = bundle_store(&dir.path().join(format!("s-{alt_out}.sqlite")));
@@ -299,7 +307,7 @@ fn mapping_bundle_tamper_and_plan_parity() {
         let (mut obs, mut bdl) = pbundle(&st);
         obs.id.0 = "other-del".into();
         let req = if alt_out {
-            bdl.records[0].invocations[0].input.insert("purity".into(), vj("0.80"));
+            bdl.records[0].invocations[0].input.insert("purity".into(), vj(&format!("0.{fraction:02}")));
             obs.input = renc(&bdl).expect("e");
             "other-del"
         } else {
@@ -311,12 +319,12 @@ fn mapping_bundle_tamper_and_plan_parity() {
         let bef = st.read().dump().expect("b");
         let mut cell = qc(st);
         assert_eq!(perr(&mut cell, req), "mismatch");
-        assert_eq!((cell.store().read().dump().expect("a") == bef, pend(cell.store()).len()), (true, 2));
-        assert!(cell.store().obj(MAIN_WORLD, MEAS, MID).is_none());
+        assert_eq!((cell.owner().read().dump().expect("a") == bef, pend(cell.owner()).len()), (true, 2));
+        assert!(cell.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
         if alt_out { assert!(cell.process_mapping_bundle(&id).expect("orig")); }
     }
 
-    let run_tamp = |f: &dyn Fn(&CellStore, &NativeEngine, u64)| -> (String, String) {
+    let run_tamp = |f: &dyn Fn(&HostStore, &NativeEngine, u64)| -> (String, String) {
         let td = tempfile::tempdir().expect("d");
         let tp = td.path().join("p.sqlite");
         let mut st = bundle_store(&tp);
@@ -329,7 +337,7 @@ fn mapping_bundle_tamper_and_plan_parity() {
         drop(e);
         let w = st.read().recheck_mapping_bundle(&b).expect_err("w");
         let c = cold.read().recheck_mapping_bundle(&b).expect_err("c");
-        if let Ok(re) = CellStore::open(&tp, st.model().clone(), StoreOptions::default()) {
+        if let Ok(re) = HostStore::open(&tp, st.model().clone(), StoreOptions::default()) {
             assert!(re.read().recheck_mapping_bundle(&b).is_err());
         }
         (format!("{w:?}"), format!("{c:?}"))
@@ -360,8 +368,9 @@ fn mapping_bundle_tamper_and_plan_parity() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
+#[hegel::test(cases(5))]
+fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup(tc: TestCase) {
+    let padding = draw(&tc, 450_000usize..510_000);
     let d = tempfile::tempdir().expect("d");
     let p1 = d.path().join("lin.sqlite");
     let raw = braw(MID, "1.20");
@@ -374,13 +383,13 @@ fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
     assert_eq!((ev.document_digest.as_deref(), ev.mapping_pin.artifact_id.as_str()), (raw.input.get("payload_digest").and_then(Value::as_str), "quality.mapping"));
     assert!(ev.field_provenance.keys().any(|p| p.as_str() == "purity"));
     assert!(prov(&st, "other-world", &fact, 10_000_000, true).is_err());
-    assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version + 1, ..fact }, 10_000_000, true).is_err());
+    assert!(prov(&st, MAIN_WORLD, &FactRef { version: fact.version.checked_add(1).expect("next version"), ..fact }, 10_000_000, true).is_err());
 
     let p2 = d.path().join("bg.sqlite");
     let mut big = braw(MID, "1.20");
     let h = {
         let pay = big.input.as_object_mut().expect("r").get_mut("payload").expect("p");
-        pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(500_000)));
+        pay.as_object_mut().expect("o").insert("ddlSql".into(), Value::from("x".repeat(padding)));
         HashProfile::Norn1.hash_json(serde_json::to_string(pay).expect("j")).expect("h")
     };
     sraw(&mut big, "payload_digest", Value::from(h));
@@ -391,22 +400,22 @@ fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
 
     let mut oc = purity_host(&d.path().join("ord.sqlite"), false);
     capture(&mut oc, "ord", "0.80", true);
-    let of = FactRef::new(MEAS, MID, oc.store().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
-    assert!(prov(oc.store(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
+    let of = FactRef::new(MEAS, MID, oc.owner().obj(MAIN_WORLD, MEAS, MID).expect("i").version);
+    assert!(prov(oc.owner(), MAIN_WORLD, &of, 10_000_000, true).expect("ok").is_none());
 
     let (ret, inp) = governing_law_input("self.name != 'bad'", 1);
     let mut leg = serde_json::to_value(ret.definitions_snapshot()).expect("s");
     leg.as_object_mut().expect("o").remove("lawArtifacts");
     let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
-    let err = CellStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
+    let err = HostStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
     assert_eq!(etag(&err), "legacy");
-    insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope");
+    insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope"); }
 
-    let um = purity_host(&d.path().join("adm.sqlite"), false).store().model().clone();
-    let mut uc = qc(CellStore::open_in_memory(um).expect("s"));
+    let um = purity_host(&d.path().join("adm.sqlite"), false).owner().model().clone();
+    let mut uc = qc(HostStore::open_in_memory(um).expect("s"));
     capture(&mut uc, "unseeded", "1.20", false);
-    let urd = uc.store().read();
-    let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.store())[0].clone());
+    let urd = uc.owner().read();
+    let (uraw, uf) = (urd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("i"), fevs(uc.owner())[0].clone());
     assert_eq!(urd.receipt_at(uf.commit_seq).expect("r").expect("x").body.definitions_version, 0);
     #[rustfmt::skip]
     let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
@@ -475,7 +484,7 @@ impl CellHost for R2Host {
 #[rustfmt::skip]
 #[test]
 fn identity_dispute_guard_worlds_and_predicate_authz() {
-    hrun(14, |tc| {
+    assert_hegel(14, |tc| {
         let first_nfc = tc.draw(gs::booleans());
         let dels = tc.draw(gs::integers::<i64>().min_value(2).max_value(3));
         let pfx = format!("p{}", tc.draw(gs::integers::<u8>()));
@@ -561,8 +570,9 @@ fn identity_dispute_guard_worlds_and_predicate_authz() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn identity_dispute_predicate_authz() {
+#[hegel::test(cases(5))]
+fn identity_dispute_predicate_authz(tc: TestCase) {
+    let other = draw(&tc, "MEAS-2[a-z]{1,14}");
     let d = tempfile::tempdir().expect("d");
     let r2p = d.path().join("r2.sqlite");
     let (mut r2s, _) = inj_proc(&r2p, bundle_store(&r2p), &bsrc(MID, "0.90", "é"), &binp());
@@ -570,14 +580,15 @@ fn identity_dispute_predicate_authz() {
     let (g1, _) = inj(&mut r2s, &bsrc(MID, "0.90", "e\u{301}"), &binp());
     assert_eq!(perr(&mut qc(r2s), &g1), "unsupported");
     let mut fc: FCell = SqliteCell::new(ost(&r2p, m.clone()), SCOPE, |c: &Command<JsonObject>| c.payload.clone()).expect("fc");
-    let w2 = FactWrite { key: mk("MEAS-2"), expected: FactVersion(0), mutation: FactMutation::Put { values: from_str(r#"{"purity":"0.95"}"#).expect("v") } };
+    let w2 = FactWrite { key: mk(other.as_str()), expected: FactVersion(0), mutation: FactMutation::Put { values: from_str(r#"{"purity":"0.95"}"#).expect("v") } };
     fc.commit(CellCommit { writes: vec![w2], ..CellCommit::empty() }).expect("s");
     let mut host = R2Host(fc);
-    let act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":["len(slice.all_measurements) >= 0"],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
+    let mut act: ActionRoot = from_str(r#"{"actionId":"quality.measurement.check","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string"},"purity":{"type":"string"}},"required":["target_id","purity"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"slice":[{"name":"all_measurements","objectType":"quality.Measurement","key":{"predicate":{"maxItems":10}}}],"preconditions":[],"writes":[{"entityKind":"quality.Measurement","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"target_id","objectKind":"quality.Measurement","entityArtifactId":"quality.Measurement.entity","entityArtifactVersion":"1.0.0"}}"#).expect("a");
+    act.preconditions = vec![core_builders::slice_len_non_negative("all_measurements", 10, BTreeMap::from([("purity".to_owned(), core_builders::widest_decimal_ty(6))]))];
     let req = ActionCall {
         action: &act, action_artifact_id: "quality.measurement.check.action", action_version: "1.0.0",
         scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]),
-        actor: "auditor".into(), approved_intent: None, input: from_str(r#"{"target_id":"MEAS-2","purity":"0.96"}"#).expect("i"),
+        actor: "auditor".into(), approved_intent: None, input: from_value(json!({"target_id":other,"purity":"0.96"})).expect("i"),
         idempotency_key: "dp1".into(), object_type: None, trace: None,
         turn: DecisionTurn { id: "t".into(), now: LogicalTime::from_millis(2_000), world: World::Main, consumes: None },
     };
@@ -587,13 +598,14 @@ fn identity_dispute_predicate_authz() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn source_dispute_index_caching_churn_and_arrival_race() {
+#[hegel::test(cases(3))]
+fn source_dispute_index_caching_churn_and_arrival_race(tc: TestCase) {
+    let unrelated = draw(&tc, 16usize..32);
     let d = tempfile::tempdir().expect("d");
     let p = d.path().join("idx.sqlite");
     let (mut st, _) = inj_proc(&p, bundle_store(&p), &braw(MID, "0.90"), &binp());
     let (inp, m) = (binp(), st.model().clone());
-    for n in 0..16 {
+    for n in 0..unrelated {
         let nm = format!("MEAS-{n}");
         inj(&mut st, &braw(&nm, "0.90"), &inp);
         inj(&mut st, &braw(&nm, "1.20"), &inp);
@@ -617,7 +629,7 @@ fn source_dispute_index_caching_churn_and_arrival_race() {
     assert_eq!(etag(&cc.load(&clean).expect_err("e")), "mismatch");
     assert!(ctr.evidence_reads.get() > 2);
 
-    hrun(14, |tc| {
+    assert_hegel(14, |tc| {
         let pfx = format!("P{}", tc.draw(gs::integers::<u8>()));
         let dels = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
         let td = tempfile::tempdir().expect("d");
@@ -634,8 +646,9 @@ fn source_dispute_index_caching_churn_and_arrival_race() {
 }
 
 #[rustfmt::skip]
-#[test]
-fn source_dispute_churn_and_arrival_race() {
+#[hegel::test(cases(4))]
+fn source_dispute_churn_and_arrival_race(tc: TestCase) {
+    let fraction = draw(&tc, 1u32..80);
     let d = tempfile::tempdir().expect("d");
     let mem = NativeEngine::open_in_memory().expect("e");
     mem.execute("CREATE TABLE cache_test (value INTEGER)", &[]).expect("t");
@@ -673,9 +686,9 @@ fn source_dispute_churn_and_arrival_race() {
         let sig = std::rc::Rc::clone(&fired);
         *actr.before_transaction.borrow_mut() = Some(Box::new(move || { ext.inject_mapping_bundle(&conf, &inp)?; sig.set(true); Ok(()) }));
         assert!(matches!(ac.process_mapping_bundle(&aid), Err(CellError::ObservationCommit(ref e)) if matches!(e.as_ref(), CommitError::Host(CellError::UnsupportedMappingProfile))));
-        assert!(fired.get() && ac.store().obj(MAIN_WORLD, MEAS, MID).is_none());
-        assert!(pend(ac.store()).iter().any(|r| r.observation_id == aid));
-        let mut corr = if ident { bsrc(MID, "0.95", "é") } else { braw(MID, "0.95") };
+        assert!(fired.get() && ac.owner().obj(MAIN_WORLD, MEAS, MID).is_none());
+        assert!(pend(ac.owner()).iter().any(|r| r.observation_id == aid));
+        let mut corr = if ident { bsrc(MID, &format!("0.{fraction:02}"), "é") } else { braw(MID, &format!("0.{fraction:02}")) };
         sraw(&mut corr, "event_id", Value::from("next-event"));
         let (cid, _) = inj(&mut ost(&ap, m), &corr, &binp());
         assert!(ac.process_mapping_bundle(&cid).expect("corr"));
@@ -691,13 +704,13 @@ fn observed_law_failures_and_feed_conflict_replay() {
         let mut pid = None;
         for k in 0..dels {
             capture(&mut c, &format!("d-{k}"), pur, true);
-            let m = c.store().model().clone();
+            let m = c.owner().model().clone();
             drop(c);
             c = qc(open_unsynced_store(p, m));
-            let rd = c.store().read();
+            let rd = c.owner().read();
             let raw = rd.object(MAIN_WORLD, MEAS, MID).expect("r").expect("c");
-            let (pgr, fs, evs) = (pg(c.store(), MAIN_WORLD), fnd(c.store(), MID), fevs(c.store()));
-            assert!(rd.observation_is_quarantined(MAIN_WORLD, &raw).expect("q") && auth(c.store(), MID).is_none());
+            let (pgr, fs, evs) = (pg(c.owner(), MAIN_WORLD), fnd(c.owner(), MID), fevs(c.owner()));
+            assert!(rd.observation_is_quarantined(MAIN_WORLD, &raw).expect("q") && auth(c.owner(), MID).is_none());
             assert!(pgr.records.is_empty() && pgr.quarantine_count == 1 && fs.len() == 1 && evs.len() == 1);
             assert_eq!((fs[0].status, fs[0].severity), (FStatus::Open, sev));
             let ev_val = rd.verified_history_event(&evs[0]).expect("p").expect("r");
@@ -707,11 +720,11 @@ fn observed_law_failures_and_feed_conflict_replay() {
             if let Some(prev) = pid.replace(f.id.clone()) { assert_eq!(prev, f.id); }
         }
         capture(&mut c, "corr", corr, true);
-        let fs = fnd(c.store(), MID);
-        assert!(auth(c.store(), MID).is_some() && fs.len() == 1 && fs[0].status == FStatus::Resolved);
-        assert_eq!(fstr(&fevs(c.store())[0].event, "status"), Some("open"));
+        let fs = fnd(c.owner(), MID);
+        assert!(auth(c.owner(), MID).is_some() && fs.len() == 1 && fs[0].status == FStatus::Resolved);
+        assert_eq!(fstr(&fevs(c.owner())[0].event, "status"), Some("open"));
     };
-    hrun(10, move |tc| {
+    assert_hegel(10, move |tc| {
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<usize>().min_value(2).max_value(5));
         let d = tempfile::tempdir().expect("d");
@@ -728,7 +741,7 @@ fn observed_law_failures_and_feed_conflict_replay() {
         let bef = st.obj(MAIN_WORLD, MEAS, MID).expect("o");
         (st, (id1, bef))
     });
-    hrun(10, move |tc| {
+    assert_hegel(10, move |tc| {
         let frac = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let dels = tc.draw(gs::integers::<i64>().min_value(2).max_value(4));
         let d = tempfile::tempdir().expect("d");
@@ -761,11 +774,11 @@ fn observed_law_failures_and_feed_conflict_replay() {
                 assert!(matches!(c.commit(CellCommit::empty().consuming(del.consumed())), Err(CommitError::Host(CellError::UnsupportedMappingProfile))));
                 assert_eq!(perr(&mut c, &byp), "unsupported");
             }
-            let pgr = pg(c.store(), MAIN_WORLD);
-            assert!(auth(c.store(), MID).is_none() && auth(c.store(), "MEAS-1-ALT").is_none());
-            assert_eq!(c.store().obj(MAIN_WORLD, MEAS, MID), Some(bef_rec.clone()));
+            let pgr = pg(c.owner(), MAIN_WORLD);
+            assert!(auth(c.owner(), MID).is_none() && auth(c.owner(), "MEAS-1-ALT").is_none());
+            assert_eq!(c.owner().obj(MAIN_WORLD, MEAS, MID), Some(bef_rec.clone()));
             assert!(c.load(&mk(MID)).is_err() && pgr.quarantine_count == 2 && pgr.records.is_empty());
-            assert_eq!(fnd(c.store(), MID).len(), 1);
+            assert_eq!(fnd(c.owner(), MID).len(), 1);
             drop(c);
             st = open_unsynced_store(&p, m.clone());
         }
@@ -774,7 +787,7 @@ fn observed_law_failures_and_feed_conflict_replay() {
         let (id, _) = inj(&mut st, &corr, &inp);
         let mut c = qc(st);
         c.process_mapping_bundle(&id).expect("c");
-        assert!(auth(c.store(), MID).is_none());
-        assert_eq!(c.store().read().object_at_version(MAIN_WORLD, MEAS, MID, bef_rec.version).expect("v"), Some(bef_rec.clone()));
+        assert!(auth(c.owner(), MID).is_none());
+        assert_eq!(c.owner().read().object_at_version(MAIN_WORLD, MEAS, MID, bef_rec.version).expect("v"), Some(bef_rec.clone()));
     });
 }

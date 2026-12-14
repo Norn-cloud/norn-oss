@@ -10,7 +10,7 @@
 )]
 use std::collections::BTreeSet;
 
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, engine::NativeEngine};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, engine::NativeEngine};
 use serde_json::Value;
 
 /// The admitted action identity.
@@ -23,69 +23,94 @@ pub(crate) const DERIVES_LOSS: &str = "withLoss";
 pub(crate) const OMITS_LOSS: &str = "withoutLoss";
 
 /// Base and candidate artifacts of the fixture's `set`, in admission order.
-#[rustfmt::skip]
 fn documents(set: &str) -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../../../norn-cell/tests/fixtures/constitution.json")).unwrap();
-    let mut documents: Vec<Value> = [
+    let [units, process, conversion, fixture] = [
         include_str!("../../../../registry/core/artifacts/core.units.json"),
         include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json"),
         include_str!("../../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
-    ].into_iter().map(|text| serde_json::from_str(text).unwrap()).collect();
-    documents.extend(fixture[set].as_array().unwrap().iter().cloned());
-    documents
+        include_str!("../../../norn-cell/tests/fixtures/constitution.json"),
+    ]
+    .map(|text| serde_json::from_str::<Value>(text).unwrap());
+    let candidates = fixture[set].as_array().unwrap().iter().cloned();
+    [units, process, conversion]
+        .into_iter()
+        .chain(candidates)
+        .collect()
 }
 
 /// A provisioned in-memory store for `org_demo/dev` whose installed,
 /// receipt-verified definitions are the fixture's `set`. `prepare` registers the
 /// kernel's own action types in the model (the API's `prepare_action_model`).
-#[rustfmt::skip]
-pub(crate) fn melt_store<X: std::fmt::Debug>(set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<NativeEngine> {
+pub(crate) fn melt_store<X: std::fmt::Debug>(
+    set: &str,
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+) -> HostStore<NativeEngine> {
     admitted_store(&documents(set), prepare)
 }
 
 /// A provisioned in-memory store for `org_demo/dev` whose installed,
 /// receipt-verified definitions are `documents`, admitted by the checker.
-#[rustfmt::skip]
-pub(crate) fn admitted_store<X: std::fmt::Debug>(documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<NativeEngine> {
+pub(crate) fn admitted_store<X: std::fmt::Debug>(
+    documents: &[Value],
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+) -> HostStore<NativeEngine> {
     admitted_store_on(NativeEngine::open_in_memory().unwrap(), documents, prepare)
 }
 
 /// [`melt_store`] on `engine`: a file reopened this way keeps its ledger.
 #[allow(dead_code, reason = "only the crash tests open a melt cell on a file")]
-#[rustfmt::skip]
-pub(crate) fn melt_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<E> {
+pub(crate) fn melt_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(
+    engine: E,
+    set: &str,
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+) -> HostStore<E> {
     admitted_store_on(engine, &documents(set), prepare)
 }
 
 /// [`admitted_store`] on `engine`.
-#[rustfmt::skip]
-pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(engine: E, documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>) -> CellStore<E> {
+pub(crate) fn admitted_store_on<E: norn_cell::engine::SqlEngine, X: std::fmt::Debug>(
+    engine: E,
+    documents: &[Value],
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+) -> HostStore<E> {
     let (model, input) = admitted_install(documents, prepare, 1);
-    CellStore::provision_definitions(engine, model, &input, "org_demo/dev").unwrap()
+    HostStore::provision_definitions(engine, model, &input, "org_demo/dev").unwrap()
 }
 
 /// The model and install input of the fixture's `set`, admitted by the
 /// checker, installed at `installed_at`: a later revision of a melt cell.
 #[allow(dead_code, reason = "only the approval tests install a later revision")]
-#[rustfmt::skip]
-pub(crate) fn melt_install<X: std::fmt::Debug>(set: &str, prepare: impl FnOnce(&Model) -> Result<Model, X>, installed_at: u64) -> (Model, InstalledDefinitionInput) {
+pub(crate) fn melt_install<X: std::fmt::Debug>(
+    set: &str,
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+    installed_at: u64,
+) -> (Model, InstalledDefinitionInput) {
     admitted_install(&documents(set), prepare, installed_at)
 }
 
 /// As [`melt_install`], with the fixture's `set` changed by `edit` first.
 #[allow(dead_code, reason = "only approval tests edit revisions")]
-#[rustfmt::skip]
-pub(crate) fn melt_install_edited<X: std::fmt::Debug>(set: &str, edit: impl FnOnce(&mut Vec<Value>), prepare: impl FnOnce(&Model) -> Result<Model, X>, installed_at: u64) -> (Model, InstalledDefinitionInput) {
+pub(crate) fn melt_install_edited<X: std::fmt::Debug>(
+    set: &str,
+    edit: impl FnOnce(&mut Vec<Value>),
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+    installed_at: u64,
+) -> (Model, InstalledDefinitionInput) {
     let mut edited = documents(set);
     edit(&mut edited);
     admitted_install(&edited, prepare, installed_at)
 }
 
 /// The model and install input of `documents`, admitted by the checker.
-#[rustfmt::skip]
-pub(crate) fn admitted_install<X: std::fmt::Debug>(documents: &[Value], prepare: impl FnOnce(&Model) -> Result<Model, X>, installed_at: u64) -> (Model, InstalledDefinitionInput) {
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(Value::Array(documents.to_vec())).unwrap();
-    let admitted = norn_api::kernel_set::admit_kernel_set_with_base(&artifacts, &BTreeSet::new()).expect("fixture admission");
+pub(crate) fn admitted_install<X: std::fmt::Debug>(
+    documents: &[Value],
+    prepare: impl FnOnce(&Model) -> Result<Model, X>,
+    installed_at: u64,
+) -> (Model, InstalledDefinitionInput) {
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(Value::Array(documents.to_vec())).unwrap();
+    let admitted = norn_api::kernel_set::admit_kernel_set_with_base(&artifacts, &BTreeSet::new())
+        .expect("fixture admission");
     let input = norn_api::provision::install_input(&admitted, installed_at);
     (prepare(&admitted.model).unwrap(), input)
 }

@@ -1,7 +1,0 @@
-{
-  "code": "cli.project.io",
-  "message": "Cannot write project; check directory permissions.",
-  "severity": "error",
-  "since": "0.2.0",
-  "tier": "T0"
-}

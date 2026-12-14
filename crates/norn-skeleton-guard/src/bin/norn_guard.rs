@@ -1,4 +1,4 @@
-//! Standalone `norn-guard` CLI with a worktree-shared content-addressed cache.
+//! Standalone `norn-gate` CLI with a worktree-shared content-addressed cache.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -6,6 +6,8 @@ use std::process::{Command, ExitCode};
 
 use norn_skeleton_guard::ci::cache::{repository, resolve_cache_dir_from_common};
 
+#[path = "norn_guard/evidence.rs"]
+mod evidence;
 #[path = "norn_guard/local.rs"]
 mod local;
 #[path = "norn_guard/runnable_status.rs"]
@@ -16,39 +18,44 @@ use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
+const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Run workspace guards (default command)
   lint                   Check Rust and configuration syntax without Cargo
   local                  Run guards and check changed Rust files with rustfmt by default
-  pre-push               Alias for local
+  pre-push, preflight    Aliases for local
+  prove                  Check the manifest and verify Verus modules and Spock models through the proof cache
   report                 Audit clones, complexity, shape and tests
   quality                Report source quality findings
-  runnable-status        Verify the eight documented release tests
+  runnable-status        Check registered release evidence
   moon-crates            Sync or check Moon crate graphs against Cargo manifests
   rivetkit-channel       Verify RivetKit lockfile and storage-version channel rules
   zen-dependency-tree    Verify vendored zen dependency tree and feature profile
   public-api-boundary    Verify norn-expr exposes only Norn-owned APIs
-  size-budget            Check built binary and WebAssembly sizes against size-budgets.toml
+  size-budget            Check built binary and WebAssembly sizes against typed budgets
 
   --root PATH            Use the specified workspace root
-  --config PATH          Override the workspace configuration for check, lint, local and report
   --json                 Write the report to stdout and tool output and errors to stderr
   --no-cache --top N (0=all)
   check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
   lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
+  prove: --verus --spock (default both) --cold --cached-only --print-key --spock-bin PATH --cache-dir PATH --no-cache --jobs N --json
+  prove: supply the CI Verus release on PATH and set VERUS_Z3_PATH to its bundled solver
+  prove: retained Lean claims and hosted liveness require separate evidence
+  local --merge --base REF [--with REF ...]  Check committed HEAD and optional branches together without building
+  local --ci --base REF  Run affected core, checks and native groups on a clean committed merge on a build host
   local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
   quality: --crate NAME
-  report: --base REF --clones --complexity --shape --tests --lcov PATH --strict
+  report: --clones --complexity --shape --tests --lcov PATH --strict
   runnable-status: --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)
   moon-crates: --check
   rivetkit-channel: --base REF --require-lock
   zen-dependency-tree: --pin PATH --fixture PATH
   public-api-boundary: --toolchain NAME
-  size-budget: --manifest PATH --check PATH
+  size-budget: --check PATH
+  registry NAME: print laws, boundaries, repo-settings, projection, coverage, ordered-fold or partition-reads as JSON
   0=ok 1=violations 2=usage or execution error";
 
 struct Cli {
-    config: Option<PathBuf>,
     command: CliCommand,
 }
 
@@ -58,12 +65,14 @@ enum CliCommand {
     Quality(QualityArgs),
     Lint(local::Args),
     Local(local::Args),
+    Evidence(evidence::Mode, evidence::Args),
     RunnableStatus(runnable_status::Args),
     MoonCrates(MoonCratesArgs),
     RivetkitChannel(RivetkitChannelArgs),
     ZenDependencyTree(ZenTreeArgs),
     PublicApiBoundary(PublicApiArgs),
     SizeBudget(SizeBudgetArgs),
+    Registry(Option<String>),
 }
 
 impl CliCommand {
@@ -74,20 +83,15 @@ impl CliCommand {
             Self::Quality(_) => "quality",
             Self::Lint(_) => "lint",
             Self::Local(_) => "local",
+            Self::Evidence(mode, _) => mode.name(),
             Self::RunnableStatus(_) => "runnable-status",
             Self::MoonCrates(_) => "moon-crates",
             Self::RivetkitChannel(_) => "rivetkit-channel",
             Self::ZenDependencyTree(_) => "zen-dependency-tree",
             Self::PublicApiBoundary(_) => "public-api-boundary",
             Self::SizeBudget(_) => "size-budget",
+            Self::Registry(_) => "registry",
         }
-    }
-
-    fn supports_config(&self) -> bool {
-        matches!(
-            self,
-            Self::Check(_) | Self::Report(_) | Self::Lint(_) | Self::Local(_)
-        )
     }
 }
 
@@ -120,7 +124,6 @@ struct PublicApiArgs {
 #[derive(Default)]
 struct SizeBudgetArgs {
     root: Option<PathBuf>,
-    manifest: Option<PathBuf>,
     check: Option<PathBuf>,
 }
 
@@ -150,7 +153,6 @@ struct ReportArgs {
     sections: Sections,
     lcov: Option<PathBuf>,
     strict: bool,
-    base: Option<String>,
 }
 
 #[derive(Default)]
@@ -163,7 +165,8 @@ fn named_command(name: &str) -> Option<CliCommand> {
     Some(match name {
         "check" => default_command(),
         "lint" => CliCommand::Lint(local::Args::default()),
-        "local" | "pre-push" => CliCommand::Local(local::Args::default()),
+        "prove" => CliCommand::Evidence(evidence::Mode::Prove, evidence::Args::default()),
+        "local" | "pre-push" | "preflight" => CliCommand::Local(local::Args::default()),
         "report" => CliCommand::Report(ReportArgs::default()),
         "quality" => CliCommand::Quality(QualityArgs::default()),
         "runnable-status" => CliCommand::RunnableStatus(runnable_status::Args::default()),
@@ -172,12 +175,12 @@ fn named_command(name: &str) -> Option<CliCommand> {
         "zen-dependency-tree" => CliCommand::ZenDependencyTree(ZenTreeArgs::default()),
         "public-api-boundary" => CliCommand::PublicApiBoundary(PublicApiArgs::default()),
         "size-budget" => CliCommand::SizeBudget(SizeBudgetArgs::default()),
+        "registry" => CliCommand::Registry(None),
         _ => return None,
     })
 }
 
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'static str>, String> {
-    let mut config = None;
     let mut command = None;
     let mut seen = std::collections::BTreeSet::new();
     while let Some(arg) = args.next() {
@@ -211,6 +214,10 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
         }
         if arg == "--" || !arg.starts_with('-') {
             let cmd = command.get_or_insert_with(default_command);
+            if let CliCommand::Registry(name @ None) = cmd {
+                *name = Some(arg);
+                continue;
+            }
             let CliCommand::Check(check) = cmd else {
                 return Err(format!("{} does not support positional paths", cmd.name()));
             };
@@ -221,18 +228,10 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             check.paths.push(PathBuf::from(arg));
             continue;
         }
-        if !seen.insert(flag.to_owned()) {
+        if flag != "--with" && !seen.insert(flag.to_owned()) {
             return Err(format!("{flag} can only be used once"));
         }
-        if flag == "--config" && command.is_none() {
-            config = Some(value()?.into());
-            continue;
-        }
         let cmd = command.get_or_insert_with(default_command);
-        if flag == "--config" {
-            config = Some(value()?.into());
-            continue;
-        }
         if parse_standalone_flag(cmd, flag, inline.is_none(), &arg, &mut value)? {
             continue;
         }
@@ -249,7 +248,9 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             | CliCommand::RivetkitChannel(_)
             | CliCommand::ZenDependencyTree(_)
             | CliCommand::PublicApiBoundary(_)
-            | CliCommand::SizeBudget(_) => continue,
+            | CliCommand::Evidence(_, _)
+            | CliCommand::SizeBudget(_)
+            | CliCommand::Registry(_) => continue,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
@@ -266,10 +267,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
         }
     }
     let command = command.unwrap_or_else(default_command);
-    if config.is_some() && !command.supports_config() {
-        return Err(format!("{} does not support --config", command.name()));
-    }
-    Ok(Ok(Cli { config, command }))
+    Ok(Ok(Cli { command }))
 }
 
 fn parse_standalone_flag(
@@ -281,6 +279,11 @@ fn parse_standalone_flag(
 ) -> Result<bool, String> {
     let name = command.name();
     match command {
+        CliCommand::Evidence(mode, args) => {
+            if !args.flag(*mode, flag, bare, value)? {
+                return Err(format!("{name} does not support {arg}"));
+            }
+        }
         CliCommand::RunnableStatus(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
             "--junit" => args.junit = Some(value()?.into()),
@@ -310,10 +313,10 @@ fn parse_standalone_flag(
         },
         CliCommand::SizeBudget(args) => match flag {
             "--root" => args.root = Some(value()?.into()),
-            "--manifest" => args.manifest = Some(value()?.into()),
             "--check" => args.check = Some(value()?.into()),
             _ => return Err(format!("{name} does not support {arg}")),
         },
+        CliCommand::Registry(_) => return Err(format!("{name} does not support {arg}")),
         CliCommand::Check(_)
         | CliCommand::Report(_)
         | CliCommand::Quality(_)
@@ -349,7 +352,6 @@ fn parse_command_flag(
         (CliCommand::Quality(quality), "--crate") => {
             quality.crate_name = Some(value()?);
         }
-        (CliCommand::Report(report), "--base") => report.base = Some(value()?),
         (CliCommand::Report(report), "--lcov") => report.lcov = Some(value()?.into()),
         (CliCommand::Report(report), _) if bare => match flag {
             "--clones" => report.sections.clones = true,
@@ -455,6 +457,11 @@ fn render_human(
     let mut remaining = limit;
     let mut rules = std::collections::BTreeSet::new();
     let mut prose = std::collections::BTreeSet::new();
+    if verbose {
+        for (package, count) in &report.examples {
+            writeln!(out, "examples {package} {count}")?;
+        }
+    }
     for check in &report.checks {
         if let Some(skipped) = check.skipped {
             if verbose {
@@ -601,6 +608,9 @@ fn run_standalone(command: &CliCommand) -> Option<Result<bool, String>> {
     };
     let resolve_root = |explicit: Option<&Path>| workspace_paths(explicit, &cwd).map(|(r, _)| r);
     Some(match command {
+        CliCommand::Evidence(mode, args) => {
+            resolve_root(args.root.as_deref()).and_then(|root| evidence::run(&root, *mode, args))
+        }
         CliCommand::RunnableStatus(args) => runnable_status::run(args),
         CliCommand::MoonCrates(args) => resolve_root(args.root.as_deref())
             .and_then(|root| norn_skeleton_guard::ci::moon_crates::run(&root, args.check)),
@@ -626,12 +636,12 @@ fn run_standalone(command: &CliCommand) -> Option<Result<bool, String>> {
             })
         }
         CliCommand::SizeBudget(args) => resolve_root(args.root.as_deref()).and_then(|root| {
-            norn_skeleton_guard::ci::size_budget::run(
-                &root,
-                args.manifest.as_deref(),
-                args.check.as_deref(),
-            )
+            norn_skeleton_guard::ci::size_budget::run(&root, args.check.as_deref())
         }),
+        CliCommand::Registry(name) => name.as_deref().map_or_else(
+            || Err("registry requires a NAME".to_owned()),
+            norn_skeleton_guard::specs::print,
+        ),
         CliCommand::Check(_)
         | CliCommand::Report(_)
         | CliCommand::Quality(_)
@@ -654,7 +664,9 @@ fn run(cli: Cli) -> Result<bool, String> {
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
         | CliCommand::PublicApiBoundary(_)
-        | CliCommand::SizeBudget(_) => {
+        | CliCommand::Evidence(_, _)
+        | CliCommand::SizeBudget(_)
+        | CliCommand::Registry(_) => {
             return Err("standalone command was already dispatched".to_owned());
         }
     };
@@ -667,14 +679,12 @@ fn run(cli: Cli) -> Result<bool, String> {
     let is_local = matches!(&cli.command, CliCommand::Local(_));
     match cli.command {
         CliCommand::Check(args) => {
-            let config = Config::load(&root, cli.config.as_deref())?;
             let cache = cache_dir(args.cache_dir.as_deref(), args.workspace.no_cache);
-            run_check(&root, &cwd, &config, cache.as_deref(), args)
+            run_check(&root, &cwd, &Config::default(), cache.as_deref(), args)
         }
         CliCommand::Report(args) => {
-            let config = Config::load(&root, cli.config.as_deref())?;
+            let config = Config::default();
             let cache = cache_dir(None, args.workspace.no_cache);
-            let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
             let top = args.workspace.top.unwrap_or(10);
             let report = Report::run(
                 &root,
@@ -683,7 +693,6 @@ fn run(cli: Cli) -> Result<bool, String> {
                     sections: args.sections,
                     cache: cache.as_deref(),
                     lcov: args.lcov.as_deref(),
-                    base: base.as_deref().unwrap_or("HEAD"),
                     strict: args.strict,
                     top: if args.workspace.json { 50 } else { top },
                 },
@@ -700,21 +709,16 @@ fn run(cli: Cli) -> Result<bool, String> {
                 .or_else(|| std::env::var("NORN_CI_BASE").ok())
                 .or_else(|| default_base(&root));
             let cache = cache_dir(args.cache_dir.as_deref(), args.workspace.no_cache);
-            local::run(
-                &root,
-                &args,
-                is_local,
-                base.as_deref(),
-                cache.as_deref(),
-                cli.config.as_deref(),
-            )
+            local::run(&root, &args, is_local, base.as_deref(), cache.as_deref())
         }
         CliCommand::RunnableStatus(_)
         | CliCommand::MoonCrates(_)
         | CliCommand::RivetkitChannel(_)
         | CliCommand::ZenDependencyTree(_)
         | CliCommand::PublicApiBoundary(_)
-        | CliCommand::SizeBudget(_) => Err("standalone command was already dispatched".to_owned()),
+        | CliCommand::Evidence(_, _)
+        | CliCommand::SizeBudget(_)
+        | CliCommand::Registry(_) => Err("standalone command was already dispatched".to_owned()),
         CliCommand::Quality(args) => {
             let report = QualityReport::run(
                 &root,
@@ -739,7 +743,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            drop(writeln!(io::stderr().lock(), "norn-guard error: {err}"));
+            drop(writeln!(io::stderr().lock(), "norn-gate error: {err}"));
             ExitCode::from(2)
         }
     }

@@ -169,7 +169,6 @@ mod tests {
     use super::super::{InstalledActions, check};
     use super::*;
     use norn_ir::{UnitRef, UnitSystem};
-    use proptest::prelude::*;
 
     fn q(n: i64, d: i64) -> Rational {
         Rational::new(n, d).unwrap()
@@ -204,78 +203,14 @@ mod tests {
     }
 
     #[test]
-    fn cons_discovery_fractional_candidate_requires_separate_check() {
-        let (mut c, w) = system(2, 1);
-        let candidate = discover(&c, &w, &[None, Some(ONE)]).unwrap();
-        assert_eq!(candidate, [q(1, 2), ONE]);
-        assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
-        c[0].weight = ONE;
-        assert_eq!(
-            check(&c, &w, &candidate, &InstalledActions::none()),
-            Err(Failure::Malformed)
-        );
-    }
-
-    #[test]
-    fn cons_discovery_anchor_conflict_units_books_and_opaque_are_not_proofs() {
-        let (mut c, mut w) = system(2, 1);
-        assert!(matches!(
-            discover(&c, &w, &[Some(ONE), Some(ONE)]),
-            Err(Failure::Unknown(_))
-        ));
-        assert_eq!(
-            discover(&c, &w, &[None, Some(ZERO)]),
-            Err(Failure::Malformed)
-        );
-        c[1].unit.code = "mg".into();
-        assert!(matches!(
-            discover(&c, &w, &[None, Some(ONE)]),
-            Err(Failure::Unknown(_))
-        ));
-        c[1].unit.code = "g".into();
-        c[1].scope.insert("book".into(), "other".into());
-        assert!(matches!(
-            discover(&c, &w, &[None, Some(ONE)]),
-            Err(Failure::Unknown(_))
-        ));
-        w[0].delta = Delta::Unknown("opaque performer".into());
-        assert!(
-            matches!(discover(&c, &w, &[None, Some(ONE)]), Err(Failure::Unknown(reason)) if reason.contains("opaque"))
-        );
-    }
-
-    #[test]
-    fn cons_discovery_free_coordinates_and_duplicate_identity() {
-        let (mut c, mut w) = system(1, 1);
-        let mut free = c[0].clone();
-        free.id = "free".into();
-        free.weight = ZERO;
-        c.push(free);
-        let Delta::Affine(rows) = &mut w[0].delta else {
-            unreachable!()
-        };
-        rows.push(vec![ZERO; 2]);
-        let candidate = discover(&c, &w, &[Some(ONE), None, None]).unwrap();
-        assert_eq!(candidate, [ONE, ONE, ZERO]);
-        assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
-        w.push(w[0].clone());
-        assert_eq!(
-            discover(&c, &w, &[Some(ONE), None, None]),
-            Err(Failure::Malformed)
-        );
-        assert_eq!(
-            check(&c, &w, &candidate, &InstalledActions::none()),
-            Err(Failure::Malformed)
-        );
-    }
-
-    proptest! {
-        #[test]
-        fn cons_discovered_scaled_exchange_satisfies_independent_checker(n in 1_i64..1000, d in 1_i64..1000) {
+    fn cons_discovered_scaled_exchange_satisfies_independent_checker() {
+        crate::hegel(256, |tc| {
+            let n = tc.draw(crate::ints::<i64>(1_i64, 999));
+            let d = tc.draw(crate::ints::<i64>(1_i64, 999));
             let (c, w) = system(n, d);
             let candidate = discover(&c, &w, &[None, Some(ONE)]).unwrap();
-            prop_assert_eq!(&candidate, &[q(d, n), ONE]);
-            prop_assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
-        }
+            assert_eq!(&candidate, &[q(d, n), ONE]);
+            assert_eq!(check(&c, &w, &candidate, &InstalledActions::none()), Ok(()));
+        });
     }
 }

@@ -2,7 +2,7 @@
 //! half-open intervals `[start, end)` (`start < end`).
 //!
 //! Verus checks the executable contracts and unbounded integer interval laws
-//! directly on this file (`scripts/verify-owl-time-inline-verus.sh`).
+//! directly on this file (see `.github/workflows/nightly.yml`).
 //! `allen.rs` wraps these operations for any `T: Ord` and provides trait impls.
 
 #![deny(clippy::default_numeric_fallback)]

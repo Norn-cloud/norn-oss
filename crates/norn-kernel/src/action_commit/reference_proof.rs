@@ -49,6 +49,28 @@ fn find_link_slice_entry<'a>(
     })
 }
 
+fn is_collection_or_record_type(ty: &norn_ir::v2::ty::CoreType) -> bool {
+    match ty {
+        norn_ir::v2::ty::CoreType::List { .. } | norn_ir::v2::ty::CoreType::Record { .. } => true,
+        norn_ir::v2::ty::CoreType::Option { inner } => is_collection_or_record_type(inner),
+        norn_ir::v2::ty::CoreType::Bool
+        | norn_ir::v2::ty::CoreType::Int(_)
+        | norn_ir::v2::ty::CoreType::Decimal(_)
+        | norn_ir::v2::ty::CoreType::Quantity(_)
+        | norn_ir::v2::ty::CoreType::Currency
+        | norn_ir::v2::ty::CoreType::Text { .. }
+        | norn_ir::v2::ty::CoreType::Enum { .. }
+        | norn_ir::v2::ty::CoreType::Instant
+        | norn_ir::v2::ty::CoreType::Date
+        | norn_ir::v2::ty::CoreType::Duration
+        | norn_ir::v2::ty::CoreType::JsonExt => false,
+    }
+}
+
+fn has_collection_or_record(types: &[norn_ir::v2::ty::CoreType]) -> bool {
+    types.iter().any(is_collection_or_record_type)
+}
+
 /// Attribute any `LAW-LINK-1` forward-link properties that governing laws on
 /// `target` will read through `action.create_links`, failing closed on inverse
 /// link laws, whole-target reads, computed properties, or ambiguous bindings.
@@ -101,31 +123,33 @@ fn collect_create_law_property_reads<'a>(
         if link_to_entry.is_empty() {
             continue;
         }
-        for text in crate::governing_laws::law_expressions(law) {
-            if norn_expr::expression_reads(text, "self").ok()?.whole_root {
+        for program in crate::governing_laws::law_programs(law) {
+            if !program.params.is_empty() {
                 return None;
             }
-            let elements = norn_expr::expression_element_paths(text, "self").ok()?;
-            if elements.keys().any(|collection| {
-                collection
-                    .first()
-                    .is_some_and(|head| link_to_entry.contains_key(head.as_str()))
-            }) {
-                return None;
-            }
-            for path in norn_expr::expression_read_paths(text, "self").ok()? {
-                let head = path.first()?;
-                let Some(entry) = link_to_entry.get(head.as_str()) else {
-                    continue;
-                };
-                let [_, property] = path.as_slice() else {
-                    return None;
-                };
-                if !non_computed_property(catalog, &entry.object_type, property) {
+            for (path, types) in crate::governing_laws::program_reads(program) {
+                if path.alias != "self" || has_collection_or_record(&types) {
                     return None;
                 }
-                if let Some(properties) = alias_properties.get_mut(entry.name.as_str()) {
-                    properties.insert(property.clone());
+                match path.hops.as_slice() {
+                    [] => {
+                        if link_to_entry.contains_key(path.property.as_str()) {
+                            return None;
+                        }
+                    }
+                    [hop] => {
+                        let Some(entry) = link_to_entry.get(hop.as_str()) else {
+                            continue;
+                        };
+                        let property = path.property.as_str();
+                        if !non_computed_property(catalog, &entry.object_type, property) {
+                            return None;
+                        }
+                        if let Some(properties) = alias_properties.get_mut(entry.name.as_str()) {
+                            properties.insert(property.to_owned());
+                        }
+                    }
+                    [_, _, ..] => return None,
                 }
             }
         }
@@ -170,7 +194,7 @@ pub(super) fn action_alias_reads<'a>(
     let mut entries: BTreeMap<&str, &SliceDeclaration> = BTreeMap::new();
     let mut full_aliases: BTreeSet<&str> = BTreeSet::new();
     let mut alias_properties: BTreeMap<&'a str, BTreeSet<String>> = BTreeMap::new();
-    let post_slice_fields: BTreeSet<&str> = norn_expr::schema::first_slice_derivation_index(action)
+    let post_slice_fields: BTreeSet<&str> = super::work::first_slice_derivation_index(action)
         .and_then(|split| action.derive.get(split..))
         .into_iter()
         .flatten()
@@ -246,9 +270,11 @@ pub(super) fn action_alias_reads<'a>(
         .chain(action.derive.iter().map(|step| &step.expression))
         .chain(command_expressions);
     for expression in expressions {
-        for path in
-            norn_expr::expression_read_paths_with_closures(expression.as_str(), "slice").ok()?
-        {
+        let reads = super::work::core_root_reads(expression, "slice").ok()?;
+        if reads.whole_root {
+            return None;
+        }
+        for path in reads.paths {
             let head = path.first()?;
             if has_str(&full_aliases, head.as_str()) {
                 continue;
@@ -356,32 +382,38 @@ fn collect_quantity_effect_properties(
     }
 }
 
-fn collect_expression_target_properties(
-    expression: &str,
+fn collect_program_target_properties(
+    program: &norn_ir::v2::core::CoreProgram,
     effective: &norn_checker::entity_instance::EffectiveObjectType,
     created_link_ids: &BTreeSet<&str>,
     allow_created_links: bool,
     expr_props: &mut BTreeSet<String>,
     touches_created_link: &mut bool,
 ) -> Option<()> {
-    if norn_expr::expression_reads(expression, "self")
-        .ok()?
-        .whole_root
-    {
+    if !program.params.is_empty() {
         return None;
     }
     let is_created_link = |link: &str| created_link_ids.contains(link);
-    for path in norn_expr::expression_read_paths(expression, "self").ok()? {
-        if let [property] = path.as_slice() {
-            effective.property(property)?;
-            expr_props.insert(property.clone());
-        } else if let [link, _] = path.as_slice()
-            && allow_created_links
-            && is_created_link(link.as_str())
-        {
-            *touches_created_link = true;
-        } else {
+    for (path, types) in crate::governing_laws::program_reads(program) {
+        if path.alias != "self" || has_collection_or_record(&types) {
             return None;
+        }
+        match path.hops.as_slice() {
+            [] => {
+                let property = path.property.as_str();
+                if is_created_link(property) {
+                    return None;
+                }
+                effective.property(property)?;
+                expr_props.insert(path.property.0);
+            }
+            [link] => {
+                if !allow_created_links || !is_created_link(link.as_str()) {
+                    return None;
+                }
+                *touches_created_link = true;
+            }
+            [_, _, ..] => return None,
         }
     }
     Some(())
@@ -422,16 +454,14 @@ fn collect_target_law_properties(
     };
     for invariant in catalog.invariants(&target.object_type).ok()? {
         let mut expr_props = BTreeSet::new();
-        let mut touches_created_link = false;
-        collect_expression_target_properties(
-            invariant.invariant.expression.as_str(),
-            effective,
-            &created_link_ids,
-            false,
-            &mut expr_props,
-            &mut touches_created_link,
-        )?;
-        record_if_relevant(expr_props, touches_created_link);
+        for path in invariant.invariant.rule.program.read_paths() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                return None;
+            }
+            effective.property(path.property.as_str())?;
+            expr_props.insert(path.property.0);
+        }
+        record_if_relevant(expr_props, false);
     }
     for artifact in catalog.governing_laws(&target.object_type).ok()? {
         let law = crate::governing_laws::decode(catalog, artifact).ok()?;
@@ -455,9 +485,9 @@ fn collect_target_law_properties(
         }
         let mut expr_props = BTreeSet::new();
         let mut touches_created_link = !link_reads.is_empty();
-        for expression in crate::governing_laws::law_expressions(law) {
-            collect_expression_target_properties(
-                expression,
+        for program in crate::governing_laws::law_programs(law) {
+            collect_program_target_properties(
+                program,
                 effective,
                 &created_link_ids,
                 !link_reads.is_empty(),
@@ -510,18 +540,15 @@ fn collect_effect_target_properties<'a>(
                 .iter()
                 .find(|step| step.id == *transition)?;
             for guard in &step.guards {
-                if norn_expr::expression_reads(guard.as_str(), "self")
-                    .ok()?
-                    .whole_root
-                {
+                if norn_checker::lifecycle_guard::admit(guard).is_err() {
                     return None;
                 }
-                for path in norn_expr::expression_read_paths(guard.as_str(), "self").ok()? {
-                    let [property] = path.as_slice() else {
+                for path in guard.read_paths() {
+                    if path.alias != "self" || !path.hops.is_empty() {
                         return None;
-                    };
-                    effective.property(property)?;
-                    properties.insert(property.clone());
+                    }
+                    effective.property(path.property.as_str())?;
+                    properties.insert(path.property.0);
                 }
             }
             Some(TargetModification::Transition(modified))

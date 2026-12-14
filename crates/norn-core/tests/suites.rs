@@ -1,5 +1,3 @@
-//! `norn-core`'s integration tests, built as one test binary.
-
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
@@ -15,16 +13,6 @@
 #[path = "cases.rs"]
 mod cases;
 #[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::wildcard_enum_match_arm,
-    reason = "test fixtures fail loudly"
-)]
-#[path = "lowering.rs"]
-mod lowering;
-#[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -32,6 +20,7 @@ mod lowering;
     clippy::cast_sign_loss,
     dead_code,
     unreachable_pub,
+    clippy::unnecessary_wraps,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -41,6 +30,14 @@ mod lowering;
 )]
 #[path = "programs.rs"]
 mod programs;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "exhaustive scaled arithmetic over pinned vectors"
+)]
+#[path = "scaled.rs"]
+mod scaled;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::unwrap_used,
@@ -52,3 +49,12 @@ mod programs;
 )]
 #[path = "soundness.rs"]
 mod soundness;
+fn check_property<T>(domain: impl IntoIterator<Item = T>, mut law: impl FnMut(T)) -> usize {
+    let mut ran = 0_usize;
+    for item in domain {
+        law(item);
+        ran = ran.saturating_add(1);
+    }
+    assert!(ran > 0, "empty property domain");
+    ran
+}

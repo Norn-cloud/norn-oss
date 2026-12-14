@@ -9,7 +9,7 @@
     reason = "equivalence test"
 )]
 use norn_api::host::DevHost;
-use norn_cell::CellStore;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::seed;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn journal_records_of_an_import_equal_the_ledger_read_back() {
     drop(host);
 
     let engine = NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
-    let store = CellStore::from_engine(engine, model).unwrap();
+    let store = HostStore::from_engine(engine, model).unwrap();
     let commits = store.export_commit_count().unwrap();
     assert!(commits > 2, "the load journals its commits ({commits})");
     let mut events = 0;
@@ -84,7 +84,11 @@ fn journal_records_of_an_import_equal_the_ledger_read_back() {
             journaled.bytes().unwrap(),
             "commit {commit_seq}: journal bytes differ from the ledger read back"
         );
-        assert_eq!(former.hash().unwrap(), journaled.hash().unwrap());
+        crate::storage::assert_oracle!(
+            commit_seq,
+            former.hash().unwrap(),
+            journaled.hash().unwrap(),
+        );
     }
     assert!(events > 40, "the load's events are journaled ({events})");
 }

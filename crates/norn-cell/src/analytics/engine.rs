@@ -4340,10 +4340,12 @@ fn outliers(
 #[allow(clippy::expect_used, reason = "a test of the residue page's queries")]
 mod tests {
     use super::*;
+    use crate::hegel_support::{TestCase, cases, draw};
 
-    #[test]
-    fn an_unversioned_store_receipt_replays_its_original_bytes() {
-        const TENANT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    #[hegel::test(cases(5))]
+    fn an_unversioned_store_receipt_replays_its_original_bytes(tc: TestCase) {
+        let scope = draw(&tc, "[a-f0-9]{64}");
+        let tenant_hex = scope.as_str();
         const COUNTS: &str =
             r#"{"load":"load-1","rows":1,"rejected":0,"reasons":{},"bytes":40,"millis":1}"#;
         const FILES: &str = concat!(
@@ -4354,17 +4356,17 @@ mod tests {
         let answer = format!(r#"{{{landed},"stored":"old-cache"}}"#);
         let original = format!(
             r#"{{
-                "land":{{"load":{{"tenant":"{TENANT}",
-                    "table":{{"name":"t.Row","columns":[],"pin":"table-pin"}},"load":"load-1",
-                    "file":{{"url":"","uri":"s3://synthetic/source","sha256":"source-digest","format":"csv"}},
-                    "headers":{{}}}},
-                    "pins":{{"definitionsVersion":1,"modelHash":"model","binding":"binding",
-                        "mapping":"mapping","laws":"laws"}},
-                    "landing":"landing-1","attempt":"aOld"}},
-                "landed":{{{landed}}},
-                "data":{{"uri":"s3://synthetic/data","url":""}},
-                "held":{{"uri":"s3://synthetic/held","url":""}}
-            }}"#
+                        "land":{{"load":{{"tenant":"{tenant_hex}",
+                            "table":{{"name":"t.Row","columns":[],"pin":"table-pin"}},"load":"load-1",
+                            "file":{{"url":"","uri":"s3://synthetic/source","sha256":"source-digest","format":"csv"}},
+                            "headers":{{}}}},
+                            "pins":{{"definitionsVersion":1,"modelHash":"model","binding":"binding",
+                                "mapping":"mapping","laws":"laws"}},
+                            "landing":"landing-1","attempt":"aOld"}},
+                        "landed":{{{landed}}},
+                        "data":{{"uri":"s3://synthetic/data","url":""}},
+                        "held":{{"uri":"s3://synthetic/held","url":""}}
+                    }}"#
         );
         let receipt = format!(r#"{{"request":{original},"response":{answer}}}"#);
         let dir = tempfile::tempdir().expect("engine directory");
@@ -4373,7 +4375,7 @@ mod tests {
             memory_limit: "128MB".into(),
             threads: 1,
         };
-        let tenant = TenantId::try_from(TENANT.to_owned()).expect("tenant");
+        let tenant = TenantId::try_from(tenant_hex.to_owned()).expect("tenant");
         let key = receipt_key("aOld");
         Engine::new(settings())
             .expect("old engine")
@@ -4430,8 +4432,9 @@ mod tests {
     /// residue page carries no value: only each row's id, rules and value
     /// bytes. Three residue rows of 3 MiB text each: the candidates read
     /// three narrow rows, and the page reads and answers the one that fits.
-    #[test]
-    fn a_residue_page_materializes_no_value_before_it_fits_the_page() {
+    #[hegel::test(cases(5))]
+    fn a_residue_page_materializes_no_value_before_it_fits_the_page(tc: TestCase) {
+        let wide = draw(&tc, 3_000_000usize..3_400_000);
         let table = TableSchema {
             name: "t.Wide".into(),
             columns: vec![Column {
@@ -4442,17 +4445,17 @@ mod tests {
             }],
             pin: String::new(),
         };
-        let wide = 3usize << 20;
+
         let conn = Connection::open_in_memory().expect("duckdb");
         conn.execute_batch(&format!(
-            "CREATE TABLE {dataset} ({}); CREATE TABLE {residue} (\":row\" UBIGINT, \":rule\" VARCHAR); \
-             INSERT INTO {dataset} (\":row\", \"wide\") SELECT i, repeat('w', {wide}) FROM range(1, 4) AS t(i); \
-             INSERT INTO {residue} SELECT i, 'r' FROM range(1, 4) AS t(i);",
-            dataset_ddl(&table),
-            dataset = dataset_table(&table.name),
-            residue = residue_table(&table.name),
-        ))
-        .expect("tables");
+                        "CREATE TABLE {dataset} ({}); CREATE TABLE {residue} (\":row\" UBIGINT, \":rule\" VARCHAR); \
+                         INSERT INTO {dataset} (\":row\", \"wide\") SELECT i, repeat('w', {wide}) FROM range(1, 4) AS t(i); \
+                         INSERT INTO {residue} SELECT i, 'r' FROM range(1, 4) AS t(i);",
+                        dataset_ddl(&table),
+                        dataset = dataset_table(&table.name),
+                        residue = residue_table(&table.name),
+                    ))
+                    .expect("tables");
         let mut statement = conn
             .prepare(&residue_candidates_sql(&table))
             .expect("candidates");

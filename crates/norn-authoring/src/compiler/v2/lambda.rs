@@ -248,22 +248,17 @@ impl Lambda {
                 out.push((path, node));
                 continue;
             }
-            match kind {
-                Kind::PropertyAccessExpression => {
-                    pending.push(node.as_property_access_expression().expression());
-                }
-                Kind::PropertyAssignment => {
-                    pending.push(node.as_property_assignment().initializer());
-                }
-                Kind::ShorthandPropertyAssignment => {
-                    pending.push(node.as_shorthand_property_assignment().name());
-                }
-                _ => {
-                    node.for_each_child(&mut |child| {
-                        pending.push(child);
-                        false
-                    });
-                }
+            if kind == Kind::PropertyAccessExpression {
+                pending.push(node.as_property_access_expression().expression());
+            } else if kind == Kind::PropertyAssignment {
+                pending.push(node.as_property_assignment().initializer());
+            } else if kind == Kind::ShorthandPropertyAssignment {
+                pending.push(node.as_shorthand_property_assignment().name());
+            } else {
+                node.for_each_child(&mut |child| {
+                    pending.push(child);
+                    false
+                });
             }
         }
         out

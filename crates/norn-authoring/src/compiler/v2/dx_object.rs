@@ -166,18 +166,21 @@ pub(super) fn rebind(
     invariants: &mut Vec<RulePayloadV3>,
     cores: &mut Vec<(String, CoreProgram)>,
     at: P<Node>,
-) -> Result<(), CompileError> {
+) -> Result<BTreeSet<String>, CompileError> {
     let (namespace, name) = object_type.0.rsplit_once('.').unwrap_or_default();
     let prefix = format!("{namespace}.{}", snake(name));
     let mut out = Vec::new();
     let mut out_cores = Vec::new();
+    let mut inherited_rule_ids = BTreeSet::new();
     let mut ids: BTreeSet<String> = invariants.iter().map(|own| own.rule_id.clone()).collect();
     for mut rule in inherited {
         let tail = rule
             .rule_id
             .rsplit_once('.')
-            .map_or_else(String::new, |(_, tail)| tail.to_owned());
+            .map_or(rule.rule_id.as_str(), |(_, tail)| tail)
+            .to_owned();
         rule.rule_id = format!("{prefix}.{tail}");
+        inherited_rule_ids.insert(rule.rule_id.clone());
         if !ids.insert(rule.rule_id.clone()) {
             return Err(extends_error(
                 at,
@@ -189,16 +192,14 @@ pub(super) fn rebind(
         for entry in &mut rule.slice {
             entry.object_type = object_type.clone();
         }
-        if let Some(core) = &rule.program {
-            out_cores.push((rule.rule_id.clone(), core.clone()));
-        }
+        out_cores.push((rule.rule_id.clone(), rule.program.clone()));
         out.push(rule);
     }
     out.append(invariants);
     *invariants = out;
     out_cores.append(cores);
     *cores = out_cores;
-    Ok(())
+    Ok(inherited_rule_ids)
 }
 
 /// Appends the `unique` keys of `node` to the inherited ones.

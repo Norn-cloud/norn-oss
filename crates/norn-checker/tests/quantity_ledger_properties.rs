@@ -1,13 +1,6 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::pedantic,
-    clippy::unwrap_used,
-    missing_docs,
-    reason = "bounded property tests use compact generated vectors and assertion-oriented test failures"
-)]
+#![allow(clippy::arithmetic_side_effects, reason = "fixtures")]
+#![allow(clippy::expect_used, reason = "fixtures")]
+#![allow(clippy::indexing_slicing, clippy::pedantic, reason = "fixtures")]
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
@@ -17,47 +10,17 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-use std::collections::BTreeMap;
-
+use super::quantity_ledger::{account, fixed_pack, layer, ontology_pin, parameter};
 use norn_checker::quantity_ledger::{
     compile_ledger_pack, diagnostic_codes, evaluate_ledger_template, validate_ledger_pack,
 };
 use norn_ir::quantity_ledger::{
-    LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr, LedgerLegIr, LedgerPackIr,
-    LedgerParameterIr, LedgerParameterValue, LedgerTemplateIr, LedgerUnitIr, LinearAmountIr,
-    LinearTermIr,
+    LEDGER_PACK_IR_VERSION, LedgerLegIr, LedgerPackIr, LedgerParameterIr, LedgerParameterValue,
+    LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
 };
-
-use proptest::prelude::*;
-
-use super::quantity_ledger::{fixed_pack, ontology_pin};
-
+use norn_testkit::hegel::generators::{self as gs, Generator as _};
+use std::collections::BTreeMap;
 const PARAMETERS: [&str; 2] = ["alpha", "zeta"];
-
-#[derive(Clone, Debug)]
-struct BalancedSeed {
-    parameter_scales: [u8; 2],
-    coefficient_scales: [u8; 2],
-    precision_gap: u8,
-    values: [i16; 9],
-}
-
-fn balanced_seed_strategy() -> impl Strategy<Value = BalancedSeed> {
-    (
-        (0_u8..=2, 0_u8..=2, 0_u8..=1, 0_u8..=1, 0_u8..=2),
-        prop::array::uniform9(-4_i16..=4).prop_filter("nonzero first coefficient", |v| v[0] != 0),
-    )
-        .prop_map(
-            |((alpha, zeta, coeff_alpha, coeff_zeta, precision_gap), values)| BalancedSeed {
-                parameter_scales: [alpha, zeta],
-                coefficient_scales: [coeff_alpha, coeff_zeta],
-                precision_gap,
-                values,
-            },
-        )
-}
-
 fn leg(
     id: &str,
     unit: &str,
@@ -88,13 +51,21 @@ fn leg(
         },
     }
 }
+fn generated_balanced_pack(tc: &norn_testkit::hegel::TestCase) -> LedgerPackIr {
+    let scale = |max: u8| gs::integers::<u8>().max_value(max);
+    let parameter_scales = [tc.draw(scale(2)), tc.draw(scale(2))];
+    let coefficient_scales = [tc.draw(scale(1)), tc.draw(scale(1))];
+    let precision_gap = tc.draw(scale(2));
+    let values = tc.draw(
+        gs::arrays::<_, i16, 9>(crate::checker_fixture::ints::<i16>(-4, 4))
+            .filter(|values: &[i16; 9]| values[0] != 0),
+    );
 
-fn generated_balanced_pack(seed: &BalancedSeed) -> LedgerPackIr {
-    let [alpha, zeta] = seed.parameter_scales;
-    let [coeff_alpha, coeff_zeta] = seed.coefficient_scales;
+    let [alpha, zeta] = parameter_scales;
+    let [coeff_alpha, coeff_zeta] = coefficient_scales;
     let result_scale = (alpha + coeff_alpha).max(zeta + coeff_zeta);
-    let precision = result_scale + seed.precision_gap;
-    let [a, b, c, d, x, y, e, f, z] = seed.values.map(i128::from);
+    let precision = result_scale + precision_gap;
+    let [a, b, c, d, x, y, e, f, z] = values.map(i128::from);
     let legs = [
         ("a-one", "unit-a", "posted", [x, a, b]),
         ("a-two", "unit-a", "posted", [y, c, d]),
@@ -104,14 +75,7 @@ fn generated_balanced_pack(seed: &BalancedSeed) -> LedgerPackIr {
     ]
     .into_iter()
     .map(|(id, unit, layer, amounts)| {
-        leg(
-            id,
-            unit,
-            layer,
-            amounts,
-            seed.coefficient_scales,
-            result_scale,
-        )
+        leg(id, unit, layer, amounts, coefficient_scales, result_scale)
     })
     .collect::<Vec<_>>();
     LedgerPackIr {
@@ -132,46 +96,29 @@ fn generated_balanced_pack(seed: &BalancedSeed) -> LedgerPackIr {
         .collect(),
         accounts: legs
             .iter()
-            .map(|leg| LedgerAccountIr {
-                funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: leg.account_id.clone(),
-                allowed_unit_ids: vec![leg.unit_id.clone()],
-            })
+            .map(|leg| account(&leg.account_id, [leg.unit_id.clone()]))
             .collect(),
-        layers: ["posted", "pending"]
-            .map(|layer| LedgerLayerIr {
-                layer_id: layer.into(),
-            })
-            .into(),
+        layers: ["posted", "pending"].map(layer).into(),
         templates: vec![LedgerTemplateIr {
             template_id: "generated-move".into(),
-            parameters: [("zeta", zeta), ("alpha", alpha)]
-                .into_iter()
-                .map(|(id, scale)| LedgerParameterIr {
-                    parameter_id: id.into(),
-                    scale,
-                    min_unscaled: "-2".into(),
-                    max_unscaled: "2".into(),
-                })
-                .collect(),
+            parameters: vec![
+                parameter("zeta", zeta, "-2", "2"),
+                parameter("alpha", alpha, "-2", "2"),
+            ],
             legs,
         }],
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OracleError {
     Invalid,
     Overflow,
 }
 use OracleError::{Invalid, Overflow};
-
 type Affine = [i128; 3];
-
 fn decimal(text: &str) -> Result<i128, OracleError> {
     text.parse().map_err(|_parse_error| Invalid)
 }
-
 fn scaled(text: &str, source: u8, result: u8, precision: u8) -> Result<i128, OracleError> {
     if source > result || result > precision {
         return Err(Invalid);
@@ -181,7 +128,6 @@ fn scaled(text: &str, source: u8, result: u8, precision: u8) -> Result<i128, Ora
         .ok_or(Overflow)?;
     decimal(text)?.checked_mul(factor).ok_or(Overflow)
 }
-
 fn parameters(pack: &LedgerPackIr) -> [&LedgerParameterIr; 2] {
     PARAMETERS.map(|id| {
         pack.templates[0]
@@ -191,7 +137,6 @@ fn parameters(pack: &LedgerPackIr) -> [&LedgerParameterIr; 2] {
             .expect(id)
     })
 }
-
 fn normalization(leg: &LedgerLegIr, precision: u8, scales: [u8; 2]) -> Result<Affine, OracleError> {
     let amount = &leg.amount;
     let normalize = |text, source| scaled(text, source, amount.result_scale, precision);
@@ -217,7 +162,6 @@ fn normalization(leg: &LedgerLegIr, precision: u8, scales: [u8; 2]) -> Result<Af
         coefficients[1].unwrap_or(0),
     ])
 }
-
 fn evaluate([constant, alpha, zeta]: Affine, [x, y]: [i128; 2]) -> Result<i128, OracleError> {
     let subtotal = constant
         .checked_add(alpha.checked_mul(x).ok_or(Overflow)?)
@@ -226,7 +170,6 @@ fn evaluate([constant, alpha, zeta]: Affine, [x, y]: [i128; 2]) -> Result<i128, 
         .checked_add(zeta.checked_mul(y).ok_or(Overflow)?)
         .ok_or(Overflow)
 }
-
 fn oracle_symbolically_balanced(pack: &LedgerPackIr) -> Result<bool, OracleError> {
     let [alpha, zeta] = parameters(pack);
     let scales = [alpha.scale, zeta.scale];
@@ -251,7 +194,6 @@ fn oracle_symbolically_balanced(pack: &LedgerPackIr) -> Result<bool, OracleError
     }
     Ok(residuals.values().all(|residual| *residual == [0; 3]))
 }
-
 fn precision(pack: &LedgerPackIr, leg: &LedgerLegIr) -> Result<u8, OracleError> {
     pack.units
         .iter()
@@ -259,10 +201,8 @@ fn precision(pack: &LedgerPackIr, leg: &LedgerLegIr) -> Result<u8, OracleError> 
         .map(|unit| unit.precision)
         .ok_or(Invalid)
 }
-
-fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), TestCaseError> {
-    let compiled =
-        compile_ledger_pack(pack).map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) {
+    let compiled = compile_ledger_pack(pack).expect("property fixture");
     let params = parameters(pack);
     let scales = params.map(|param| param.scale);
     for alpha in -2_i128..=2 {
@@ -278,181 +218,128 @@ fn assert_exhaustive_runtime_matches_oracle(pack: &LedgerPackIr) -> Result<(), T
                 })
                 .collect::<Vec<_>>();
             let actual = evaluate_ledger_template(&compiled, "generated-move", &input)
-                .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+                .expect("property fixture");
             let legs = &pack.templates[0].legs;
-            prop_assert_eq!(actual.legs.len(), legs.len());
+            assert_eq!(actual.legs.len(), legs.len());
             let mut residuals = BTreeMap::<_, i128>::new();
             for (expected, actual) in legs.iter().zip(actual.legs) {
-                let evaluated = || {
-                    let precision = precision(pack, expected)?;
-                    let amount =
-                        evaluate(normalization(expected, precision, scales)?, [alpha, zeta])?;
-                    Ok::<_, OracleError>((precision, amount))
-                };
-                let (precision, amount) =
-                    evaluated().map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
-                prop_assert_eq!(
-                    (
-                        &actual.leg_id,
-                        &actual.account_id,
-                        &actual.unit_id,
-                        &actual.layer,
-                        actual.unit_precision,
-                        decimal(&actual.amount_unscaled)
-                    ),
-                    (
-                        &expected.leg_id,
-                        &expected.account_id,
-                        &expected.unit_id,
-                        &expected.layer,
-                        precision,
-                        Ok(amount)
-                    ),
-                    "alpha={}, zeta={}",
-                    alpha,
-                    zeta
+                let precision = precision(pack, expected).expect("unit");
+                let affine = normalization(expected, precision, scales).expect("normalization");
+                let amount = evaluate(affine, [alpha, zeta]).expect("oracle amount");
+                assert_eq!(actual.leg_id, expected.leg_id);
+                assert_eq!(actual.account_id, expected.account_id);
+                assert_eq!(actual.unit_id, expected.unit_id);
+                assert_eq!(actual.layer, expected.layer);
+                assert_eq!(actual.unit_precision, precision);
+                assert_eq!(
+                    decimal(&actual.amount_unscaled),
+                    Ok(amount),
+                    "alpha={alpha}, zeta={zeta}"
                 );
                 let sum = residuals
                     .entry((&expected.unit_id, &expected.layer))
                     .or_default();
-                *sum = sum
-                    .checked_add(amount)
-                    .ok_or_else(|| TestCaseError::fail("oracle residual overflow"))?;
+                *sum = sum.checked_add(amount).expect("oracle residual overflow");
             }
-            prop_assert!(residuals.values().all(|&sum| sum == 0), "{residuals:?}");
+            assert!(residuals.values().all(|&sum| sum == 0), "{residuals:?}");
         }
     }
-    Ok(())
 }
-
-fn has_conservation_diagnostic(pack: &LedgerPackIr) -> bool {
-    validate_ledger_pack(pack)
-        .diagnostics
-        .iter()
-        .any(|diagnostic| {
-            diagnostic.code == diagnostic_codes::UNBALANCED_COEFFICIENT
-                || diagnostic.code == diagnostic_codes::UNBALANCED_CONSTANT
-        })
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    #[test]
-    fn generated_balanced_packs_match_independent_oracle(seed in balanced_seed_strategy()) {
-        let pack = generated_balanced_pack(&seed);
-        let oracle_balanced = oracle_symbolically_balanced(&pack)
-            .map_err(|error| TestCaseError::fail(format!("oracle seal failed: {error:?}")))?;
-        prop_assert!(oracle_balanced);
-
+#[test]
+fn generated_balanced_packs_match_independent_oracle() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let pack = generated_balanced_pack(&tc);
+        let oracle_balanced = oracle_symbolically_balanced(&pack).expect("property fixture");
+        assert!(oracle_balanced);
         let validation = validate_ledger_pack(&pack);
-        prop_assert!(validation.ok, "{:#?}", validation.diagnostics);
-        prop_assert_eq!(validation.certificates.len(), 2);
-        assert_exhaustive_runtime_matches_oracle(&pack)?;
-    }
-
-    #[test]
-    fn coefficient_constant_unit_and_layer_mutations_fail_closed(seed in balanced_seed_strategy()) {
-        let pack = generated_balanced_pack(&seed);
-
-        let mut coefficient = pack.clone();
-        let value = coefficient.templates[0].legs[0].amount.terms[0]
-            .coefficient_unscaled.parse::<i128>().expect("generated coefficient");
-        coefficient.templates[0].legs[0].amount.terms[0].coefficient_unscaled =
-            (value + 1).to_string();
-
-        let mut constant = pack.clone();
-        let value = constant.templates[0].legs[0].amount.constant_unscaled
-            .parse::<i128>().expect("generated constant");
-        constant.templates[0].legs[0].amount.constant_unscaled = (value + 1).to_string();
-
-        let mut unit = pack.clone();
-        unit.templates[0].legs[0].unit_id = "unit-b".to_string();
-
-        let mut layer = pack;
-        layer.templates[0].legs[0].layer = "pending".to_string();
-
-        for (name, mutation) in [
-            ("coefficient", coefficient),
-            ("constant", constant),
-            ("unit", unit),
-            ("layer", layer),
-        ] {
-            let oracle_balanced = oracle_symbolically_balanced(&mutation)
-                .map_err(|error| TestCaseError::fail(format!("{name} oracle failed: {error:?}")))?;
-            prop_assert!(!oracle_balanced, "{name} mutation remained oracle-balanced");
-            prop_assert!(!validate_ledger_pack(&mutation).ok, "{name} mutation sealed");
-            prop_assert!(has_conservation_diagnostic(&mutation), "{name} mutation lacked a conservation diagnostic");
-        }
-    }
+        assert!(validation.ok, "{:#?}", validation.diagnostics);
+        assert_eq!(validation.certificates.len(), 2);
+        assert_exhaustive_runtime_matches_oracle(&pack);
+    });
 }
-
 #[test]
-fn scaled_negative_multi_parameter_case_matches_brute_force_oracle() {
-    let seed = BalancedSeed {
-        parameter_scales: [2, 1],
-        coefficient_scales: [1, 0],
-        precision_gap: 2,
-        values: [-3, 4, 2, -2, 1, -3, -4, 3, 2],
-    };
-    let pack = generated_balanced_pack(&seed);
-    assert_eq!(oracle_symbolically_balanced(&pack), Ok(true));
-    assert_exhaustive_runtime_matches_oracle(&pack).expect("all bounded assignments must agree");
-}
-
-#[test]
-fn balanced_symbolic_expression_with_unsafe_bounds_is_rejected_by_both_checkers() {
-    let seed = BalancedSeed {
-        parameter_scales: [0, 0],
-        coefficient_scales: [0, 0],
-        precision_gap: 0,
-        values: [2, 0, 0, 0, 0, 0, 0, 0, 0],
-    };
-    let mut pack = generated_balanced_pack(&seed);
-    for parameter in &mut pack.templates[0].parameters {
-        if parameter.parameter_id == "alpha" {
-            parameter.min_unscaled = i128::MAX.to_string();
-            parameter.max_unscaled = i128::MAX.to_string();
+fn coefficient_constant_unit_and_layer_mutations_fail_closed() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let pack = generated_balanced_pack(&tc);
+        let increment = |value: &mut String| {
+            *value = (decimal(value).expect("generated integer") + 1).to_string()
+        };
+        for name in ["coefficient", "constant", "unit", "layer"] {
+            let mut mutation = pack.clone();
+            let leg = &mut mutation.templates[0].legs[0];
+            match name {
+                "coefficient" => increment(&mut leg.amount.terms[0].coefficient_unscaled),
+                "constant" => increment(&mut leg.amount.constant_unscaled),
+                "unit" => leg.unit_id = "unit-b".into(),
+                _ => leg.layer = "pending".into(),
+            }
+            let oracle_balanced =
+                oracle_symbolically_balanced(&mutation).expect("property fixture");
+            assert!(!oracle_balanced, "{name} mutation remained oracle-balanced");
+            let validation = validate_ledger_pack(&mutation);
+            assert!(!validation.ok, "{name} mutation sealed");
+            assert!(
+                validation
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == diagnostic_codes::UNBALANCED_COEFFICIENT
+                        || d.code == diagnostic_codes::UNBALANCED_CONSTANT),
+                "{name} mutation lacked a conservation diagnostic"
+            );
         }
-    }
-
-    assert_eq!(
-        oracle_symbolically_balanced(&pack),
-        Err(OracleError::Overflow)
-    );
-    let validation = validate_ledger_pack(&pack);
-    assert!(!validation.ok);
-    assert!(
-        validation
-            .diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.code == diagnostic_codes::BOUND_OVERFLOW })
-    );
+    });
 }
-
+#[test]
+fn unsafe_parameter_bounds_that_overflow_the_oracle_are_refused() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let mut pack = generated_balanced_pack(&tc);
+        for parameter in &mut pack.templates[0].parameters {
+            if parameter.parameter_id == "alpha" {
+                parameter.min_unscaled = i128::MAX.to_string();
+                parameter.max_unscaled = i128::MAX.to_string();
+            }
+        }
+        if oracle_symbolically_balanced(&pack) == Err(OracleError::Overflow) {
+            let validation = validate_ledger_pack(&pack);
+            assert!(!validation.ok);
+            assert!(
+                validation
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == diagnostic_codes::BOUND_OVERFLOW)
+            );
+        }
+    });
+}
 #[test]
 fn cross_leg_prefix_overflow_is_rejected_by_production_and_independent_oracle() {
-    let pack = fixed_pack(
-        &PARAMETERS,
-        &[
-            ("first", &[("alpha", i128::MAX)]),
-            ("second", &[("zeta", 1)]),
-            ("third", &[("alpha", -i128::MAX)]),
-            ("fourth", &[("zeta", -1)]),
-        ],
-    );
-    assert_eq!(
-        oracle_symbolically_balanced(&pack),
-        Err(OracleError::Overflow)
-    );
-    let validation = validate_ledger_pack(&pack);
-    assert!(!validation.ok);
-    assert_eq!(validation.certificates, []);
-    assert!(validation.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == diagnostic_codes::BOUND_OVERFLOW
-            && diagnostic
-                .message
-                .contains("runtime partition prefix through leg `second`")
-    }));
-    assert!(compile_ledger_pack(&pack).is_err());
+    crate::checker_fixture::hegel(64, |tc| {
+        let slack = tc.draw(crate::checker_fixture::ints::<i128>(0, 1_000));
+        let past = tc.draw(crate::checker_fixture::ints::<i128>(1, 1_000_000));
+        let big = i128::MAX - slack;
+        let step = slack + past;
+        let pack = fixed_pack(
+            &PARAMETERS,
+            &[
+                ("first", &[("alpha", big)]),
+                ("second", &[("zeta", step)]),
+                ("third", &[("alpha", -big)]),
+                ("fourth", &[("zeta", -step)]),
+            ],
+        );
+        assert_eq!(
+            oracle_symbolically_balanced(&pack),
+            Err(OracleError::Overflow)
+        );
+        let validation = validate_ledger_pack(&pack);
+        assert!(!validation.ok);
+        assert_eq!(validation.certificates, []);
+        assert!(validation.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == diagnostic_codes::BOUND_OVERFLOW
+                && diagnostic
+                    .message
+                    .contains("runtime partition prefix through leg `second`")
+        }));
+        assert!(compile_ledger_pack(&pack).is_err());
+    });
 }

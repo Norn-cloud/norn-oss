@@ -16,8 +16,8 @@ without that field use their existing registry layout.
 Use `kind` for the registry taxonomy. The original `category` field still
 describes the existing artifact grouping, including the connector artifacts
 shipped with the messaging approval pack.
-[packs/projection.toml](packs/projection.toml) records reviewed mappings between
-ontology terms.
+`norn-gate registry projection` prints reviewed mappings between ontology
+terms.
 
 ## Business packs
 

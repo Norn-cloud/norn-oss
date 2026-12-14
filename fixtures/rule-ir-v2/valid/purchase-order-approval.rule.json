@@ -198,17 +198,17 @@
               {
                 "id": "x_facts",
                 "key": "facts",
-                "value": "event.kind == 'opened' ? [{op: 'create', objectType: 'commerce.PurchaseOrder', key: event.poNumber, values: {po_number: event.poNumber, status: 'draft'}}] : event.kind == 'submitted' ? [{op: 'transition', objectType: 'commerce.PurchaseOrder', key: slice.order.poNumber, lifecycle: 'status', transition: 'submit'}] : event.kind == 'approved' ? [{op: 'transition', objectType: 'commerce.PurchaseOrder', key: slice.order.poNumber, lifecycle: 'status', transition: 'approve'}] : []"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"kind":{"kind":"text","maxBytes":65536}}},"op":{"kind":"read","path":{"alias":"input","property":"event"}}},{"id":1,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"field","record":0,"field":"kind"}},{"id":2,"ty":{"kind":"text","maxBytes":9},"op":{"kind":"const","value":{"kind":"text","value":"submitted"}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":2}},{"id":4,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["approve","submit"]}}},"maxLen":1},"op":{"kind":"if","cond":3,"then":{"lets":[{"id":5,"ty":{"kind":"record","members":{"order":{"kind":"record","members":{"poNumber":{"kind":"text","maxBytes":65536}}}}},"op":{"kind":"read","path":{"alias":"input","property":"slice"}}},{"id":6,"ty":{"kind":"record","members":{"poNumber":{"kind":"text","maxBytes":65536}}},"op":{"kind":"field","record":5,"field":"order"}},{"id":7,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"field","record":6,"field":"poNumber"}},{"id":8,"ty":{"kind":"enum","values":["status"]},"op":{"kind":"const","value":{"kind":"enum","value":"status"}}},{"id":9,"ty":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"const","value":{"kind":"enum","value":"commerce.PurchaseOrder"}}},{"id":10,"ty":{"kind":"enum","values":["transition"]},"op":{"kind":"const","value":{"kind":"enum","value":"transition"}}},{"id":11,"ty":{"kind":"enum","values":["submit"]},"op":{"kind":"const","value":{"kind":"enum","value":"submit"}}},{"id":12,"ty":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["submit"]}}},"op":{"kind":"record","fields":{"key":7,"lifecycle":8,"objectType":9,"op":10,"transition":11}}},{"id":13,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["submit"]}}},"maxLen":1},"op":{"kind":"list","items":[12]}}],"result":13},"otherwise":{"lets":[{"id":14,"ty":{"kind":"text","maxBytes":8},"op":{"kind":"const","value":{"kind":"text","value":"approved"}}},{"id":15,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":14}},{"id":16,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["approve"]}}},"maxLen":1},"op":{"kind":"if","cond":15,"then":{"lets":[{"id":17,"ty":{"kind":"record","members":{"order":{"kind":"record","members":{"poNumber":{"kind":"text","maxBytes":65536}}}}},"op":{"kind":"read","path":{"alias":"input","property":"slice"}}},{"id":18,"ty":{"kind":"record","members":{"poNumber":{"kind":"text","maxBytes":65536}}},"op":{"kind":"field","record":17,"field":"order"}},{"id":19,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"field","record":18,"field":"poNumber"}},{"id":20,"ty":{"kind":"enum","values":["status"]},"op":{"kind":"const","value":{"kind":"enum","value":"status"}}},{"id":21,"ty":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"const","value":{"kind":"enum","value":"commerce.PurchaseOrder"}}},{"id":22,"ty":{"kind":"enum","values":["transition"]},"op":{"kind":"const","value":{"kind":"enum","value":"transition"}}},{"id":23,"ty":{"kind":"enum","values":["approve"]},"op":{"kind":"const","value":{"kind":"enum","value":"approve"}}},{"id":24,"ty":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["approve"]}}},"op":{"kind":"record","fields":{"key":19,"lifecycle":20,"objectType":21,"op":22,"transition":23}}},{"id":25,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["approve"]}}},"maxLen":1},"op":{"kind":"list","items":[24]}}],"result":25},"otherwise":{"lets":[{"id":26,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"lifecycle":{"kind":"enum","values":["status"]},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["transition"]},"transition":{"kind":"enum","values":["approve"]}}},"maxLen":0},"op":{"kind":"list","items":[]}}],"result":26}}}],"result":16}}}],"result":4}}
               },
               {
                 "id": "x_commands",
                 "key": "commands",
-                "value": "[]"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":65536}}},"maxLen":0},"op":{"kind":"list","items":[]}}],"result":0}}
               },
               {
                 "id": "x_timers",
                 "key": "timers",
-                "value": "[]"
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":65536},"timerId":{"kind":"text","maxBytes":65536}}},"maxLen":0},"op":{"kind":"list","items":[]}}],"result":0}}
               }
             ]
           }
@@ -217,13 +217,56 @@
           "id": "out",
           "name": "decision",
           "type": "outputNode"
+        },
+        {
+          "id": "route",
+          "name": "route by event kind",
+          "type": "switchNode",
+          "content": {
+            "hitPolicy": "first",
+            "statements": [
+              {
+                "id": "opened",
+                "condition": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"kind":{"kind":"text","maxBytes":65536}}},"op":{"kind":"read","path":{"alias":"input","property":"event"}}},{"id":1,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"field","record":0,"field":"kind"}},{"id":2,"ty":{"kind":"text","maxBytes":6},"op":{"kind":"const","value":{"kind":"text","value":"opened"}}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":1,"rhs":2}}],"result":3}}
+              },
+              {
+                "id": "other",
+                "condition": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}},
+                "isDefault": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "emit_create",
+          "name": "emit create",
+          "type": "expressionNode",
+          "content": {
+            "expressions": [
+              {
+                "id": "x_create_facts",
+                "key": "facts",
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"record","members":{"poNumber":{"kind":"text","maxBytes":65536}}},"op":{"kind":"read","path":{"alias":"input","property":"event"}}},{"id":1,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"field","record":0,"field":"poNumber"}},{"id":2,"ty":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"const","value":{"kind":"enum","value":"commerce.PurchaseOrder"}}},{"id":3,"ty":{"kind":"enum","values":["create"]},"op":{"kind":"const","value":{"kind":"enum","value":"create"}}},{"id":4,"ty":{"kind":"enum","values":["draft"]},"op":{"kind":"const","value":{"kind":"enum","value":"draft"}}},{"id":5,"ty":{"kind":"record","members":{"po_number":{"kind":"text","maxBytes":65536},"status":{"kind":"enum","values":["draft"]}}},"op":{"kind":"record","fields":{"po_number":1,"status":4}}},{"id":6,"ty":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["create"]},"values":{"kind":"record","members":{"po_number":{"kind":"text","maxBytes":65536},"status":{"kind":"enum","values":["draft"]}}}}},"op":{"kind":"record","fields":{"key":1,"objectType":2,"op":3,"values":5}}},{"id":7,"ty":{"kind":"list","elem":{"kind":"record","members":{"key":{"kind":"text","maxBytes":65536},"objectType":{"kind":"enum","values":["commerce.PurchaseOrder"]},"op":{"kind":"enum","values":["create"]},"values":{"kind":"record","members":{"po_number":{"kind":"text","maxBytes":65536},"status":{"kind":"enum","values":["draft"]}}}}},"maxLen":1},"op":{"kind":"list","items":[6]}}],"result":7}}
+              },
+              {
+                "id": "x_create_commands",
+                "key": "commands",
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"actionId":{"kind":"text","maxBytes":65536}}},"maxLen":0},"op":{"kind":"list","items":[]}}],"result":0}}
+              },
+              {
+                "id": "x_create_timers",
+                "key": "timers",
+                "value": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"list","elem":{"kind":"record","members":{"dueIn":{"kind":"text","maxBytes":65536},"timerId":{"kind":"text","maxBytes":65536}}},"maxLen":0},"op":{"kind":"list","items":[]}}],"result":0}}
+              }
+            ]
+          }
         }
       ],
       "edges": [
         {
           "id": "e_in",
           "sourceId": "in",
-          "targetId": "emit",
+          "targetId": "route",
           "type": "edge"
         },
         {
@@ -231,6 +274,26 @@
           "sourceId": "emit",
           "targetId": "out",
           "type": "edge"
+        },
+        {
+          "id": "e_opened",
+          "sourceId": "route",
+          "targetId": "emit_create",
+          "type": "edge",
+          "sourceHandle": "opened"
+        },
+        {
+          "id": "e_out_create",
+          "sourceId": "emit_create",
+          "targetId": "out",
+          "type": "edge"
+        },
+        {
+          "id": "e_other",
+          "sourceId": "route",
+          "targetId": "emit",
+          "type": "edge",
+          "sourceHandle": "other"
         }
       ]
     }

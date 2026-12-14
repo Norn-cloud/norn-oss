@@ -381,8 +381,7 @@ fn interpretation_members(
     let mut seen = BTreeSet::new();
     let mut images = BTreeSet::new();
     document.members.iter().all(|binding| {
-        binding.transform.is_none()
-            && source.contains(&binding.source)
+        source.contains(&binding.source)
             && target.contains(&binding.target)
             && std::mem::discriminant(&binding.source.member)
                 == std::mem::discriminant(&binding.target.member)

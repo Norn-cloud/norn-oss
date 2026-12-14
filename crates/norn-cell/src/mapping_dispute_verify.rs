@@ -2,9 +2,9 @@
 //! `_norn_receipt`, `_norn_ledger`, and `_norn_export_journal`.
 
 use crate::engine::{SqlEngine, SqlRow, params};
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// OBS-DISPUTE-LOOKUP-1: cryptographically authenticate one
     /// `_norn_dispute_resolution` row against `_norn_receipt`, the hash-chained
     /// `_norn_ledger` span anchored to `receipt.body.ledger_head` (and the prior
@@ -522,7 +522,7 @@ pub(crate) fn record_commit_dispute_resolutions<E: SqlEngine>(
     Ok(())
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Every recorded `mapping.dispute.resolve` decision.
     ///
     /// # Errors
@@ -550,7 +550,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 }
 
 pub(crate) fn has_newer_landed_correction<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     source: &str,
     source_id: &str,

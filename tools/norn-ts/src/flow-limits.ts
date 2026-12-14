@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
+import { Schema } from "effect"
+import { existsSync, readFileSync } from "./file-system.ts"
 import { join } from "node:path"
 import type { Json } from "./canonical.ts"
 import { FLOW_LIMITS, retryDelay } from "./builder/lower-flow.ts"
@@ -18,8 +19,19 @@ export interface LimitsProfile {
   readonly envelope: { readonly max_commands: number; readonly max_events: number; readonly max_output_bytes: number; readonly max_timers: number }
 }
 
+const decodeLimits = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.StructWithRest(Schema.Struct({
+  id: Schema.String,
+  version: Schema.Int,
+  envelope: Schema.Struct({
+    max_commands: Schema.Int,
+    max_events: Schema.Int,
+    max_output_bytes: Schema.Int,
+    max_timers: Schema.Int,
+  }),
+}), [Schema.Record(Schema.String, Schema.Unknown)])))
+
 export function loadLimitsProfile(path: string = LIMITS_PROFILE_PATH): LimitsProfile {
-  return JSON.parse(readFileSync(path, "utf8")) as LimitsProfile
+  return decodeLimits(readFileSync(path, "utf8"))
 }
 
 export interface StepLimits {
@@ -92,43 +104,21 @@ function walk(steps: ReadonlyArray<Step>, out: StepLimits[]): void {
 }
 
 /**
- * The number of top-level elements of a rendered ZEN list literal (`[{…}, {…}]`),
- * counted structurally: brackets inside string literals and nested records are
- * skipped, so a command's input data never counts as another command.
+ * The number of top-level elements emitted by a typed `CoreProgram` decision cell
+ * (`o_commands` / `o_timers`).
  */
-export function listLength(text: string): number {
-  const source = text.trim()
-  if (!source.startsWith("[")) return 0
-  let depth = 0, elements = 0, quote: string | undefined, sawValue = false
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i]!
-    if (quote) {
-      if (c === "\\") i++
-      else if (c === quote) quote = undefined
-      continue
-    }
-    if (c === "'" || c === '"') { quote = c; if (depth === 1) sawValue = true; continue }
-    if (c === "[" || c === "{" || c === "(") {
-      if (depth === 1) sawValue = true
-      depth++
-      continue
-    }
-    if (c === "]" || c === "}" || c === ")") {
-      depth--
-      if (depth === 0) return elements + (sawValue ? 1 : 0)
-      continue
-    }
-    if (depth === 1) {
-      if (c === ",") { elements++; sawValue = false }
-      else if (!/\s/.test(c)) sawValue = true
-    }
-  }
-  return elements + (sawValue ? 1 : 0)
+export function listLength(cell: unknown): number {
+  if (typeof cell !== "object" || cell === null || Array.isArray(cell)) return 0
+  const body = (cell as { body?: { lets?: Array<{ id?: number; op?: { kind?: string; items?: unknown[] } }>; result?: number } }).body
+  if (!body || !Array.isArray(body.lets) || typeof body.result !== "number") return 0
+  const resultLet = body.lets.find((entry) => entry.id === body.result)
+  if (!resultLet?.op || resultLet.op.kind !== "list" || !Array.isArray(resultLet.op.items)) return 0
+  return resultLet.op.items.length
 }
 
 /** The rows of a lowered flow's decide rule (its first decision table). */
-function rows(rule: Json | undefined): ReadonlyArray<Record<string, string>> {
-  const graph = (rule as { payload?: { graph?: { nodes?: Array<{ type?: string; content?: { rules?: Array<Record<string, string>> } }> } } } | undefined)?.payload?.graph
+function rows(rule: Json | undefined): ReadonlyArray<Record<string, unknown>> {
+  const graph = (rule as { payload?: { graph?: { nodes?: Array<{ type?: string; content?: { rules?: Array<Record<string, unknown>> } }> } } } | undefined)?.payload?.graph
   return graph?.nodes?.find((n) => n.type === "decisionTableNode")?.content?.rules ?? []
 }
 
@@ -136,10 +126,10 @@ export function flowLimits(def: FlowDef, artifacts: ReadonlyArray<Json>, profile
   const steps: StepLimits[] = []
   walk(def.body, steps)
   const rule = artifacts.find((a) => (a as { kind?: string }).kind === "rule")
-  // The final blank-guard row (every other event is a no-op) is not a generated row; FLOW_LIMITS.maxRows excludes it too.
-  const table = rows(rule).filter((r) => (r.c_when ?? "").trim() !== "")
-  const maxFanOut = Math.max(0, ...table.map((r) => listLength(r.o_commands ?? "")))
-  const maxTimersPerDecision = Math.max(0, ...table.map((r) => listLength(r.o_timers ?? "")))
+  // The final wildcard row (absent `c_when`) is not a generated row; FLOW_LIMITS.maxRows excludes it too.
+  const table = rows(rule).filter((r) => Object.hasOwn(r, "c_when") && r.c_when !== undefined)
+  const maxFanOut = Math.max(0, ...table.map((r) => listLength(r.o_commands)))
+  const maxTimersPerDecision = Math.max(0, ...table.map((r) => listLength(r.o_timers)))
   const timers = steps.flatMap((s) => [...(s.retryDelaysMillis ?? []), ...(s.timerMillis === undefined ? [] : [s.timerMillis])])
   const maxTimerMillis = Math.max(0, ...timers)
   const maxRecurs = Math.max(0, ...steps.map((s) => (s.maxAttempts ?? 1) - 1))

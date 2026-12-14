@@ -22,7 +22,7 @@
 //!    writes), full Cedar & `SoD` matrix (`PermissionDenied` + zero ledger
 //!    events), and `LAW-EXAMPLE-1` runtime parity against a real [`PackHost`].
 //! 4. **Seeded Multi-Entity Stateful DST** ([`dst`], `sampled`): seeded,
-//!    shrinkable `proptest` operation sequences with virtual clock steps
+//!    shrinkable hegel operation sequences with virtual clock steps
 //!    , random crash/reopen recovery, and `verify_ledger` integrity
 //!    checks (generalizing).
 
@@ -42,10 +42,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_kernel::cell_host::{FactKey, JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::MappingIr;
 use norn_kernel::pack_mbt_support::{
-    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode, DecisionOutput,
-    EntityRoot, FactChange, InterfaceDef, LawExampleVerdict as Verdict, LawIR, Lifecycle,
-    ObjectTypeDef, ObjectTypeName, PolicyRoot, Property, PropertyConstraints, PropertyId,
-    PropertyType, PropertyTypeDef, ResourceStatus, TransitionId, ZenExpression,
+    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode, CoreProgram,
+    DecisionOutput, EntityRoot, FactChange, InterfaceDef, LawExampleVerdict as Verdict, LawIR,
+    Lifecycle, ObjectTypeDef, ObjectTypeName, PolicyRoot, Property, PropertyConstraints,
+    PropertyId, PropertyType, PropertyTypeDef, ResourceStatus, TransitionId,
 };
 use norn_kernel::{
     CellHost, DecisionRefusal, DecisionTurn, FactEvent, LogicalTime, TransitionGuard, TypeCatalog,
@@ -556,21 +556,21 @@ pub(crate) fn effective_lifecycles<'a>(
 pub(crate) fn effective_invariants(
     pack: &AdmittedPack,
     object_type: &ObjectTypeDef,
-) -> Vec<ZenExpression> {
+) -> Vec<CoreProgram> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let chain = object_type_ancestors(pack, object_type);
     for def in &chain {
         for inv in &def.invariants {
-            if seen.insert(inv.id.as_str()) {
-                out.push(inv.expression.clone());
+            if seen.insert(inv.id.as_str()) && inv.classification.is_integrity() {
+                out.push(inv.rule.program.clone());
             }
         }
     }
     for owner in object_type_interfaces(pack, &chain) {
         for inv in &owner.invariants {
-            if seen.insert(inv.id.as_str()) {
-                out.push(inv.expression.clone());
+            if seen.insert(inv.id.as_str()) && inv.classification.is_integrity() {
+                out.push(inv.rule.program.clone());
             }
         }
     }
@@ -706,138 +706,4 @@ pub(crate) fn set_property_decision<H: PackHost>(
         },
         format!("set-{id}-{prop}-{turn_nonce}"),
     )
-}
-
-fn take_self_ident(s: &str) -> Option<(String, &str)> {
-    let rest = s.strip_prefix("self.")?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    (!name.is_empty()).then(|| (name.clone(), rest.get(name.len()..).unwrap_or_default()))
-}
-
-fn unwrap_self_group(group: &str) -> Option<String> {
-    let (name, tail) = take_self_ident(group.trim())?;
-    let rest = tail.trim_start();
-    (rest.is_empty() || rest.starts_with("??")).then_some(name)
-}
-
-fn is_op_boundary(s: &str, lhs: bool) -> bool {
-    let t = if lhs { s.trim_end() } else { s.trim_start() };
-    let toks = if lhs {
-        ["&&", "||", "(", ","]
-    } else {
-        ["&&", "||", ")", ","]
-    };
-    t.is_empty()
-        || toks.iter().any(|k| {
-            if lhs {
-                t.ends_with(k)
-            } else {
-                t.starts_with(k)
-            }
-        })
-}
-
-fn find_matching_open(inner: &str) -> Option<usize> {
-    let mut stack = Vec::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' => stack.push(idx),
-            ')' => {
-                stack.pop()?;
-            }
-            _ => {}
-        }
-    }
-    quote.is_none().then(|| stack.pop()).flatten()
-}
-
-fn find_matching_close(inner: &str) -> Option<usize> {
-    let mut depth: usize = 1;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' => depth = depth.saturating_add(1),
-            ')' if depth == 1 => return Some(idx),
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn extract_lhs_self_prop(lhs_part: &str) -> Option<String> {
-    let trimmed = lhs_part.trim_end();
-    if let Some(inner) = trimmed.strip_suffix(')') {
-        let open = find_matching_open(inner)?;
-        return is_op_boundary(inner.get(..open).unwrap_or_default(), true)
-            .then(|| unwrap_self_group(inner.get(open.saturating_add(1)..).unwrap_or_default()))
-            .flatten();
-    }
-    let rev: String = trimmed
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    let name: String = rev.chars().rev().collect();
-    let before = trimmed.strip_suffix(name.as_str())?.strip_suffix("self.")?;
-    (!name.is_empty() && is_op_boundary(before, true)).then_some(name)
-}
-
-fn extract_rhs_self_prop(rhs_part: &str) -> Option<String> {
-    let trimmed = rhs_part.trim_start();
-    if let Some(inner) = trimmed.strip_prefix('(') {
-        let close = find_matching_close(inner)?;
-        let after = inner.get(close.saturating_add(1)..).unwrap_or_default();
-        return is_op_boundary(after, false)
-            .then(|| unwrap_self_group(inner.get(..close).unwrap_or_default()))
-            .flatten();
-    }
-    let (name, tail) = take_self_ident(trimmed)?;
-    is_op_boundary(tail, false).then_some(name)
-}
-
-pub(crate) fn extract_self_equality_pairs(expr: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    let mut offset = 0;
-    while let Some(rel) = expr.get(offset..).and_then(|tail| tail.find("==")) {
-        let eq_pos = offset.saturating_add(rel);
-        let lhs = expr.get(..eq_pos).unwrap_or_default();
-        let rhs = expr.get(eq_pos.saturating_add(2)..).unwrap_or_default();
-        if !lhs.ends_with(['!', '='])
-            && !rhs.starts_with('=')
-            && let (Some(l), Some(r)) = (extract_lhs_self_prop(lhs), extract_rhs_self_prop(rhs))
-        {
-            pairs.push((l, r));
-        }
-        offset = eq_pos.saturating_add(2);
-    }
-    pairs
 }

@@ -1,6 +1,6 @@
 //! Deterministic type tables as data: `RuleIR` v2 (JDM) decision-table
 //! artifacts under `crates/norn-formats/tables/`, evaluated through
-//! `norn_expr::decision` (the pinned Norn ZEN profile).
+//! `norn_expr::decision` (the pinned typed Core decision engine).
 //!
 //! Each table is a `decide` rule whose graph is one first-hit
 //! `decisionTableNode` followed by an expression node that emits the matched
@@ -123,7 +123,7 @@ impl TypeTable {
             .map_err(|error| format!("{artifact_id}: payload is not a rule: {error}"))?;
         let sha256 = sha256_hex(text.as_bytes());
         let binding = DecisionBinding {
-            profile_id: norn_expr::check::CHECKER_PROFILE.to_owned(),
+            profile_id: norn_expr::CHECKER_PROFILE.to_owned(),
             environment_hash: format!("sha256:{sha256}"),
         };
         let decision = AdmittedDecision::admit(&root, &BTreeMap::new(), binding)

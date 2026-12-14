@@ -1,4 +1,4 @@
-//! LIFE-SOUND-4 over the PROOF-LIFECYCLE-3 finite graph: option to complete over exact rows,
+//! LIFE-SOUND-4 over the PROOF-LIFECYCLE-4 finite graph: option to complete over exact rows,
 //! with the smallest law set that blocks each stuck row's exits, and facts never refused.
 //!
 //! Every edge of the bounded graph is exact (guards and laws are evaluated on the row), so

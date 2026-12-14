@@ -8,7 +8,7 @@ use norn_cell::compute::{
 };
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::{ConnectionBindingPin, QuestionFreshnessGuard, RunQuestionSource};
-use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader};
+use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::metric::FreshnessPolicy;
 use norn_ir::{RuntimeObject, RuntimeValue};
@@ -36,7 +36,7 @@ pub(crate) type ConnectionBindings = BTreeSet<ConnectionBindingPin>;
 /// definitions versions match. Returns `Ok(None)` if the scan exceeds
 /// [`MAX_CONNECTION_SCAN`] so question steps fail closed with `PIN_UNAVAILABLE`.
 pub(crate) fn capture_run_start_bindings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     configured: &ConnectionBindings,
 ) -> Result<Option<ConnectionBindings>, Refusal> {
     match effective_connection_bindings_within(reader, configured, MAX_CONNECTION_SCAN) {
@@ -47,7 +47,7 @@ pub(crate) fn capture_run_start_bindings<E: SqlEngine>(
 }
 
 pub(super) fn effective_connection_bindings_within<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     configured: &ConnectionBindings,
     max_connections: usize,
 ) -> Result<ConnectionBindings, Refusal> {
@@ -212,7 +212,7 @@ pub(crate) fn type_and_descendants(model: &norn_cell::Model, object_type: &str) 
 }
 
 fn resolve_member_type_at_version<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     base_type: &str,
     id: &str,
@@ -236,7 +236,7 @@ fn merge_sources(merged: &mut BTreeMap<String, bool>, items: Vec<RunQuestionSour
 }
 
 fn add_descendants_sources<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     base_type: &str,
     concrete_types: &mut BTreeSet<String>,
@@ -253,7 +253,7 @@ fn add_descendants_sources<E: SqlEngine>(
 }
 
 fn collect_member_sources<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     plan: &QuestionPlan,
     cutoff: Option<norn_cell::KnowledgeCutoff>,
@@ -298,7 +298,7 @@ fn collect_member_sources<E: SqlEngine>(
 }
 
 fn collect_exclusions_and_unlinked<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     plan: &QuestionPlan,
     result: &QueryResult,
@@ -341,7 +341,7 @@ fn collect_exclusions_and_unlinked<E: SqlEngine>(
 /// Compact analytics buckets and empty results fail closed to full descendant
 /// coverage of every declared plan source type.
 pub(crate) fn collect_step_sources<E: SqlEngine>(
-    store: &norn_cell::CellStore<E>,
+    store: &norn_cell::HostStore<E>,
     world: &str,
     plan: &QuestionPlan,
     result: &QueryResult,

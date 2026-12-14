@@ -5,11 +5,12 @@
     reason = "GRAPH-CLASS-1 scenarios"
 )]
 use super::builders::{install_input, put_row, writes_batch};
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::classification::{ClassificationError, evaluate};
 use norn_cell::reactive::{Dependency, VisibleItem};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
+    CommitBatch, HostStore, InstalledDefinitionInput, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_checker::{EntityArtifactSetContext, classification::Classifier};
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile, RuntimeValue};
@@ -48,7 +49,7 @@ fn fixture(max_records: u32) -> (Model, InstalledDefinitionInput, Classifier) {
         "namespace":"test", "name":"HighValue", "lifecycle":"draft", "scope":{},
         "provenance":{"source":"system"}, "dependencies":[{"artifactId":"test.Scrap.entity", "version":"1.0.0", "kind":"entity", "required":true}],
         "payload":{"id":"test.HighValue", "version":"1.0.0", "base":{"artifactId":"test.Scrap.entity", "version":"1.0.0",
-            "member":{"kind":"type", "typeName":"test.Scrap"}}, "predicate":"self.fine_g > 100 and self.note == null", "dependencies":[], "bounds":bounds}
+            "member":{"kind":"type", "typeName":"test.Scrap"}}, "predicate":serde_json::from_str::<serde_json::Value>(include_str!("../../../fixtures/ir/defined-concept-test-programs.json")).expect("programs")["programs"]["fine-g-and-note-null"], "dependencies":[], "bounds":bounds}
     })).expect("classification");
     let classifier = Classifier::prepare(
         &class,
@@ -90,10 +91,11 @@ fn put(amount: i64) -> CommitBatch {
         )],
     )
 }
-#[test]
-fn graph_classify_changes_membership_without_events_or_obligation_changes() {
+#[hegel::test(cases(5))]
+fn graph_classify_changes_membership_without_events_or_obligation_changes(tc: TestCase) {
+    let high = draw(&tc, 101i64..100_000);
     let (model, input, class) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     store
         .install_definitions(model, input, Some(0), "test")
         .expect("install");
@@ -107,7 +109,7 @@ fn graph_classify_changes_membership_without_events_or_obligation_changes() {
             .iter()
             .any(|d| matches!(d, Dependency::Range { .. }))
     );
-    let mut activated = put(101);
+    let mut activated = put(high);
     activated.writes.push(put_row(
         "test.Approval",
         "approval-1",
@@ -142,10 +144,11 @@ fn graph_classify_changes_membership_without_events_or_obligation_changes() {
         RuntimeValue::String("activated".into())
     );
 }
-#[test]
-fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows() {
+#[hegel::test(cases(5))]
+fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_rows(tc: TestCase) {
+    let high = draw(&tc, 101i64..100_000);
     let (model, input, class) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     assert!(matches!(
         evaluate(&store, &class, MAIN_WORLD, &mut |_, _| VisibleItem::Visible),
         Err(ClassificationError::Incomplete)
@@ -153,7 +156,7 @@ fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_ro
     store
         .install_definitions(model, input, Some(0), "test")
         .expect("install");
-    store.commit(&put(101)).expect("base");
+    store.commit(&put(high)).expect("base");
     assert!(matches!(
         evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
             VisibleItem::Exhausted
@@ -178,18 +181,19 @@ fn graph_classify_refuses_uninstalled_and_exhausted_reads_and_captures_hidden_ro
         Err(ClassificationError::Incomplete)
     ));
 }
-#[test]
-fn graph_classify_refuses_a_commit_during_visibility() {
+#[hegel::test(cases(5))]
+fn graph_classify_refuses_a_commit_during_visibility(tc: TestCase) {
+    let high = draw(&tc, 101i64..100_000);
     let (model, input, class) = fixture(10);
     let dir = tempfile::tempdir().expect("temporary cell");
     let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("cell");
     store
         .install_definitions(model.clone(), input, Some(0), "test")
         .expect("install");
-    store.commit(&put(101)).expect("base");
+    store.commit(&put(high)).expect("base");
     let mut writer =
-        CellStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
+        HostStore::open(&path, model, StoreOptions::default()).expect("concurrent writer");
     assert!(matches!(
         evaluate(&store, &class, MAIN_WORLD, &mut |_, _| {
             writer.commit(&put(99)).expect("concurrent reconciliation");
@@ -250,13 +254,14 @@ fn catalog_access(
     );
     (pdp, request)
 }
-#[test]
-fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp() {
+#[hegel::test(cases(5))]
+fn graph_catalog_reads_exact_member_ids_through_slice_and_kernel_pdp(tc: TestCase) {
     use norn_cell::catalog::CatalogSnapshot;
     use norn_cell::reactive::{ReactiveLimits, SliceQuery};
     use norn_ir::definition_catalog::{Member, MemberRef};
-    let (model, input, _) = fixture(10);
-    let mut store = CellStore::open_in_memory(model.clone()).expect("cell");
+    let budget = draw(&tc, 10u32..100);
+    let (model, input, _) = fixture(budget);
+    let mut store = HostStore::open_in_memory(model.clone()).expect("cell");
     store
         .install_definitions(model, input, Some(0), "test")
         .expect("install");

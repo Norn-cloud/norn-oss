@@ -84,7 +84,7 @@ use crate::Model;
 use crate::codec::canonical_json;
 use crate::engine::{SqlEngine, params};
 use crate::error::CellError;
-use crate::read::{ObjectRecord, StoreReader, to_i64};
+use crate::read::{HostReader, ObjectRecord, to_i64};
 use crate::store::{CommitBatch, WrittenRow};
 
 use capture::{
@@ -399,7 +399,7 @@ struct ActionTargetCtx<'a> {
 }
 
 fn emit_candidate<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     rule: &WatchedRule,
     ctx: &CandidateEmit<'_>,
     before_lazy: &mut LazySnapshot<'_>,
@@ -445,7 +445,7 @@ pub(crate) struct RecordedAutomation {
 /// refused with [`CellError::AutomationMatcherUnreplayable`] before the
 /// restore writes its file.
 pub(crate) fn record<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     written: &[WrittenRow],
     commit_seq: u64,
@@ -534,7 +534,7 @@ pub(crate) fn record<E: SqlEngine>(
 /// The batch's committed action calls, from the same fold
 /// [`capture_before`] keyed its preimages by ([`action_calls_in_batch`]).
 fn committed_action_calls<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
 ) -> BTreeMap<String, ActionCallMeta> {
     action_calls_in_batch(batch)
@@ -546,7 +546,7 @@ fn committed_action_calls<E: SqlEngine>(
 }
 
 fn record_inline<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     written: &[WrittenRow],
     commit_seq: u64,
@@ -592,7 +592,7 @@ fn record_inline<E: SqlEngine>(
 }
 
 fn record_row_triggers<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     ctx: &RecordContext<'_>,
     budget: &mut MatchBudget,
 ) -> Result<Option<AutomationContinuationCursor>, CellError> {
@@ -669,7 +669,7 @@ fn record_row_triggers<E: SqlEngine>(
 }
 
 fn match_row_rules_for_ancestor<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &mut RowTargetCtx<'_>,
     ancestor: &str,
     first_page: RulePage,
@@ -728,7 +728,7 @@ fn match_row_rules_for_ancestor<E: SqlEngine>(
 }
 
 fn record_action_triggers<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     ctx: &RecordContext<'_>,
     budget: &mut MatchBudget,
 ) -> Result<Option<AutomationContinuationCursor>, CellError> {
@@ -805,7 +805,7 @@ fn record_action_triggers<E: SqlEngine>(
 }
 
 fn match_action_rules_for_call<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     target: &mut ActionTargetCtx<'_>,
     first_page: RulePage,
     budget: &mut MatchBudget,
@@ -896,6 +896,7 @@ fn insert_candidate<E: SqlEngine>(
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
+    use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 
     use super::trigger_index::{KIND_CREATED, KIND_LIFECYCLE_ENTERED};
     use super::*;
@@ -907,7 +908,7 @@ mod tests {
     };
     use crate::store::FactWriteRow;
     use crate::store::{
-        CellStore, CommitOutcome, CommitPoint, InstalledDefinitionInput, MAIN_WORLD, StoreOptions,
+        CommitOutcome, CommitPoint, HostStore, InstalledDefinitionInput, MAIN_WORLD, StoreOptions,
     };
     use crate::test_door::TestCommit as _;
 
@@ -1058,7 +1059,7 @@ mod tests {
     }
 
     fn install_automation_for(
-        store: &mut CellStore,
+        store: &mut HostStore,
         model: &Model,
         canonical_set: &str,
         expected_defs_version: u64,
@@ -1118,7 +1119,7 @@ mod tests {
     }
 
     fn retire_automation(
-        store: &mut CellStore,
+        store: &mut HostStore,
         model: &Model,
         canonical_set: &str,
         expected_defs_version: u64,
@@ -1151,9 +1152,9 @@ mod tests {
 
     fn open_with_ticket_automations(
         path: &std::path::Path,
-    ) -> TestResult<(CellStore, Model, String)> {
+    ) -> TestResult<(HostStore, Model, String)> {
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1217,13 +1218,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rolls_back_before_commit_and_survives_crash_after_commit() -> TestResult {
+    #[hegel::test(cases(3))]
+    fn automation_history_preserves_atomicity_at_each_trigger_time(tc: TestCase) {
+        let at = draw(&tc, 90u64..140);
+        let run = || -> TestResult {
+            assert_rolls_back_before_commit_and_survives_crash_after_commit(at)?;
+            invalid_automation_revision_rolls_back_retained_state_and_trigger_index(at)?;
+            replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(at)?;
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    fn assert_rolls_back_before_commit_and_survives_crash_after_commit(at: u64) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cell.sqlite");
         let (mut store, model, _canonical) = open_with_ticket_automations(&path)?;
 
-        let create_batch = ticket_batch("create-t1", 100, "open");
+        let create_batch = ticket_batch("create-t1", at, "open");
         let aborted = store.commit_probed(&create_batch, &mut |point| {
             if point == CommitPoint::FactsApplied {
                 return Err(CellError::Engine(
@@ -1248,20 +1260,21 @@ mod tests {
         assert!(post_crash.is_err());
         drop(store);
 
-        let reopened = CellStore::open(&path, model, StoreOptions::default())?;
+        let reopened = HostStore::open(&path, model, StoreOptions::default())?;
         let pending = reopened
             .read()
             .pending_automation_triggers(MAIN_WORLD, 10)?;
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].key.automation_id, "ops.on_create");
-        assert_eq!(pending[0].key.revision, 1);
-        assert_eq!(pending[0].key.object_type, "demo.Ticket");
-        assert_eq!(pending[0].key.object_id, "t-1");
-        assert_eq!(pending[0].key.object_version, 1);
-        assert_eq!(pending[0].before_values, None);
-        assert_eq!(pending[0].voided_commit_seq(), None);
+        let trigger = pending.first().ok_or("missing committed trigger")?;
+        assert_eq!(trigger.key.automation_id, "ops.on_create");
+        assert_eq!(trigger.key.revision, 1);
+        assert_eq!(trigger.key.object_type, "demo.Ticket");
+        assert_eq!(trigger.key.object_id, "t-1");
+        assert_eq!(trigger.key.object_version, 1);
+        assert_eq!(trigger.before_values, None);
+        assert_eq!(trigger.voided_commit_seq(), None);
         assert_eq!(
-            pending[0]
+            trigger
                 .after_values
                 .as_ref()
                 .and_then(|values| values.get("status")),
@@ -1270,8 +1283,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn invalid_automation_revision_rolls_back_retained_state_and_trigger_index() -> TestResult {
+    fn invalid_automation_revision_rolls_back_retained_state_and_trigger_index(
+        at: u64,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let (mut store, model, canonical) =
             open_with_ticket_automations(&dir.path().join("invalid-automation.sqlite"))?;
@@ -1303,11 +1317,11 @@ mod tests {
         ] {
             let mut definition = previous.definition.clone();
             definition.revision = 2;
-            definition.payload = payload.to_owned();
+            payload.clone_into(&mut definition.payload);
             definition.payload_sha256 = payload_sha256(payload);
             let result = store.install_retained_definition(
                 model.clone(),
-                &install_input(&canonical, 30),
+                &install_input(&canonical, at),
                 Some(3),
                 SCOPE,
                 &RetainedDefinitionChange {
@@ -1341,13 +1355,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after() -> TestResult {
+    fn replay_dedupes_retire_voids_pending_and_lifecycle_captures_before_and_after(
+        at: u64,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cell.sqlite");
         let (mut store, model, canonical) = open_with_ticket_automations(&path)?;
 
-        let create_batch = ticket_batch("create-t1", 100, "open");
+        let create_batch = ticket_batch("create-t1", at, "open");
         let CommitOutcome::Committed(create_receipt) = store.commit(&create_batch)? else {
             return Err("expected committed receipt".into());
         };
@@ -1367,7 +1382,7 @@ mod tests {
             &CandidateEmit {
                 world: MAIN_WORLD,
                 commit_seq: dup_key.trigger_commit_seq,
-                recorded_at_ms: 100,
+                recorded_at_ms: at,
                 object_type: &dup_key.object_type,
                 object_id: &dup_key.object_id,
                 object_version: dup_key.object_version,
@@ -1428,7 +1443,7 @@ mod tests {
         Ok(())
     }
 
-    fn assert_unrelated_write_skips_outbox(store: &mut CellStore) -> TestResult {
+    fn assert_unrelated_write_skips_outbox(store: &mut HostStore) -> TestResult {
         let unrelated = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1494,7 +1509,7 @@ mod tests {
     }
 
     fn assert_overflow_rolls_back(
-        store: &mut CellStore,
+        store: &mut HostStore,
         overflow_batch: &CommitBatch,
     ) -> TestResult {
         let aborted = store.commit_probed(overflow_batch, &mut |point| {
@@ -1532,13 +1547,36 @@ mod tests {
     /// cleanly with exactly `MAX` inline candidates and one idempotent
     /// continuation row in the same transaction; a rolled-back transaction
     /// leaves neither candidates nor a continuation row.
-    #[tokio::test]
-    async fn unrelated_write_skips_work_and_large_batch_records_transactional_continuation()
-    -> TestResult {
+    #[test]
+    fn automation_budget_preserves_first_deferred_cursor() -> TestResult {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        assert_hegel(3, |tc| {
+            let overflow = draw(&tc, 1usize..64);
+            let run = || -> TestResult {
+                runtime.block_on(
+                    unrelated_write_skips_work_and_large_batch_records_transactional_continuation(
+                        overflow,
+                    ),
+                )?;
+                keyset_rule_paging_and_mid_rule_list_continuation_cursor(overflow)?;
+                runtime.block_on(preimage_capture_is_budgeted_and_defers_the_rest(overflow))?;
+                action_preimage_budget_defers_the_remaining_calls(overflow)?;
+                Ok(())
+            };
+            run().unwrap_or_else(|error| panic!("{error}"));
+        });
+        Ok(())
+    }
+
+    async fn unrelated_write_skips_work_and_large_batch_records_transactional_continuation(
+        overflow: usize,
+    ) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("hotpath.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1553,7 +1591,7 @@ mod tests {
 
         assert_unrelated_write_skips_outbox(&mut store)?;
 
-        let overflow_count = MAX_CANDIDATES_PER_COMMIT.saturating_add(5);
+        let overflow_count = MAX_CANDIDATES_PER_COMMIT.saturating_add(overflow);
         let overflow_batch = overflow_batch(overflow_count);
         assert_overflow_rolls_back(&mut store, &overflow_batch)?;
 
@@ -1615,7 +1653,7 @@ mod tests {
     }
 
     fn assert_overflow_replays(
-        store: &mut CellStore,
+        store: &mut HostStore,
         overflow_batch: &CommitBatch,
         cont: &AutomationOutboxContinuation,
     ) -> TestResult {
@@ -1643,7 +1681,7 @@ mod tests {
         commit_seq: u64,
         cont: AutomationOutboxContinuation,
     ) -> TestResult {
-        let reopened = CellStore::open(path, model.clone(), StoreOptions::default())?;
+        let reopened = HostStore::open(path, model.clone(), StoreOptions::default())?;
         assert_eq!(
             reopened
                 .read()
@@ -1692,7 +1730,7 @@ mod tests {
             }
             exporter.append(&record).await?;
             let target = path.with_file_name(format!("restored-{case}.sqlite"));
-            let result = CellStore::restore_from(
+            let result = HostStore::restore_from(
                 &mut exporter,
                 &target,
                 model.clone(),
@@ -1712,7 +1750,7 @@ mod tests {
                 assert!(!target.exists());
             } else if REPLAYABLE_MATCHER_VERSIONS.contains(&matcher_version) {
                 result?;
-                let restored = CellStore::open(&target, model.clone(), StoreOptions::default())?;
+                let restored = HostStore::open(&target, model.clone(), StoreOptions::default())?;
                 assert_eq!(
                     restored
                         .read()
@@ -1768,13 +1806,12 @@ mod tests {
     /// S4: indexed rule lookups use `LIMIT` with keyset cursors, and a pause in
     /// the middle of a type's rule list records the exact `after_automation_id`
     /// keyset cursor for deterministic U2 resumption.
-    #[test]
-    fn keyset_rule_paging_and_mid_rule_list_continuation_cursor() -> TestResult {
+    fn keyset_rule_paging_and_mid_rule_list_continuation_cursor(overflow: usize) -> TestResult {
         const { assert!(MAX_CANDIDATES_PER_COMMIT == 256) };
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("keyset.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         for (idx, id) in ["ops.r1", "ops.r2", "ops.r3"].into_iter().enumerate() {
@@ -1809,7 +1846,7 @@ mod tests {
 
         assert_rule_pages(store.read().conn)?;
 
-        let writes: Vec<FactWriteRow> = (0..86_usize)
+        let writes: Vec<FactWriteRow> = (0..86_usize.saturating_add(overflow))
             .map(|idx| FactWriteRow::Put {
                 object_type: "demo.Ticket".to_owned(),
                 key: format!("t-{idx:04}"),
@@ -1856,7 +1893,7 @@ mod tests {
     /// Republish `last` as the final record after `source`'s earlier records
     /// and restore the chain into `target`.
     async fn restore_with_last(
-        source: &CellStore,
+        source: &HostStore,
         model: &Model,
         last: &crate::export::ExportRecord,
         target: &std::path::Path,
@@ -1869,7 +1906,7 @@ mod tests {
             exporter.append(&prior).await?;
         }
         exporter.append(last).await?;
-        Ok(CellStore::restore_from(
+        Ok(HostStore::restore_from(
             &mut exporter,
             target,
             model.clone(),
@@ -1898,12 +1935,11 @@ mod tests {
     /// same pause, and the same commit exported by a pre-build (matcher
     /// version 1 captured every preimage, so it recorded no continuation)
     /// still restores.
-    #[tokio::test]
-    async fn preimage_capture_is_budgeted_and_defers_the_rest() -> TestResult {
+    async fn preimage_capture_is_budgeted_and_defers_the_rest(overflow: usize) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preimages.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -1915,7 +1951,7 @@ mod tests {
             "demo.Ticket",
             &json!({ "kind": "lifecycle_entered", "property": "status", "state": "stalled" }),
         )?;
-        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(44);
+        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(overflow);
         let ids: Vec<String> = (0..count).rev().map(|idx| format!("p-{idx:04}")).collect();
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -1967,7 +2003,7 @@ mod tests {
         let record = store.export_record(commit_seq)?.ok_or("missing record")?;
         let target = dir.path().join("restored.sqlite");
         restore_with_last(&store, &model, &record, &target).await??;
-        let restored = CellStore::open(&target, model.clone(), StoreOptions::default())?;
+        let restored = HostStore::open(&target, model.clone(), StoreOptions::default())?;
         assert_eq!(
             restored.read().automation_outbox_continuation(commit_seq)?,
             Some(continuation)
@@ -1984,7 +2020,7 @@ mod tests {
         pre_1704.automation_inline = crate::export::ExportAutomationInline::None;
         let v1_target = dir.path().join("restored-v1.sqlite");
         restore_with_last(&store, &model, &pre_1704, &v1_target).await??;
-        let restored = CellStore::open(&v1_target, model.clone(), StoreOptions::default())?;
+        let restored = HostStore::open(&v1_target, model.clone(), StoreOptions::default())?;
         assert_eq!(
             restored.read().automation_outbox_continuation(commit_seq)?,
             None
@@ -2000,12 +2036,11 @@ mod tests {
 
     /// action-call targets share the preimage budget; the first call
     /// past it pauses Pass 2 even when no rule's type matched before it.
-    #[test]
-    fn action_preimage_budget_defers_the_remaining_calls() -> TestResult {
+    fn action_preimage_budget_defers_the_remaining_calls(overflow: usize) -> TestResult {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("action-preimages.sqlite");
         let (model, canonical) = sample_model()?;
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
         install_automation_for(
@@ -2017,7 +2052,7 @@ mod tests {
             "demo.Note",
             &json!({ "kind": "event", "event": "action", "actionId": "demo.ticket.ping" }),
         )?;
-        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(10);
+        let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(overflow);
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),

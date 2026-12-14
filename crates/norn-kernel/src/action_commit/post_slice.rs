@@ -19,31 +19,24 @@ use super::types::{
     ActionAuthorizer, ActionCall, ActionDerivedValue, ActionInputPreparation, ActionRefusal,
 };
 
-fn expr_reads_clock_fail_closed(expression: &str) -> bool {
-    match norn_expr::expression_reads(expression, norn_expr::CLOCK_VARIABLE) {
-        Ok(reads) => reads.whole_root || !reads.fields.is_empty(),
-        Err(_) => true,
-    }
-}
-
 /// ACTION-CLOCK-1: the input fields an action derives from the server commit
 /// clock without the caller: a derivation with `inputRequired: false` that
 /// reads `clock`. A caller never supplies them (a supplied value refuses with
 /// `action.invalid_input`), and a published caller input schema omits them.
-/// A derivation that does not parse counts as one (fail closed).
+/// A parameterized or malformed derivation counts as one (fail closed).
 #[must_use]
 pub fn clock_derived_fields(action: &ActionRoot) -> BTreeSet<String> {
     action
         .derive
         .iter()
         .filter(|step| !step.input_required)
-        .filter(|step| expr_reads_clock_fail_closed(step.expression.as_str()))
+        .filter(|step| super::work::core_reads_clock(&step.expression))
         .map(|step| step.field.clone())
         .collect()
 }
 
 /// ACTION-CLOCK-1: returns `true` when ANY derivation step on `action` (including
-/// `inputRequired: true` or unparseable expressions, failing closed) reads
+/// `inputRequired: true` or parameterized expressions, failing closed) reads
 /// `clock`, or its v2 declaration reads the turn's time or date
 /// (`__norn_now`, `__norn_today`) or a reviewed effective-dated setting.
 /// Either makes the commit an approval binds move as the clock advances.
@@ -62,7 +55,7 @@ pub(super) fn derive_reads_clock(action: &ActionRoot) -> bool {
     action
         .derive
         .iter()
-        .any(|step| expr_reads_clock_fail_closed(step.expression.as_str()))
+        .any(|step| super::work::core_reads_clock(&step.expression))
 }
 
 /// Whether a v2 declaration names a time system parameter or holds a
@@ -192,7 +185,7 @@ pub(super) fn apply_post_slice_derivations<H: CellHost + ?Sized>(
     max_receipt_bytes: usize,
 ) -> Result<(), ActionRefusal<H::Error>> {
     let action = call.action;
-    let Some(split) = norn_expr::schema::first_slice_derivation_index(action) else {
+    let Some(split) = super::work::first_slice_derivation_index(action) else {
         return Ok(());
     };
     enforce_action_reveal_clearance(&PreconditionContext {
@@ -206,9 +199,6 @@ pub(super) fn apply_post_slice_derivations<H: CellHost + ?Sized>(
     })?;
     let profile = ResourceLimitProfile::norn_limits_v1();
     let max_input_bytes = usize::try_from(profile.slice.max_canonical_bytes).unwrap_or(usize::MAX);
-    let Some(first_step) = action.derive.get(split) else {
-        return Ok(());
-    };
     for step in action.derive.get(split..).unwrap_or_default() {
         if !step.input_required && !preparation.effective_input.contains_key(&step.field) {
             preparation
@@ -216,34 +206,19 @@ pub(super) fn apply_post_slice_derivations<H: CellHost + ?Sized>(
                 .insert(step.field.clone(), RuntimeValue::Null);
         }
     }
-    let catalog_env = catalog
-        .action_catalog_environment(action)
-        .map_err(|reason| ActionRefusal::DerivationFailed {
-            field: first_step.field.clone(),
-            expression: first_step.expression.as_str().to_owned(),
-            reason,
-        })?;
-    for (offset, derivation) in action
-        .derive
-        .get(split..)
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
-        let index = split.saturating_add(offset);
+    for derivation in action.derive.get(split..).unwrap_or_default() {
         let (value, next_receipt_bytes) = prepare_action_derivation(
             &DerivationEvalEnv {
                 catalog: Some(catalog),
                 action,
+                schema: &preparation.schema,
                 effective_input: &preparation.effective_input,
                 stage: DerivationStage::PostSlice {
                     actor: call.actor.as_str(),
                     now: call.turn.now,
                     slice,
-                    catalog_env: catalog_env.as_deref(),
                 },
             },
-            index,
             derivation,
             &mut preparation.remaining_fuel,
             preparation.receipt_evidence_bytes,

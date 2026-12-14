@@ -5,14 +5,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::members::present_non_null;
-use crate::{LawIR, LawResponse, LawScope, ZenExpression};
+use crate::v2::core::CoreProgram;
+use crate::{LawIR, LawResponse, LawScope};
 
 /// Version of the theorem input wire contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TheoremInputSchemaVersion {
-    /// The first theorem input contract.
-    #[serde(rename = "norn.theorem-input/0.1")]
-    NornTheoremInput01,
+    /// The Core-program theorem input contract.
+    #[serde(rename = "norn.theorem-input/0.2")]
+    NornTheoremInput02,
 }
 
 /// Supported semantic profile for theorem inputs.
@@ -39,7 +40,7 @@ pub struct TheoremInput {
     pub scope: LawScope,
     /// Exact state-transition model identities.
     pub state_model: TheoremStateModel,
-    /// Variables exposed to expressions in the theorem context.
+    /// Variables exposed to Core programs in the theorem context.
     pub variables: Vec<TheoremVariable>,
     /// Explicit premises with source attribution.
     pub premises: Vec<TheoremPremise>,
@@ -72,7 +73,7 @@ where
         )
     {
         return Err(serde::de::Error::custom(
-            "theorem-input/0.1 supports only always/never source laws without timing or exceptions",
+            "theorem-input/0.2 supports only always/never source laws without timing or exceptions",
         ));
     }
     Ok(law)
@@ -153,8 +154,8 @@ pub enum TheoremPremiseKind {
 pub struct TheoremPremise {
     /// Premise classification.
     pub kind: TheoremPremiseKind,
-    /// Typed ZEN expression text.
-    pub expression: ZenExpression,
+    /// Typed Core program; premise semantics are explicit and machine-readable.
+    pub program: CoreProgram,
     /// Artifact and source location that supplies this premise.
     pub source: SourceRef,
 }

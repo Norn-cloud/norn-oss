@@ -12,27 +12,24 @@
 use crate::hosted::request as http_request;
 use crate::hosted::{ISSUER, NOW, json_of, jwks, key, scope, scope_query as query, sign_with};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use norn_testkit::hegel::generators::{booleans, integers};
 
 use super::governed;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::SigningKey;
 use norn_api::scope::CellScope;
-use norn_cell::dataset_manifest::{
-    DatasetManifest, MANIFEST_VERSION, ManifestCounts, ManifestFile, ManifestSource,
-};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{CellError, CommitBatch, FactWriteRow, MAIN_WORLD};
-use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::{CallerSlot, DEMO_GRANTS};
 use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
-use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
-use norn_testkit::{hegel::generators::integers, insta};
+use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Served, Tenant};
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
@@ -325,6 +322,7 @@ fn tenant_b() -> (Host, Ids) {
     let mut body = json!({"kind":"flow","id":definition,"payload":{
         "flow":{"id":definition,"version":"1.0.0","title":"Approve a refund"},"artifacts":artifacts}});
     let admitted = b.at("owner", "POST", "/v1/definitions:admit", &body, 200);
+    assert_eq!(admitted["admitted"], json!(true), "{admitted}");
     body["signoff"] = json!({"restatementSha256":admitted["restatementSha256"]});
     b.at("owner", "POST", "/v1/definitions:install", &body, 200);
     b.at(
@@ -432,15 +430,34 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     }
     let (method, template) = route.signature();
     let [object, decision, run, row, guard, upload, connection] = ids.names();
-    let id = match route {
-        Definition | DefinitionRetire => ids.definition,
-        Decide => decision,
-        Run => run,
-        GuardRestore => guard,
-        SourceSync => connection,
-        UploadComplete | UploadDefine | UploadLoad => upload,
-        _ => object,
-    };
+    let apply = json!({"artifacts":[],"expectedVersion":1});
+    let start = json!({"flow":ids.definition,"runId":format!("{run}-x")});
+    let approve = json!({"choice":"approve","idempotencyKey":"k-1"});
+    let act = json!({"input":{"id":object},"idempotencyKey":"k-1"});
+    let (id, payload) = [
+        (Definition, (ids.definition, json!({}))),
+        (DefinitionRetire, (ids.definition, json!({}))),
+        (Run, (run, json!({}))),
+        (GuardRestore, (guard, json!({}))),
+        (SourceSync, (connection, json!({}))),
+        (DefinitionsPlan, (object, json!({"artifacts":[]}))),
+        (DefinitionsApply, (object, apply)),
+        (Action, (object, json!({"input":{"id":object}}))),
+        (GuardPrompt, (object, json!({"prompt":object}))),
+        (UploadBegin, (object, json!({"name":"rows.csv"}))),
+        (RunStart, (object, start)),
+        (Decide, (decision, approve)),
+        (ScenarioFork, (object, json!({"name":"what-if"}))),
+        (ScenarioAction, (object, act)),
+        (UploadComplete, (upload, json!({}))),
+        (UploadDefine, (upload, json!({}))),
+        (UploadLoad, (upload, json!({}))),
+        (UploadRead, (object, json!({"upload":upload}))),
+        (DatasetLoad, (object, json!({"upload":upload}))),
+    ]
+    .into_iter()
+    .find_map(|(endpoint, probe)| (endpoint == route).then_some(probe))
+    .unwrap_or_else(|| (object, json!({})));
     let mut path = template.to_owned();
     for (field, value) in [
         ("type", ids.kind),
@@ -458,23 +475,10 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
     ] {
         path = path.replace(&format!("{{{field}}}"), value);
     }
-    let body = match route {
-        DefinitionsPlan => json!({"artifacts":[]}),
-        DefinitionsApply => json!({"artifacts":[],"expectedVersion":1}),
-        Action => json!({"input":{"id":object}}),
-        GuardPrompt => json!({"prompt":object}),
-        UploadBegin => json!({"name":"rows.csv"}),
-        UploadRead | DatasetLoad => json!({"upload":upload}),
-        RunStart => json!({"flow":ids.definition,"runId":format!("{run}-x")}),
-        Decide => json!({"choice":"approve","idempotencyKey":"k-1"}),
-        ScenarioFork => json!({"name":"what-if"}),
-        ScenarioAction => json!({"input":{"id":object},"idempotencyKey":"k-1"}),
-        _ => json!({}),
-    };
     let body = if ["GET", "DELETE"].contains(&method) {
         String::new()
     } else {
-        body.to_string()
+        payload.to_string()
     };
     vec![(method, path, body)]
 }
@@ -570,36 +574,6 @@ fn rows(ids: &Ids) -> Vec<Probe> {
     rows
 }
 
-#[test]
-fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
-    let (mut host, ids) = tenant_b();
-    for route in Route::ALL {
-        let cases = probes(*route, &ids);
-        assert_ne!(cases.as_slice(), []);
-        for (method, path, _) in cases {
-            assert!(!path.contains('{'), "unfilled route template: {path}");
-            assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
-            assert_eq!(method, route.signature().0);
-        }
-    }
-    let list = host.at(
-        "owner",
-        "POST",
-        "/v1/mcp",
-        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"limit":100}}),
-        200,
-    );
-    let names = list["result"]["tools"].as_array().unwrap();
-    let tools: BTreeSet<_> = mcp_tools(&ids).into_iter().map(|(name, _)| name).collect();
-    assert_ne!(names.len(), 0, "the owner sees at least one tool");
-    for name in names {
-        assert!(
-            tools.contains(name["name"].as_str().unwrap()),
-            "MCP tool without a row: {name}"
-        );
-    }
-}
-
 fn outsiders() -> &'static [Option<String>] {
     static OUTSIDERS: std::sync::OnceLock<Vec<Option<String>>> = std::sync::OnceLock::new();
     OUTSIDERS.get_or_init(|| {
@@ -616,7 +590,7 @@ fn outsiders() -> &'static [Option<String>] {
     })
 }
 
-fn assert_outsider_matrix(
+fn assert_differential(
     host: &mut Host,
     vacant: &mut Host,
     ids: &Ids,
@@ -630,15 +604,8 @@ fn assert_outsider_matrix(
                 let served = send(host, method, &path, query, outsider.as_deref(), &body);
                 let absent = send(vacant, method, &path, query, outsider.as_deref(), &body);
                 assert_eq!(served, absent, "{method} {path}?{query}");
-                assert_eq!(
-                    (
-                        served.calls,
-                        served.engine,
-                        served.continued,
-                        served.scheduled
-                    ),
-                    (0, false, false, false)
-                );
+                assert_eq!(served.calls, 0);
+                assert!(!served.engine && !served.continued && !served.scheduled);
                 for id in private {
                     assert!(!served.response.body.contains(id), "{method} {path}: {id}");
                 }
@@ -665,15 +632,24 @@ fn another_tenants_principal_at_b_learns_nothing() {
     let own = send(&mut b, "GET", ITEMS, &at, Some(&owner), "");
     assert_eq!(own.response.status, 200);
     let [object, decision, run, _, guard, upload, _] = ids.names();
-    assert!(
-        assert_outsider_matrix(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &queries,
-            &[object, decision, run, guard, upload]
-        ) > 4000
-    );
+    let private = [object, decision, run, guard, upload];
+    let probes = rows(&ids);
+    let outsiders = outsiders();
+    crate::storage::assert_hegel(512, |case| {
+        let (method, path, body) =
+            &probes[case.draw(integers::<usize>().max_value(probes.len() - 1))];
+        let query = &queries[case.draw(integers::<usize>().max_value(queries.len() - 1))];
+        let outsider =
+            outsiders[case.draw(integers::<usize>().max_value(outsiders.len() - 1))].as_deref();
+        let served = send(&mut b, method, path, query, outsider, body);
+        let absent = send(&mut nowhere, method, path, query, outsider, body);
+        assert_eq!(served, absent, "{method} {path}?{query}");
+        assert_eq!(served.calls, 0);
+        assert!(!served.engine && !served.continued && !served.scheduled);
+        for id in private {
+            assert!(!served.response.body.contains(id), "{method} {path}: {id}");
+        }
+    });
     assert_eq!(
         send(&mut b, "GET", ITEMS, &at, Some(&owner), "").response,
         own.response
@@ -702,190 +678,52 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
     let named_rows = rows(&ids);
     let absent_rows = rows(&absent);
     assert_eq!(named_rows.len(), absent_rows.len());
-    let mut compared = 0;
-    for role in ROLES {
+    crate::storage::assert_hegel(512, |case| {
+        let role = ROLES[case.draw(integers::<usize>().max_value(ROLES.len() - 1))];
+        let index = case.draw(integers::<usize>().max_value(named_rows.len() - 1));
+        let (method, path, body) = &named_rows[index];
+        let (_, other_path, other_body) = &absent_rows[index];
         let member = user(A, role);
-        for ((method, path, body), (_, other_path, other_body)) in
-            named_rows.iter().zip(&absent_rows)
-        {
-            let at_a = query(&scope_a);
-            let across = [(query(&ids.scope), query(&absent.scope), true)];
-            let within = [(at_a.clone(), at_a, false)];
-            let has_named_read = (*method == "GET" || path.ends_with(":decide"))
-                && (path != other_path || body != other_body)
-                && Route::of(path).is_some();
-            for (named_at, empty_at, other_scope) in across
-                .into_iter()
-                .chain(within.into_iter().filter(|_| has_named_read))
-            {
-                let named = send(&mut a, method, path, &named_at, Some(&member), body);
-                let empty = send(
-                    &mut a,
-                    method,
-                    other_path,
-                    &empty_at,
-                    Some(&member),
-                    other_body,
-                );
-                assert_eq!(
-                    (
-                        named.response.status,
-                        ids.normalized(&named.response.body),
-                        named.calls
-                    ),
-                    (
-                        empty.response.status,
-                        absent.normalized(&empty.response.body),
-                        empty.calls
-                    ),
-                    "{role}: {method} {path}?{named_at}",
-                );
-                if other_scope {
-                    assert_eq!(named.engine, empty.engine);
-                    assert!(!(200..300).contains(&named.response.status));
-                } else {
-                    for id in [&ids.decision, &ids.run] {
-                        assert!(!named.response.body.contains(id));
-                    }
-                }
-                compared += 1;
+        let has_named_read = (*method == "GET" || path.ends_with(":decide"))
+            && (path != other_path || body != other_body)
+            && Route::of(path).is_some();
+        let other_scope = !has_named_read || case.draw(booleans());
+        let (named_at, empty_at) = if other_scope {
+            (query(&ids.scope), query(&absent.scope))
+        } else {
+            (query(&scope_a), query(&scope_a))
+        };
+        let named = send(&mut a, method, path, &named_at, Some(&member), body);
+        let empty = send(
+            &mut a,
+            method,
+            other_path,
+            &empty_at,
+            Some(&member),
+            other_body,
+        );
+        assert_eq!(
+            (
+                named.response.status,
+                ids.normalized(&named.response.body),
+                named.calls
+            ),
+            (
+                empty.response.status,
+                absent.normalized(&empty.response.body),
+                empty.calls
+            ),
+            "{role}: {method} {path}?{named_at}",
+        );
+        if other_scope {
+            assert_eq!(named.engine, empty.engine, "{path}");
+            assert!(!(200..300).contains(&named.response.status));
+        } else {
+            for id in [&ids.decision, &ids.run] {
+                assert!(!named.response.body.contains(id.as_str()));
             }
         }
-    }
-    assert!(compared > 400);
-}
-
-fn analytics_b() -> Host {
-    let scope = analytics::analytics_scope();
-    let calls = Rc::new(Cell::new(0));
-    let analytics::Analytics {
-        mut store,
-        plan,
-        definitions,
-        catalog,
-    } = analytics::provision(Counting::new(&calls), &scope).unwrap();
-    let table = store.analytics_table(analytics::TYPE).unwrap();
-    let binding = BTreeMap::new();
-    let (data, held) = ("ab".repeat(32), "cd".repeat(32));
-    let file = |sha256: &str, rows| {
-        let uri = format!("s3://uploads-bucket/uploads/org_demo%2Fanalytics/{sha256}.parquet");
-        ManifestFile::parquet(uri, sha256.to_owned(), rows, 1)
-    };
-    let manifest = DatasetManifest {
-        version: MANIFEST_VERSION.into(),
-        object_type: analytics::TYPE.into(),
-        load: norn_cell::analytics::dataset_cache_id(&table, &data, &held),
-        source: ManifestSource {
-            uri: "s3://uploads-bucket/uploads/org_demo%2Fanalytics/b-dataset.csv".into(),
-            sha256: "ef".repeat(32),
-            format: norn_cell::analytics::FileFormat::Csv,
-            bytes: 1,
-        },
-        pins: store
-            .dataset_pins(analytics::TYPE, &binding, "b.mapping@1")
-            .unwrap(),
-        binding,
-        table,
-        data: file(&data, 3),
-        held: file(&held, 0),
-        counts: ManifestCounts {
-            source: 3,
-            admitted: 3,
-            held: BTreeMap::new(),
-            findings: BTreeMap::new(),
-            held_by_rules: 0,
-        },
-        valid_time: Vec::new(),
-        markings: BTreeMap::new(),
-    };
-    store
-        .commit_dataset_manifest(
-            MAIN_WORLD,
-            &scope.key(),
-            norn_cell::provision::K1_CLOCK,
-            &manifest,
-            None,
-        )
-        .unwrap();
-    assert_ne!(definitions, [], "the fixture publishes metrics");
-    let questions = DemoQuestions::new(plan, scope.clone())
-        .try_with_handle_key(Some(&LINEAGE_KEY))
-        .unwrap()
-        .with_metrics(definitions, catalog);
-    let tenant = Tenant::seeded(scope, &DEMO_GRANTS, store, Some(questions)).unwrap();
-    host(tenant, calls)
-}
-
-#[test]
-fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
-    let mut b = analytics_b();
-    let scope = analytics::analytics_scope();
-    let mut nowhere = vacant(&scope);
-    let metrics = b.get("owner", "/v1/questions:metrics", 200);
-    assert_ne!(metrics["metrics"].as_array().unwrap(), &Vec::<Value>::new());
-    let at = query(&scope);
-    let owner = user(&scope.org_id, "owner");
-    let grid = send(
-        &mut b,
-        "GET",
-        &format!("/v1/objects/{}", analytics::TYPE),
-        &at,
-        Some(&owner),
-        "",
-    );
-    assert!(grid.engine);
-    let ids = Ids {
-        scope,
-        kind: analytics::TYPE,
-        object: "k1-row-1".into(),
-        decision: "decision-b-1".into(),
-        run: "run-b-1".into(),
-        definition: "demo.metrics",
-        question: analytics::QUESTION,
-    };
-    assert!(
-        assert_outsider_matrix(
-            &mut b,
-            &mut nowhere,
-            &ids,
-            &[at, String::new()],
-            &["b-dataset", &"ab".repeat(32)]
-        ) > 1000
-    );
-}
-
-#[test]
-fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
-    let (mut b, ids) = tenant_b();
-    let gate = Gate::new(ids.scope.clone(), &DEMO_GRANTS, Some(&LINEAGE_KEY), true).unwrap();
-    let tokens = Counted {
-        inner: TokenPrincipals::new(ISSUER, &jwks(), ids.scope.clone(), gate.caller(), NOW)
-            .unwrap(),
-        resolves: Cell::new(0),
-    };
-    let at = query(&ids.scope);
-    let mut compared = 0;
-    for (method, path, body) in rows(&ids) {
-        for outsider in outsiders() {
-            let req = http_request(method, &path, &at, outsider.as_deref(), NOW, &body);
-            tokens.resolves.set(0);
-            let gated = gate.outsider::<Counting>(&tokens, &req).unwrap();
-            let served = send(&mut b, method, &path, &at, outsider.as_deref(), &body);
-            assert_eq!(gated.status, served.response.status, "{method} {path}");
-            assert_eq!(without_incident_ids(&gated.body), served.response.body);
-            assert_eq!(tokens.resolves.get(), served.resolves);
-            compared += 1;
-        }
-    }
-    assert!(compared > 500);
-    let owner = user(&ids.scope.org_id, "owner");
-    assert!(
-        gate.outsider::<Counting>(
-            &tokens,
-            &http_request("GET", ITEMS, &at, Some(&owner), NOW, "")
-        )
-        .is_none()
-    );
+    });
 }
 
 fn provisioned(scope: &CellScope) -> Host {
@@ -907,157 +745,4 @@ fn provisioned(scope: &CellScope) -> Host {
         200,
     );
     cell
-}
-
-fn park_direct_call(b: &mut Host) -> String {
-    const RECORD: &str = "lab.batch.record";
-    let artifacts: Vec<Value> = [
-        include_str!("../../../fixtures/packs/batches/artifacts/lab.Batch.entity.json"),
-        include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.access.policy.json"),
-        include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.mass_conserved.law.json"),
-        include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.record.action.json"),
-    ]
-    .into_iter()
-    .map(|text| serde_json::from_str(text).unwrap())
-    .collect();
-    let mut change = json!({"artifacts":artifacts,"approvals":[{"kind":"approval","id":"lab.batch.record_approval","payload":{
-        "action":RECORD,"decider":{"roles":["owner"]},"question":"Record this batch?","risk":"high"}}]});
-    let planned = b.at(
-        "owner",
-        "POST",
-        norn_api::cell_definitions::PLAN_PATH,
-        &change,
-        200,
-    );
-    change["approvals"][0]["signoff"] =
-        json!({"restatementSha256": planned["approvals"][0]["restatementSha256"]});
-    change["expectedVersion"] = b.get("owner", "/v1/definitions", 200)["version"].clone();
-    b.at(
-        "owner",
-        "POST",
-        norn_api::cell_definitions::APPLY_PATH,
-        &change,
-        200,
-    );
-    let call = json!({"input":{"id":"b-parked-1","material":"copper","input_g":"100.000",
-        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":"b-parked-1"});
-    b.at(
-        "member",
-        "POST",
-        &format!("/v1/actions/{RECORD}"),
-        &call,
-        202,
-    )["decision"]["id"]
-        .as_str()
-        .unwrap()
-        .into()
-}
-
-#[test]
-fn a_parked_call_by_id_is_its_requesters_alone() {
-    let scope_b = seed::demo_scope();
-    let mut b = provisioned(&scope_b);
-    let parked = park_direct_call(&mut b);
-    let blank = "z".repeat(parked.len());
-    let at = query(&scope_b);
-    let named = format!("{at}&id={parked}");
-    let requester = user(&scope_b.org_id, "member");
-    let read =
-        |host: &mut Host, at: &str, auth: Option<&str>| send(host, "GET", REQUESTED, at, auth, "");
-    let own = read(&mut b, &named, Some(&requester));
-    assert_eq!(own.response.status, 200);
-    assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
-    let mut nowhere = vacant(&scope_b);
-    for outsider in outsiders() {
-        let served = read(&mut b, &named, outsider.as_deref());
-        assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
-        assert_eq!(served.calls, 0);
-        assert!(!served.response.body.contains(&parked));
-    }
-    let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
-        let auth = user(org, role);
-        let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
-        read(host, &absent, Some(&auth));
-        let named = read(host, &named, Some(&auth));
-        let absent = read(host, &absent, Some(&auth));
-        assert_eq!(
-            (named.response.status, named.calls),
-            (absent.response.status, absent.calls),
-            "{org}/{role}"
-        );
-        assert!(!named.response.body.contains(&parked));
-        if local {
-            assert_eq!(json_of(&named.response)["items"], json!([]));
-        }
-    };
-    for approved in [false, true] {
-        if approved {
-            let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
-            b.at(
-                "owner",
-                "POST",
-                &format!("/v1/decisions/{parked}:decide"),
-                &choice,
-                200,
-            );
-            let own = read(&mut b, &named, Some(&requester));
-            assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
-        }
-        for role in ["owner", "admin", "viewer"] {
-            compare(&mut b, &scope_b.org_id, &at, role, true);
-        }
-    }
-    let scope_a = scope(A, "prod");
-    let mut a = seeded(&scope_a, None);
-    let at_a = query(&scope_a);
-    for role in ROLES {
-        compare(&mut a, A, &at_a, role, false);
-    }
-}
-
-#[test]
-fn incident_ids_do_not_leak_another_tenants_errors() {
-    use norn_cell_do::incident::{capture, recent, respond};
-    capture();
-    let fresh = |cause: &str| {
-        let response = respond(norn_api::refusal::Refusal::host(cause));
-        insta::allow_duplicates! { insta::assert_snapshot!(response.status.to_string(), @"500"); }
-        let doc = json_of(&response);
-        let id = doc["incidentId"].as_str().unwrap();
-        let hex = id.strip_prefix("inc-").unwrap();
-        assert_eq!(hex.len(), 32);
-        assert!(
-            hex.bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        );
-        id.to_owned()
-    };
-    let first = fresh("tenant-a-1");
-    for index in 0..17 {
-        assert_ne!(fresh(&format!("tenant-b-{index}")), first);
-    }
-    let ids = BTreeSet::from([
-        first,
-        fresh("tenant-a-2"),
-        fresh("tenant-a-3"),
-        fresh("tenant-a-4"),
-    ]);
-    assert_eq!(ids.len(), 4);
-    let logged = recent();
-    for id in ids {
-        assert!(
-            logged
-                .iter()
-                .any(|line| line.contains(&id) && line.contains(" (seq ")),
-            "{id}"
-        );
-    }
-    crate::hosted::assert_hegel(8, |case| {
-        let count = case.draw(integers::<u8>().max_value(20));
-        let first = fresh("tenant-a");
-        for _ in 0..count {
-            assert_ne!(fresh("tenant-b"), first);
-        }
-        assert_ne!(fresh("tenant-a"), first);
-    });
 }

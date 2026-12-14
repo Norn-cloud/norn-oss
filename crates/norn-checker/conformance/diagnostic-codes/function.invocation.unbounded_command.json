@@ -1,7 +1,0 @@
-{
-  "code": "function.invocation.unbounded_command",
-  "message": "the command needs {ceiling}",
-  "severity": "error",
-  "since": "0.1.0",
-  "tier": "T6"
-}

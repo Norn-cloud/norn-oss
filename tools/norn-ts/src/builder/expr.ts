@@ -1,5 +1,5 @@
+import { Data, Effect } from "effect"
 import { assignable } from "./assignable.ts"
-import type { Json } from "../canonical.ts"
 import {
   type ValueSchema,
   array,
@@ -14,6 +14,7 @@ import {
   nullable,
   nonNull,
   record as recordSchema,
+  typeName,
 } from "./schema.ts"
 
 export type CallFn =
@@ -133,9 +134,12 @@ export function temporalKind(expr: Expr): "date" | "timestamp" | undefined {
 export const lit = (value: string | number | boolean | null): Expr => ({ _tag: "Literal", value })
 /** A read of `name` (a binding in scope) and a declared property path below it. */
 export const ref = (name: string, ...path: ReadonlyArray<string>): Expr => ({ _tag: "Input", name, path: [...path] })
+export const fieldPath = (reference: Expr, key: string): Effect.Effect<Expr, ExprError> =>
+  reference._tag !== "Input" && reference._tag !== "Bound"
+    ? exprFail("NORN-FLOW-SLICE", "expected a property path")
+    : Effect.succeed({ ...reference, path: [...reference.path, key] })
 export function field(reference: Expr, key: string): Expr {
-  if (reference._tag !== "Input" && reference._tag !== "Bound") throw new ExprError("NORN-FLOW-SLICE", "expected a property path")
-  return { ...reference, path: [...reference.path, key] }
+  return Effect.runSync(fieldPath(reference, key))
 }
 const compare =
   (op: CompareOp) =>
@@ -168,131 +172,81 @@ export type Binding =
 
 export type Scope = ReadonlyMap<string, Binding>
 
-export class ExprError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message)
-  }
-}
+export class ExprError extends Data.TaggedError("ExprError")<{ readonly code: string; readonly message: string }> {}
+export const exprFail = (code: string, message: string): Effect.Effect<never, ExprError> => Effect.fail(new ExprError({ code, message }))
+
+export { lowerCore, lowerCoreProgram, valueSchemaToCoreType } from "./expr-core.ts"
+export {
+  type CoreWireProgram,
+  coreActionStamp,
+  coreConstBool,
+  coreConstEnum,
+  coreConstInt,
+  coreConstText,
+  coreDirectInputColumn,
+  coreEmptyList,
+  coreRead,
+  isCoreProgram,
+} from "./core-program.ts"
 
 const IDENT = /^[a-z_]\w*$/i
 
-/** A ZEN string literal; v1 admits no escape sequences (their ZEN semantics are not qualified yet). */
-export function zenString(value: string): string {
-  // oxlint-disable-next-line no-control-regex -- Rejects ASCII control characters in ZEN v1 string literals.
-  if (/[\\\u0000-\u001f]/.test(value) || (value.includes("'") && value.includes('"'))) {
-    throw new ExprError("NORN-FLOW-EXPRESSION", `string ${JSON.stringify(value)} needs escapes, which ZEN v1 lowering does not emit`)
-  }
-  return value.includes("'") ? `"${value}"` : `'${value}'`
-}
-
-function zenNumber(value: number): string {
-  const text = String(value)
-  if (!Number.isFinite(value) || /e/i.test(text) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-    throw new ExprError("NORN-FLOW-EXPRESSION", `number ${text} has no exact ZEN literal`)
-  }
-  return text
-}
-
+export const checkZenKey = (name: string): Effect.Effect<string, ExprError> =>
+  IDENT.test(name) ? Effect.succeed(name) : exprFail("NORN-FLOW-EXPRESSION", `record key ${JSON.stringify(name)} is not an identifier`)
 export function zenKey(name: string): string {
-  if (!IDENT.test(name)) throw new ExprError("NORN-FLOW-EXPRESSION", `record key ${JSON.stringify(name)} is not an identifier`)
-  return name
+  return Effect.runSync(checkZenKey(name))
 }
 
-/** Render a JSON value as a ZEN literal (used for generated fact, command, and timer records). */
-export function zenJson(value: Json): string {
-  if (value === null) return "null"
-  if (typeof value === "string") return zenString(value)
-  if (typeof value === "number") return zenNumber(value)
-  if (typeof value === "boolean") return String(value)
-  if (Array.isArray(value)) return `[${value.map((v) => zenJson(v)).join(", ")}]`
-  return `{${Object.entries(value).map(([k, v]) => `${zenKey(k)}: ${zenJson(v as Json)}`).join(", ")}}`
-}
+export type ResolvedBinding =
+  | { readonly kind: "path"; readonly segments: ReadonlyArray<string>; readonly schema: ValueSchema }
+  | { readonly kind: "inline"; readonly expr: Expr; readonly scope: Scope; readonly schema: ValueSchema }
 
-/** FOLD-STEP-TYPE: record paths and bounded inline list indexes retain their declared schema. */
-function resolve(binding: Binding | undefined, name: string, path: ReadonlyArray<string>): { readonly zen: string; readonly schema: ValueSchema } {
-  if (!binding) {
-    throw new ExprError("NORN-FLOW-SLICE", `\`${name}\` is not bound here`)
-  }
+export const bindingOf = (binding: Binding | undefined, name: string, path: ReadonlyArray<string>): Effect.Effect<ResolvedBinding, ExprError> => Effect.gen(function* () {
+  if (!binding) return yield* exprFail("NORN-FLOW-SLICE", `\`${name}\` is not bound here`)
   let schema = binding.schema
   let optional = false
-  let zenPath = "zen" in binding ? binding.zen : ""
+  const segments: string[] = "zen" in binding && binding.zen.length > 0 ? binding.zen.split(".") : []
   for (const segment of path) {
     const arrayIndex = schema.type === "array" && /^(?:0|[1-9]\d*)$/.test(segment) && Number.isSafeInteger(Number(segment))
     if (arrayIndex && "zen" in binding) {
-      throw new ExprError("NORN-FLOW-SLICE", "runtime array indexes are outside the admitted expression profile")
+      return yield* exprFail("NORN-FLOW-SLICE", "runtime array indexes are outside the admitted expression profile")
     }
     if (schema.type === "object" && !schema.required?.includes(segment)) optional = true
     const member = schema.type === "array" && arrayIndex ? schema.items : schema.type === "object" && Object.hasOwn(schema.properties, segment) ? schema.properties[segment] : undefined
     if (!member) {
-      throw new ExprError("NORN-FLOW-SLICE", `expected a declared field, got ${segment} on ${name}; did you mean ${schema.type === "object" ? Object.keys(schema.properties).join(", ") : "a record field"}?`)
+      return yield* exprFail("NORN-FLOW-SLICE", `expected a declared field, got ${segment} on ${name}; did you mean ${schema.type === "object" ? Object.keys(schema.properties).join(", ") : "a record field"}?`)
     }
-    zenPath += arrayIndex ? `[${segment}]` : `${zenPath ? "." : ""}${zenKey(segment)}`
+    if (!arrayIndex) yield* checkZenKey(segment)
+    segments.push(segment)
     schema = member
   }
   if (optional) schema = nullable(schema)
-  if ("zen" in binding) return { zen: zenPath, schema }
-  // An inline record: follow the path through its fields at build time.
+  if ("zen" in binding) return { kind: "path", segments, schema } as const
   let expr = binding.inline
   for (const [index, segment] of path.entries()) {
     if (expr._tag === "Record") {
       const field = expr.fields.find(([key]) => key === segment)
-      if (!field) throw new ExprError("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads ${segment}, which is not set`)
+      if (!field) return yield* exprFail("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads ${segment}, which is not set`)
       expr = field[1]
     } else if (expr._tag === "List" && /^(?:0|[1-9]\d*)$/.test(segment)) {
       const item = expr.items[Number(segment)]
-      if (!item) throw new ExprError("NORN-FLOW-SLICE", `list index ${segment} is not set`)
+      if (!item) return yield* exprFail("NORN-FLOW-SLICE", `list index ${segment} is not set`)
       expr = item
     } else if (expr._tag === "Input" || expr._tag === "Bound") {
       expr = { ...expr, path: [...expr.path, ...path.slice(index)] }
       break
     } else {
-      throw new ExprError("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads into a non-record value`)
+      return yield* exprFail("NORN-FLOW-SLICE", `\`${[name, ...path].join(".")}\` reads into a non-record value`)
     }
   }
-  return { zen: operand(expr, binding.scope, new Map()), schema }
+  return { kind: "inline", expr, scope: binding.scope, schema } as const
+})
+export function resolveBinding(binding: Binding | undefined, name: string, path: ReadonlyArray<string>): ResolvedBinding {
+  return Effect.runSync(bindingOf(binding, name, path))
 }
 
 type Binders = ReadonlyMap<BinderId, { zen: string; schema: ValueSchema }>
 
-/** Reserve even bare column names (a decision input renders with an empty root). */
-function freshAlias(scope: Scope, binders: Binders, element: ValueSchema): string {
-  const used = new Set<string>()
-  const schemas = new Set<ValueSchema>()
-  const scopes = new Set<Scope>()
-  function reserveSchema(schema: ValueSchema): void {
-    if (schemas.has(schema)) return
-    schemas.add(schema)
-    if ("items" in schema) reserveSchema(schema.items)
-    if ("properties" in schema) for (const [key, member] of Object.entries(schema.properties)) {
-      used.add(key)
-      reserveSchema(member)
-    }
-  }
-  function reserveScope(bindings: Scope): void {
-    if (scopes.has(bindings)) return
-    scopes.add(bindings)
-    for (const [name, binding] of bindings) {
-      used.add(name)
-      reserveSchema(binding.schema)
-      if ("inline" in binding) reserveScope(binding.scope)
-      else for (const id of binding.zen.match(/[a-z_]\w*/gi) ?? []) used.add(id)
-    }
-  }
-  reserveScope(scope)
-  reserveSchema(element)
-  for (const binding of binders.values()) {
-    used.add(binding.zen)
-    reserveSchema(binding.schema)
-  }
-  let i = 0
-  while (used.has(`b${i}`)) i++
-  return `b${i}`
-}
-
-/** The reads `condition` proves non-null when it evaluates to `holds`: the ZEN checker's guards. */
 function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: string; readonly path: ReadonlyArray<string> }>): void {
   if (expr._tag === "Not") return nullGuards(expr.operand, !holds, out)
   if (expr._tag === "Compare" && (expr.op === "==" || expr.op === "!=")) {
@@ -308,8 +262,6 @@ function nullGuards(expr: Expr, holds: boolean, out: Array<{ readonly name: stri
   }
 }
 
-const LITERAL_READ_PATH = /^[a-z_]\w*(?:\.[a-z_]\w*)*$/i
-
 /** `schema` with the read at `path` present and non-null (a member read through `null` is `null`). */
 function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSchema {
   const inner = nonNull(schema)
@@ -323,11 +275,7 @@ function narrowSchema(schema: ValueSchema, path: ReadonlyArray<string>): ValueSc
   return { ...inner, properties: { ...inner.properties, [head]: narrowSchema(member, tail) }, required }
 }
 
-/**
- * `scope` with the reads `condition` proves non-null (when it evaluates to `holds`) narrowed.
- * Mirrors `expr_narrow.rs`: only reads that render to a ZEN literal path narrow, as in ZEN.
- */
-function narrowedScope(condition: Expr, holds: boolean, scope: Scope): Scope {
+const narrowedScope = (condition: Expr, holds: boolean, scope: Scope): Effect.Effect<Scope> => Effect.gen(function* () {
   const guards: Array<{ readonly name: string; readonly path: ReadonlyArray<string> }> = []
   nullGuards(condition, holds, guards)
   if (guards.length === 0) return scope
@@ -335,176 +283,171 @@ function narrowedScope(condition: Expr, holds: boolean, scope: Scope): Scope {
   for (const { name, path } of guards) {
     const binding = next.get(name)
     if (!binding) continue
-    let zen: string
-    try {
-      zen = resolve(binding, name, path).zen
-    } catch {
-      continue
-    }
-    if (!LITERAL_READ_PATH.test(zen)) continue
+    const resolved = yield* Effect.exit(bindingOf(binding, name, path))
+    if (resolved._tag === "Failure") continue
+    if (resolved.value.kind !== "path" || resolved.value.segments.length === 0 || !resolved.value.segments.every((s) => IDENT.test(s))) continue
     next.set(name, { ...binding, schema: narrowSchema(binding.schema, path) })
   }
   return next
-}
+})
 
-/** The closed schema of `expr` in `scope`, or {@link ExprError}. */
+export const checkType = (expr: Expr, scope: Scope): Effect.Effect<ValueSchema, ExprError> => infer(expr, scope, new Map())
 export function typeOf(expr: Expr, scope: Scope): ValueSchema {
-  return infer(expr, scope, new Map())
+  return Effect.runSync(checkType(expr, scope))
 }
 
-function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
+const merged = (schema: ValueSchema | string, prefix = ""): Effect.Effect<ValueSchema, ExprError> =>
+  typeof schema === "string" ? exprFail("NORN-FLOW-EXPRESSION", prefix + schema) : Effect.succeed(schema)
+const ROUNDING = ["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"]
+
+const inferCall = (expr: Extract<Expr, { _tag: "Call" }>, args: ReadonlyArray<ValueSchema>): Effect.Effect<ValueSchema, ExprError> => Effect.gen(function* () {
+  if (expr.fn === "concat") {
+    if (args.length !== 2 || args[0]?.type !== "array" || args[1]?.type !== "array") return yield* exprFail("NORN-FLOW-EXPRESSION", "concat expects two arrays")
+    return array(yield* merged(mergeSchemas(args[0].items, args[1].items)))
+  }
+  if (expr.fn === "sum") {
+    if (args.length !== 1 || args[0]?.type !== "array" || !isNumeric(args[0].items)) return yield* exprFail("NORN-FLOW-EXPRESSION", "sum expects a list of numbers")
+    return numberSchema
+  }
+  if (expr.fn === "round") {
+    if (args.length !== 3 || !isNumeric(args[0]!)) return yield* exprFail("NORN-FLOW-EXPRESSION", "round expects a number, literal scale and mode")
+    const scale = expr.args[1], mode = expr.args[2]
+    if (scale?._tag !== "Literal" || typeof scale.value !== "number" || !Number.isInteger(scale.value) || scale.value < 0 || scale.value > 18 || mode?._tag !== "Literal" || typeof mode.value !== "string" || !ROUNDING.includes(mode.value)) return yield* exprFail("NORN-FLOW-EXPRESSION", "round requires a literal scale 0..18 and supported exact mode")
+    const source = args[0]!
+    if ("nornType" in source && source.nornType) {
+      const { rounding: _rounding, ...decimal } = source.nornType
+      return { type: "number", nornType: { ...decimal, scale: scale.value } } as const
+    }
+    return numberSchema
+  }
+  if (expr.fn === "floor") {
+    if (args.length !== 1 || !isNumeric(args[0]!)) return yield* exprFail("NORN-FLOW-EXPRESSION", "floor expects a number")
+    return integer
+  }
+  if (expr.fn === "days_between" || expr.fn === "add_days") {
+    if (args.length !== 2) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 arguments`)
+    const dates = expr.fn === "days_between" ? expr.args : expr.args.slice(0, 1)
+    if (dates.some((arg) => temporalKind(arg) !== "date")) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects parsed dates; build it with ${expr.fn === "days_between" ? "daysBetween" : "addDays"}`)
+    if (expr.fn === "add_days" && args[1]!.type !== "integer") return yield* exprFail("NORN-FLOW-EXPRESSION", `add_days adds a whole number of days, not ${String(args[1]!.type)}`)
+    return expr.fn === "days_between" ? integer : text()
+  }
+  if (expr.fn === "timestampBefore" || expr.fn === "timestampAtOrBefore") {
+    if (args.length !== 2 || expr.args.some((arg) => temporalKind(arg) !== "timestamp")) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 parsed timestamps`)
+    return boolean
+  }
+  if (expr.fn === "seconds_between" || expr.fn === "add_seconds") {
+    if (args.length !== 2) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 arguments`)
+    const timestamps = expr.fn === "seconds_between" ? expr.args : expr.args.slice(0, 1)
+    if (timestamps.some((arg) => temporalKind(arg) !== "timestamp")) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects parsed timestamps; build it with ${expr.fn === "seconds_between" ? "secondsBetween" : "addSeconds"}`)
+    if (expr.fn === "add_seconds" && args[1]!.type !== "integer") return yield* exprFail("NORN-FLOW-EXPRESSION", `add_seconds adds a whole number of seconds, not ${String(args[1]!.type)}`)
+    return expr.fn === "seconds_between" ? numberSchema : text()
+  }
+  if (expr.fn === "intervals_overlap" || expr.fn === "interval_gap_seconds" || expr.fn === "interval_intersection_seconds") {
+    if (args.length !== 4 || expr.args.some((arg) => temporalKind(arg) !== "timestamp")) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects 4 parsed timestamps`)
+    return expr.fn === "intervals_overlap" ? boolean : numberSchema
+  }
+  if (expr.fn === "resolve_local_timestamp") {
+    if (args.length !== 3 || args.some((a) => a.type !== "string")) return yield* exprFail("NORN-FLOW-EXPRESSION", "resolve_local_timestamp expects 3 string arguments (localWallTime, ianaTz, dstPolicy)")
+    return text()
+  }
+  if (expr.fn === "len") {
+    if (args.length !== 1 || (args[0]?.type !== "string" && args[0]?.type !== "array")) return yield* exprFail("NORN-FLOW-EXPRESSION", "length expects a string or array")
+    return integer
+  }
+  if (expr.fn === "take") {
+    if (args.length !== 2 || args[0]?.type !== "string" || args[1]?.type !== "integer") return yield* exprFail("NORN-FLOW-EXPRESSION", "take expects a string and an integer literal cap")
+    return text()
+  }
+  const arity = ["lower", "upper", "trim", "date", "timestamp"].includes(expr.fn) ? 1 : 2
+  if (args.length !== arity || args.some((a) => a.type !== "string")) return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} expects ${arity} string arguments`)
+  return arity === 1 ? text() : boolean
+})
+
+const infer = (expr: Expr, scope: Scope, binders: Binders): Effect.Effect<ValueSchema, ExprError> => Effect.gen(function* () {
   switch (expr._tag) {
     case "Binary": {
-      const l = infer(expr.left, scope, binders), r = infer(expr.right, scope, binders)
+      const l = yield* infer(expr.left, scope, binders), r = yield* infer(expr.right, scope, binders)
       if (expr.op === "in") {
-        if (r.type !== "array" || typeof mergeSchemas(l, r.items) === "string") throw new ExprError("NORN-FLOW-EXPRESSION", "membership expects a value and an array of the same type")
+        if (r.type !== "array" || typeof mergeSchemas(l, r.items) === "string") return yield* exprFail("NORN-FLOW-EXPRESSION", "membership expects a value and an array of the same type")
         return boolean
       }
       if (expr.op === "+" && l.type === "string" && r.type === "string") return text()
-      if (!isNumeric(l) || !isNumeric(r)) throw new ExprError("NORN-FLOW-EXPRESSION", `expected numbers${expr.op === "+" ? " or two strings" : ""}, got ${l.type} and ${r.type}`)
+      if (!isNumeric(l) || !isNumeric(r)) return yield* exprFail("NORN-FLOW-EXPRESSION", `expected numbers${expr.op === "+" ? " or two strings" : ""}, got ${typeName(l)} and ${typeName(r)}`)
       return numberSchema
     }
-    case "Call": {
-      const args = expr.args.map((arg) => infer(arg, scope, binders))
-      if (expr.fn === "concat") {
-        if (args.length !== 2 || args[0]?.type !== "array" || args[1]?.type !== "array") throw new ExprError("NORN-FLOW-EXPRESSION", "concat expects two arrays")
-        const merged = mergeSchemas(args[0].items, args[1].items)
-        if (typeof merged === "string") throw new ExprError("NORN-FLOW-EXPRESSION", merged)
-        return array(merged)
-      }
-      if (expr.fn === "sum") {
-        if (args.length !== 1 || args[0]?.type !== "array" || !isNumeric(args[0].items)) throw new ExprError("NORN-FLOW-EXPRESSION", "sum expects a list of numbers")
-        return numberSchema
-      }
-      if (expr.fn === "round") {
-        if (args.length !== 3 || !isNumeric(args[0]!)) throw new ExprError("NORN-FLOW-EXPRESSION", "round expects a number, literal scale and mode")
-        const scale = expr.args[1], mode = expr.args[2]
-        if (scale?._tag !== "Literal" || typeof scale.value !== "number" || !Number.isInteger(scale.value) || scale.value < 0 || scale.value > 18 || mode?._tag !== "Literal" || typeof mode.value !== "string" || !["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"].includes(mode.value)) throw new ExprError("NORN-FLOW-EXPRESSION", "round requires a literal scale 0..18 and supported exact mode")
-        const source = args[0]!
-        if ("nornType" in source && source.nornType) {
-          const { rounding: _rounding, ...decimal } = source.nornType
-          return { type: "number", nornType: { ...decimal, scale: scale.value } }
-        }
-        return numberSchema
-      }
-      if (expr.fn === "floor") {
-        if (args.length !== 1 || !isNumeric(args[0]!)) throw new ExprError("NORN-FLOW-EXPRESSION", "floor expects a number")
-        return integer
-      }
-      if (expr.fn === "days_between" || expr.fn === "add_days") {
-        if (args.length !== 2) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 arguments`)
-        const dates = expr.fn === "days_between" ? expr.args : expr.args.slice(0, 1)
-        if (dates.some((arg) => temporalKind(arg) !== "date")) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects parsed dates; build it with ${expr.fn === "days_between" ? "daysBetween" : "addDays"}`)
-        if (expr.fn === "add_days" && args[1]!.type !== "integer") throw new ExprError("NORN-FLOW-EXPRESSION", `add_days adds a whole number of days, not ${String(args[1]!.type)}`)
-        return expr.fn === "days_between" ? integer : text()
-      }
-      if (expr.fn === "timestampBefore" || expr.fn === "timestampAtOrBefore") {
-        if (args.length !== 2 || expr.args.some((arg) => temporalKind(arg) !== "timestamp")) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 parsed timestamps`)
-        return boolean
-      }
-      if (expr.fn === "seconds_between" || expr.fn === "add_seconds") {
-        if (args.length !== 2) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects 2 arguments`)
-        const timestamps = expr.fn === "seconds_between" ? expr.args : expr.args.slice(0, 1)
-        if (timestamps.some((arg) => temporalKind(arg) !== "timestamp")) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects parsed timestamps; build it with ${expr.fn === "seconds_between" ? "secondsBetween" : "addSeconds"}`)
-        if (expr.fn === "add_seconds" && args[1]!.type !== "integer") throw new ExprError("NORN-FLOW-EXPRESSION", `add_seconds adds a whole number of seconds, not ${String(args[1]!.type)}`)
-        return expr.fn === "seconds_between" ? numberSchema : text()
-      }
-      if (expr.fn === "intervals_overlap" || expr.fn === "interval_gap_seconds" || expr.fn === "interval_intersection_seconds") {
-        if (args.length !== 4 || expr.args.some((arg) => temporalKind(arg) !== "timestamp")) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects 4 parsed timestamps`)
-        return expr.fn === "intervals_overlap" ? boolean : numberSchema
-      }
-      if (expr.fn === "resolve_local_timestamp") {
-        if (args.length !== 3 || args.some((a) => a.type !== "string")) throw new ExprError("NORN-FLOW-EXPRESSION", "resolve_local_timestamp expects 3 string arguments (localWallTime, ianaTz, dstPolicy)")
-        return text()
-      }
-      if (expr.fn === "len") {
-        if (args.length !== 1 || (args[0]?.type !== "string" && args[0]?.type !== "array")) throw new ExprError("NORN-FLOW-EXPRESSION", "length expects a string or array")
-        return integer
-      }
-      if (expr.fn === "take") {
-        if (args.length !== 2 || args[0]?.type !== "string" || args[1]?.type !== "integer") throw new ExprError("NORN-FLOW-EXPRESSION", "take expects a string and an integer literal cap")
-        return text()
-      }
-      const arity = ["lower", "upper", "trim", "date", "timestamp"].includes(expr.fn) ? 1 : 2
-      if (args.length !== arity || args.some((a) => a.type !== "string")) throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} expects ${arity} string arguments`)
-      return arity === 1 ? text() : boolean
-    }
+    case "Call":
+      return yield* inferCall(expr, yield* Effect.forEach(expr.args, (arg) => infer(arg, scope, binders)))
     case "Closure": {
-      const list = infer(expr.list, scope, binders)
-      if (list.type !== "array") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} iterates a list, not ${String(list.type)}`)
+      const list = yield* infer(expr.list, scope, binders)
+      if (list.type !== "array") return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.fn} iterates a list, not ${String(list.type)}`)
       const inner = new Map(binders).set(expr.binder, { zen: "", schema: list.items })
-      const body = infer(expr.body, scope, inner)
+      const body = yield* infer(expr.body, scope, inner)
       if (expr.fn === "map") {
-        if (body.type === "null" || Array.isArray(body.type)) throw new ExprError("NORN-FLOW-EXPRESSION", "a map body must not be null")
+        if (body.type === "null" || Array.isArray(body.type)) return yield* exprFail("NORN-FLOW-EXPRESSION", "a map body must not be null")
         return array(body)
       }
-      if (body.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `a ${expr.fn} body must be Boolean, not ${String(body.type)}`)
+      if (body.type !== "boolean") return yield* exprFail("NORN-FLOW-EXPRESSION", `a ${expr.fn} body must be Boolean, not ${String(body.type)}`)
       return expr.fn === "filter" ? list : expr.fn === "count" ? integer : boolean
     }
     case "Conditional": {
-      if (infer(expr.condition, scope, binders).type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", "conditional expects a boolean condition")
-      // Empty arrays acquire the other branch's item type.
+      if ((yield* infer(expr.condition, scope, binders)).type !== "boolean") return yield* exprFail("NORN-FLOW-EXPRESSION", "conditional expects a boolean condition")
       const empty = (e: Expr) => e._tag === "List" && e.items.length === 0
       if (empty(expr.yes) || empty(expr.no)) {
-        const other = empty(expr.yes) ? infer(expr.no, narrowedScope(expr.condition, false, scope), binders) : infer(expr.yes, narrowedScope(expr.condition, true, scope), binders)
-        if (!("items" in other)) throw new ExprError("NORN-FLOW-EXPRESSION", "empty list needs an array on the other branch")
+        const other = empty(expr.yes)
+          ? yield* infer(expr.no, yield* narrowedScope(expr.condition, false, scope), binders)
+          : yield* infer(expr.yes, yield* narrowedScope(expr.condition, true, scope), binders)
+        if (!("items" in other)) return yield* exprFail("NORN-FLOW-EXPRESSION", "empty list needs an array on the other branch")
         return other
       }
-      const merged = mergeSchemas(infer(expr.yes, narrowedScope(expr.condition, true, scope), binders), infer(expr.no, narrowedScope(expr.condition, false, scope), binders))
-      if (typeof merged === "string") throw new ExprError("NORN-FLOW-EXPRESSION", merged)
-      return merged
+      const yes = yield* infer(expr.yes, yield* narrowedScope(expr.condition, true, scope), binders)
+      const no = yield* infer(expr.no, yield* narrowedScope(expr.condition, false, scope), binders)
+      return yield* merged(mergeSchemas(yes, no))
     }
     case "Coalesce": {
-      const value = infer(expr.value, scope, binders), fallback = infer(expr.fallback, scope, binders)
+      const value = yield* infer(expr.value, scope, binders), fallback = yield* infer(expr.fallback, scope, binders)
       const nonnull = nonNull(value)
-      const merged = value.type === "null" ? fallback : mergeSchemas(nonnull, fallback)
-      if (typeof merged === "string") throw new ExprError("NORN-FLOW-EXPRESSION", merged)
-      return merged
+      return yield* merged(value.type === "null" ? fallback : mergeSchemas(nonnull, fallback))
     }
     case "Literal": {
       const schema = literalSchema(expr.value)
-      if (!schema) throw new ExprError("NORN-FLOW-EXPRESSION", "literal is not a JSON scalar")
+      if (!schema) return yield* exprFail("NORN-FLOW-EXPRESSION", "literal is not a JSON scalar")
       return schema
     }
     case "Bound":
-      return resolve(binders.get(expr.binder), "closure element", expr.path).schema
+      return (yield* bindingOf(binders.get(expr.binder), "closure element", expr.path)).schema
     case "Input":
-      return resolve(scope.get(expr.name), expr.name, expr.path).schema
+      return (yield* bindingOf(scope.get(expr.name), expr.name, expr.path)).schema
     case "Compare": {
-      const left = infer(expr.left, scope, binders)
-      const right = infer(expr.right, scope, binders)
+      const left = yield* infer(expr.left, scope, binders)
+      const right = yield* infer(expr.right, scope, binders)
       if (expr.op === "==" || expr.op === "!=") {
         const nullCheck = (left.type === "null" && Array.isArray(right.type)) || (right.type === "null" && Array.isArray(left.type))
         const comparable =
           nullCheck || (isScalar(left) && isScalar(right) && (left.type === right.type || left.type === "null" || right.type === "null" || (isNumeric(left) && isNumeric(right))))
         if (!comparable) {
-          throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} compares scalars of one type, not ${left.type} and ${right.type}`)
+          return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.op} compares scalars of one type, not ${typeName(left)} and ${typeName(right)}`)
         }
-      } else if (temporalKind(expr.left) !== undefined && temporalKind(expr.left) === temporalKind(expr.right)) {
-        // Same-kind parsed temporal values order semantically (norn-zen/6).
-      } else if (!isNumeric(left) || !isNumeric(right)) {
-        throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} is qualified for numbers only, not ${left.type} and ${right.type}`)
+      } else if (!(temporalKind(expr.left) !== undefined && temporalKind(expr.left) === temporalKind(expr.right)) && (!isNumeric(left) || !isNumeric(right))) {
+        return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.op} is qualified for numbers only, not ${typeName(left)} and ${typeName(right)}`)
       }
       return boolean
     }
     case "Logical": {
-      // The right operand runs only when `left` is true (`and`) or false (`or`).
-      const left = infer(expr.left, scope, binders), right = infer(expr.right, narrowedScope(expr.left, expr.op === "and", scope), binders)
-      if (left.type !== "boolean" || right.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.op} takes booleans, not ${left.type} and ${right.type}`)
+      const left = yield* infer(expr.left, scope, binders)
+      const right = yield* infer(expr.right, yield* narrowedScope(expr.left, expr.op === "and", scope), binders)
+      if (left.type !== "boolean" || right.type !== "boolean") return yield* exprFail("NORN-FLOW-EXPRESSION", `${expr.op} takes booleans, not ${typeName(left)} and ${typeName(right)}`)
       return boolean
     }
     case "Not": {
-      const t = infer(expr.operand, scope, binders)
-      if (t.type !== "boolean") throw new ExprError("NORN-FLOW-EXPRESSION", `not takes booleans, not ${t.type}`)
+      const t = yield* infer(expr.operand, scope, binders)
+      if (t.type !== "boolean") return yield* exprFail("NORN-FLOW-EXPRESSION", `not takes booleans, not ${typeName(t)}`)
       return boolean
     }
     case "List": {
-      if (expr.items.length === 0) throw new ExprError("NORN-FLOW-EXPRESSION", "an empty list has no item type; v1 lists are non-empty")
-      let items = infer(expr.items[0]!, scope, binders)
+      if (expr.items.length === 0) return yield* exprFail("NORN-FLOW-EXPRESSION", "an empty list has no item type; v1 lists are non-empty")
+      let items = yield* infer(expr.items[0]!, scope, binders)
       for (const item of expr.items.slice(1)) {
-        const merged = mergeSchemas(items, infer(item, scope, binders))
-        if (typeof merged === "string") throw new ExprError("NORN-FLOW-EXPRESSION", `list items disagree: ${merged}`)
-        items = merged
+        items = yield* merged(mergeSchemas(items, yield* infer(item, scope, binders)), "list items disagree: ")
       }
       return array(items)
     }
@@ -512,11 +455,11 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       const fields: Record<string, ValueSchema> = {}
       const seen = new Set<string>()
       for (const [name, value] of expr.fields) {
-        zenKey(name)
-        if (seen.has(name)) throw new ExprError("NORN-FLOW-EXPRESSION", `record key ${name} is repeated`)
+        yield* checkZenKey(name)
+        if (seen.has(name)) return yield* exprFail("NORN-FLOW-EXPRESSION", `record key ${name} is repeated`)
         seen.add(name)
         Object.defineProperty(fields, name, {
-          value: infer(value, scope, binders),
+          value: yield* infer(value, scope, binders),
           enumerable: true,
           writable: true,
           configurable: true,
@@ -525,79 +468,24 @@ function infer(expr: Expr, scope: Scope, binders: Binders): ValueSchema {
       return recordSchema(fields)
     }
   }
-}
-
-/** ZEN text of `expr` in `scope`. Every compound operand is parenthesised, so precedence never matters. */
-export function render(expr: Expr, scope: Scope): string {
-  return renderIn(expr, scope, new Map())
-}
-
-function renderIn(expr: Expr, scope: Scope, binders: Binders): string {
-  switch (expr._tag) {
-    case "Binary": return `${operand(expr.left, scope, binders)} ${expr.op} ${operand(expr.right, scope, binders)}`
-    case "Call": return expr.fn === "concat"
-      ? `flatten([${expr.args.map((arg) => renderIn(arg, scope, binders)).join(", ")}])`
-      : expr.fn === "dateBefore"
-      ? `date(${renderIn(expr.args[0]!, scope, binders)}) < date(${renderIn(expr.args[1]!, scope, binders)})`
-      : expr.fn === "timestampBefore"
-      ? `${renderIn(expr.args[0]!, scope, binders)} < ${renderIn(expr.args[1]!, scope, binders)}`
-      : expr.fn === "timestampAtOrBefore"
-      ? `${renderIn(expr.args[0]!, scope, binders)} <= ${renderIn(expr.args[1]!, scope, binders)}`
-      : `${expr.fn}(${expr.args.map((arg) => renderIn(arg, scope, binders)).join(", ")})`
-    case "Closure": {
-      const schema = closureElement(expr, scope, binders)
-      const alias = freshAlias(scope, binders, schema)
-      const inner = new Map(binders).set(expr.binder, { zen: alias, schema })
-      return `${expr.fn}(${operand(expr.list, scope, binders)} as ${alias}, ${renderIn(expr.body, scope, inner)})`
-    }
-    case "Conditional": return `${operand(expr.condition, scope, binders)} ? ${operand(expr.yes, scope, binders)} : ${operand(expr.no, scope, binders)}`
-    case "Coalesce": return `${operand(expr.value, scope, binders)} ?? ${operand(expr.fallback, scope, binders)}`
-    case "Literal":
-      return zenJson(expr.value)
-    case "Bound":
-      return resolve(binders.get(expr.binder), "closure element", expr.path).zen
-    case "Input":
-      return resolve(scope.get(expr.name), expr.name, expr.path).zen
-    case "Compare":
-    case "Logical":
-      return `${operand(expr.left, scope, binders)} ${expr.op} ${operand(expr.right, scope, binders)}`
-    case "Not":
-      return `not ${operand(expr.operand, scope, binders)}`
-    case "List":
-      return `[${expr.items.map((item) => renderIn(item, scope, binders)).join(", ")}]`
-    case "Record":
-      return `{${expr.fields.map(([name, value]) => `${zenKey(name)}: ${renderIn(value, scope, binders)}`).join(", ")}}`
-  }
-}
-
-function closureElement(expr: Extract<Expr, { _tag: "Closure" }>, scope: Scope, binders: Binders): ValueSchema {
-  const list = infer(expr.list, scope, binders)
-  if (list.type !== "array") throw new ExprError("NORN-FLOW-EXPRESSION", `${expr.fn} iterates a list, not ${String(list.type)}`)
-  return list.items
-}
-
-function operand(expr: Expr, scope: Scope, binders: Binders): string {
-  const text = renderIn(expr, scope, binders)
-  const atomic = ["Literal", "Input", "Bound", "List", "Record", "Call", "Closure"].includes(expr._tag)
-    && !(expr._tag === "Call" && (expr.fn === "dateBefore" || expr.fn === "timestampBefore" || expr.fn === "timestampAtOrBefore"))
-  return atomic ? text : `(${text})`
-}
+})
 
 /** Check a contextual expression, retaining literal enum members and empty-list item types. */
-export function assignmentError(expr: Expr, expected: ValueSchema, scope: Scope, path = "$"): string | undefined {
+export const checkAssignment = (expr: Expr, expected: ValueSchema, scope: Scope, path = "$"): Effect.Effect<string | undefined, ExprError> => Effect.gen(function* () {
   if (expr._tag === "Conditional") {
-    if (typeOf(expr.condition, scope).type !== "boolean") return `${path} condition must be boolean`
-    return assignmentError(expr.yes, expected, narrowedScope(expr.condition, true, scope), path) ?? assignmentError(expr.no, expected, narrowedScope(expr.condition, false, scope), path)
+    if ((yield* checkType(expr.condition, scope)).type !== "boolean") return `${path} condition must be boolean`
+    return (yield* checkAssignment(expr.yes, expected, yield* narrowedScope(expr.condition, true, scope), path)) ??
+      (yield* checkAssignment(expr.no, expected, yield* narrowedScope(expr.condition, false, scope), path))
   }
   if (expr._tag === "Coalesce") {
-    const source = typeOf(expr.value, scope)
+    const source = yield* checkType(expr.value, scope)
     const problem = source.type === "null" ? undefined : assignable(nonNull(source), expected, path)
-    return problem ?? assignmentError(expr.fallback, expected, scope, path)
+    return problem ?? (yield* checkAssignment(expr.fallback, expected, scope, path))
   }
   const target = nonNull(expected)
   if (expr._tag === "List" && target.type === "array") {
     for (const item of expr.items) {
-      const problem = assignmentError(item, target.items, scope, `${path}[]`)
+      const problem = yield* checkAssignment(item, target.items, scope, `${path}[]`)
       if (problem) return problem
     }
     return undefined
@@ -605,16 +493,19 @@ export function assignmentError(expr: Expr, expected: ValueSchema, scope: Scope,
   if (expr._tag === "Record" && target.type === "object") {
     const keys = new Set<string>()
     for (const [key, value] of expr.fields) {
-      zenKey(key)
+      yield* checkZenKey(key)
       if (keys.has(key)) return `${path}.${key} is repeated`
       keys.add(key)
       if (!Object.hasOwn(target.properties, key)) return `${path}.${key} is not declared`
-      const problem = assignmentError(value, target.properties[key]!, scope, `${path}.${key}`)
+      const problem = yield* checkAssignment(value, target.properties[key]!, scope, `${path}.${key}`)
       if (problem) return problem
     }
     for (const key of target.required ?? []) if (!keys.has(key)) return `${path}.${key} is required`
     return undefined
   }
-  const source = expr._tag === "Literal" && typeof expr.value === "string" ? text([expr.value]) : typeOf(expr, scope)
+  const source = expr._tag === "Literal" && typeof expr.value === "string" ? text([expr.value]) : yield* checkType(expr, scope)
   return assignable(source, expected, path)
+})
+export function assignmentError(expr: Expr, expected: ValueSchema, scope: Scope, path = "$"): string | undefined {
+  return Effect.runSync(checkAssignment(expr, expected, scope, path))
 }

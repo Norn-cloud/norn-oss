@@ -11,7 +11,7 @@ use norn_cell::dataset_manifest::{
     ManifestFile, ManifestPins, ManifestSource,
 };
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellError, CellStore, ObjectRecord};
+use norn_cell::{CellError, HostStore, ObjectRecord};
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::{QuestionPlan, UNSUPPORTED_ENGINE};
 use norn_ir::{MetricDefinition, QuestionIR};
@@ -126,7 +126,7 @@ fn refused(body: &str) -> CellError {
 
 /// ANALYTICS-FRONTIER-1: catch up the mirror before issuing the read.
 fn exchange<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     tenant: &TenantId,
     world: Option<(&str, u64)>,
@@ -137,7 +137,7 @@ fn exchange<E: SqlEngine>(
 
 /// [`exchange`], re-entered with `answer`.
 fn exchange_from<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     tenant: &TenantId,
     world: Option<(&str, u64)>,
@@ -187,7 +187,7 @@ fn mirror_world(source: &Source) -> Option<(&str, u64)> {
 
 /// QUERY-ENGINE-1 on the engine: the lowered question at the prepared head.
 fn evaluate_on<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     tenant: &TenantId,
     request: &EvaluateRequest,
@@ -213,7 +213,7 @@ fn evaluate_on<E: SqlEngine>(
     }
 }
 
-type SnapshotFn<'a, E> = dyn Fn(&CellStore<E>, &QuestionPlan, &str) -> Result<QuestionSnapshot, Refusal>
+type SnapshotFn<'a, E> = dyn Fn(&HostStore<E>, &QuestionPlan, &str) -> Result<QuestionSnapshot, Refusal>
     + Send
     + Sync
     + 'a;
@@ -265,7 +265,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
     }
     fn snapshot(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -276,7 +276,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
     }
     fn snapshot_at(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,
@@ -324,7 +324,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
     /// time target. Otherwise fall back to exact evaluation where supported.
     fn evaluate(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
@@ -360,7 +360,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
     /// Evaluate the historical mirror under the live whole-type gate.
     fn evaluate_known_at(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: norn_cell::KnowledgeCutoff,
@@ -487,7 +487,7 @@ pub fn export_objects<E: SqlEngine>(
         .map(str::to_owned)
         .collect();
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let permit = crate::privacy::disclosure::admit_export(host, store, access, actor, object_type)?;
     let table = store.analytics_table(object_type).map_err(engine_failure)?;
     let mut named = std::collections::BTreeSet::new();
@@ -517,7 +517,7 @@ pub fn export_objects<E: SqlEngine>(
 }
 
 fn dispatch_export<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     scope_key: &str,
     permit: crate::privacy::disclosure::DisclosedExportPermit,
@@ -860,28 +860,25 @@ fn unsupported(code: &str, detail: impl Into<String>) -> Refusal {
     )
 }
 
-/// The source field a mapped property's value reads, if it reads one
-/// field as itself: `input.<f>`, or `timestamp(input.<f>)` (with its null
-/// guard), the conversion the engine's typing of a timestamp column is.
-fn plain_read(value: &str) -> Option<&str> {
-    fn field(text: &str) -> Option<&str> {
-        text.strip_prefix("input.")
-            .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-    }
-    fn converted(text: &str) -> Option<&str> {
-        text.strip_prefix("timestamp(")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .and_then(field)
-    }
-    if let Some(read) = field(value) {
-        return Some(read);
-    }
-    if let Some(read) = converted(value) {
-        return Some(read);
-    }
-    let (test, rest) = value.split_once(" == null ? null : ")?;
-    let read = field(test)?;
-    (converted(rest)? == read).then_some(read)
+/// Bulk ingest can project a single source column, but cannot run a mapping.
+fn plain_read(value: &serde_json::Value) -> Option<String> {
+    use norn_ir::v2::core::{CoreProgram, Op};
+    let program: CoreProgram = serde_json::from_value(value.clone()).ok()?;
+    let [binding] = program.body.lets.as_slice() else {
+        return None;
+    };
+    let Op::Read { path } = &binding.op else {
+        return None;
+    };
+    let field = path.property.as_str();
+    (program.params.is_empty()
+        && program.tables.is_empty()
+        && binding.id == program.body.result
+        && path.alias == "input"
+        && path.hops.is_empty()
+        && !field.is_empty()
+        && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then(|| field.to_owned())
 }
 
 /// MANIFEST-03: the admitted mapping onto `object_type` a bulk load binds
@@ -904,7 +901,7 @@ fn bulk_contract<E: SqlEngine>(
 ) -> Result<BulkContract, Refusal> {
     let _epoch = host.definition_read()?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let set: Vec<serde_json::Value> = match store
         .read()
         .installed_definitions(None)
@@ -1007,7 +1004,7 @@ fn bulk_contract<E: SqlEngine>(
     {
         let (Some(property), Some(value)) = (
             entry.get("property").and_then(serde_json::Value::as_str),
-            entry.get("value").and_then(serde_json::Value::as_str),
+            entry.get("value"),
         ) else {
             return Err(unsupported(
                 "bulk.unsupported_mapping",
@@ -1020,7 +1017,7 @@ fn bulk_contract<E: SqlEngine>(
                 format!("{property} is computed by the mapping; load it through observations"),
             )
         })?;
-        reads.insert(property.to_owned(), field.to_owned());
+        reads.insert(property.to_owned(), field);
     }
     let mut binding = BTreeMap::new();
     for column in &table.columns {
@@ -1145,7 +1142,7 @@ fn committed_request<E: SqlEngine>(
 ) -> Result<Option<(CommittedManifest, norn_cell::Receipt)>, Refusal> {
     let found = host
         .cell()?
-        .store()
+        .owner()
         .dataset_request(norn_cell::MAIN_WORLD, &keyed.key)
         .map_err(Refusal::host)?;
     match found {
@@ -1361,7 +1358,7 @@ fn land_upload<E: SqlEngine>(
         if land.residue_total > 0 {
             let findings = host
                 .cell()?
-                .store()
+                .owner()
                 .residue_findings(object_type, &request.load.table, &land.residue)
                 .map_err(dataset_refusal)?;
             let through = land
@@ -1492,7 +1489,7 @@ fn commit_manifest<E: SqlEngine>(
         valid_time: land.valid_time.clone(),
         markings: host
             .cell()?
-            .store()
+            .owner()
             .dataset_markings(object_type, table)
             .map_err(Refusal::host)?,
     };
@@ -1578,7 +1575,7 @@ pub fn dataset_lineage<E: SqlEngine>(
         .filter(|row| *row > 0)
         .ok_or_else(crate::object_routes::not_found)?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     if !crate::object_routes::inherited_type_permitted(
         host,
         &store.read(),
@@ -1652,7 +1649,7 @@ pub fn current_manifest<E: SqlEngine>(
     object_type: &str,
 ) -> Result<Option<CommittedManifest>, Refusal> {
     host.cell()?
-        .store()
+        .owner()
         .dataset_manifest(norn_cell::MAIN_WORLD, object_type)
         .map_err(Refusal::host)
 }
@@ -1688,10 +1685,10 @@ fn dataset_not_found() -> Refusal {
 /// A store failure.
 pub fn serves_records<E: SqlEngine>(host: &DevHost<E>, object_type: &str) -> Result<bool, Refusal> {
     let guard = host.cell()?;
-    let has_type = guard.store().model().has_type(object_type);
+    let has_type = guard.owner().model().has_type(object_type);
     Ok(has_type
         && guard
-            .store()
+            .owner()
             .dataset_manifest(norn_cell::MAIN_WORLD, object_type)
             .map_err(Refusal::host)?
             .is_some())
@@ -1722,7 +1719,7 @@ pub fn page_objects<E: SqlEngine>(
     use norn_cell::analytics::{PageRequest, PageResponse};
     let values = uniform_gate(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let properties = store
         .model()
         .effective_property_types(object_type)
@@ -1846,7 +1843,7 @@ fn page_order(
 /// One records page from the engine. A cursor whose dataset was loaded
 /// again since reads as `object.snapshot_moved`.
 fn engine_page<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     request: &norn_cell::analytics::PageRequest,
     continued: bool,
@@ -1904,7 +1901,7 @@ impl DatasetMarks {
 /// Union of the dataset manifest's and the current type's markings.
 fn dataset_marks<E: SqlEngine>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     object_type: &str,
 ) -> Result<DatasetMarks, Refusal> {
     let reader = store.read();
@@ -1976,7 +1973,7 @@ pub fn record_object<E: SqlEngine>(
     let (_epoch, reader) =
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let ((), source, _snapshot, _start_version) = decided_source(host, store, object_type, |r| {
         if !crate::object_routes::inherited_run_permitted(host, r, access, actor, object_type, id)?
         {
@@ -2094,9 +2091,9 @@ type CellVersion = (u64, Option<(u64, u64)>);
 /// S3: bracket `decide` and `analytics_source` at one cell version (retries 3x).
 fn decided_source<E: SqlEngine, T>(
     host: &DevHost<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     object_type: &str,
-    decide: impl Fn(&norn_cell::StoreReader<'_, E>) -> Result<T, Refusal>,
+    decide: impl Fn(&norn_cell::HostReader<'_, E>) -> Result<T, Refusal>,
 ) -> Result<(T, norn_cell::analytics::Source, String, CellVersion), Refusal> {
     for _attempt in 0..3 {
         let reader = store.read();
@@ -2112,7 +2109,7 @@ fn decided_source<E: SqlEngine, T>(
     Err(crate::object_routes::snapshot_moved())
 }
 
-fn mirror_unlabeled<E: SqlEngine>(r: &norn_cell::StoreReader<'_, E>, object_type: &str) -> bool {
+fn mirror_unlabeled<E: SqlEngine>(r: &norn_cell::HostReader<'_, E>, object_type: &str) -> bool {
     crate::privacy::disclosure::mirror_unlabeled(r, object_type)
 }
 
@@ -2130,7 +2127,7 @@ enum ProfilePlan {
 
 fn decide_profile<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
     access: &dyn ObjectAccess,
     actor: Option<&str>,
     object_type: &str,
@@ -2158,7 +2155,7 @@ fn decide_profile<E: SqlEngine>(
 }
 
 fn profile_exchange<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     transport: &dyn Transport,
     tenant: &TenantId,
     source: &Source,
@@ -2206,7 +2203,7 @@ pub fn profile_objects<E: SqlEngine>(
     };
     let native_only = {
         let guard = host.cell()?;
-        let r = guard.store().read();
+        let r = guard.owner().read();
         r.dataset_manifest(norn_cell::MAIN_WORLD, object_type)
             .map_err(Refusal::host)?
             .is_none()
@@ -2218,7 +2215,7 @@ pub fn profile_objects<E: SqlEngine>(
     }
     let values = uniform_gate(host, scope, actor, object_type, access)?;
     let guard = host.cell()?;
-    let store = guard.store();
+    let store = guard.owner();
     let (plan, source, _snapshot, start_version) = decided_source(host, store, object_type, |r| {
         decide_profile(host, r, access, actor, object_type)
     })?;

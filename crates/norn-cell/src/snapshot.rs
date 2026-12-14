@@ -1,6 +1,6 @@
 //! P5: pinned, world-typed snapshot reads.
 //!
-//! [`CellStore::snapshot`] opens one transaction, pins it ([`SnapshotPin`]:
+//! [`HostStore::snapshot`] opens one transaction, pins it ([`SnapshotPin`]:
 //! cell, typed [`WorldId`], revision, definitions), and hands the reader a
 //! [`Snapshot`] typed by its world: [`Main`] or [`Fork`]. The world is
 //! checked against the store's own fork pin, never a caller's string, so a
@@ -34,7 +34,7 @@ use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::model::Model;
 use crate::read::{LedgerHead, ObjectRecord, PendingCommand};
-use crate::store::{CellStore, MAIN_WORLD};
+use crate::store::{HostStore, MAIN_WORLD};
 
 /// World marker: the tenant's authoritative world. Uninhabited.
 #[derive(Debug)]
@@ -67,7 +67,7 @@ impl WorldKind for Fork {
 /// One pinned read of a store, typed by its world.
 #[derive(Debug)]
 pub struct Snapshot<'tx, W: WorldKind, E: SqlEngine> {
-    store: &'tx CellStore<E>,
+    store: &'tx HostStore<E>,
     pin: SnapshotPin,
     head: LedgerHead,
     world: PhantomData<fn() -> W>,
@@ -119,7 +119,7 @@ impl<E: SqlEngine> Snapshot<'_, Fork, E> {
     }
 }
 
-/// Never returned: [`CellStore::snapshot`] builds a `Fork` snapshot only
+/// Never returned: [`HostStore::snapshot`] builds a `Fork` snapshot only
 /// over a fork world. It keeps [`Snapshot::horizon`] total without a panic.
 static FORK_HORIZON_UNSET: LedgerAnchor = LedgerAnchor {
     seq: 0,
@@ -140,7 +140,7 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
     /// minted rows are never evidence (FORK-EVIDENCE-1).
     ///
     /// # Errors
-    /// As [`CellStore::export_record`].
+    /// As [`HostStore::export_record`].
     pub fn export_record(
         &self,
         commit_seq: u64,
@@ -149,7 +149,7 @@ impl<E: SqlEngine> Snapshot<'_, Main, E> {
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The typed world this store serves, from its own fork pin: `Main`, or
     /// the fork's name bound to the parent ledger entry it was taken at.
     ///
@@ -226,6 +226,7 @@ impl<E: SqlEngine> CellStore<E> {
 #[cfg(all(test, feature = "native"))]
 #[allow(clippy::unwrap_used, reason = "snapshot fixture setup")]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::BTreeMap;
 
     use norn_ir::cell_id::CellId;
@@ -242,16 +243,16 @@ mod tests {
         Model::from_definitions(&norn_testkit::cell_host::law_object_types(), &[]).unwrap()
     }
 
-    fn store() -> CellStore<NativeEngine> {
+    fn store() -> HostStore<NativeEngine> {
         let cell = CellId::try_from("000000000000000000000000000000aa".to_owned()).unwrap();
         let mut store =
-            CellStore::from_engine_bound(NativeEngine::open_in_memory().unwrap(), model(), &cell)
+            HostStore::from_engine_bound(NativeEngine::open_in_memory().unwrap(), model(), &cell)
                 .unwrap();
         store.bind("scope", SCOPE).unwrap();
         store
     }
 
-    fn put(store: &mut CellStore<NativeEngine>, id: &str, time: u64) {
+    fn put(store: &mut HostStore<NativeEngine>, id: &str, time: u64) {
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.to_owned(),
@@ -267,10 +268,15 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn a_main_snapshot_pins_the_head_it_reads_and_a_fork_snapshot_is_refused_on_main() {
+    #[hegel::test(cases(16))]
+    fn snapshots_refine_isolated_world_histories(tc: TestCase) {
+        let prefix = draw(&tc, 1u64..10);
+        let suffix = draw(&tc, 1u64..10);
+        let name = draw(&tc, "fork-[a-z]{1,12}");
         let mut main = store();
-        put(&mut main, "a", 1);
+        for time in 1..=prefix {
+            put(&mut main, &format!("a{time}"), time);
+        }
         let pin = main
             .snapshot::<Main, _>(|snapshot| {
                 assert_eq!(snapshot.pin().revision, snapshot.head().commits);
@@ -279,12 +285,14 @@ mod tests {
                     Some(snapshot.store.read().next_commit_seq()?)
                 );
                 assert!(snapshot.head_command()?.is_none());
-                assert!(snapshot.object(THING, "a")?.is_some());
+                for i in 1..=prefix {
+                    assert!(snapshot.object(THING, &format!("a{i}"))?.is_some());
+                }
                 Ok(snapshot.pin().clone())
             })
             .unwrap();
         assert_eq!(pin.world, WorldId::Main);
-        assert_eq!(pin.revision, 1);
+        assert_eq!(pin.revision, prefix);
         assert_eq!(pin.cell, main.cell_id().unwrap().unwrap());
         assert_eq!(pin.definitions.model_hash, main.model().model_hash());
         let refused = main.snapshot::<Fork, _>(|_| Ok(())).unwrap_err();
@@ -292,20 +300,16 @@ mod tests {
             matches!(refused, CellError::SnapshotWorldMismatch { expected: "a fork", ref found } if found == "main"),
             "{refused}"
         );
-    }
-
-    #[test]
-    fn a_fork_snapshot_is_bound_to_its_base_and_never_moves_main() {
-        let mut main = store();
-        put(&mut main, "a", 1);
         let base = main.verified_head().unwrap();
-        let mut fork = main.fork("what-if", &base).unwrap();
-        put(&mut fork, "b", 2);
+        let mut fork = main.fork(&name, &base).unwrap();
+        for i in 1..=suffix {
+            put(&mut fork, &format!("b{i}"), prefix.saturating_add(i));
+        }
         let world = fork.world_id().unwrap();
         let WorldId::Fork(id) = &world else {
             panic!("a fork store serves a fork world, got {world}");
         };
-        assert_eq!(id.name(), "what-if");
+        assert_eq!(id.name(), name);
         assert_eq!(
             id.base(),
             &LedgerAnchor::new(base.seq, base.hash.clone()).unwrap()
@@ -313,13 +317,17 @@ mod tests {
         let pin = fork
             .snapshot::<Fork, _>(|snapshot| {
                 assert_eq!(snapshot.horizon(), id.base());
-                assert!(snapshot.object(THING, "a")?.is_some());
-                assert!(snapshot.object(THING, "b")?.is_some());
+                for i in 1..=prefix {
+                    assert!(snapshot.object(THING, &format!("a{i}"))?.is_some());
+                }
+                for i in 1..=suffix {
+                    assert!(snapshot.object(THING, &format!("b{i}"))?.is_some());
+                }
                 Ok(snapshot.pin().clone())
             })
             .unwrap();
         assert_eq!(pin.world, world);
-        assert_eq!(Some(pin.revision), base.commits.checked_add(1));
+        assert_eq!(Some(pin.revision), base.commits.checked_add(suffix));
         assert!(matches!(
             fork.snapshot::<Main, _>(|_| Ok(())),
             Err(CellError::SnapshotWorldMismatch {
@@ -329,7 +337,9 @@ mod tests {
         ));
         let after = main
             .snapshot::<Main, _>(|snapshot| {
-                assert!(snapshot.object(THING, "b")?.is_none());
+                for i in 1..=suffix {
+                    assert!(snapshot.object(THING, &format!("b{i}"))?.is_none());
+                }
                 Ok(snapshot.pin().revision)
             })
             .unwrap();
@@ -338,9 +348,13 @@ mod tests {
         assert_eq!(fork.world_id().unwrap(), world);
     }
 
-    #[test]
-    fn an_unqualified_cell_cannot_pin_a_snapshot() {
-        let legacy = CellStore::open_in_memory(model()).unwrap();
+    #[hegel::test(cases(16))]
+    fn only_qualified_cells_can_pin_a_snapshot(tc: TestCase) {
+        let count = draw(&tc, 0u64..10);
+        let mut legacy = HostStore::open_in_memory(model()).unwrap();
+        for i in 1..=count {
+            put(&mut legacy, &format!("legacy{i}"), i);
+        }
         if legacy.cell_id().unwrap().is_none() {
             assert!(matches!(
                 legacy.snapshot::<Main, _>(|_| Ok(())),

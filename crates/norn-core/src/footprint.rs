@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::LinkId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, FootprintMap, Op, ReadPath, ReadSource};
-use norn_ir::v2::idx::ValueId;
+use norn_ir::v2::idx::{TableId, ValueId};
+
+use crate::tally;
 
 /// Read paths grouped by source, with fail-closed aliases and link hops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,8 +122,22 @@ pub(crate) fn infer(
                 | Op::Bin { .. }
                 | Op::Div { .. }
                 | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::ListConcat { .. }
+                | Op::Tally { .. }
+                | Op::ScaledBinary { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Declassify { .. }
                 | Op::Endorse { .. }
@@ -201,71 +217,164 @@ impl Deps<'_> {
                 None,
             ),
             Op::Un { arg: value, .. }
+            | Op::Take { text: value, .. }
+            | Op::Tokens { text: value, .. }
             | Op::Unwrap { value }
             | Op::Field { record: value, .. }
             | Op::Declassify { value, .. }
             | Op::Endorse { value, .. } => (self.get(*value), None),
-            Op::Bin { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
-            Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
-            Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),
+            Op::Record { fields } => (
+                self.all(&fields.values().copied().collect::<Vec<_>>()),
+                None,
+            ),
+            Op::List { items } => (self.all(items), None),
+            Op::Bin { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::StartsWith { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. } => (self.binary_op(op), None),
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => {
+                let operands: Vec<ValueId> = [
+                    Some(*list),
+                    filter.as_ref().map(|filter| filter.rhs),
+                    tally::measure_rhs(measure),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (self.all(&operands), None)
+            }
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => (self.all(&[*a_start, *a_end, *b_start, *b_end]), None),
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => (self.all(&[*local, *zone, *policy]), None),
             Op::If {
                 cond,
                 then,
                 otherwise,
-            } => {
-                let cond_fp = self.get(*cond);
-                let (then_fp, then_traps) = self.block(then);
-                let (else_fp, else_traps) = self.block(otherwise);
-                let both = union(&then_fp, &else_fp);
-                let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
-                (union(&cond_fp, &both), traps)
-            }
-            Op::Match { table, scrutinees } => {
-                let scrut = self.all(scrutinees);
-                let mut out = scrut.clone();
-                let mut traps: Option<Footprint> = None;
-                let program = self.program;
-                if let Some(table) = program.tables.get(*table) {
-                    let mut guard_prefix = Footprint::default();
-                    for arm in table.arms.iter() {
-                        if let Some(guard) = &arm.guard {
-                            let (guard_fp, guard_traps) = self.block(guard);
-                            out = union(&out, &guard_fp);
-                            traps =
-                                opt_union(traps, guard_traps.map(|fp| union(&guard_prefix, &fp)));
-                            guard_prefix = union(&guard_prefix, &guard_fp);
-                        }
-                        let (body_fp, body_traps) = self.block(&arm.body);
-                        out = union(&out, &body_fp);
-                        traps = opt_union(traps, body_traps.map(|fp| union(&guard_prefix, &fp)));
-                    }
-                }
-                (out, traps.map(|fp| union(&scrut, &fp)))
-            }
+            } => self.if_op(*cond, then, otherwise),
+            Op::Match { table, scrutinees } => self.match_op(*table, scrutinees),
             Op::Fold {
                 list,
                 init,
                 acc,
                 elem,
                 step,
-            } => {
-                let items = self.get(*list);
-                let mut state = union(&items, &self.get(*init));
-                let mut traps: Option<Footprint> = None;
-                loop {
-                    self.by_value.insert(*acc, state.clone());
-                    self.by_value.insert(*elem, items.clone());
-                    let (step_fp, step_traps) = self.block(step);
-                    let next_traps =
-                        opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));
-                    let next = union(&state, &step_fp);
-                    if next == state && next_traps == traps {
-                        break (state, traps);
-                    }
-                    state = next;
-                    traps = next_traps;
+            } => self.fold_op((*list, *init), (*acc, *elem), step),
+        }
+    }
+
+    fn binary_op(&self, op: &Op) -> Footprint {
+        let pair = match op {
+            Op::Bin { lhs, rhs, .. }
+            | Op::ListConcat { lhs, rhs }
+            | Op::ScaledBinary { lhs, rhs, .. } => [*lhs, *rhs],
+            Op::Div { num, den, .. } => [*num, *den],
+            Op::DateAddMonths { date, months, .. } => [*date, *months],
+            Op::StartsWith { text, prefix } => [*text, *prefix],
+            Op::DaysBetween { from, to } | Op::SecondsBetween { from, to } => [*from, *to],
+            Op::AddDays { date, days } => [*date, *days],
+            Op::AddSeconds { instant, seconds } => [*instant, *seconds],
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. }
+            | Op::Endorse { .. }
+            | Op::ReadSetting { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
+            | Op::Tally { .. }
+            | Op::IntervalsOverlap { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. } => return Footprint::default(),
+        };
+        self.all(&pair)
+    }
+
+    fn if_op(
+        &mut self,
+        cond: ValueId,
+        then: &Block,
+        otherwise: &Block,
+    ) -> (Footprint, Option<Footprint>) {
+        let cond_fp = self.get(cond);
+        let (then_fp, then_traps) = self.block(then);
+        let (else_fp, else_traps) = self.block(otherwise);
+        let both = union(&then_fp, &else_fp);
+        let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
+        (union(&cond_fp, &both), traps)
+    }
+
+    fn match_op(
+        &mut self,
+        table: TableId,
+        scrutinees: &[ValueId],
+    ) -> (Footprint, Option<Footprint>) {
+        let scrut = self.all(scrutinees);
+        let mut out = scrut.clone();
+        let mut traps: Option<Footprint> = None;
+        let program = self.program;
+        if let Some(table) = program.tables.get(table) {
+            let mut guard_prefix = Footprint::default();
+            for arm in table.arms.iter() {
+                if let Some(guard) = &arm.guard {
+                    let (guard_fp, guard_traps) = self.block(guard);
+                    out = union(&out, &guard_fp);
+                    traps = opt_union(traps, guard_traps.map(|fp| union(&guard_prefix, &fp)));
+                    guard_prefix = union(&guard_prefix, &guard_fp);
                 }
+                let (body_fp, body_traps) = self.block(&arm.body);
+                out = union(&out, &body_fp);
+                traps = opt_union(traps, body_traps.map(|fp| union(&guard_prefix, &fp)));
             }
+        }
+        (out, traps.map(|fp| union(&scrut, &fp)))
+    }
+
+    fn fold_op(
+        &mut self,
+        (list, init): (ValueId, ValueId),
+        (acc, elem): (ValueId, ValueId),
+        step: &Block,
+    ) -> (Footprint, Option<Footprint>) {
+        let items = self.get(list);
+        let mut state = union(&items, &self.get(init));
+        let mut traps: Option<Footprint> = None;
+        loop {
+            self.by_value.insert(acc, state.clone());
+            self.by_value.insert(elem, items.clone());
+            let (step_fp, step_traps) = self.block(step);
+            let next_traps = opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));
+            let next = union(&state, &step_fp);
+            if next == state && next_traps == traps {
+                break (state, traps);
+            }
+            state = next;
+            traps = next_traps;
         }
     }
 }

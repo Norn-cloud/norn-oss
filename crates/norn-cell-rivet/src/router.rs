@@ -180,8 +180,9 @@ impl Router {
                     ("access-control-allow-origin", origin.to_owned()),
                     (
                         "access-control-allow-headers",
-                        "authorization, content-type".to_owned(),
+                        "authorization, content-type, if-none-match".to_owned(),
                     ),
+                    ("access-control-expose-headers", "etag".to_owned()),
                     (
                         "access-control-allow-methods",
                         "GET, POST, PUT, PATCH, DELETE".to_owned(),
@@ -338,7 +339,9 @@ impl Router {
         let mut headers = HeaderMap::new();
         for (name, value) in &parts.headers {
             let name_text = name.as_str();
-            if name_text == "authorization"
+            if name_text == "if-none-match" {
+                headers.append(name.clone(), value.clone());
+            } else if name_text == "authorization"
                 || name_text == "content-type"
                 || (self.config.conformance && name_text.starts_with("x-norn-conformance-"))
             {
@@ -375,6 +378,7 @@ impl Router {
             if text == "content-type"
                 || text == "cache-control"
                 || text == "content-disposition"
+                || text == "etag"
                 || text == "norn-snapshot"
                 || text == "norn-withheld-rows"
                 || text.starts_with("x-norn-")

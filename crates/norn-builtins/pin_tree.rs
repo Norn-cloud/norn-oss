@@ -1,5 +1,5 @@
-//! BUILTIN-PIN-1, shared by `build.rs` and `tests/pin.rs`: walk the crate's
-//! source tree and check its HOST-TREE-1 digest against the reviewed pin.
+//! BUILTIN-PIN-1. The build script walks the crate's
+//! source tree and checks its HOST-TREE-1 digest against the reviewed pin.
 
 use std::path::Path;
 

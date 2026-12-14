@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::read::LinkDirection;
 use norn_cell::source_provenance::InstanceSourceProvenance;
-use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
+use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
 use norn_ir::{DataQualityFinding, FactRef, RuntimeValue};
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -372,7 +372,7 @@ fn budget() -> DecodeBudget {
 /// call record establishes its disclosure.
 fn action_writer<E: SqlEngine>(
     (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     receipt: &norn_cell::Receipt,
 ) -> Result<Option<NornVersionWriter>, Refusal> {
     let Some(call) = receipt
@@ -445,7 +445,7 @@ fn decode_writer_trace(
 /// written under, and a grant made later does not open them.
 fn version_read<E: SqlEngine>(
     (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: u64,
 ) -> Result<Option<(Option<ObjectRecord>, bool)>, Refusal> {
@@ -491,7 +491,7 @@ struct VisibleSignature {
 /// carry no live instance provenance).
 fn version_entry<E: SqlEngine>(
     (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: u64,
 ) -> Result<Option<(DisclosedObjectVersion, VisibleSignature)>, Refusal> {
@@ -653,7 +653,7 @@ fn valid_key(kind: &norn_ir::PropertyType, text: &str) -> Option<ValidKey> {
 }
 
 fn valid_time_kind<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
     property: &str,
 ) -> Result<norn_ir::PropertyType, Refusal> {

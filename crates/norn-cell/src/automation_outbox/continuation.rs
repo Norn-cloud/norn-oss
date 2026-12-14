@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, to_i64, to_u64};
 
 use super::{
     AUTOMATION_OUTBOX, AutomationTriggerCandidate, AutomationTriggerKey, AutomationTriggerStatus,
@@ -261,7 +261,7 @@ fn decode_continuation(values: Vec<SqlValue>) -> Result<AutomationOutboxContinua
     })
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Pending (unconsumed, unvoided) automation trigger candidates in `world`,
     /// ordered deterministically by `(trigger_commit_seq, automation_id,
     /// revision, object_type, object_id, object_version)`, up to `limit`.

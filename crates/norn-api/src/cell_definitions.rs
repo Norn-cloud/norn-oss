@@ -23,12 +23,15 @@
 //!   law could be evaluated on, is a finding naming the object, and the set
 //!   is held back: it is never installed over data it would refuse.
 //! - **Apply** is compare-and-set on the planned `expectedVersion` and
-//!   installs atomically (`CellStore::install_definitions`: the version, its
+//!   installs atomically (`HostStore::install_definitions`: the version, its
 //!   receipt and the ledger event in one transaction) under the model a
 //!   restarted host rebuilds from the retained set (HOST-REOPEN-1). A set
 //!   that is already the active one installs nothing (`unchanged`).
 
 mod disclosure;
+mod refusals;
+
+pub use refusals::live_law_refusal;
 
 use std::collections::BTreeMap;
 
@@ -44,7 +47,7 @@ use crate::authz::Operation;
 use crate::definition_routes::DefinitionKinds;
 use crate::host::{DevHost, reopen_model, serves_actions};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
-use crate::refusal::{Refusal, RefusalDiagnostic, RefusalSpan};
+use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
 
 /// The plan route.
@@ -387,22 +390,7 @@ fn candidate<E: SqlEngine>(
 ) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
     let (mut request, tenant) = submission(host, body)?;
     let approvals = std::mem::take(&mut request.approvals);
-    let active = host.active_definitions()?.ok_or_else(|| {
-        conflict(
-            codes::NOT_INSTALLED,
-            "the cell has no definitions to change",
-            "provision the cell with POST /v1/cell:provision first".to_owned(),
-        )
-    })?;
-    let admitted = kernel_set::admit_over(
-        &active.canonical_set,
-        active.admission_receipt.as_deref(),
-        &tenant,
-    )
-    .map_err(|refusal| match refusal {
-        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, &tenant)),
-        KernelRefusal::Invalid(detail) => unservable(detail),
-    })?;
+    let (active, admitted) = admit_submission(host, &tenant)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
@@ -418,7 +406,7 @@ fn candidate<E: SqlEngine>(
     });
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
-        let store = cell.store();
+        let store = cell.owner();
         let disclosure_catalog = disclosure::disclosure_catalog(
             store,
             &host.scope().as_scope_ref(),
@@ -436,27 +424,9 @@ fn candidate<E: SqlEngine>(
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
-            let version = store
-                .check_definitions(
-                    &model,
-                    &install_input(&admitted, &active, 0),
-                    Some(active.version),
-                )
-                .map_err(preflight_refusal)?
-                .version;
-            (version, store.live_law_checked())
+            preflight_version(store, &model, &admitted, &active)?
         };
-        let served: std::collections::BTreeSet<&str> = store
-            .model()
-            .object_types()
-            .map(|t| t.name.as_str())
-            .collect();
-        let new_object_types = model
-            .object_types()
-            .map(|t| t.name.as_str())
-            .filter(|name| !served.contains(name))
-            .map(str::to_owned)
-            .collect();
+        let new_object_types = unserved_object_types(store.model(), &model);
         (
             model,
             unchanged,
@@ -466,14 +436,7 @@ fn candidate<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    let upgrade = norn_checker::formal::check_upgrade(
-        &before_artifacts,
-        &after_artifacts,
-        &std::collections::BTreeSet::new(),
-    );
-    if !upgrade.is_empty() {
-        return Err(refused(crate::provision::placed(&upgrade, &tenant)));
-    }
+    check_upgrade(&before_artifacts, &after_artifacts, &tenant)?;
     Ok((
         Candidate {
             disclosure_catalog,
@@ -498,6 +461,75 @@ fn candidate<E: SqlEngine>(
         request.expected_version,
         approvals,
     ))
+}
+
+fn admit_submission<E: SqlEngine>(
+    host: &DevHost<E>,
+    tenant: &[ArtifactEnvelope],
+) -> Result<(InstalledDefinitionSet, AdmittedSet), Refusal> {
+    let active = host.active_definitions()?.ok_or_else(|| {
+        conflict(
+            codes::NOT_INSTALLED,
+            "the cell has no definitions to change",
+            "provision the cell with POST /v1/cell:provision first".to_owned(),
+        )
+    })?;
+    let admitted = kernel_set::admit_over(
+        &active.canonical_set,
+        active.admission_receipt.as_deref(),
+        tenant,
+    )
+    .map_err(|refusal| match refusal {
+        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
+        KernelRefusal::Invalid(detail) => unservable(detail),
+    })?;
+    host.check_pack_seal(&active, &admitted.canonical_set)?;
+    Ok((active, admitted))
+}
+
+fn check_upgrade(
+    before_artifacts: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    tenant: &[ArtifactEnvelope],
+) -> Result<(), Refusal> {
+    let upgrade = norn_checker::formal::check_upgrade(
+        before_artifacts,
+        after_artifacts,
+        &std::collections::BTreeSet::new(),
+    );
+    if upgrade.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(crate::provision::placed(&upgrade, tenant)))
+    }
+}
+
+fn preflight_version<E: SqlEngine>(
+    store: &norn_cell::HostStore<E>,
+    model: &Model,
+    admitted: &AdmittedSet,
+    active: &InstalledDefinitionSet,
+) -> Result<(u64, u64), Refusal> {
+    let version = store
+        .check_definitions(
+            model,
+            &install_input(admitted, active, 0),
+            Some(active.version),
+        )
+        .map_err(preflight_refusal)?
+        .version;
+    Ok((version, store.live_law_checked()))
+}
+
+fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
+    let served: std::collections::BTreeSet<&str> =
+        served.object_types().map(|t| t.name.as_str()).collect();
+    model
+        .object_types()
+        .map(|t| t.name.as_str())
+        .filter(|name| !served.contains(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The action specs (`action_id -> reads_clock`) of a canonical artifact set.
@@ -621,80 +653,6 @@ fn install_input(
         installed_at: installed_at.max(active.installed_at.saturating_add(1)),
         layout: None,
     }
-}
-
-/// HOST-INSTALL-LIVE-1: the definitions refusal of a store's live-law
-/// check, which every install runs at the shared install boundary
-/// (`norn_cell`'s migration preflight, over the migration candidate's view):
-/// a violation is an error finding naming the object and the law; an object
-/// no candidate law could be evaluated on is a `defs.live_data_unchecked`
-/// finding (published as a warning) that holds the set back by its code; too
-/// many objects to check is `defs.live_data_unbounded`. `None` for any other
-/// error.
-#[must_use]
-pub fn live_law_refusal(error: &CellError) -> Option<Refusal> {
-    if let CellError::DefinitionLawUnbounded { object_type, limit } = error {
-        return Some(conflict(
-            codes::LIVE_DATA_UNBOUNDED,
-            "the change would need more stored objects checked than one plan evaluates",
-            format!(
-                "a change that alters the laws of {object_type} is checked against at most {limit} stored objects"
-            ),
-        ));
-    }
-    let CellError::DefinitionLawRefused { findings, .. } = error else {
-        return None;
-    };
-    let diagnostics: Vec<RefusalDiagnostic> = findings
-        .iter()
-        .map(|finding| RefusalDiagnostic {
-            code: if finding.unchecked {
-                codes::LIVE_DATA_UNCHECKED
-            } else {
-                codes::LIVE_DATA_VIOLATION
-            }
-            .to_owned(),
-            severity: if finding.unchecked {
-                "warning"
-            } else {
-                "error"
-            }
-            .to_owned(),
-            message: finding.message.clone(),
-            law: finding.law.clone(),
-            span: Some(RefusalSpan {
-                pointer: format!("/objects/{}/{}", finding.object_type, finding.id),
-            }),
-            witness: None,
-        })
-        .collect();
-    Some(
-        held_back(&diagnostics)
-            .unwrap_or_else(|| Refusal::host("a refused live-law check carried no finding")),
-    )
-}
-
-/// The live-data refusal of `findings`, if any is an error: a violation or
-/// an object no candidate law could be evaluated on.
-fn held_back(findings: &[RefusalDiagnostic]) -> Option<Refusal> {
-    let errors: Vec<RefusalDiagnostic> = findings
-        .iter()
-        .filter(|finding| finding.severity == "error" || finding.code == codes::LIVE_DATA_UNCHECKED)
-        .cloned()
-        .collect();
-    if errors.is_empty() {
-        return None;
-    }
-    let mut refusal = conflict(
-        codes::LIVE_DATA_REFUSED,
-        "stored objects break the candidate laws; the definitions are held back",
-        format!(
-            "{} stored object finding(s); correct the objects or the laws, then plan again. Nothing was changed",
-            errors.len()
-        ),
-    );
-    refusal.diagnostics = errors;
-    Some(refusal)
 }
 
 /// `POST /v1/cell/definitions:plan`: what applying the submission over the
@@ -962,7 +920,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
         &changes,
     )?;
-    plan.checked_objects = host.cell()?.store().live_law_checked();
+    plan.checked_objects = host.cell()?.owner().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
         definitions_version: installed.version,

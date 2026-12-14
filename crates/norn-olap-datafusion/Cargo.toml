@@ -39,8 +39,8 @@ futures = { version = "0.3.34", default-features = false, features = ["std", "ex
 unicode-normalization = "=0.1.26"
 
 [dev-dependencies]
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3.27.0"
-proptest = "1.11.0"
 sha2 = "0.10.9"
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-kernel = { path = "../norn-kernel" }

@@ -1,4 +1,4 @@
-/** Preflight shared data as its expanded tree before schema, text, or JSON materialization. */
+import { Clock, Data, Effect } from "effect"
 import type { Expr, Scope } from "./expr.ts"
 
 export interface ExpansionLimits {
@@ -7,10 +7,13 @@ export interface ExpansionLimits {
   readonly deadline?: number
 }
 
-export class BudgetExceeded extends Error {}
+export class BudgetExceeded extends Data.TaggedError("BudgetExceeded")<{ readonly message: string }> {}
 interface Cost { readonly work: number; readonly bytes: number; readonly lines: number; readonly height: number }
 const UTF8_ENCODER = new TextEncoder()
 const utf8 = (value: string): number => UTF8_ENCODER.encode(value).length
+const exceeded = (message: string) => Effect.fail(new BudgetExceeded({ message }))
+const NESTING = "expanded data exceeds nesting bound"
+const EXPRESSION_NESTING = "inline expressions exceed expansion nesting bound"
 
 export class ExpansionBudget {
   private readonly memo = new WeakMap<object, Cost>()
@@ -21,98 +24,106 @@ export class ExpansionBudget {
   private output = 0
   constructor(readonly limits: ExpansionLimits = { maxWork: 100_000, maxOutputBytes: 8_388_608 }) {}
 
-  check(): void {
-    if (this.limits.deadline !== undefined && Date.now() >= this.limits.deadline) throw new BudgetExceeded("cooperative expansion time bound exceeded")
-  }
+  readonly checkDeadline: Effect.Effect<void, BudgetExceeded> = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    this.limits.deadline !== undefined && now >= this.limits.deadline ? exceeded("cooperative expansion time bound exceeded") : Effect.void)
   private capWork(value: number): number { return Math.min(value, this.limits.maxWork + 1) }
   private capBytes(value: number): number { return Math.min(value, this.limits.maxOutputBytes + 1) }
-  private charge(cost: Cost): void {
-    this.check()
-    this.work = this.capWork(this.work + cost.work)
-    if (this.work > this.limits.maxWork || cost.bytes > this.limits.maxOutputBytes - this.output) throw new BudgetExceeded("expanded data exceeds compiler work or output byte bound")
+  private charge(cost: Cost): Effect.Effect<void, BudgetExceeded> {
+    return Effect.flatMap(this.checkDeadline, () => {
+      this.work = this.capWork(this.work + cost.work)
+      return this.work > this.limits.maxWork || cost.bytes > this.limits.maxOutputBytes - this.output
+        ? exceeded("expanded data exceeds compiler work or output byte bound")
+        : Effect.void
+    })
   }
 
-  /** Memoization counts every DAG edge, with saturated costs; it does not collapse emitted occurrences. */
-  private cost(value: unknown, depth = 0): Cost {
-    this.check()
-    if (depth > 128) throw new BudgetExceeded("expanded data exceeds nesting bound")
-    if (value === null || typeof value !== "object") {
-      const text = JSON.stringify(value)
-      return { work: 1, bytes: text === undefined ? 0 : utf8(text), lines: 0, height: 0 }
-    }
-    if (this.active.has(value)) throw new BudgetExceeded("cyclic expanded data")
-    const known = this.memo.get(value)
-    if (known) {
-      if (depth + known.height > 128) throw new BudgetExceeded("expanded data exceeds nesting bound")
-      return known
-    }
-    this.active.add(value)
-    try {
+  private cost(value: unknown, depth = 0): Effect.Effect<Cost, BudgetExceeded> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.checkDeadline
+      if (depth > 128) return yield* exceeded(NESTING)
+      if (value === null || typeof value !== "object") {
+        const text = JSON.stringify(value)
+        return { work: 1, bytes: text === undefined ? 0 : utf8(text), lines: 0, height: 0 }
+      }
+      if (this.active.has(value)) return yield* exceeded("cyclic expanded data")
+      const known = this.memo.get(value)
+      if (known) return depth + known.height > 128 ? yield* exceeded(NESTING) : known
+      this.active.add(value)
+      return yield* this.childCost(value, depth).pipe(Effect.ensuring(Effect.sync(() => this.active.delete(value))))
+    })
+  }
+
+  private childCost(value: object, depth: number): Effect.Effect<Cost, BudgetExceeded> {
+    return Effect.gen({ self: this }, function* () {
       const entries: Array<readonly [string | undefined, unknown]> = Array.isArray(value)
         ? value.map((child) => [undefined, child] as const)
         : Object.entries(value).filter(([, child]) => child !== undefined)
       let work = 1, bytes = entries.length ? 3 : 2, lines = entries.length ? 1 : 0, height = 0
       for (let i = 0; i < entries.length; i++) {
-        const [name, child] = entries[i]!, cost = this.cost(child, depth + 1)
+        const [name, child] = entries[i]!, cost = yield* this.cost(child, depth + 1)
         work = this.capWork(work + cost.work)
         bytes = this.capBytes(bytes + cost.bytes + 2 * (cost.lines + 1) + 1 + (i + 1 < entries.length ? 1 : 0) + (name === undefined ? 0 : utf8(JSON.stringify(name)) + 2))
         lines = this.capBytes(lines + cost.lines + 1)
         height = Math.max(height, cost.height + 1)
       }
-      if (depth + height > 128) throw new BudgetExceeded("expanded data exceeds nesting bound")
-      const result = { work, bytes, lines, height }; this.memo.set(value, result); return result
-    } finally { this.active.delete(value) }
+      if (depth + height > 128) return yield* exceeded(NESTING)
+      const result = { work, bytes, lines, height }
+      this.memo.set(value, result)
+      return result
+    })
   }
 
   beginModule(): void { this.work = 0 }
-  /** Work charged since the last `beginModule`. */
   get workUsed(): number { return this.work }
 
-  assert(value: unknown): void { this.charge(this.cost(value)) }
-  /** Reserve `work` units for data about to be materialized (measured on a shared DAG by the caller). */
-  reserve(work: number): void { this.charge({ work: this.capWork(work), bytes: 0, lines: 0, height: 0 }) }
-  /** Track all generated row data before joining the final graph and artifact envelope. */
-  addOutput(value: unknown): void {
-    const cost = this.cost(value)
-    this.charge(cost)
-    this.output = this.capBytes(this.output + cost.bytes + 1)
-    if (this.output > this.limits.maxOutputBytes) throw new BudgetExceeded("accumulated rows exceed compiler output byte bound")
+  assertTree(value: unknown): Effect.Effect<void, BudgetExceeded> { return Effect.flatMap(this.cost(value), (cost) => this.charge(cost)) }
+  reserveWork(work: number): Effect.Effect<void, BudgetExceeded> { return this.charge({ work: this.capWork(work), bytes: 0, lines: 0, height: 0 }) }
+  reserve(work: number): void { Effect.runSync(this.reserveWork(work)) }
+  trackOutput(value: unknown): Effect.Effect<void, BudgetExceeded> {
+    return this.cost(value).pipe(
+      Effect.tap((cost) => this.charge(cost)),
+      Effect.flatMap((cost) => {
+        this.output = this.capBytes(this.output + cost.bytes + 1)
+        return this.output > this.limits.maxOutputBytes ? exceeded("accumulated rows exceed compiler output byte bound") : Effect.void
+      }),
+    )
+  }
+  addOutput(value: unknown): void { Effect.runSync(this.trackOutput(value)) }
+
+  assertExpression(expr: Expr, scope: Scope): Effect.Effect<void, BudgetExceeded> {
+    return this.expressionCost(expr, scope).pipe(
+      Effect.tap((cost) => this.charge(cost)),
+      Effect.map((cost) => { this.output = this.capBytes(this.output + cost.bytes) }),
+    )
+  }
+  private expressionCost(expr: Expr, scope: Scope, depth = 0): Effect.Effect<Cost, BudgetExceeded> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.checkDeadline
+      if (depth > 128) return yield* exceeded(EXPRESSION_NESTING)
+      let memo = this.expressions.get(scope)
+      if (!memo) { memo = new WeakMap(); this.expressions.set(scope, memo) }
+      let active = this.activeExpressions.get(scope)
+      if (!active) { active = new Set(); this.activeExpressions.set(scope, active) }
+      if (active.has(expr)) return yield* exceeded("cyclic inline expression")
+      const known = memo.get(expr)
+      if (known) return depth + known.height > 128 ? yield* exceeded(EXPRESSION_NESTING) : known
+      active.add(expr)
+      const done = active
+      const result = yield* this.expressionChildren(expr, scope, depth).pipe(Effect.ensuring(Effect.sync(() => done.delete(expr))))
+      memo.set(expr, result)
+      return result
+    })
   }
 
-  /** Ref expansion follows immutable inline scopes, including Compose return values. */
-  assertExpression(expr: Expr, scope: Scope): void {
-    const cost = this.expressionCost(expr, scope)
-    this.charge(cost)
-    // Reserve before typeOf too: resolving an inline Ref currently renders its value.
-    // Repeated uses reserve repeated bytes, even when their immutable node is memoized.
-    this.output = this.capBytes(this.output + cost.bytes)
-  }
-  private expressionCost(expr: Expr, scope: Scope, depth = 0): Cost {
-    this.check()
-    if (depth > 128) throw new BudgetExceeded("inline expressions exceed expansion nesting bound")
-    let memo = this.expressions.get(scope)
-    if (!memo) { memo = new WeakMap(); this.expressions.set(scope, memo) }
-    let active = this.activeExpressions.get(scope)
-    if (!active) { active = new Set(); this.activeExpressions.set(scope, active) }
-    if (active.has(expr)) throw new BudgetExceeded("cyclic inline expression")
-    const known = memo.get(expr)
-    if (known) {
-      if (depth + known.height > 128) throw new BudgetExceeded("inline expressions exceed expansion nesting bound")
-      return known
-    }
-    active.add(expr)
-    try {
+  private expressionChildren(expr: Expr, scope: Scope, depth: number): Effect.Effect<Cost, BudgetExceeded> {
+    return Effect.gen({ self: this }, function* () {
       let work = 1, bytes = 64, height = 0
-      const child = (value: Expr, where = scope): void => {
-        const cost = this.expressionCost(value, where, depth + 1)
-        work = this.capWork(work + cost.work); bytes = this.capBytes(bytes + cost.bytes)
-        height = Math.max(height, cost.height + 1)
-      }
+      const children: Array<readonly [Expr, Scope]> = []
       switch (expr._tag) {
         case "Literal": bytes = this.capBytes(bytes + utf8(JSON.stringify(expr.value))); break
         case "Input": {
           const binding = scope.get(expr.name)
-          if (!binding) break // Existing type checker supplies the slice diagnostic.
+          if (!binding) break
           if ("zen" in binding) { bytes = this.capBytes(bytes + utf8(binding.zen) + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break }
           let value = binding.inline
           for (const [index, segment] of expr.path.entries()) {
@@ -124,21 +135,34 @@ export class ExpansionBudget {
               value = { _tag: "Input", name: value.name, path: [...value.path, ...expr.path.slice(index)] }; break
             } else break
           }
-          child(value, binding.scope)
+          children.push([value, binding.scope])
           break
         }
-        case "Binary": case "Compare": case "Logical": child(expr.left); child(expr.right); break
+        case "Binary": case "Compare": case "Logical": children.push([expr.left, scope], [expr.right, scope]); break
         case "Bound": bytes = this.capBytes(bytes + expr.path.reduce((n, part) => n + utf8(part) + 1, 0)); break
-        case "Call": for (const arg of expr.args) child(arg); break
-        case "Closure": bytes = this.capBytes(bytes + utf8(expr.fn)); child(expr.list); child(expr.body); break
-        case "Conditional": child(expr.condition); child(expr.yes); child(expr.no); break
-        case "Coalesce": child(expr.value); child(expr.fallback); break
-        case "Not": child(expr.operand); break
-        case "List": for (const item of expr.items) child(item); break
-        case "Record": for (const [name, value] of expr.fields) { bytes = this.capBytes(bytes + utf8(name)); child(value) } break
+        case "Call": for (const arg of expr.args) children.push([arg, scope]); break
+        case "Closure": bytes = this.capBytes(bytes + utf8(expr.fn)); children.push([expr.list, scope], [expr.body, scope]); break
+        case "Conditional": children.push([expr.condition, scope], [expr.yes, scope], [expr.no, scope]); break
+        case "Coalesce": children.push([expr.value, scope], [expr.fallback, scope]); break
+        case "Not": children.push([expr.operand, scope]); break
+        case "List": for (const item of expr.items) children.push([item, scope]); break
+        case "Record": break
       }
-      if (depth + height > 128) throw new BudgetExceeded("inline expressions exceed expansion nesting bound")
-      const result = { work, bytes, lines: 0, height }; memo.set(expr, result); return result
-    } finally { active.delete(expr) }
+      if (expr._tag === "Record") {
+        for (const [name, value] of expr.fields) {
+          bytes = this.capBytes(bytes + utf8(name))
+          const cost = yield* this.expressionCost(value, scope, depth + 1)
+          work = this.capWork(work + cost.work); bytes = this.capBytes(bytes + cost.bytes)
+          height = Math.max(height, cost.height + 1)
+        }
+      }
+      for (const [value, where] of children) {
+        const cost = yield* this.expressionCost(value, where, depth + 1)
+        work = this.capWork(work + cost.work); bytes = this.capBytes(bytes + cost.bytes)
+        height = Math.max(height, cost.height + 1)
+      }
+      if (depth + height > 128) return yield* exceeded(EXPRESSION_NESTING)
+      return { work, bytes, lines: 0, height }
+    })
   }
 }

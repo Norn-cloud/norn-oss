@@ -229,51 +229,54 @@ impl<E: SqlEngine> ScenarioJournal<E> {
     }
 }
 
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn a_failed_delete_can_retry_after_reopening_the_journal() -> Result<()> {
-    use crate::scenarios::ScenarioVisibility;
-    use norn_cell::{LedgerHead, StoreOptions, engine::NativeEngine};
-
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("scenario.db");
-    let open = || NativeEngine::open(&path, StoreOptions::default()).map(ScenarioJournal::new);
-    let id = "scn-01";
-    let handle = "remote-actor-01".to_owned();
-    let deleting = ScenarioChild::Deleting {
-        handle: handle.clone(),
-    };
-    let entry = ScenarioEntry {
-        scenario: RemoteScenario {
-            id: id.to_owned(),
-            name: "test scenario".to_owned(),
-            owner: "user:owner".to_owned(),
-            visibility: ScenarioVisibility::Private,
-            base: LedgerHead::genesis(),
-            created_at_ms: 0,
-            calls: Vec::new(),
-        },
-        child: ScenarioChild::Open { handle },
-    };
-    let mut fail_next = true;
-    let mut delete = |entry: &ScenarioEntry| -> Result<()> {
-        assert_eq!(entry.child, deleting);
-        anyhow::ensure!(!std::mem::take(&mut fail_next), "injected RPC failure");
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[hegel::test(crate::hegel_cases(6))]
+fn a_deleting_tombstone_survives_every_reopen_until_removed(tc: hegel::TestCase) {
+    let failures = tc.draw(crate::ints::<usize>(0, 3));
+    let retry_at = tc.draw(crate::ints::<u64>(0, 1_000_000));
+    let check = || -> Result<()> {
+        use crate::scenarios::ScenarioVisibility;
+        use norn_cell::{LedgerHead, StoreOptions, engine::NativeEngine};
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("scenario.db");
+        let open = || NativeEngine::open(&path, StoreOptions::default()).map(ScenarioJournal::new);
+        let handle = "remote-actor-01".to_owned();
+        let deleting = ScenarioChild::Deleting {
+            handle: handle.clone(),
+        };
+        let entry = ScenarioEntry {
+            scenario: RemoteScenario {
+                id: "s1".to_owned(),
+                name: "test scenario".to_owned(),
+                owner: "user:owner".to_owned(),
+                visibility: ScenarioVisibility::Private,
+                base: LedgerHead::genesis(),
+                created_at_ms: 0,
+                calls: Vec::new(),
+            },
+            child: ScenarioChild::Open { handle },
+        };
+        {
+            let journal = open()?;
+            journal.init()?;
+            journal.insert(&entry)?;
+            journal.transition(&entry, deleting.clone())?;
+        }
+        for _ in 0..failures {
+            let journal = open()?;
+            assert_eq!(journal.get("s1")?.map(|e| e.child), Some(deleting.clone()));
+            assert_eq!(journal.next_recovery(retry_at)?, Some(retry_at));
+            assert!(journal.remove(&entry).is_err());
+        }
+        let journal = open()?;
+        journal.remove(
+            &journal
+                .get("s1")?
+                .ok_or_else(|| anyhow!("missing tombstone"))?,
+        )?;
+        assert!(journal.get("s1")?.is_none());
+        assert_eq!(journal.next_recovery(retry_at)?, None);
         Ok(())
     };
-    {
-        let journal = open()?;
-        journal.init()?;
-        journal.insert(&entry)?;
-        assert!(delete(&journal.transition(&entry, deleting.clone())?).is_err());
-        assert!(journal.remove(&entry).is_err());
-    }
-    let journal = open()?;
-    let tombstone = journal
-        .get(id)?
-        .ok_or_else(|| anyhow!("missing tombstone"))?;
-    delete(&tombstone)?;
-    journal.remove(&tombstone)?;
-    assert_eq!(journal.next_recovery(60_000)?, None);
-    Ok(())
+    check().expect("boundary law");
 }

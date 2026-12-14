@@ -33,7 +33,7 @@ export const Conservation = Norn.law({
     provenance: { source: "authoring_sdk", sourcePath: "scripts/demo/constitution.source.ts" },
     scope: { root: { kind: "entity", id: "constitution.Melt" }, objectTypes: ["constitution.Melt"] },
     subject: "constitution.Melt", modality: { kind: "always" },
-    response: { kind: "predicate", expression: "self.input_fine_g == self.output_fine_g + self.loss_fine_g" },
+    response: { kind: "predicate", expression: Norn.expression(StoredMeasurements, self => self.input_fine_g === Norn.sum([self.output_fine_g, self.loss_fine_g])) },
   },
 })
 
@@ -43,7 +43,7 @@ export const Convert = Norn.action({
   scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
   input: Measurements, output: Schema.Struct({ id: Schema.String }),
   derive: [
-    { field: "loss_fine_g", inputRequired: false, expression: Norn.expression(Measurements, x => x.input_fine_g - x.output_fine_g) },
+    { field: "loss_fine_g", inputRequired: false, expression: Norn.expression(Measurements, x => x.input_fine_g >= 0 && x.output_fine_g >= 0 ? x.input_fine_g - x.output_fine_g : x.input_fine_g * 0) },
   ],
   preconditions: [Norn.expression(Schema.Struct({ input: Measurements }), x => x.input.input_fine_g > 0 && x.input.output_fine_g >= 0 && x.input.output_fine_g <= x.input.input_fine_g)],
   writes: [{ type: Melt, change: "created" }],

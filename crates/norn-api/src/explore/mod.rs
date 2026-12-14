@@ -54,10 +54,12 @@ impl ExploreManager {
 
 pub(crate) fn invariant_holds(
     snapshot: &Snapshot,
-    expr: &str,
+    program: &norn_ir::v2::core::CoreProgram,
     object_type: Option<&str>,
 ) -> Result<bool, Refusal> {
-    search::violating_row(snapshot, expr, object_type).map(|witness| witness.is_none())
+    let candidate = norn_kernel::governing_laws::CandidatePredicate::admit(program)
+        .map_err(Refusal::invalid)?;
+    search::violating_row(snapshot, &candidate, object_type).map(|witness| witness.is_none())
 }
 
 fn wire(value: &(impl serde::Serialize + ?Sized)) -> Result<norn_ir::RuntimeValue, Refusal> {

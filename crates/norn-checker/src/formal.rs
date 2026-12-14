@@ -21,7 +21,7 @@
 //!   octagons and [`norn_ir::LawIR`] sets.
 //! - [`crate::formal::agreement`]: Concrete symbolic-vs-runtime agreement
 //!   verification (`Agreed`, `Violated`, `Unconfirmed`, `Misread`) replayed
-//!   against the real [`norn_expr::Expression`] runtime evaluator.
+//!   against the real [`norn_expr::evaluate_core_metered`] runtime evaluator.
 
 pub(crate) mod admission;
 pub mod agreement;
@@ -31,9 +31,6 @@ pub mod minimization;
 pub mod octagon;
 pub mod stuttering;
 pub mod termination;
-
-#[cfg(test)]
-mod tests;
 
 pub use agreement::{
     AgreementReport, AgreementVerdict, MisreadDetail, MisreadDirection, SymbolicWitness,

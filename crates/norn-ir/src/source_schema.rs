@@ -6,7 +6,7 @@
 //! discovery adapter: the SQL and file profilers (pool Functions, /3)
 //! and the Frappe `DocType` metadata adapter. Its JSON Schema
 //! ([`source_schema_ir_schema`], checked in as
-//! `schema/source_schema_ir.schema.json`) is what an adapter's output is
+//! `schema/source_schema.schema.json`) is what an adapter's output is
 //! validated against before it becomes evidence.
 //!
 //! The document is an envelope (source identity and version, observed-at,

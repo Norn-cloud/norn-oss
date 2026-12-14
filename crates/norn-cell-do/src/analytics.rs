@@ -14,7 +14,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::compute::{QueryContext, Watermark};
 use norn_cell::engine::SqlEngine;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::metric::{FreshnessPolicy, MetricAdditivity, MetricType, MetricTypeParams};
@@ -72,7 +72,7 @@ pub fn object_type() -> Result<ObjectTypeDef, SeedError> {
 /// the admitted question plan.
 pub struct Analytics<E: SqlEngine> {
     /// The opened store.
-    pub store: CellStore<E>,
+    pub store: HostStore<E>,
     /// The admitted question.
     pub plan: QuestionPlan,
     /// The cell's declared metrics, which ad-hoc questions may name (F2b).
@@ -321,7 +321,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for DemoQuestions {
 
     fn snapshot(
         &self,
-        _: &CellStore<E>,
+        _: &HostStore<E>,
         _: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {

@@ -4,7 +4,7 @@
 development host it authenticates with the session token `norn dev` writes,
 lists the cell's admitted definitions, reads each object type into a pandas
 dataframe (following the page cursor to the end), and lists the links touching
-one object. `../run-demo.sh` runs it in CI over a two-type project
+one object. `../run-demo.ts` runs it in CI over a two-type project
 (`demo-project/order.ts` added to the starter) seeded through the governed
 action route.
 

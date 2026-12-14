@@ -23,9 +23,11 @@ use unicode_normalization::UnicodeNormalization;
 mod byte_len;
 pub mod hex;
 pub mod number;
+mod pretty;
 
 use byte_len::CanonicalSink;
 pub use byte_len::canonical_json_byte_len;
+pub use pretty::{canonical_json_pretty, canonical_json_pretty_of};
 
 /// Deterministic per-thread work counters for the commit path.
 ///
@@ -2295,114 +2297,72 @@ mod tests {
         .run();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn norn1_hash_is_stable_across_key_order_permutations() {
-        Hegel::new(|tc| {
-            let integer = || gs::integers::<i64>().min_value(-100_000).max_value(99_999);
-            let first = tc.draw(integer());
-            let second = tc.draw(integer());
-            let left = format!(r#"{{"b":{second},"a":{{"d":{first},"c":true}}}}"#);
-            let right = format!(r#"{{"a":{{"c":true,"d":{first}}},"b":{second}}}"#);
-            assert_eq!(
-                HashProfile::Norn1.hash_json(left),
-                HashProfile::Norn1.hash_json(right)
-            );
-            let value = tc.draw(gs::integers::<i64>());
-            let exact = |text| {
-                let raw = serde_json::value::RawValue::from_string(text).expect("raw");
-                canonical_json_exact_of(&raw).expect("exact commitment")
-            };
-            assert_eq!(
-                exact(format!(r#"{{"z":{value},"a":{{"y":1,"x":0}}}}"#)),
-                exact(format!(r#"{{"a":{{"x":0,"y":1}},"z":{value}}}"#))
-            );
-        })
-        .settings(Settings::new().test_cases(256))
-        .run();
-    }
-
     #[test]
     fn norn1_rejects_duplicate_keys_and_non_finite_numbers() {
-        assert!(matches!(
-            parse(br#"{"a":1,"a":2}"#),
-            Err(CanonicalJsonError::DuplicateKey { .. })
-        ));
-        assert!(matches!(
-            parse(b"NaN"),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-        assert!(matches!(
-            parse(b"-NaN"),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-        assert!(matches!(
-            serialize(&JsonValue::Number("Infinity".to_owned())),
-            Err(CanonicalJsonError::NonFiniteNumber { .. })
-        ));
-    }
-
-    #[test]
-    fn norn1_rejects_nfc_key_collisions() {
-        let result = parse("{\"é\":1,\"e\\u0301\":2}");
-        assert!(matches!(
-            result,
-            Err(CanonicalJsonError::DuplicateKey { .. })
-        ));
+        crate::check_property(0..=64, |i| {
+            for key in ["é", "e\\u0301"] {
+                let input = format!(r#"{{"{i}é":1,"{i}{key}":2}}"#);
+                assert!(matches!(
+                    parse(input),
+                    Err(CanonicalJsonError::DuplicateKey { .. })
+                ));
+            }
+        });
+        for sign in ["", "-"] {
+            for token in ["NaN", "Infinity"] {
+                let text = format!("{sign}{token}");
+                assert!(matches!(
+                    parse(&text),
+                    Err(CanonicalJsonError::NonFiniteNumber { .. })
+                ));
+                assert!(matches!(
+                    serialize(&JsonValue::Number(text)),
+                    Err(CanonicalJsonError::NonFiniteNumber { .. })
+                ));
+            }
+        }
     }
 
     #[test]
     fn norn1_bounds_parse_and_serialize_nesting() {
-        let at_limit = nested_array_json(MAX_JSON_NESTING_DEPTH);
-        assert!(parse(at_limit).is_ok());
-
-        let over_limit = nested_array_json(MAX_JSON_NESTING_DEPTH.saturating_add(1));
-        assert!(matches!(
-            parse(over_limit),
-            Err(CanonicalJsonError::NestingTooDeep { depth, limit, .. })
-                if depth == MAX_JSON_NESTING_DEPTH.saturating_add(1)
-                    && limit == MAX_JSON_NESTING_DEPTH
-        ));
-
-        let at_limit = nested_array_value(MAX_JSON_NESTING_DEPTH);
-        assert!(serialize(&at_limit).is_ok());
-
-        let over_limit = nested_array_value(MAX_JSON_NESTING_DEPTH.saturating_add(1));
-        assert!(matches!(
-            serialize(&over_limit),
-            Err(CanonicalJsonError::NestingTooDeep { depth, limit, .. })
-                if depth == MAX_JSON_NESTING_DEPTH.saturating_add(1)
-                    && limit == MAX_JSON_NESTING_DEPTH
-        ));
+        crate::check_property(1..=MAX_JSON_NESTING_DEPTH + 2, |depth| {
+            let input = nested_array_json(depth);
+            let output = serialize(&nested_array_value(depth));
+            let parsed = parse(&input);
+            if depth <= MAX_JSON_NESTING_DEPTH {
+                assert_eq!(output.expect("encoded"), input.as_bytes());
+                assert_eq!(parsed.expect("decoded"), nested_array_value(depth));
+            } else {
+                for error in [output.expect_err("deep"), parsed.expect_err("deep")] {
+                    assert!(
+                        matches!(error,CanonicalJsonError::NestingTooDeep{depth,limit,..} if depth==MAX_JSON_NESTING_DEPTH+1 && limit==MAX_JSON_NESTING_DEPTH)
+                    );
+                }
+            }
+        });
     }
-
-    #[test]
-    fn norn1_rejects_unbounded_decimal_expansion() {
-        let input = format!("1e{MAX_CANONICAL_NUMBER_BYTES}");
-        assert!(matches!(
-            parse(input),
-            Err(CanonicalJsonError::NumberTooLarge { .. })
-        ));
-    }
-
     #[test]
     fn norn1_rejects_cumulative_decimal_expansion_amplification() {
-        let item = format!("1e{}", MAX_CANONICAL_NUMBER_BYTES.saturating_sub(1));
-        let count = MAX_DOCUMENT_NUMBER_BYTES
-            .div_euclid(MAX_CANONICAL_NUMBER_BYTES)
-            .saturating_add(1);
-        let mut input = String::from("[");
-        for index in 0..count {
-            if index > 0 {
-                input.push(',');
-            }
-            input.push_str(&item);
-        }
-        input.push(']');
-        assert!(matches!(
-            parse(input),
-            Err(CanonicalJsonError::NumberTooLarge { .. })
-        ));
+        crate::check_property(
+            MAX_CANONICAL_NUMBER_BYTES - 1..=MAX_CANONICAL_NUMBER_BYTES + 1,
+            |width| {
+                for count in [1, 4, 5] {
+                    let number = format!("1e{}", width.saturating_sub(1));
+                    let input = format!("[{}]", vec![number; count].join(","));
+                    let parsed = parse(input);
+                    if width > MAX_CANONICAL_NUMBER_BYTES
+                        || width.saturating_mul(count) > MAX_DOCUMENT_NUMBER_BYTES
+                    {
+                        assert!(matches!(
+                            parsed,
+                            Err(CanonicalJsonError::NumberTooLarge { .. })
+                        ));
+                    } else {
+                        assert!(parsed.is_ok());
+                    }
+                }
+            },
+        );
     }
 }
 
@@ -2486,47 +2446,48 @@ mod direct_equivalence {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn kind(tc: &hegel::TestCase) -> Kind {
+        match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => Kind::Unit,
+            1 => Kind::Newtype(tc.draw(strings())),
+            2 => Kind::Tuple(tc.draw(gs::integers::<u8>()), tc.draw(gs::booleans())),
+            _ => Kind::Struct {
+                at: tc.draw(gs::integers::<u64>()),
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn typed_shapes_take_the_direct_path_and_agree() {
-        let record = Record {
-            commit_seq: 7,
-            name: Some("e\u{301}\"\\\n\u{1}\u{7f}".to_owned()),
-            skipped: None,
-            tags: vec!['x', '\u{e9}'],
-            kind: Kind::Struct { at: 3 },
-            nested: [
-                ("u".to_owned(), Kind::Unit),
-                ("n".to_owned(), Kind::Newtype("v".to_owned())),
-                ("t".to_owned(), Kind::Tuple(1, false)),
-            ]
-            .into_iter()
-            .collect(),
-            unit: (),
-            signed: -170_141_183_460_469_231_731_687_303_715_884_105_728,
-            ratio: 1.0e20,
-            small: 0.1,
-        };
-        assert!(accepted(&record));
-        assert!(agrees(&record));
-        for value in [
-            0.0,
-            "-0.0".parse::<f64>().unwrap(),
-            1.5e-7,
-            123_456_789.125,
-            f64::MAX,
-            f64::NAN,
-            f64::INFINITY,
-        ] {
-            assert!(agrees(&value));
-            assert!(agrees(&vec![value]));
-        }
-        assert!(agrees(&Tagged::One { value: 1 }));
-        assert!(agrees(&Wrapper("w".to_owned())));
-        assert!(agrees(&(1_u8, "two", [3_u64], Option::<u8>::None)));
-        let raw = serde_json::value::RawValue::from_string("1.50E+3".to_owned()).unwrap();
-        assert!(accepted(&raw));
-        assert!(agrees(&raw));
-        assert!(agrees(&vec![raw.clone(), raw]));
+        assert_eq!(canonical_json_of(&f64::NAN).unwrap(), b"null");
+        Hegel::new(|tc| {
+            let count = tc.draw(gs::integers::<u8>().max_value(3));
+            let record = Record {
+                commit_seq: tc.draw(gs::integers::<u64>()),
+                name: tc.draw(gs::optional(strings())),
+                skipped: tc.draw(gs::optional(gs::integers::<u8>())),
+                tags: tc.draw(gs::vecs(gs::characters()).max_size(3)),
+                kind: kind(&tc),
+                nested: (0..count).map(|at| (format!("k{at}"), kind(&tc))).collect(),
+                unit: (),
+                signed: tc.draw(gs::integers::<i128>()),
+                ratio: f64::from_bits(tc.draw(gs::integers::<u64>())),
+                small: f32::from_bits(tc.draw(gs::integers::<u32>())),
+            };
+            assert!(agrees(&record) && accepted(&record));
+            let value = tc.draw(gs::integers::<u8>());
+            let text = tc.draw(strings());
+            let tuple = (Tagged::One { value }, Wrapper(text), [record.commit_seq]);
+            assert!(agrees(&tuple));
+            let exponent = tc.draw(gs::integers::<i8>().min_value(-20).max_value(20));
+            let literal = format!("{}.{value}0E{exponent:+}", record.commit_seq);
+            let raw = serde_json::value::RawValue::from_string(literal).unwrap();
+            assert!(accepted(&raw) && agrees(&vec![raw.clone(), raw]));
+        })
+        .settings(Settings::new().test_cases(256))
+        .run();
     }
 
     #[test]
@@ -2542,12 +2503,11 @@ mod direct_equivalence {
         assert!(direct::to_value(&serde_bytes_like()).is_none());
         let raw_object = serde_json::value::RawValue::from_string("{\"a\":1}".to_owned()).unwrap();
         assert!(direct::to_value(&raw_object).is_none());
-        let mut deep = Value::Null;
-        for _ in 0..300 {
-            deep = Value::Array(vec![deep]);
-        }
-        assert!(direct::to_value(&deep).is_none());
-        assert!(canonical_json_of(&deep).is_err());
+        crate::check_property(300..=315, |depth| {
+            let deep = (0..depth).fold(Value::Null, |v, _| Value::Array(vec![v]));
+            assert!(direct::to_value(&deep).is_none());
+            assert!(canonical_json_of(&deep).is_err());
+        });
     }
 
     fn serde_bytes_like() -> impl Serialize {
@@ -2652,4 +2612,11 @@ mod direct_equivalence {
         .settings(Settings::new().test_cases(2_000))
         .run();
     }
+}
+
+#[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
 }

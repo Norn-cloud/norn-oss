@@ -34,11 +34,14 @@ impl PostSliceRoots {
     }
 }
 
+fn reads_root(program: &norn_ir::v2::core::CoreProgram, root: &str) -> bool {
+    let reads = crate::program_reads(program, root);
+    reads.whole_root || !reads.fields.is_empty()
+}
+
 /// ACTION-SLICE-DERIVE-1: index of the first derivation step that reads
 /// `slice` or `aggregates` (when declared on the action) and therefore runs
-/// after `load_action_slice`. Malformed expressions fail closed as post-slice
-/// when a slice or aggregate is declared so checker and kernel agree on the
-/// exact split point.
+/// after `load_action_slice`.
 #[must_use]
 pub fn first_slice_derivation_index_for(
     derive: &[norn_ir::ActionInputDerivation],
@@ -48,12 +51,8 @@ pub fn first_slice_derivation_index_for(
         return None;
     }
     derive.iter().position(|step| {
-        (roots.has_slice()
-            && crate::expression_reads(step.expression.as_str(), "slice")
-                .map_or(true, |reads| reads.whole_root || !reads.fields.is_empty()))
-            || (roots.has_aggregates()
-                && crate::expression_reads(step.expression.as_str(), "aggregates")
-                    .map_or(true, |reads| reads.whole_root || !reads.fields.is_empty()))
+        (roots.has_slice() && reads_root(&step.expression, "slice"))
+            || (roots.has_aggregates() && reads_root(&step.expression, "aggregates"))
     })
 }
 

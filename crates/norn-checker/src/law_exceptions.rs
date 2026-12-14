@@ -66,11 +66,9 @@ pub fn fold<'a>(
 #[cfg(test)]
 mod tests {
     use super::shape;
-    use proptest::prelude::*;
+    use norn_testkit::hegel::generators as gs;
     use std::collections::{BTreeMap, BTreeSet};
 
-    /// The recursive fold this module ran before the level fold,
-    /// kept as the differential oracle.
     fn legacy_fold<'a>(
         law: &str,
         ids: &[&'a str],
@@ -136,29 +134,21 @@ mod tests {
 
     const NAMES: [&str; 6] = ["law", "a", "b", "c", "d", "e"];
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(4096))]
-
-        /// `lifted` equals the recursive fold on every input, including
-        /// cycles, duplicates, dangling targets and short `matched`; the
-        /// applied set equals it on every admitted tree.
-        #[test]
-        fn level_fold_matches_the_recursive_fold(
-            tree in proptest::collection::vec(
-                (proptest::sample::select(&NAMES[..]), proptest::sample::select(&NAMES[..])),
-                0..=6,
-            ),
-            matched in proptest::collection::vec(any::<bool>(), 0..=7),
-        ) {
+    #[test]
+    fn level_fold_matches_the_recursive_fold() {
+        crate::hegel(4096, |tc| {
+            let name = || gs::sampled_from(&NAMES[..]);
+            let tree = tc.draw(gs::vecs(norn_testkit::hegel::tuples!(name(), name())).max_size(6));
+            let matched = tc.draw(gs::vecs(gs::booleans()).max_size(7));
             let ids: Vec<&str> = tree.iter().map(|(id, _)| *id).collect();
             let parents: Vec<&str> = tree.iter().map(|(_, parent)| *parent).collect();
             let (legacy_lifted, legacy_applied) = legacy_fold("law", &ids, &parents, &matched);
             let (lifted, applied) = level_fold("law", &ids, &parents, &matched);
-            prop_assert_eq!(lifted, legacy_lifted);
+            assert_eq!(lifted, legacy_lifted);
             let declared = vec![true; ids.len()];
             if shape::check_shape(&"law", &ids, &parents, &declared).is_ok() {
-                prop_assert_eq!(applied, legacy_applied);
+                assert_eq!(applied, legacy_applied);
             }
-        }
+        });
     }
 }

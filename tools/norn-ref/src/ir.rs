@@ -4,6 +4,10 @@ use serde_json::Value as Json;
 use crate::decimal::Rounding;
 use crate::value::Ty;
 
+pub(crate) const MAX_TAKE_SCALARS: u32 = 16_384;
+pub(crate) const MAX_SCALED_SCALE: u8 = 18;
+pub(crate) const MAX_TOKENS_CAP: u32 = 256;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Program {
@@ -46,13 +50,30 @@ pub(crate) struct Arm {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Pattern {
     Wild,
-    Bool { value: bool },
-    IntRange { lo: i64, hi: i64 },
-    DecInterval { scale: u8, lo: String, hi: String },
-    EnumIn { values: Vec<String> },
-    TextIn { values: Vec<String> },
+    Bool {
+        value: bool,
+    },
+    IntRange {
+        #[serde(deserialize_with = "crate::value::core_integer")]
+        lo: i64,
+        #[serde(deserialize_with = "crate::value::core_integer")]
+        hi: i64,
+    },
+    DecInterval {
+        scale: u8,
+        lo: String,
+        hi: String,
+    },
+    EnumIn {
+        values: Vec<String>,
+    },
+    TextIn {
+        values: Vec<String>,
+    },
     None,
-    Some { inner: Box<Self> },
+    Some {
+        inner: Box<Self>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,7 +106,7 @@ pub(crate) struct Binding {
 )]
 pub(crate) enum Literal {
     Bool(bool),
-    Int(i64),
+    Int(#[serde(deserialize_with = "crate::value::core_integer")] i64),
     Decimal(String),
     Enum(String),
     Text(String),
@@ -133,6 +154,46 @@ pub(crate) enum Op {
         months: u32,
         mode: DateMode,
     },
+    IntervalsOverlap {
+        a_start: u32,
+        a_end: u32,
+        b_start: u32,
+        b_end: u32,
+    },
+    StartsWith {
+        text: u32,
+        prefix: u32,
+    },
+    Take {
+        text: u32,
+        count: u32,
+    },
+    Tokens {
+        text: u32,
+        max_count: u32,
+        max_bytes: u32,
+    },
+    DaysBetween {
+        from: u32,
+        to: u32,
+    },
+    SecondsBetween {
+        from: u32,
+        to: u32,
+    },
+    AddDays {
+        date: u32,
+        days: u32,
+    },
+    AddSeconds {
+        instant: u32,
+        seconds: u32,
+    },
+    ResolveLocalTimestamp {
+        local: u32,
+        zone: u32,
+        policy: u32,
+    },
     If {
         cond: u32,
         then: Block,
@@ -152,6 +213,23 @@ pub(crate) enum Op {
     Unwrap {
         value: u32,
     },
+    Record {
+        fields: std::collections::BTreeMap<String, u32>,
+    },
+    List {
+        items: Vec<u32>,
+    },
+    ListConcat {
+        lhs: u32,
+        rhs: u32,
+    },
+    ScaledBinary {
+        fun: ScaledOp,
+        lhs: u32,
+        rhs: u32,
+        scale: u8,
+        rounding: Rounding,
+    },
     Field {
         record: u32,
         field: String,
@@ -168,6 +246,57 @@ pub(crate) enum Op {
         key: String,
         as_of: Option<u32>,
     },
+    Tally {
+        list: u32,
+        #[serde(default)]
+        filter: Option<TallyFilter>,
+        measure: TallyMeasure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RowComparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TallyFilter {
+    pub field: String,
+    pub cmp: RowComparison,
+    pub rhs: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum TallyMeasure {
+    Count {},
+    SumCompare {
+        #[serde(default)]
+        field: Option<String>,
+        cmp: RowComparison,
+        rhs: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ScaledOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
 }
 
 #[derive(Debug, Deserialize)]

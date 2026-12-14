@@ -2,8 +2,8 @@
 //! object type is `MappedSourceACL ∩ NornOntologyAuthz` (strictest wins).
 //!
 //! The trusted host governs an object type with its admitted
-//! [`SourceAclMapping`] and records each mirrored object's
-//! [`SourceAclEnvelope`] from ingest, delta sync, or webhooks. The host's
+//! `SourceAclMapping` and records each mirrored object's
+//! `SourceAclEnvelope` from ingest, delta sync, or webhooks. The host's
 //! read decision ([`DevHost`](crate::host::DevHost)) consults this mirror
 //! beneath every object, page, grid, view, and MCP route, so none of them can
 //! bypass it:

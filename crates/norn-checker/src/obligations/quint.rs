@@ -55,7 +55,7 @@ fn emit(model: &CreateRelation) -> String {
     let guards: Vec<_> = model
         .guards
         .iter()
-        .map(norn_ir::ZenExpression::as_str)
+        .map(super::transition::Predicate::as_str)
         .collect();
     let condition = model.condition.as_str();
     let response = model.response.as_str();

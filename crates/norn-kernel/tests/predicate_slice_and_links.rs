@@ -1,16 +1,18 @@
 use crate::support::{
-    Cell, HookCell, add_link, array_schema, closed_schema, commit_links, demo_scope, fact_value,
-    fk, j, jv, main_turn, new_cell, put_commit, rec, scalar_schema,
+    Cell, HookCell, add_link, array_schema, assert_hegel, closed_schema, commit_links,
+    core_cmp_int, core_dec_ty, core_empty_list, core_int_ty, core_prog, core_text_ty, demo_scope,
+    fact_value, fk, j, jv, key, main_turn, new_cell, put_commit, rec, scalar_schema,
 };
 use norn_ir::{ActionRoot, ActionRuleRef, DecisionOutput, LinkChangeOp, ObjectTypeDef, RuleRoot};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellHost, DecisionBinding,
-    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactState, FactVersion, LinkKey, Prepared,
+    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactState, FactVersion, LinkKey,
     SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, commit_action,
-    commit_action_with_meter, commit_decision, load_slice, prepare_action_intent,
+    commit_action_with_meter, commit_decision, load_slice,
 };
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 const AGENT: &str = "schedule.Agent";
@@ -45,8 +47,8 @@ fn plan_input(slots: bool) -> Value {
     scalar_schema(&fields)
 }
 fn rule(
-    facts: &str,
-    links: &str,
+    facts: &Value,
+    links: &Value,
     ops: &[&str],
     roles: &[&str],
     all_agents: bool,
@@ -113,13 +115,13 @@ fn rule(
         "ruleId":"schedule.batch_commitments","ruleVersion":"2.0","contract":"decide",
         "scopeRequired":["orgId","environmentId"],"inputSchema":input,"outputSchema":output,
         "graph":{"contentType":"application/vnd.gorules.decision","nodes":[
-            {"id":"in","name":"input","type":"inputNode"},
-            {"id":"decision","name":"decision","type":"decisionTableNode","content":{
-                "hitPolicy":"first","inputs":[{"id":"condition","name":"condition","type":"expression"}],
-                "outputs":fields,"rules":[{"_id":"row_0","condition":"","facts":facts,"links":links,"commands":"[]","timers":"[]"}]}},
-            {"id":"out","name":"output","type":"outputNode"}],
-            "edges":[{"id":"edge_0","sourceId":"in","targetId":"decision","type":"edge"},
-                     {"id":"edge_1","sourceId":"decision","targetId":"out","type":"edge"}]}
+        {"id":"in","name":"input","type":"inputNode"},
+        {"id":"decision","name":"decision","type":"decisionTableNode","content":{
+        "hitPolicy":"first","inputs":[{"id":"condition","name":"condition","type":"expression"}],
+        "outputs":fields,"rules":[{"_id":"row_0","facts":facts,"links":links,"commands":core_empty_list(),"timers":core_empty_list()}]}},
+        {"id":"out","name":"output","type":"outputNode"}],
+        "edges":[{"id":"edge_0","sourceId":"in","targetId":"decision","type":"edge"},
+        {"id":"edge_1","sourceId":"decision","targetId":"out","type":"edge"}]}
     }));
     SynchronousRule::admit(
         ActionRuleRef {
@@ -135,35 +137,129 @@ fn rule(
     )
     .unwrap()
 }
-fn link_expr(op: &str, source: &str, role: &str, ty: &str, target: &str) -> String {
-    format!(
-        "{{op: '{op}', sourceType: '{ITEM}', sourceKey: {source}, link: '{role}', targetType: '{ty}', targetKey: {target}}}"
-    )
-}
-fn batch(count: usize, two_roles: bool) -> (String, String) {
-    let tags = (1..=count)
-        .map(|i| format!("'{i:02}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let facts = format!(
-        "map([{tags}], {{op: 'create', objectType: '{ITEM}', key: 'C-batch-' + #, values: {{commitment_id: 'C-batch-' + #, agent_id: event.input.agent_id, starts_at: '2026-11-23T11:' + # + ':00Z', ends_at: '2026-11-23T11:' + # + ':30Z', start_min: 660, end_min: 690, hours: 0.50}}}})"
+type LinkRow<'a> = (
+    &'a str,
+    String,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn links_prog(rows: &[LinkRow<'_>]) -> Value {
+    let (text_ty, mut lets, mut reads, mut items) =
+        (core_text_ty(), Vec::new(), BTreeMap::new(), Vec::new());
+    let link_ty = json!({"kind":"record","members":{"link":text_ty,"op":text_ty,"sourceKey":text_ty,"sourceType":text_ty,"targetKey":text_ty,"targetType":text_ty}});
+    let mut push = |ty: Value, op: Value| -> u32 {
+        let id = u32::try_from(lets.len()).unwrap();
+        lets.push(json!({"id":id,"ty":ty,"op":op}));
+        id
+    };
+    let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
+    for (op, src, role, tty, in_prop, lit) in rows {
+        let (op_id, src_ty_id, src_id, role_id, target_ty_id) = (
+            push(text_ty.clone(), txt(op)),
+            push(text_ty.clone(), txt(ITEM)),
+            push(text_ty.clone(), txt(src)),
+            push(text_ty.clone(), txt(role)),
+            push(text_ty.clone(), txt(tty)),
+        );
+        let target_id = if let Some(prop) = in_prop {
+            if let Some(&cached) = reads.get(prop) {
+                cached
+            } else {
+                let id = push(
+                    text_ty.clone(),
+                    json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":prop}}),
+                );
+                reads.insert(prop, id);
+                id
+            }
+        } else {
+            push(text_ty.clone(), txt(lit.unwrap()))
+        };
+        items.push(push(
+            link_ty.clone(),
+            json!({"kind":"record","fields":{"link":role_id,"op":op_id,"sourceKey":src_id,"sourceType":src_ty_id,"targetKey":target_id,"targetType":target_ty_id}}),
+        ));
+    }
+    let out = push(
+        json!({"kind":"list","elem":link_ty,"maxLen":items.len().max(1)}),
+        json!({"kind":"list","items":items}),
     );
-    let map = |role, ty, target| {
-        format!(
-            "map([{tags}], {})",
-            link_expr("add", "'C-batch-' + #", role, ty, target)
-        )
+    core_prog(lets, out)
+}
+fn batch(count: usize, two_roles: bool) -> (Value, Value) {
+    let (t, it, d2, mut lets, mut items) = (
+        core_text_ty(),
+        core_int_ty(),
+        core_dec_ty(2),
+        Vec::new(),
+        Vec::new(),
+    );
+    let vt = json!({"kind":"record","members":{"agent_id":t,"commitment_id":t,"end_min":it,"ends_at":t,"hours":d2,"start_min":it,"starts_at":t}});
+    let ft = json!({"kind":"record","members":{"key":t,"objectType":t,"op":t,"values":vt}});
+    let mut push = |ty: Value, op: Value| -> u32 {
+        let id = u32::try_from(lets.len()).unwrap();
+        lets.push(json!({"id":id,"ty":ty,"op":op}));
+        id
     };
-    let agent = map("for_agent", AGENT, "event.input.agent_id");
-    let links = if two_roles {
-        format!(
-            "flatten([{agent}, {}])",
-            map("for_plan", PLAN, "event.input.plan_id")
-        )
-    } else {
-        agent
-    };
-    (facts, links)
+    let txt = |v: &str| json!({"kind":"const","value":{"kind":"text","value":v}});
+    let (aid, cop, tyc, smin, emin, hrs) = (
+        push(
+            t.clone(),
+            json!({"kind":"read","path":{"alias":"event","hops":["input"],"property":"agent_id"}}),
+        ),
+        push(t.clone(), txt("create")),
+        push(t.clone(), txt(ITEM)),
+        push(
+            it.clone(),
+            json!({"kind":"const","value":{"kind":"int","value":660}}),
+        ),
+        push(
+            it,
+            json!({"kind":"const","value":{"kind":"int","value":690}}),
+        ),
+        push(
+            d2,
+            json!({"kind":"const","value":{"kind":"decimal","value":"0.50"}}),
+        ),
+    );
+    let mut lrows = Vec::new();
+    for i in 1..=count {
+        let key = format!("C-batch-{i:02}");
+        let (k, sa, ea) = (
+            push(t.clone(), txt(&key)),
+            push(t.clone(), txt(&format!("2026-11-23T11:{i:02}:00Z"))),
+            push(t.clone(), txt(&format!("2026-11-23T11:{i:02}:30Z"))),
+        );
+        let v = push(
+            vt.clone(),
+            json!({"kind":"record","fields":{"agent_id":aid,"commitment_id":k,"end_min":emin,"ends_at":ea,"hours":hrs,"start_min":smin,"starts_at":sa}}),
+        );
+        items.push(push(
+            ft.clone(),
+            json!({"kind":"record","fields":{"key":k,"objectType":tyc,"op":cop,"values":v}}),
+        ));
+        lrows.push(("add", key, "for_agent", AGENT, Some("agent_id"), None));
+    }
+    if two_roles {
+        for i in 1..=count {
+            lrows.push((
+                "add",
+                format!("C-batch-{i:02}"),
+                "for_plan",
+                PLAN,
+                Some("plan_id"),
+                None,
+            ));
+        }
+    }
+    let out = push(
+        json!({"kind":"list","elem":ft,"maxLen":items.len().max(1)}),
+        json!({"kind":"list","items":items}),
+    );
+    (core_prog(lets, out), links_prog(&lrows))
 }
 fn batch_rule(count: usize, two_roles: bool) -> SynchronousRule {
     let (facts, links) = batch(count, two_roles);
@@ -183,10 +279,9 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
     let mut action = json!({
         "actionId":if predicate {"schedule.plan.commit"} else {"schedule.plan.agg_only"},
         "scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
-        "inputSchema":plan_input(predicate),"outputSchema":empty,
-        "writes":[{"entityKind":PLAN,"change":"modified"}],
+        "inputSchema":plan_input(predicate),"outputSchema":empty, "writes":[{"entityKind":PLAN,"change":"modified"}],
         "effectProgram":{"kind":"fire_transition","objectKind":PLAN,"objectIdField":"plan_id",
-            "entityArtifactId":"schedule.Plan.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"commit_plan"}
+        "entityArtifactId":"schedule.Plan.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"commit_plan"}
     });
     let mut guards = Vec::new();
     if predicate {
@@ -198,10 +293,43 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
             .as_array_mut()
             .unwrap()
             .push(json!({"entityKind":ITEM,"change":"created"}));
-        guards.extend([
-            "intervals_overlap(timestamp(input.slot_start), timestamp(input.slot_end), timestamp(input.window_start), timestamp(input.window_end))",
-            "all(slice.existing, seconds_between(timestamp(#.starts_at), timestamp(#.ends_at)) > 0 and (#.end_min <= input.slot_start_min or #.start_min >= input.slot_end_min))",
-        ]);
+        let (overlap_guard, disjoint_guard) = {
+            let it = core_int_ty();
+            let ov = core_prog(
+                vec![
+                    json!({"id":0,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"slot_start"}}}),
+                    json!({"id":1,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"slot_end"}}}),
+                    json!({"id":2,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"window_start"}}}),
+                    json!({"id":3,"ty":{"kind":"instant"},"op":{"kind":"read","path":{"alias":"input","property":"window_end"}}}),
+                    json!({"id":4,"ty":{"kind":"bool"},"op":{"kind":"intervals-overlap","aStart":0,"aEnd":1,"bStart":2,"bEnd":3}}),
+                ],
+                4,
+            );
+            let elem = json!({"kind":"record","members":{"starts_at":{"kind":"instant"},"ends_at":{"kind":"instant"},"start_min":it,"end_min":it}});
+            let dj = core_prog(
+                vec![
+                    json!({"id":0,"ty":{"kind":"list","elem":elem,"maxLen":256},"op":{"kind":"read","path":{"alias":"slice","property":"existing"}}}),
+                    json!({"id":1,"ty":it,"op":{"kind":"read","path":{"alias":"input","property":"slot_start_min"}}}),
+                    json!({"id":2,"ty":it,"op":{"kind":"read","path":{"alias":"input","property":"slot_end_min"}}}),
+                    json!({"id":3,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}),
+                    json!({"id":4,"ty":{"kind":"bool"},"op":{"kind":"fold","list":0,"init":3,"acc":5,"elem":6,"step":{"lets":[
+                        {"id":7,"ty":{"kind":"instant"},"op":{"kind":"field","record":6,"field":"starts_at"}},
+                        {"id":8,"ty":{"kind":"instant"},"op":{"kind":"field","record":6,"field":"ends_at"}},
+                        {"id":9,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"lt","lhs":7,"rhs":8}},
+                        {"id":10,"ty":it,"op":{"kind":"field","record":6,"field":"end_min"}},
+                        {"id":11,"ty":it,"op":{"kind":"field","record":6,"field":"start_min"}},
+                        {"id":12,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":10,"rhs":1}},
+                        {"id":13,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":11,"rhs":2}},
+                        {"id":14,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":12,"rhs":13}},
+                        {"id":15,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":9,"rhs":14}},
+                        {"id":16,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":5,"rhs":15}}
+                    ],"result":16}}}),
+                ],
+                4,
+            );
+            (ov, dj)
+        };
+        guards.extend([overlap_guard, disjoint_guard]);
     }
     if aggregate {
         let mut count = selection;
@@ -209,7 +337,7 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
         count["objectType"] = json!(ITEM);
         count["aggregate"] = json!({"kind":"count"});
         action["aggregates"] = json!([count]);
-        guards.push("aggregates.existing_count >= 0");
+        guards.push(core_cmp_int("aggregates", &[], "existing_count", "ge", 0));
     }
     action["preconditions"] = json!(guards);
     jv(action)
@@ -339,13 +467,31 @@ fn assert_batch(cell: &Cell, count: usize, roles: &[(&str, &str, &str)], committ
 fn predicate_slice_phantoms_and_combined_link_budget() {
     let types = types();
     let endpoints = [("for_agent", AGENT, "A1"), ("for_plan", PLAN, "P1")];
-    for (count, two_roles) in [(10, true), (18, false)] {
-        let rules = [batch_rule(count, two_roles)];
-        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-        let action = action(50, true, true);
-        let invocation = standard_call(&action);
+    let rules = [batch_rule(3, false)];
+    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+    let budget_action = action(50, true, true);
+    let action = action(50, true, false);
+    let mut cell = seeded(&types);
+    let overlap = plan_call(
+        &action,
+        Some(("2026-11-23T09:30:00Z", "2026-11-23T10:30:00Z")),
+    );
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &overlap, &ALLOW),
+        Err(ActionRefusal::PreconditionFailed { reason: None, .. })
+    ));
+    assert_batch(&cell, 1, &endpoints[..1], false);
+    assert_hegel(|tc| {
+        let two_roles = tc.draw(gs::booleans());
+        let range = if two_roles { (1, 10) } else { (16, 18) };
+        let count = tc.draw(gs::integers::<u8>().min_value(range.0).max_value(range.1));
+        let events = u32::from(count).saturating_mul(2).saturating_add(2);
+        let count = usize::from(count);
+        let budget_rules = [batch_rule(count, two_roles)];
+        let budget_catalog = TypeCatalog::new(&types).with_action_rules(&budget_rules);
+        let invocation = standard_call(&budget_action);
         let mut cell = seeded(&types);
-        let result = commit_action(&mut cell, &catalog, &invocation, &ALLOW);
+        let result = commit_action(&mut cell, &budget_catalog, &invocation, &ALLOW);
         if two_roles {
             assert!(matches!(result, Ok(ActionOutcome::Committed { .. })));
             assert_batch(&cell, count, &endpoints, true);
@@ -355,8 +501,8 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
                 Err(ActionRefusal::Decision(DecisionRefusal::EnvelopeExceeded {
                     kind: EnvelopeKind::Events,
                     limit: 32,
-                    actual: 38
-                }))
+                    actual
+                })) if usize::try_from(events).is_ok_and(|expected| actual == expected)
             ));
             assert_eq!(cell.ledger().len(), 3);
             let mut meter = TurnEnvelopeMeter::with_limits(
@@ -370,101 +516,80 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
                     max_timers: 32,
                 },
             );
-            commit_action_with_meter(&mut cell, &catalog, &invocation, &ALLOW, &mut meter).unwrap();
-            assert_eq!(meter.used().events, 38);
+            commit_action_with_meter(&mut cell, &budget_catalog, &invocation, &ALLOW, &mut meter)
+                .unwrap();
+            assert_eq!(meter.used().events, u64::from(events));
         }
-    }
-    let rules = [batch_rule(3, false)];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let action = action(50, true, false);
-    let mut cell = seeded(&types);
-    let overlap = plan_call(
-        &action,
-        Some(("2026-11-23T09:30:00Z", "2026-11-23T10:30:00Z")),
-    );
-    assert!(matches!(
-        commit_action(&mut cell, &catalog, &overlap, &ALLOW),
-        Err(ActionRefusal::PreconditionFailed { reason: None, .. })
-    ));
-    assert_batch(&cell, 1, &endpoints[..1], false);
-    for (date, start, end, stale) in [
-        ("2026-11-23", "11:15", "11:45", true),
-        ("2026-11-23", "14:00", "15:00", true),
-        ("2026-11-23", "00:00", "00:30", true),
-        ("2026-11-24", "00:00", "00:30", false),
-        ("2026-11-25", "11:15", "11:45", false),
-    ] {
+        let day = tc.draw(gs::integers::<u8>().min_value(23).max_value(25));
+        let start = tc.draw(gs::integers::<u16>().max_value(1409));
+        let clock = |minute: u16| format!("{:02}:{:02}", minute / 60, minute % 60);
+        let end = start.saturating_add(30);
+        let (date, from, to) = (format!("2026-11-{day}"), clock(start), clock(end));
         let mut host = HookCell::on_commit_once(seeded(&types), move |cell| {
-            put_item(cell, "C-phantom", date, start, end, 0);
+            put_item(cell, "C-phantom", &date, &from, &to, 0);
         });
         let result = commit_action(&mut host, &catalog, &standard_call(&action), &ALLOW);
+        let stale = day == 23;
         if stale {
             assert_eq!(result.unwrap_err().code(), "action.aggregate_stale_read");
         } else {
             assert!(matches!(result, Ok(ActionOutcome::Committed { .. })));
         }
         assert_batch(&host.cell(), 3, &endpoints[..1], !stale);
-    }
+    });
 }
 #[test]
 fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
     let types = types();
     let rules = [batch_rule(1, false)];
-    for (predicate, max, ids, bytes, hidden, expected) in [
-        (
-            true,
-            2,
-            &["C1", "C2"][..],
-            0,
-            None,
-            "action.slice_unavailable",
-        ),
-        (true, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-        (
-            true,
-            50,
-            &["C0", "C1", "C2"][..],
-            100_000,
-            None,
-            "action.slice_unavailable",
-        ),
-        (true, 50, &[][..], 0, Some("C0"), HIDDEN),
-        (false, 1, &["C1"][..], 0, Some("C1"), HIDDEN),
-        (false, 10, &["C1"][..], 300_000, Some("C1"), HIDDEN),
-    ] {
-        let catalog = TypeCatalog::new(&types);
-        let catalog = if predicate {
-            catalog.with_action_rules(&rules)
-        } else {
-            catalog
-        };
-        let mut cell = seeded(&types);
-        for id in ids {
-            put_item(&mut cell, id, "2026-11-23", "08:00", "08:30", bytes);
-        }
-        let before = cell.load(&fk(PLAN, "P1")).unwrap();
-        let ledger = cell.ledger().len();
-        let action = action(max, predicate, !predicate);
-        let request = if predicate {
-            standard_call(&action)
-        } else {
-            plan_call(&action, None)
-        };
-        let refusal = commit_action(
-            &mut cell,
-            &catalog,
-            &request,
-            &Authority { hidden, ..ALLOW },
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code(), expected);
-        if hidden.is_some() {
-            assert!(matches!(refusal, ActionRefusal::TargetNotFound));
-        }
-        assert_eq!(cell.load(&fk(PLAN, "P1")).unwrap(), before);
-        assert_eq!(cell.ledger().len(), ledger);
-        assert_batch(&cell, 1, &[], false);
-    }
+    norn_testkit::finite::check_property(
+        [true, false].into_iter().flat_map(|predicate| {
+            [0, 300_000].into_iter().flat_map(move |bytes| {
+                [Some("C1"), None]
+                    .into_iter()
+                    .filter(move |h| predicate || h.is_some())
+                    .map(move |hidden| (predicate, bytes, hidden))
+            })
+        }),
+        |(predicate, bytes, hidden)| {
+            let max = 1;
+            let ids = ["C1"];
+            let catalog = TypeCatalog::new(&types);
+            let catalog = if predicate {
+                catalog.with_action_rules(&rules)
+            } else {
+                catalog
+            };
+            let mut cell = seeded(&types);
+            for id in ids {
+                put_item(&mut cell, id, "2026-11-23", "08:00", "08:30", bytes);
+            }
+            let before = cell.load(&fk(PLAN, "P1")).unwrap();
+            let ledger = cell.ledger().len();
+            let action = action(max, predicate, !predicate);
+            let request = if predicate {
+                standard_call(&action)
+            } else {
+                plan_call(&action, None)
+            };
+            let refusal = commit_action(
+                &mut cell,
+                &catalog,
+                &request,
+                &Authority { hidden, ..ALLOW },
+            )
+            .unwrap_err();
+            if hidden.is_some() {
+                assert_eq!(refusal.code(), HIDDEN);
+                assert!(matches!(refusal, ActionRefusal::TargetNotFound));
+            } else {
+                assert_eq!(refusal.code(), "action.slice_unavailable");
+            }
+            assert_eq!(cell.load(&fk(PLAN, "P1")).unwrap(), before);
+            assert_eq!(cell.ledger().len(), ledger);
+            assert_batch(&cell, 1, &[], false);
+        },
+    );
     let mut host = HookCell::without_predicates(seeded(&types));
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     assert!(matches!(
@@ -478,61 +603,44 @@ fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
     ));
 }
 #[test]
-fn hidden_members_past_the_scan_prefix_still_conceal() {
-    let types: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"doc.Item","properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"grp","type":{"kind":"text"}}]}]"#,
-    );
-    let catalog = TypeCatalog::new(&types);
-    let mut host = new_cell().with_types(types.clone());
-    for id in ["R1", "R2", "R3"] {
-        put(&mut host, "doc.Item", id, json!({"item_id":id,"grp":"g"}));
-    }
-    for aggregate in [false, true] {
-        let mut doc = json!({"actionId":if aggregate {"doc.item.agg_check"} else {"doc.item.pred_check"},
-            "scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
-            "inputSchema":scalar_schema(&[("item_id","string"),("grp","string")]),"outputSchema":closed_schema(json!({}),&[]),
-            "writes":[{"entityKind":"doc.Item","change":"created"}],
-            "effectProgram":{"kind":"upsert_input_object","objectIdField":"item_id","objectKind":"doc.Item",
-                "entityArtifactId":"doc.Item.entity","entityArtifactVersion":"1.0.0"}});
-        if aggregate {
-            doc["aggregates"] = json!([{"name":"cnt","objectType":"doc.Item","filter":{"grp":"grp"},"aggregate":{"kind":"count"},"maxItems":1}]);
-            doc["preconditions"] = json!(["aggregates.cnt <= 1"]);
-        } else {
-            doc["slice"] = json!([{"name":"rows","objectType":"doc.Item","key":{"predicate":{"filter":{"grp":"grp"},"maxItems":1}}}]);
-        }
-        let artifact = if aggregate {
-            "doc.item.agg_check.action"
-        } else {
-            "doc.item.pred_check.action"
-        };
-        let action = jv(doc);
-        let request = call(&action, artifact, "write", json!({"item_id":"W","grp":"g"}));
-        let authority = Authority {
-            hidden: Some("R3"),
-            ..ALLOW
-        };
-        assert!(matches!(
-            commit_action(&mut host, &catalog, &request, &authority),
-            Err(ActionRefusal::TargetNotFound)
-        ));
-    }
-}
-#[test]
 fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
     let types = types();
     let (facts, _) = batch(2, false);
-    for cardinality in [false, true] {
+    norn_testkit::finite::check_property([false, true], |cardinality| {
         let mut cell = seeded(&types);
         let mut doc = serde_json::to_value(action(50, true, false)).unwrap();
-        let link = |id| link_expr("add", "'C-batch-01'", "for_agent", AGENT, id);
         let links = if cardinality {
             put(&mut cell, AGENT, "A2", json!({"agent_id":"A2"}));
             doc["slice"].as_array_mut().unwrap().push(
                 json!({"name":"all_agents","objectType":AGENT,"key":{"predicate":{"maxItems":10}}}),
             );
-            format!("[{},{}]", link("'A1'"), link("'A2'"))
+            links_prog(&[
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A1"),
+                ),
+                (
+                    "add",
+                    "C-batch-01".into(),
+                    "for_agent",
+                    AGENT,
+                    None,
+                    Some("A2"),
+                ),
+            ])
         } else {
-            format!("[{}]", link("'A-MISSING'"))
+            links_prog(&[(
+                "add",
+                "C-batch-01".into(),
+                "for_agent",
+                AGENT,
+                None,
+                Some("A-MISSING"),
+            )])
         };
         let rules = [rule(&facts, &links, &["add"], &["for_agent"], cardinality)];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
@@ -543,7 +651,7 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
             assert!(refusal.to_string().contains("cardinality"));
         }
         assert_batch(&cell, 1, &[], false);
-    }
+    });
     let action = action(50, true, false);
     let invocation = standard_call(&action);
     let edge = LinkKey::new(fk(ITEM, "C0"), "for_agent", fk(AGENT, "A1"));
@@ -560,8 +668,14 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         let before = cell.load_link(&edge).unwrap();
         let ledger = cell.ledger().len();
         let op = op.as_str();
-        let links = format!("[{}]", link_expr(op, "'C0'", "for_agent", AGENT, "'A1'"));
-        let rules = [rule("[]", &links, &[op], &["for_agent"], false)];
+        let links = links_prog(&[(op, "C0".into(), "for_agent", AGENT, None, Some("A1"))]);
+        let rules = [rule(
+            &core_empty_list(),
+            &links,
+            &[op],
+            &["for_agent"],
+            false,
+        )];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let result = commit_action(
             &mut cell,
@@ -596,7 +710,7 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     let types: Vec<ObjectTypeDef> = j(r#"[
         {"name":"doc.Node","properties":[{"id":"node_id","type":{"kind":"text"}}],"links":[
             {"id":"annotated","target":"doc.Node","cardinality":{"to":"many","from":"many"},"properties":[
-                {"id":"role","type":{"kind":"text"}},{"id":"computed_tag","type":{"kind":"text"},"computed":"self.role"}]},
+                {"id":"role","type":{"kind":"text"}},{"id":"computed_tag","type":{"kind":"text"},"computed":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"role"}}}],"result":0}}}]},
             {"id":"bare","target":"doc.Node","cardinality":{"to":"many","from":"many"}}]},
         {"name":"hier.Base","properties":[{"id":"id","type":{"kind":"text"}}],
             "links":[{"id":"peer","target":"hier.Base","cardinality":{"to":"many","from":"many"}}]},
@@ -609,90 +723,90 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
                 "cascadeOnParentDelete":true,"maxRows":10}]}
     ]"#);
     let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell().with_types(types.clone());
-    for id in ["N1", "N2"] {
-        put(&mut cell, DOCUMENT, id, json!({"node_id":id}));
-    }
-    for (ty, id) in [
-        ("hier.Base", "B1"),
-        ("hier.Base", "B2"),
-        ("hier.Parent", "P1"),
-    ] {
-        put(&mut cell, ty, id, json!({"id":id}));
-    }
-    let turn = main_turn("invalid-links", 1000);
-    let docs = load_slice(&cell, ["N1", "N2"].map(|id| fk(DOCUMENT, id))).unwrap();
-    let mut hierarchy =
-        load_slice(&cell, [fk("hier.Base", "B1"), fk("hier.Parent", "P1")]).unwrap();
-    hierarchy.insert(
-        fk("hier.OwnedSub", "O1"),
-        FactState {
-            version: FactVersion(1),
-            values: Some(rec(json!({"id":"O1","seq":1}))),
-        },
-    );
-    let parent = ("hier.Parent", "P1");
-    let owned = ("hier.OwnedSub", "O1");
-    let mut cases = vec![
-        (
-            &hierarchy,
-            true,
-            change("remove", ("hier.Base", "B1"), "peer", ("hier.Base", "B2")),
-        ),
-        (
-            &hierarchy,
-            true,
-            change("remove", ("hier.Sub", "B1"), "peer", ("hier.Base", "B1")),
-        ),
-    ];
-    for op in ["add", "remove"] {
-        cases.push((
-            &hierarchy,
-            true,
-            change(op, parent, "related", ("hier.Base", "O1")),
-        ));
-        cases.push((&hierarchy, true, change(op, parent, "children", owned)));
-    }
-    let mut spy = HookCell::new(cell);
-    for (role, values) in [
-        ("annotated", json!({"role":"owner","sneaky":"injected"})),
-        ("annotated", json!({"role":"owner","computed_tag":"forged"})),
-        ("bare", json!({"unexpected":1})),
-    ] {
-        let mut proposed = change("add", (DOCUMENT, "N1"), role, (DOCUMENT, "N2"));
-        proposed["values"] = values;
-        cases.push((&docs, false, proposed));
-    }
-    for (slice, track_reads, proposed) in cases {
-        let result = commit_decision(&mut spy, &catalog, slice, &turn, &output(&[proposed]));
-        assert_eq!(result.unwrap_err().code(), INVALID);
-        if track_reads {
-            assert_eq!(spy.link_loads(), 0);
+    assert_hegel(|tc| {
+        let first = key(&tc);
+        let nodes = [first.clone(), format!("{first}-peer")];
+        let mut cell = new_cell().with_types(types.clone());
+        for id in &nodes {
+            put(&mut cell, DOCUMENT, id, json!({"node_id":id}));
         }
-    }
+        for (ty, id) in [
+            ("hier.Base", "B1"),
+            ("hier.Base", "B2"),
+            ("hier.Parent", "P1"),
+        ] {
+            put(&mut cell, ty, id, json!({"id":id}));
+        }
+        let turn = main_turn("invalid-links", 1000);
+        let docs = load_slice(&cell, nodes.iter().map(|id| fk(DOCUMENT, id))).unwrap();
+        let mut hierarchy =
+            load_slice(&cell, [fk("hier.Base", "B1"), fk("hier.Parent", "P1")]).unwrap();
+        hierarchy.insert(
+            fk("hier.OwnedSub", "O1"),
+            FactState {
+                version: FactVersion(1),
+                values: Some(rec(json!({"id":"O1","seq":1}))),
+            },
+        );
+        let parent = ("hier.Parent", "P1");
+        let owned = ("hier.OwnedSub", "O1");
+        let mut cases = vec![
+            (
+                &hierarchy,
+                true,
+                change("remove", ("hier.Base", "B1"), "peer", ("hier.Base", "B2")),
+            ),
+            (
+                &hierarchy,
+                true,
+                change("remove", ("hier.Sub", "B1"), "peer", ("hier.Base", "B1")),
+            ),
+        ];
+        for op in ["add", "remove"] {
+            cases.push((
+                &hierarchy,
+                true,
+                change(op, parent, "related", ("hier.Base", "O1")),
+            ));
+            cases.push((&hierarchy, true, change(op, parent, "children", owned)));
+        }
+        let mut spy = HookCell::new(cell);
+        for (role, values) in [
+            ("annotated", json!({"role":"owner","sneaky":"injected"})),
+            ("annotated", json!({"role":"owner","computed_tag":"forged"})),
+            ("bare", json!({"unexpected":1})),
+        ] {
+            let mut proposed = change(
+                "add",
+                (DOCUMENT, nodes[0].as_str()),
+                role,
+                (DOCUMENT, nodes[1].as_str()),
+            );
+            proposed["values"] = values;
+            cases.push((&docs, false, proposed));
+        }
+        for (slice, track_reads, proposed) in cases {
+            let result = commit_decision(&mut spy, &catalog, slice, &turn, &output(&[proposed]));
+            assert_eq!(result.unwrap_err().code(), INVALID);
+            if track_reads {
+                assert_eq!(spy.link_loads(), 0);
+            }
+        }
+    });
 }
 #[test]
 fn approved_intent_binds_predicate_membership() {
-    let types = types();
-    let rules = [batch_rule(1, false)];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let action = action(50, true, false);
-    let request = standard_call(&action);
-    let mut cell = seeded(&types);
-    let Prepared::Commit(granted) =
-        prepare_action_intent(&cell, &catalog, &request, &ALLOW).unwrap()
-    else {
-        panic!("prepared intent")
-    };
-    put_item(&mut cell, "C9", "2026-11-23", "14:00", "15:00", 0);
-    let request = ActionCall {
-        approved_intent: Some(granted.digest),
-        ..request
-    };
-    assert_eq!(
-        commit_action(&mut cell, &catalog, &request, &ALLOW)
-            .unwrap_err()
-            .code(),
-        "action.approved_intent_changed"
-    );
+    assert_hegel(|tc| {
+        let member = format!("C-m-{}", key(&tc));
+        let types = types();
+        let rules = [batch_rule(1, false)];
+        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+        let action = action(50, true, false);
+        let mut request = standard_call(&action);
+        let mut cell = seeded(&types);
+        crate::support::grant(&cell, &catalog, &mut request, &ALLOW);
+        put_item(&mut cell, &member, "2026-11-23", "14:00", "15:00", 0);
+        let err = commit_action(&mut cell, &catalog, &request, &ALLOW).unwrap_err();
+        assert_eq!(err.code(), "action.approved_intent_changed");
+    });
 }

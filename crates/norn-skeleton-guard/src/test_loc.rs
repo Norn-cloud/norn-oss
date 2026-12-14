@@ -15,11 +15,11 @@
 //! - A package with test lines and no ceiling fails closed (`test-loc-unrecorded`).
 //! - Measured against the base's baseline, an entry the base lacks must equal
 //!   the package's measured test LOC (`test-loc-new-entry-inexact`), and
-//!   `norn-guard check --only baseline-shrink-only` refuses it for a package that exists on
+//!   `norn-gate check --only baseline-shrink-only` refuses it for a package that exists on
 //!   the base.
 //! - A package below its ceiling passes, so a cleanup PR needs no gated edit;
 //!   the saved lines stay available to that package until a PR lowers the
-//!   ceiling. `norn-guard check --only baseline-shrink-only` refuses any raised ceiling.
+//!   ceiling. `norn-gate check --only baseline-shrink-only` refuses any raised ceiling.
 //!
 //! # What counts as a test line
 //!
@@ -414,7 +414,7 @@ pub fn check_test_loc(
 #[must_use]
 pub fn test_loc_baseline_json(rust: &TestLoc, ts: &TestLoc) -> serde_json::Value {
     serde_json::json!({
-        "_comment": "Shrink-only per-package test LOC ceilings keyed by package name (src/test_loc.rs). Tests are a budget: a package may not exceed its ceiling, ceilings may only shrink, and only packages absent on the base may gain an entry, at exactly their measured test LOC (CI: norn-guard check --only baseline-shrink-only).",
+        "_comment": "Shrink-only per-package test LOC ceilings keyed by package name (src/test_loc.rs). Tests are a budget: a package may not exceed its ceiling, ceilings may only shrink, and only packages absent on the base may gain an entry, at exactly their measured test LOC (CI: norn-gate check --only baseline-shrink-only).",
         "rust": rust,
         "ts": ts,
     })

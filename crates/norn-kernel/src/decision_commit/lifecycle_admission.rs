@@ -3,12 +3,10 @@
 //! and its guards on fire.
 //! Split from `decision_commit` to keep that module within its LOC ceiling.
 
-use std::collections::BTreeMap;
-
-use norn_expr::{TurnFuel, Value as ExprValue};
+use norn_expr::TurnFuel;
 use norn_ir::{FiringRefusal, PropertyId, Transition, TransitionId};
 
-use super::{DecisionRefusal, TypeCatalog, expr_value, guard_holds};
+use super::{DecisionRefusal, TypeCatalog};
 use crate::cell_host::{FactKey, JsonObject, JsonValue};
 
 /// Fill declared defaults for lifecycle properties without requiring their
@@ -148,30 +146,27 @@ pub(crate) fn check_guards<X>(
         guard: guard.to_owned(),
         reason,
     };
-    let object = values
-        .iter()
-        .map(|(name, value)| expr_value(value).map(|value| (name.clone(), value)))
-        .collect::<Result<BTreeMap<_, _>, _>>();
-    let context = match object {
-        Ok(object) => ExprValue::object([("self", ExprValue::Object(object))]),
-        Err(reason) => {
-            let first = declared.guards.first().map_or("", |guard| guard.as_str());
-            return Err(guard_error(first, reason));
-        }
-    };
-    let mut transition_budget = norn_expr::EvaluationBudget::default().units();
     for guard in &declared.guards {
-        match guard_holds(guard.as_str(), &context, fuel, &mut transition_budget) {
+        let fingerprint = norn_checker::lifecycle_guard::fingerprint(guard)
+            .unwrap_or_else(|_| "invalid-core-guard".to_owned());
+        let core = norn_checker::lifecycle_guard::admit(guard)
+            .map_err(|reason| guard_error(&fingerprint, reason))?;
+        let units = core.report().cost_bound;
+        fuel.charge(units)
+            .map_err(|error| guard_error(&fingerprint, error.to_string()))?;
+        let mut work = units;
+        match norn_checker::lifecycle_guard::evaluate_admitted_runtime_row(&core, values, &mut work)
+        {
             Ok(true) => {}
             Ok(false) => {
                 return Err(DecisionRefusal::GuardFalse {
                     diagnostic,
                     key: key.clone(),
                     transition: declared.id.as_str().to_owned(),
-                    guard: guard.as_str().to_owned(),
+                    guard: fingerprint,
                 });
             }
-            Err(reason) => return Err(guard_error(guard.as_str(), reason)),
+            Err(reason) => return Err(guard_error(&fingerprint, reason)),
         }
     }
     Ok(())
@@ -180,23 +175,38 @@ pub(crate) fn check_guards<X>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use serde_json::json;
     #[test]
     fn guards_share_fuel() -> Result<(), serde_json::Error> {
-        let mut transition: Transition = serde_json::from_str(
-            r#"{"id":"close","from":["open"],"to":"closed","guards":["true"]}"#,
-        )?;
-        let key = FactKey::new("test.Item", "one");
-        let values = JsonObject::new();
-        let mut probe = TurnFuel::default();
-        assert!(check_guards::<()>(&key, &values, &transition, &mut probe).is_ok());
-        transition.guards.extend(transition.guards.first().cloned());
-        let mut fuel = TurnFuel::new(probe.spent());
-        assert!(matches!(
-            check_guards::<()>(&key, &values, &transition, &mut fuel),
-            Err(DecisionRefusal::GuardError { reason, .. }) if reason.contains("budget exhausted")
-        ));
-        assert_eq!(fuel.remaining(), 0);
+        norn_testkit::finite::check_oracle(1..=8, |count| -> Result<(), serde_json::Error> {
+            let guard: norn_ir::v2::core::CoreProgram = serde_json::from_value(json!({
+                "params": [], "body": { "lets": [{ "id": 0, "ty": {"kind": "bool"},
+                "op": {"kind": "const", "value": {"kind": "bool", "value": true}} }], "result": 0 }
+            }))?;
+            let mut transition = Transition {
+                id: TransitionId("close".to_owned()),
+                from: vec!["open".to_owned()],
+                to: "closed".to_owned(),
+                guards: vec![guard; count],
+                trigger: None,
+                guard_refusal_code: None,
+                mode: None,
+                compensated_by: None,
+                description: None,
+            };
+            let key = FactKey::new("test.Item", "one");
+            let values = JsonObject::new();
+            let mut probe = TurnFuel::default();
+            assert!(check_guards::<()>(&key, &values, &transition, &mut probe).is_ok());
+            transition.guards.extend(transition.guards.first().cloned());
+            let mut fuel = TurnFuel::new(probe.spent());
+            assert!(matches!(
+                check_guards::<()>(&key, &values, &transition, &mut fuel),
+                Err(DecisionRefusal::GuardError { reason, .. }) if reason.contains("budget exhausted")
+            ));
+            assert_eq!(fuel.remaining(), 0);
+            Ok(())
+        })?;
         Ok(())
     }
 }

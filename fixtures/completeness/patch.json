@@ -1,0 +1,44 @@
+{
+  "runRef": "patch",
+  "profileRevision": "patch-1",
+  "bindingRevision": "patch-mapping-1",
+  "assertion": {
+    "requirementId": "sample",
+    "assertionId": "patch",
+    "source": {
+      "locator": "fixture/sample",
+      "revision": "1",
+      "license": "Apache-2.0"
+    },
+    "applicability": "applicable",
+    "rationale": "Reviewed synthetic control",
+    "analysis": "transaction_effect",
+    "trigger": "demo.seed",
+    "effect": "demo.patch",
+    "keys": [
+      "subject"
+    ],
+    "cardinality": "exactly_one",
+    "sources": [
+      "demo.Item"
+    ],
+    "deadlineCommit": 0,
+    "remediation": "Check original effects against the triggering version."
+  },
+  "binding": {
+    "requirementId": "sample",
+    "assertionId": "patch",
+    "implementationIds": [
+      "demo.seed",
+      "demo.patch"
+    ],
+    "missingBindings": [],
+    "pathRefs": [
+      "demo.seed/demo.patch"
+    ],
+    "guardRefs": [],
+    "policyRefs": [],
+    "opaqueEdges": []
+  },
+  "rows": null
+}

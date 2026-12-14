@@ -357,7 +357,68 @@
         "type": "object"
       },
       "preconditions": [
-        "len(contact_id) > 0"
+        {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "contact_id"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "arg": 0,
+                  "fun": "len",
+                  "kind": "un"
+                },
+                "ty": {
+                  "hi": 65536,
+                  "kind": "int",
+                  "lo": 0
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "int",
+                    "value": 0
+                  }
+                },
+                "ty": {
+                  "hi": 0,
+                  "kind": "int",
+                  "lo": 0
+                }
+              },
+              {
+                "id": 3,
+                "op": {
+                  "fun": "gt",
+                  "kind": "bin",
+                  "lhs": 1,
+                  "rhs": 2
+                },
+                "ty": {
+                  "kind": "bool"
+                }
+              }
+            ],
+            "result": 3
+          },
+          "params": []
+        }
       ],
       "scopeRequired": [
         "orgId",

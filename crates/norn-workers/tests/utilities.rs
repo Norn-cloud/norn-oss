@@ -1,231 +1,194 @@
 use std::collections::BTreeSet;
 
 use ed25519_dalek::SigningKey;
+use hegel::generators as gs;
 use jiff::civil::{Date, Weekday};
-use norn_workers::{
-    media::archive::{self, ArchiveFormat, Member},
-    utilities::{
-        calendar::{self, BusinessCalendar, HijriDate},
-        entity::{Entity, Index},
-        evidence::{self, Signing, Verification},
-        invoice::{self, QrInvoice, Rounding},
-        pii::{self, Kind, Treatment},
-        reconcile::{self, Line},
-        render::{self, Bilingual, Format, Report, ReportRow},
-    },
-};
+use norn_workers::media::archive::{self, ArchiveFormat as AF, Member};
+use norn_workers::utilities::calendar::{self, BusinessCalendar, HijriDate};
+use norn_workers::utilities::entity::{Entity, Index};
+use norn_workers::utilities::evidence::{self, Signing, Verification};
+use norn_workers::utilities::invoice::{self, QrInvoice, Rounding};
+use norn_workers::utilities::pii::{self, Kind as K, Treatment};
+use norn_workers::utilities::reconcile::{self, Line};
+use norn_workers::utilities::render::{self, Bilingual, Format, Report, ReportRow};
 
-#[test]
-fn pii_join_keys_ignore_display_separators_and_arabic_digits() {
-    let key = [73_u8; 32];
-    let input = "a@b.test +1-212-555-0101, 4111 1111 1111 1111, GB82 WEST 1234 5698 7654 32. SSN: 123-45-6789";
-    let tokenized = pii::scrub(input, Treatment::Tokenize(&key)).expect("tokenization");
-    let repeated = pii::scrub(input, Treatment::Tokenize(&key)).expect("same key");
-    assert_eq!(tokenized, repeated);
-    let kinds: Vec<_> = tokenized
-        .findings
-        .iter()
-        .map(|finding| finding.kind)
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            Kind::Email,
-            Kind::Phone,
-            Kind::Pan,
-            Kind::Iban,
-            Kind::NationalId
-        ]
-    );
-    let normalized = pii::scrub("٤١١١١١١١١١١١١١١١", Treatment::Tokenize(&key)).expect("Arabic PAN");
-    let pan = tokenized
-        .findings
-        .iter()
-        .find(|finding| finding.kind == Kind::Pan)
-        .expect("PAN");
-    assert_eq!(
-        normalized.findings.first().expect("joined PAN").join_key,
-        pan.join_key
-    );
-    let iban = tokenized
-        .findings
-        .iter()
-        .find(|finding| finding.kind == Kind::Iban)
-        .expect("IBAN");
+#[hegel::test(crate::hegel_cases(16))]
+fn pii_join_keys_ignore_display_separators_and_arabic_digits(tc: hegel::TestCase) {
+    let key: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
+    let suffix = tc.draw(gs::from_regex("[a-z]{1,16}"));
+    let txt = "a@b.test +1-212-555-0101, 4111 1111 1111 1111, GB82 WEST 1234 5698 7654 32. SSN: 123-45-6789";
+    let scrub = |s: &str| pii::scrub(s, Treatment::Tokenize(&key)).expect("tok");
+    let tok = scrub(txt);
+    assert_eq!(tok, scrub(txt));
+    let kinds: Vec<_> = tok.findings.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [K::Email, K::Phone, K::Pan, K::Iban, K::NationalId]);
+    let (pan, iban) = (&tok.findings[2], &tok.findings[3]);
+    assert_eq!(scrub("٤١١١١١١١١١١١١١١١").findings[0].join_key, pan.join_key);
     assert!(iban.replacement.parse::<iban::Iban>().is_ok());
-    assert!(!tokenized.text.contains("4111 1111 1111 1111"));
-    for (input, expected) in [
-        ("4111 1111 1111 1111 43", "[Pan] 43"),
-        ("4111 1111 1111 1112", "4111 1111 1111 1112"),
-        ("4111111111111111", "[Pan]"),
-        ("Phone: 212-555-0123 415-555-0167", "Phone: [Phone] [Phone]"),
-        (
-            "Phone: 1234567890123456 2125550123",
-            "Phone: 1234567890123456 [Phone]",
-        ),
-        ("4111 1111 1111 1111 5555 5555 5555 4444", "[Pan] [Pan]"),
-        ("(212) 555-0123@example.test", "[Phone]"),
-    ] {
-        let scrubbed = pii::scrub(input, Treatment::Redact).expect("redaction");
-        assert_eq!(scrubbed.text, expected);
-    }
+    assert!(!tok.text.contains("4111 1111 1111 1111"));
+    let raw = format!("{suffix} 4111 1111 1111 1111 5555 5555 5555 4444");
+    let red = pii::scrub(&raw, Treatment::Redact).expect("redact").text;
+    assert_eq!(red, format!("{suffix} [Pan] [Pan]"));
 }
 
-#[test]
-fn solve_exact_groups_and_subset_amounts() {
-    let line = |id: &str, amount| Line {
+#[hegel::test(crate::hegel_cases(16))]
+fn solve_exact_groups_and_subset_amounts(tc: hegel::TestCase) {
+    let target = tc.draw(crate::ints::<u32>(0, 31));
+    let scale = tc.draw(crate::ints::<u32>(1, 99));
+    let mk = |(id, n): (&str, u32)| Line {
         id: id.into(),
-        amount,
+        amount: n.saturating_mul(scale),
     };
-    let invoices = [("i1", 31), ("i2", 53), ("i3", 17), ("i4", 7), ("i5", 72)]
-        .map(|(id, amount)| line(id, amount));
-    let payments = ["p1", "p2", "p3", "p4", "p5", "p6"]
-        .into_iter()
-        .zip([27, 57, 10, 7, 72, 7])
-        .map(|(id, amount)| line(id, amount))
-        .collect::<Vec<_>>();
-    let report = reconcile::reconcile(&invoices, &payments, 0).expect("reconciliation");
-    assert_eq!(report.optimality.matched_minor_units, 180);
-    assert_eq!(report.optimality.groups, 4);
-    assert_eq!(report.net_variance, 0);
-    assert_eq!(report.unmatched_invoices, []);
-    let group_sizes: BTreeSet<_> = report
-        .matches
-        .iter()
-        .map(|group| (group.invoices.len(), group.payments.len()))
-        .collect();
-    assert!(group_sizes.contains(&(2, 2)) && group_sizes.contains(&(1, 2)));
-    let reversed: Vec<_> = invoices.iter().rev().cloned().collect();
-    assert_eq!(
-        reconcile::reconcile(&reversed, &payments, 0).expect("same sorted model"),
-        report
-    );
-
-    let amounts = [line("a", 9), line("b", 6), line("c", 5)];
-    for (target, total) in [(0, 0), (12, 11), (15, 15), (30, 20)] {
-        let subset = reconcile::subset_sum(&amounts, target).expect("subset");
-        assert_eq!(subset.amount, total);
-        assert_eq!(subset.residual, u64::from(target).saturating_sub(total));
-    }
-}
-
-#[test]
-fn pack_is_reproducible_and_rejects_modified_members() {
-    let key = SigningKey::from_bytes(&[11; 32]);
-    let verifying_key = key.verifying_key();
-    let members = [("z.txt", b"one"), ("a.txt", b"two")].map(|(name, bytes)| Member {
-        name: name.into(),
-        bytes: bytes.to_vec(),
-    });
-    let reversed: Vec<_> = members.iter().rev().cloned().collect();
-    let signed = evidence::pack(&members, Signing::Ed25519(&key)).expect("signed ZIP");
-    assert_eq!(
-        evidence::pack(&reversed, Signing::Ed25519(&key)).expect("reordered ZIP"),
-        signed
-    );
-    assert!(evidence::verify(&signed.bytes, Verification::Ed25519(&verifying_key)).is_ok());
-    let mut altered = archive::unpack(&signed.bytes, ArchiveFormat::Zip)
-        .expect("read pack")
-        .value;
-    altered
-        .iter_mut()
-        .find(|member| member.name == "z.txt")
-        .expect("artifact")
-        .bytes
-        .push(0);
-    let tampered = archive::pack(&altered, ArchiveFormat::Zip).expect("modified ZIP");
-    assert!(evidence::verify(&tampered.bytes, Verification::Ed25519(&verifying_key)).is_err());
-    let unsigned = evidence::pack(&members, Signing::Unsigned).expect("unsigned ZIP");
-    assert!(evidence::verify(&unsigned.bytes, Verification::Unsigned).is_ok());
-    assert!(evidence::verify(&unsigned.bytes, Verification::Ed25519(&verifying_key)).is_err());
-}
-
-#[test]
-fn bilingual_rank_vat_date_and_qr() {
-    let entities = [
-        ("1", "المورد ١٢ / Blue Parts"),
-        ("2", "Blue Cars"),
-        ("3", "Unrelated"),
+    let inv = [("i1", 31), ("i2", 53), ("i3", 17), ("i4", 7), ("i5", 72)].map(mk);
+    let raw_pay = [
+        ("p1", 27),
+        ("p2", 57),
+        ("p3", 10),
+        ("p4", 7),
+        ("p5", 72),
+        ("p6", 7),
     ];
-    let index = Index::new(entities.map(|(id, name)| Entity { id, name })).expect("index");
-    let ranked = index.rank("المورد 12 Blue Parts", 5);
-    assert_eq!(ranked.first().expect("rank").id, "1");
-    assert_eq!(
-        invoice::vat(1005, 1000, Rounding::HalfEven).expect("half even"),
-        100
-    );
-    assert_eq!(
-        invoice::vat(-1005, 1000, Rounding::HalfUp).expect("half up"),
-        -101
-    );
+    let pay = raw_pay.map(mk);
+    let rep = reconcile::reconcile(&inv, &pay, 0).expect("reconcile");
+    let opt = (rep.optimality.matched_minor_units, rep.optimality.groups);
+    assert_eq!(opt, (u64::from(scale).saturating_mul(180), 4));
+    assert_eq!((rep.net_variance, rep.unmatched_invoices.len()), (0, 0));
+    let rev: Vec<_> = inv.iter().rev().cloned().collect();
+    assert_eq!(reconcile::reconcile(&rev, &pay, 0).expect("rev"), rep);
+    let amts = [("a", 9), ("b", 6), ("c", 5)].map(mk);
+    let tgt = target.saturating_mul(scale);
+    let sum_of = |m: usize| -> u32 {
+        (0..3)
+            .filter(|i| m & (1 << i) != 0)
+            .map(|i| amts[i].amount)
+            .sum()
+    };
+    let best = (0..8).map(sum_of).filter(|v| *v <= tgt).max().unwrap_or(0);
+    let sub = reconcile::subset_sum(&amts, tgt).expect("subset");
+    let want = (u64::from(best), u64::from(tgt.saturating_sub(best)));
+    assert_eq!((sub.amount, sub.residual), want);
+}
 
-    let date = Date::new(2025, 3, 1).expect("Gregorian date");
-    let hijri = HijriDate::from_gregorian(date).expect("Hijri date");
-    assert_eq!((hijri.year, hijri.month, hijri.day), (1446, 9, 1));
-    assert_eq!(hijri.to_gregorian().expect("round trip"), date);
-    let calendar = BusinessCalendar {
-        weekend: vec![Weekday::Friday, Weekday::Saturday],
+#[hegel::test(crate::hegel_cases(16))]
+fn pack_is_reproducible_and_rejects_modified_members(tc: hegel::TestCase) {
+    let seed: [u8; 32] = tc.draw(gs::arrays(gs::integers::<u8>()));
+    let byte = tc.draw(gs::integers::<u8>());
+    let key = SigningKey::from_bytes(&seed);
+    let (vk, sgn) = (key.verifying_key(), Signing::Ed25519(&key));
+    let ver = Verification::Ed25519(&vk);
+    let mk = |(name, b): (&str, &[u8])| Member {
+        name: name.into(),
+        bytes: b.to_vec(),
+    };
+    let mem = [("z.txt", b"one".as_slice()), ("a.txt", b"two")].map(mk);
+    let rev: Vec<_> = mem.iter().rev().cloned().collect();
+    let signed = evidence::pack(&mem, sgn).expect("pack");
+    assert_eq!(evidence::pack(&rev, sgn).expect("rev"), signed);
+    assert!(evidence::verify(&signed.bytes, ver).is_ok());
+    let mut alt = archive::unpack(&signed.bytes, AF::Zip).expect("u").value;
+    alt.iter_mut()
+        .find(|m| m.name == "z.txt")
+        .expect("m")
+        .bytes
+        .push(byte);
+    let bad = archive::pack(&alt, AF::Zip).expect("bad");
+    assert!(evidence::verify(&bad.bytes, ver).is_err());
+    let plain = evidence::pack(&mem, Signing::Unsigned).expect("unsigned");
+    assert!(evidence::verify(&plain.bytes, Verification::Unsigned).is_ok());
+    assert!(evidence::verify(&plain.bytes, ver).is_err());
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn bilingual_rank_vat_date_and_qr(tc: hegel::TestCase) {
+    let n = tc.draw(crate::ints::<i64>(1, 9999));
+    let day = tc.draw(crate::ints::<i8>(1, 27));
+    let count = tc.draw(crate::ints::<usize>(1, 3));
+    let tag = tc.draw(gs::from_regex("[a-z]{1,12}"));
+    let sup = format!("المورد ١٢ / Blue Parts {tag}");
+    let idx = Index::new(
+        [("1", sup.as_str()), ("2", "Blue Cars"), ("3", "Unrelated")]
+            .map(|(id, name)| Entity { id, name }),
+    )
+    .expect("index");
+    let q = format!("المورد 12 Blue Parts {tag}");
+    assert_eq!(idx.rank(&q, 5)[0].id, "1");
+    let net = n.saturating_mul(10).saturating_add(5);
+    let even = invoice::vat(net, 1000, Rounding::HalfEven).expect("even");
+    let up = invoice::vat(net.saturating_neg(), 1000, Rounding::HalfUp).expect("up");
+    let want = (
+        n.saturating_add(n % 2),
+        n.saturating_neg().saturating_sub(1),
+    );
+    assert_eq!((even, up), want);
+    let date = Date::new(2025, 3, day).expect("date");
+    let hijri = HijriDate::from_gregorian(date).expect("h");
+    assert_eq!(hijri.to_gregorian().expect("g"), date);
+    let weekend = vec![Weekday::Friday, Weekday::Saturday];
+    let cal = BusinessCalendar {
+        weekend,
         holidays: BTreeSet::new(),
     };
-    assert_eq!(
-        calendar
-            .add_business_days(date, 1)
-            .expect("next business day")
-            .to_string(),
-        "2025-03-02"
-    );
-    let occurrences =
-        calendar::expand_recurrence("DTSTART:20250301T090000Z\nRRULE:FREQ=MONTHLY;COUNT=3", 3)
-            .expect("recurrence");
-    assert_eq!(occurrences.occurrences.len(), 3);
-    let overlap = calendar::expand_recurrence(
-        "DTSTART:20250301T090000Z\nRRULE:FREQ=MONTHLY;COUNT=3\nRDATE:20250301T090000Z",
-        3,
-    )
-    .expect("overlap");
-    assert_eq!(overlap.occurrences, occurrences.occurrences);
-    assert_eq!(overlap.completeness, calendar::Completeness::Complete);
-    let dates = calendar::expand_recurrence("DTSTART:20250301T090000Z\nRDATE:20250401T090000Z", 2)
-        .expect("DTSTART and RDATE");
-    assert_eq!(
-        Some(dates.occurrences.as_slice()),
-        occurrences.occurrences.get(..2)
-    );
-
-    let invoice = QrInvoice {
-        seller: "متجر",
+    let mut next = date.tomorrow().expect("next");
+    while cal.weekend.contains(&next.weekday()) {
+        next = next.tomorrow().expect("next");
+    }
+    assert_eq!(cal.add_business_days(date, 1).expect("bday"), next);
+    let rule = format!("DTSTART:20250301T090000Z\nRRULE:FREQ=MONTHLY;COUNT={count}");
+    let plain = calendar::expand_recurrence(&rule, 3).expect("rec");
+    let rdate = format!("{rule}\nRDATE:20250301T090000Z");
+    let ov = calendar::expand_recurrence(&rdate, 3).expect("ov");
+    assert_eq!(plain.occurrences.len(), count);
+    assert_eq!(ov.occurrences, plain.occurrences);
+    assert_eq!(ov.completeness, calendar::Completeness::Complete);
+    let seller = format!("متجر {tag}");
+    let inv = QrInvoice {
+        seller: &seller,
         vat_number: "300000000000003",
-        issued_at: "2025-03-01T10:00:00Z".parse().expect("ISO time"),
+        issued_at: "2025-03-01T10:00:00Z".parse().expect("iso"),
         gross_total: "11.50",
         vat_total: "1.50",
     };
-    let qr = invoice.encode(&[]).expect("invoice TLV");
-    let tags = invoice::decode_tlv(&qr).expect("decoded QR");
-    assert_eq!(tags.first().expect("seller tag").value, "متجر".as_bytes());
-    assert_eq!(invoice::encode_tlv(&tags).expect("re-encoded QR"), qr);
-    assert!(
-        invoice::qr_svg(&qr)
-            .expect("QR symbol")
-            .bytes
-            .starts_with(b"<?xml")
-    );
+    let qr = inv.encode(&[]).expect("tlv");
+    let tags = invoice::decode_tlv(&qr).expect("dec");
+    assert_eq!(tags[0].value, seller.as_bytes());
+    assert_eq!(invoice::encode_tlv(&tags).expect("re"), qr);
+    let svg = invoice::qr_svg(&qr).expect("svg").bytes;
+    assert!(svg.starts_with(b"<?xml"));
 }
 
-#[test]
-fn report_escapes_text_and_marks_arabic_as_rtl() {
-    let bilingual = |en: &str, ar: &str| Bilingual {
-        en: en.into(),
-        ar: ar.into(),
+#[hegel::test(crate::hegel_cases(16))]
+fn report_html_escapes_every_text_and_marks_arabic_as_rtl(tc: hegel::TestCase) {
+    let text = || gs::from_regex(r#"[a-z<>&"' فاتورة١٠]{0,12}"#);
+    let pair = || hegel::tuples!(text(), text());
+    let title = tc.draw(pair());
+    let rows = tc.draw(gs::vecs(hegel::tuples!(pair(), pair())).max_size(4));
+    let bi = |(en, ar): &(String, String), blank: bool| Bilingual {
+        en: if blank { String::new() } else { en.clone() },
+        ar: if blank { String::new() } else { ar.clone() },
     };
-    let report = Report {
-        title: bilingual("<script>", "فاتورة"),
-        rows: vec![ReportRow {
-            label: bilingual("Total", "الإجمالي"),
-            value: bilingual("10.00", "١٠٫٠٠"),
-        }],
+    let html = |blank: bool| {
+        let rows = rows.iter().map(|(l, v)| ReportRow {
+            label: bi(l, blank),
+            value: bi(v, blank),
+        });
+        let rep = Report {
+            title: bi(&title, blank),
+            rows: rows.collect(),
+        };
+        String::from_utf8(render::report(&rep, Format::Html).expect("html").bytes).expect("utf8")
     };
-    let output = render::report(&report, Format::Html).expect("invoice HTML");
-    let html = String::from_utf8(output.bytes).expect("UTF-8");
-    assert!(html.contains("&lt;script&gt;"));
-    assert!(html.contains("lang=\"ar\" dir=\"rtl\">فاتورة"));
+    let (filled, blank) = (html(false), html(true));
+    assert_eq!(filled.matches('<').count(), blank.matches('<').count());
+    assert_eq!(filled.matches('>').count(), blank.matches('>').count());
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    for (en, ar) in std::iter::once(&title).chain(rows.iter().flat_map(|(l, v)| [l, v])) {
+        assert!(filled.contains(&format!("lang=\"en\" dir=\"ltr\">{}</bdi>", esc(en))));
+        assert!(filled.contains(&format!("lang=\"ar\" dir=\"rtl\">{}</bdi>", esc(ar))));
+    }
 }

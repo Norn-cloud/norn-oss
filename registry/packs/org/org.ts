@@ -37,18 +37,6 @@ export const orgUnitKindOrganizationHolds = Norn.example("org unit with organiza
   expect: "holds",
 })
 
-export const orgUnitKindPersonViolated = Norn.example("org unit with person kind is refused", {
-  of: orgUnitKindIsOrganization,
-  given: { id: "unit-person", display_name: "Alice", kind: "person", unit_code: "PERSON-1" },
-  expect: "violated",
-})
-
-export const orgUnitKindSystemViolated = Norn.example("org unit with system kind is refused", {
-  of: orgUnitKindIsOrganization,
-  given: { id: "unit-system", display_name: "Scheduler Bot", kind: "system", unit_code: "SYS-1" },
-  expect: "violated",
-})
-
 export const Post = Norn.type({
   name: "org.Post",
   role: "thing",

@@ -180,7 +180,17 @@ impl<'a> Core<'a> {
             return self.path(unwrapped);
         }
         let node = self.scope.deref(unwrapped);
-        if Scope::numeric(node).is_some() {
+        if let Some((negative, text)) = Scope::numeric(node) {
+            if text.contains(['.', 'e', 'E']) {
+                let sign = if negative { "-" } else { "" };
+                return Err(CompileError::new(
+                    "NORN-V2-NUMERIC",
+                    format!(
+                        "{sign}{text} is an imprecise binary float; write E.dec(\"{sign}{text}\")"
+                    ),
+                    node,
+                ));
+            }
             let value = self.scope.integer(node)?;
             let ty = CoreType::Int(IntRange {
                 lo: value,
@@ -429,7 +439,7 @@ impl<'a> Core<'a> {
 
     fn expr(&mut self, name: &str, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let args = call.as_call_expression().arguments().nodes();
-        if let Some(fun) = bin_op(name)
+        if let Some(fun) = core_ty::bin_op(name)
             && let [lhs, rhs] = args
         {
             return self.binary(fun, *lhs, *rhs, call, depth);
@@ -443,11 +453,26 @@ impl<'a> Core<'a> {
                 let alias_name = self.scope.string(*alias)?;
                 let mut segments = Vec::new();
                 for &segment in path {
-                    segments.push(self.scope.string(segment)?);
+                    let id = self.scope.string(segment)?;
+                    if !is_member_id(id) {
+                        return Err(CompileError::new(
+                            "NORN-V2-NAME",
+                            format!("{id:?} is not a link or property id"),
+                            segment,
+                        ));
+                    }
+                    segments.push(id);
                 }
                 self.read(alias_name, &segments, call, name == "exists")
             }
-            ("bool" | "int", [value]) => self.lower(*value, depth),
+            ("bool", [value]) => {
+                self.scope.boolean(*value)?;
+                self.lower(*value, depth)
+            }
+            ("int", [value]) => {
+                self.scope.integer(*value)?;
+                self.lower(*value, depth)
+            }
             ("dec", [value]) => self.decimal(*value),
             ("text" | "date", [value]) => self.text_or_date(name, *value),
             ("neg", [value]) => self.unary(UnOp::Neg, *value, call, depth),
@@ -455,14 +480,21 @@ impl<'a> Core<'a> {
             ("not", [value]) => self.unary(UnOp::Not, *value, call, depth),
             ("isSome", [value]) => self.unary(UnOp::IsSome, *value, call, depth),
             ("len", [value]) => self.unary(UnOp::Len, *value, call, depth),
+            ("trim", [value]) => self.unary(UnOp::Trim, *value, call, depth),
             ("if", [cond, then, otherwise]) => {
                 self.conditional(*cond, *then, *otherwise, call, depth)
             }
             ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
+            ("scaledBinary", [fun, lhs, rhs, spec]) => {
+                self.scaled_binary(*fun, *lhs, *rhs, *spec, call, depth)
+            }
             ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
+            ("dateAddMonths", [_, _]) => Err(super::expr::missing_overflow_mode(call)),
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
+            ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
+            ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(
@@ -625,6 +657,7 @@ impl<'a> Core<'a> {
                 lo: 0,
                 hi: i64::from(u32::MAX),
             })),
+            UnOp::Trim => matches!(ty, CoreType::Text { .. }).then_some(ty),
         };
         let out = out.ok_or_else(|| ill_typed(at, "a unary operation"))?;
         self.bind(out, Op::Un { fun, arg: value }, at)
@@ -654,6 +687,10 @@ impl<'a> Core<'a> {
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
+            BinOp::TryMul => super::super::law_core_ty::try_mul_result_type(&lhs_ty, &rhs_ty),
+            BinOp::NearestQuotients => {
+                super::super::law_core_ty::nearest_quotients_result_type(&lhs_ty, &rhs_ty)
+            }
             BinOp::Eq
             | BinOp::Ne
             | BinOp::Lt
@@ -738,6 +775,13 @@ impl<'a> Core<'a> {
                 call,
             ));
         };
+        if super::expr::is_constant(self.scope, *value) {
+            return Err(CompileError::new(
+                "NORN-V2-DECLASSIFY",
+                "declassifying a constant releases nothing; declassify a parameter or a read",
+                *value,
+            ));
+        }
         let marking_id = self.scope.string(*marking)?;
         let purpose_id = self.scope.string(*purpose)?;
         if !is_dotted_id(marking_id, 1) || !is_member_id(purpose_id) {
@@ -916,25 +960,6 @@ const NATIVE_BINARY: [(Kind, BinOp); 11] = [
     (Kind::AmpersandAmpersandToken, BinOp::And),
     (Kind::BarBarToken, BinOp::Or),
 ];
-
-fn bin_op(name: &str) -> Option<BinOp> {
-    Some(match name {
-        "add" => BinOp::Add,
-        "sub" => BinOp::Sub,
-        "mul" => BinOp::Mul,
-        "min" => BinOp::Min,
-        "max" => BinOp::Max,
-        "eq" => BinOp::Eq,
-        "ne" => BinOp::Ne,
-        "lt" => BinOp::Lt,
-        "le" => BinOp::Le,
-        "gt" => BinOp::Gt,
-        "ge" => BinOp::Ge,
-        "and" => BinOp::And,
-        "or" => BinOp::Or,
-        _ => return None,
-    })
-}
 
 fn constant(value: Literal) -> Op {
     Op::Const { value }

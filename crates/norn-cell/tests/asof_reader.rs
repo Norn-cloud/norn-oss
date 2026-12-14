@@ -1,15 +1,5 @@
-//! ASOF-KNOWLEDGE-1: cutoff-bound `AsOfReader` and fail-closed linked `ASOF`
-//! regressions.
-//!
-//! Pins:
-//! 1. Historical finding recovery for a `LAW-LINK-1` governing law fails closed
-//!    with `core.compute.unsupported_engine` at `K1` instead of consulting live
-//!    `CurrentLinks` — both before any `K2` mutation and after target-only
-//!    changes, edge replacement, link deletion, and subject delete+recreation.
-//! 2. Non-linked (pure property) historical findings still reproduce `K1-before
-//!    == K1-after` across subject deletion and recreation through `AsOfReader`.
-//! 3. Linked-time (`time_link`) questions fail closed at a knowledge cutoff in
-//!    both `evaluate_question_known_at` and `answer_source_disagreements`.
+#[cfg(feature = "native")]
+use crate::core_builders;
 
 #[cfg(feature = "native")]
 #[allow(
@@ -19,12 +9,13 @@
     reason = "ASOF-KNOWLEDGE-1 regression suite"
 )]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::{BTreeMap, BTreeSet};
 
     use norn_cell::compute::QueryContext;
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::{
-        CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+        CellError, HostStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell, StoreOptions,
     };
     use norn_checker::entity_scopes::ScopedView;
     use norn_checker::metric::compute::QuestionPlan;
@@ -79,7 +70,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(format!("{tag}.sqlite"));
         let model = build_model(artifacts);
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("db");
+        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).expect("db");
         store.bind("scope", SCOPE).expect("bind scope");
         store
             .install_definitions(
@@ -115,7 +106,7 @@ mod tests {
         let digest = norn_ir::canonical::HashProfile::Norn1
             .hash_json(serde_json::to_string(&payload).expect("json"))
             .expect("digest");
-        let commits = cell.store().export_commit_count().expect("commits");
+        let commits = cell.owner().export_commit_count().expect("commits");
         let ts = CLOCK
             .checked_add(commits.saturating_mul(10))
             .expect("clock");
@@ -153,7 +144,7 @@ mod tests {
 
     fn last_cutoff(cell: &ObsCell) -> KnowledgeCutoff {
         let receipt = cell
-            .store()
+            .owner()
             .read()
             .receipts()
             .expect("receipts")
@@ -253,7 +244,7 @@ mod tests {
                 "demo.Inspection.within_receipt.law",
                 "law",
                 "demo",
-                r#"{"lawVersion":"0.1","id":"demo.Inspection.within_receipt","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"condition":"self.receipt != null","response":{"kind":"predicate","expression":"self.inspected_qty <= self.receipt.received_qty"},"rationale":"Inspected quantity must not exceed linked receipt quantity.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"{"lawVersion":"0.1","id":"demo.Inspection.within_receipt","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"condition":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"exists","path":{"alias":"self","property":"receipt"}}}],"result":0}},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"inspected_qty"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","hops":["receipt"],"property":"received_qty"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Inspected quantity must not exceed linked receipt quantity.","provenance":{"source":"authoring_sdk"}}"#,
                 r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
             source,
@@ -271,16 +262,69 @@ mod tests {
 
     fn linked_law_mapping(source: &ArtifactEnvelope) -> ArtifactEnvelope {
         let pin = norn_checker::ArtifactRef::of(source).expect("source pin");
-        let mut p = j(
-            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Trackable.interface"],"maps":[{"id":"receipt","source":{"dataset":"Receipt"},"target":{"entity":"demo.Receipt.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Receipt/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"received_qty","value":"input.received_qty"}]},{"id":"inspection","source":{"dataset":"Inspection"},"target":{"entity":"demo.Inspection.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Inspection/' + input.id","links":[{"link":"receipt","key":"input.receipt_id","targetMap":"receipt"}],"properties":[{"property":"id","value":"input.id"},{"property":"inspected_qty","value":"input.inspected_qty"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        let map = super::core_builders::generic_mapping(
+            norn_ir::mapping::SourceBinding {
+                schema_id: pin.artifact_id,
+                version: pin.version,
+                sha256: pin.sha256,
+            },
+            vec!["demo.Trackable.interface".to_owned()],
+            vec![
+                super::core_builders::object_map(
+                    "receipt",
+                    "Receipt",
+                    ("demo.Receipt.entity", "demo.Trackable.interface"),
+                    (
+                        super::core_builders::read_input_text("id"),
+                        super::core_builders::prefix_input_text("demo/Receipt/", "id"),
+                    ),
+                    vec![
+                        super::core_builders::property_map(
+                            "id",
+                            super::core_builders::read_input_text("id"),
+                        ),
+                        super::core_builders::property_map(
+                            "received_qty",
+                            super::core_builders::read_input_decimal("received_qty", 2),
+                        ),
+                    ],
+                    Vec::new(),
+                ),
+                super::core_builders::object_map(
+                    "inspection",
+                    "Inspection",
+                    ("demo.Inspection.entity", "demo.Trackable.interface"),
+                    (
+                        super::core_builders::read_input_text("id"),
+                        super::core_builders::prefix_input_text("demo/Inspection/", "id"),
+                    ),
+                    vec![
+                        super::core_builders::property_map(
+                            "id",
+                            super::core_builders::read_input_text("id"),
+                        ),
+                        super::core_builders::property_map(
+                            "inspected_qty",
+                            super::core_builders::read_input_decimal("inspected_qty", 2),
+                        ),
+                        super::core_builders::property_map(
+                            "occurred_at",
+                            super::core_builders::read_input_instant("occurred_at"),
+                        ),
+                    ],
+                    vec![super::core_builders::link_map(
+                        "receipt",
+                        "receipt",
+                        super::core_builders::read_input_text("receipt_id"),
+                    )],
+                ),
+            ],
         );
-        p["source"] =
-            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         envelope(
             "demo.linked.mapping",
             "mapping",
             "demo",
-            p,
+            serde_json::to_value(&map).expect("linked mapping"),
             j(
                 r#"[{"artifactId":"demo.linked.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Trackable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Receipt.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
@@ -289,7 +333,7 @@ mod tests {
 
     fn assert_cutoff_refused_unsupported(cell: &ObsCell, plan: &QuestionPlan, k1: KnowledgeCutoff) {
         let err = cell
-            .store()
+            .owner()
             .evaluate_question_known_at(plan, query_context(k1.recorded_at.as_millis()), k1, |_| {
                 Ok(true)
             })
@@ -326,7 +370,7 @@ mod tests {
         plan: &QuestionPlan,
         k: KnowledgeCutoff,
     ) -> norn_cell::compute::QueryResult {
-        cell.store()
+        cell.owner()
             .evaluate_question_known_at(plan, query_context(k.recorded_at.as_millis()), k, |_| {
                 Ok(true)
             })
@@ -346,7 +390,7 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
         let link_ver = cell
-            .store()
+            .owner()
             .read()
             .link_version(
                 MAIN_WORLD,
@@ -374,7 +418,7 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
         let subj_ver = cell
-            .store()
+            .owner()
             .read()
             .version(MAIN_WORLD, "demo.Inspection", "I1")
             .expect("subject version");
@@ -393,8 +437,9 @@ mod tests {
         assert_cutoff_refused_unsupported(cell, plan, k1);
     }
 
-    #[test]
-    fn linked_law_finding_recovery_at_cutoff_fails_closed_across_k2_mutations() {
+    #[hegel::test(cases(5))]
+    fn linked_law_finding_recovery_at_cutoff_fails_closed_across_k2_mutations(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
         let artifacts = linked_law_artifacts();
         let plan = admit_weekly_sum(
             &artifacts,
@@ -403,13 +448,13 @@ mod tests {
             "demo.inspected_week",
         );
         let (mut cell, _dir) = open_cell(&artifacts, "linked_asof");
-        let r1 = json!({"id": "R1", "received_qty": "10.00"});
-        let i1 = json!({"id": "I1", "receipt_id": "R1", "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        put_linked(&mut cell, "Receipt", "R1", "1", &r1);
+        let r1 = json!({"id": record_id.as_str(), "received_qty": "10.00"});
+        let i1 = json!({"id": "I1", "receipt_id": record_id.as_str(), "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Receipt", record_id.as_str(), "1", &r1);
         put_linked(&mut cell, "Inspection", "I1", "1", &i1);
         let k1 = last_cutoff(&cell);
         let live_k1 = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(k1.recorded_at.as_millis()), |_| {
                 Ok(true)
             })
@@ -417,10 +462,10 @@ mod tests {
         assert!(live_k1.exclusions.contains_key("I1"), "{live_k1:?}");
         assert_eq!(live_k1.rows.len(), 0);
         assert_cutoff_refused_unsupported(&cell, &plan, k1);
-        let r1_2 = json!({"id": "R1", "received_qty": "20.00"});
-        put_linked(&mut cell, "Receipt", "R1", "2", &r1_2);
+        let r1_2 = json!({"id": record_id.as_str(), "received_qty": "20.00"});
+        put_linked(&mut cell, "Receipt", record_id.as_str(), "2", &r1_2);
         let live_k2 = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(CLOCK + 50_000), |_| Ok(true))
             .expect("live after K2");
         assert_eq!(live_k2.exclusions, BTreeMap::new());
@@ -436,16 +481,43 @@ mod tests {
         src["rawMetadata"]["sha256"] = json!("bb".repeat(32));
         let source = envelope("demo.inv.source", "source_schema", "demo", src, json!([]));
         let pin = norn_checker::ArtifactRef::of(&source).expect("source pin");
-        let mut map = j(
-            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Billable.interface"],"maps":[{"id":"invoice","source":{"dataset":"Invoice"},"target":{"entity":"demo.Invoice.entity","interface":"demo.Billable.interface"},"subject":"input.id","sourceRecord":"'demo/Invoice/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"amount","value":"input.amount"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        let map = super::core_builders::generic_mapping(
+            norn_ir::mapping::SourceBinding {
+                schema_id: pin.artifact_id,
+                version: pin.version,
+                sha256: pin.sha256,
+            },
+            vec!["demo.Billable.interface".to_owned()],
+            vec![super::core_builders::object_map(
+                "invoice",
+                "Invoice",
+                ("demo.Invoice.entity", "demo.Billable.interface"),
+                (
+                    super::core_builders::read_input_text("id"),
+                    super::core_builders::prefix_input_text("demo/Invoice/", "id"),
+                ),
+                vec![
+                    super::core_builders::property_map(
+                        "id",
+                        super::core_builders::read_input_text("id"),
+                    ),
+                    super::core_builders::property_map(
+                        "amount",
+                        super::core_builders::read_input_decimal("amount", 2),
+                    ),
+                    super::core_builders::property_map(
+                        "occurred_at",
+                        super::core_builders::read_input_instant("occurred_at"),
+                    ),
+                ],
+                Vec::new(),
+            )],
         );
-        map["source"] =
-            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         let mapping = envelope(
             "demo.inv.mapping",
             "mapping",
             "demo",
-            map,
+            serde_json::to_value(&map).expect("invoice mapping"),
             j(
                 r#"[{"artifactId":"demo.inv.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Billable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
@@ -469,7 +541,7 @@ mod tests {
                 "demo.Invoice.non_negative.law",
                 "law",
                 "demo",
-                r#"{"lawVersion":"0.1","id":"demo.Invoice.non_negative","owner":"demo","subject":"demo.Invoice","scope":{"root":{"kind":"entity","id":"demo.Invoice"},"objectTypes":["demo.Invoice"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.amount >= 0"},"rationale":"Invoice amounts must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"{"lawVersion":"0.1","id":"demo.Invoice.non_negative","owner":"demo","subject":"demo.Invoice","scope":{"root":{"kind":"entity","id":"demo.Invoice"},"objectTypes":["demo.Invoice"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"amount"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Invoice amounts must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
                 r#"[{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
             ),
             source,
@@ -477,44 +549,43 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn non_linked_finding_at_cutoff_survives_k2_deletion_and_recreation() {
+    #[hegel::test(cases(5))]
+    fn non_linked_finding_at_cutoff_survives_k2_deletion_and_recreation(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
         let artifacts = pure_property_law_artifacts();
         let plan = admit_weekly_sum(&artifacts, "demo.Invoice", "amount", "demo.invoice_week");
         let (mut cell, _dir) = open_cell(&artifacts, "pure_prop_asof");
-        let bad =
-            json!({"id": "INV-BAD", "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        let bad = json!({"id": record_id.as_str(), "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"});
         let good =
             json!({"id": "INV-GOOD", "amount": "100.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        put_inv(&mut cell, "INV-BAD", "1", &bad);
+        put_inv(&mut cell, record_id.as_str(), "1", &bad);
         put_inv(&mut cell, "INV-GOOD", "1", &good);
         let k1 = last_cutoff(&cell);
         let before = eval_k(&cell, &plan, k1);
-        assert!(before.exclusions.contains_key("INV-BAD"));
+        assert!(before.exclusions.contains_key(record_id.as_str()));
         assert_eq!(
             before.rows.values().next().expect("b").totals[0].canonical(),
             "100"
         );
         let bad_ver = cell
-            .store()
+            .owner()
             .read()
-            .version(MAIN_WORLD, "demo.Invoice", "INV-BAD")
+            .version(MAIN_WORLD, "demo.Invoice", record_id.as_str())
             .expect("v");
         cell.advance_to(LogicalTime::from_millis(CLOCK + 50_000));
         cell.commit(CellCommit {
             writes: vec![FactWrite {
-                key: FactKey::new("demo.Invoice", "INV-BAD"),
+                key: FactKey::new("demo.Invoice", record_id.as_str()),
                 expected: FactVersion(bad_ver),
                 mutation: FactMutation::Delete,
             }],
             ..CellCommit::empty()
         })
         .expect("delete INV-BAD");
-        let bad2 =
-            json!({"id": "INV-BAD", "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        put_inv(&mut cell, "INV-BAD", "2", &bad2);
+        let bad2 = json!({"id": record_id.as_str(), "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_inv(&mut cell, record_id.as_str(), "2", &bad2);
         let live_after = cell
-            .store()
+            .owner()
             .evaluate_question(&plan, query_context(CLOCK + 90_000), |_| Ok(true))
             .expect("live after recreation");
         assert_eq!(live_after.exclusions.len(), 0);
@@ -531,14 +602,15 @@ mod tests {
             "demo.Inspection.non_negative.law",
             "law",
             "demo",
-            r#"{"lawVersion":"0.1","id":"demo.Inspection.non_negative","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.inspected_qty >= 0"},"rationale":"Inspected quantity must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+            r#"{"lawVersion":"0.1","id":"demo.Inspection.non_negative","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":2,"lo":"-792281625142643375935439503.35","hi":"792281625142643375935439503.35"},"op":{"kind":"read","path":{"alias":"self","property":"inspected_qty"}}},{"id":1,"ty":{"kind":"decimal","scale":2,"lo":"0.00","hi":"0.00"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.00"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"rationale":"Inspected quantity must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
             r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
         ));
         artifacts
     }
 
-    #[test]
-    fn pure_property_finding_on_mixed_law_entity_recovers_at_cutoff() {
+    #[hegel::test(cases(5))]
+    fn pure_property_finding_on_mixed_law_entity_recovers_at_cutoff(tc: TestCase) {
+        let record_id = draw(&tc, "id-[a-z0-9]{1,20}");
         let artifacts = mixed_law_artifacts();
         let plan = admit_weekly_sum(
             &artifacts,
@@ -548,35 +620,36 @@ mod tests {
         );
         let (mut cell, _dir) = open_cell(&artifacts, "mixed_law_asof");
         let r1 = json!({"id": "R1", "received_qty": "10.00"});
-        let bad = json!({"id": "I-NEG", "receipt_id": "R1", "inspected_qty": "-5.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        let bad = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "-5.00", "occurred_at": "2026-07-07T10:00:00Z"});
         let ok = json!({"id": "I-OK", "receipt_id": "R1", "inspected_qty": "8.00", "occurred_at": "2026-07-07T10:00:00Z"});
         put_linked(&mut cell, "Receipt", "R1", "1", &r1);
-        put_linked(&mut cell, "Inspection", "I-NEG", "1", &bad);
+        put_linked(&mut cell, "Inspection", record_id.as_str(), "1", &bad);
         put_linked(&mut cell, "Inspection", "I-OK", "1", &ok);
         let k1 = last_cutoff(&cell);
         let before = eval_k(&cell, &plan, k1);
-        assert!(before.exclusions.contains_key("I-NEG"));
+        assert!(before.exclusions.contains_key(record_id.as_str()));
         assert_eq!(
             before.rows.values().next().expect("b").totals[0].canonical(),
             "8"
         );
-        let fixed = json!({"id": "I-NEG", "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        put_linked(&mut cell, "Inspection", "I-NEG", "2", &fixed);
+        let fixed = json!({"id": record_id.as_str(), "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Inspection", record_id.as_str(), "2", &fixed);
         assert_eq!(eval_k(&cell, &plan, k1), before);
     }
 
-    #[test]
-    fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements() {
+    #[hegel::test(cases(5))]
+    fn linked_time_question_refuses_cutoff_in_evaluate_and_source_disagreements(tc: TestCase) {
+        let age = draw(&tc, 1u32..60_000);
         let types: [ObjectTypeDef; 2] = [
-            serde_json::from_value(json!({"name": "demo.Event", "properties": [
-                {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-            ]}))
-            .expect("event"),
-            serde_json::from_value(json!({"name": "demo.Entry", "properties": [
-                {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-            ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
-            .expect("entry"),
-        ];
+                        serde_json::from_value(json!({"name": "demo.Event", "properties": [
+                            {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
+                        ]}))
+                        .expect("event"),
+                        serde_json::from_value(json!({"name": "demo.Entry", "properties": [
+                            {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
+                        ], "links": [{"id": "event", "target": "demo.Event", "cardinality": {"to": "one", "from": "many"}}]}))
+                        .expect("entry"),
+                    ];
         let artifacts: Vec<ArtifactEnvelope> = types
             .iter()
             .map(|ot| {
@@ -610,12 +683,12 @@ mod tests {
             "aggregate": [{"metric": metric.definition.name}],
             "groupBy": [{"path": {"links": ["event"], "property": "occurred_at"}, "grain": "week"}],
             "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-08-10T00:00:00Z"},
-            "freshness": {"kind": "live", "maxAgeMs": 5000},
+            "freshness": {"kind": "live", "maxAgeMs": age},
         }))
         .expect("question");
         let plan = space.admit(&question, 100).expect("plan");
         let model = Model::from_definitions(&types, &[]).expect("model");
-        let store = CellStore::open_in_memory(model).expect("store");
+        let store = HostStore::open_in_memory(model).expect("store");
         let cutoff = KnowledgeCutoff {
             recorded_at: LogicalTime::from_millis(CLOCK),
             frontier: 0,

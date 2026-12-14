@@ -5,7 +5,7 @@ use std::{
 
 use norn_cell::reactive::{ReactiveLimits, SliceItem, SliceQuery};
 use norn_cell::{CatalogSnapshot, catalog_resource_types as resource_types};
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell};
+use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_checker::{
     EntityArtifactSetContext,
     receipt::{ReceiptSources, check_artifact_set_with_receipt},
@@ -26,7 +26,7 @@ use norn_kernel::{
 
 type DemoResult<T> = Result<T, Box<dyn Error>>;
 
-fn install(artifacts: &[ArtifactEnvelope]) -> DemoResult<CellStore> {
+fn install(artifacts: &[ArtifactEnvelope]) -> DemoResult<HostStore> {
     let registry = BTreeSet::new();
     let sources = artifacts
         .iter()
@@ -78,7 +78,7 @@ fn install(artifacts: &[ArtifactEnvelope]) -> DemoResult<CellStore> {
         installed_at: 1,
         layout: None,
     };
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open_in_memory(model.clone())?;
     store.install_definitions(model, input, Some(0), "org_demo/dev")?;
     Ok(store)
 }
@@ -144,7 +144,7 @@ fn access(scope: &ScopeKey, capabilities: Vec<String>) -> DemoResult<(Pdp, Acces
 /// a catalog row written the way an embedder's write must go,
 /// through the kernel path (`SqliteCell`'s checked commit): refused there for
 /// its virtual type. Returns the store and the refusal.
-fn refused_write(store: CellStore, row: SliceItem) -> DemoResult<(CellStore, CellError)> {
+fn refused_write(store: HostStore, row: SliceItem) -> DemoResult<(HostStore, CellError)> {
     let virtual_type = row.object_type.clone();
     let mut cell: SqliteCell<RuntimeValue, JsonObject, JsonObject> = SqliteCell::new(
         store,

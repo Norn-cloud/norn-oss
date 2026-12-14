@@ -20,6 +20,25 @@ pub use norn_checker::partition_analysis::{
 pub use norn_kernel::CellFrontier;
 pub(crate) use storage::verify_export_record;
 
+/// Retain outside the actor store under authenticated host control. A candidate
+/// backup cannot be trusted to state its own last acknowledged position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryCheckpoint {
+    scope: String,
+    owner: CellOwnership,
+    topology: String,
+    head: crate::LedgerHead,
+}
+
+impl RecoveryCheckpoint {
+    /// Last durable ledger position covered by this checkpoint.
+    #[must_use]
+    pub const fn head(&self) -> &crate::LedgerHead {
+        &self.head
+    }
+}
+
 /// One actor turn's durable identity and committed frontier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

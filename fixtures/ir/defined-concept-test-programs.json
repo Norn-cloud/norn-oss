@@ -1,0 +1,356 @@
+{
+  "format": "norn-test/defined-concept-core-programs@1",
+  "programs": {
+    "true": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "bool",
+                "value": true
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "amount-gt-100": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "amount"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 100,
+              "hi": 100
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 100
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "fine-g-and-note-null": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "fine_g"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 100,
+              "hi": 100
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 100
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            }
+          },
+          {
+            "id": 3,
+            "ty": {
+              "kind": "option",
+              "inner": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "note"
+              }
+            }
+          },
+          {
+            "id": 4,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "un",
+              "fun": "is-some",
+              "arg": 3
+            }
+          },
+          {
+            "id": 5,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "un",
+              "fun": "not",
+              "arg": 4
+            }
+          },
+          {
+            "id": 6,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "and",
+              "lhs": 2,
+              "rhs": 5
+            }
+          }
+        ],
+        "result": 6
+      }
+    },
+    "amount-read": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "amount"
+              }
+            }
+          }
+        ],
+        "result": 0
+      }
+    },
+    "unknown-amount-gt-zero": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "absent"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 0
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 0
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "parameter": {
+      "params": [
+        {
+          "name": "threshold",
+          "ty": {
+            "kind": "int",
+            "lo": 0,
+            "hi": 100
+          }
+        }
+      ],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "amount"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 0,
+              "hi": 100
+            },
+            "op": {
+              "kind": "param",
+              "param": 0
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    },
+    "foreign": {
+      "params": [],
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "ty": {
+              "kind": "int",
+              "lo": "-9223372036854775808",
+              "hi": "9223372036854775807"
+            },
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "other",
+                "property": "amount"
+              }
+            }
+          },
+          {
+            "id": 1,
+            "ty": {
+              "kind": "int",
+              "lo": 100,
+              "hi": 100
+            },
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "int",
+                "value": 100
+              }
+            }
+          },
+          {
+            "id": 2,
+            "ty": {
+              "kind": "bool"
+            },
+            "op": {
+              "kind": "bin",
+              "fun": "gt",
+              "lhs": 0,
+              "rhs": 1
+            }
+          }
+        ],
+        "result": 2
+      }
+    }
+  }
+}

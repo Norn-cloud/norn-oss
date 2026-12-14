@@ -31,7 +31,7 @@ struct ChildGridFieldContext<'a> {
     collection: &'a norn_ir::OwnedChildCollection,
     child: &'a norn_checker::entity_instance::EffectiveObjectType,
     derived_properties:
-        Option<&'a std::collections::BTreeMap<norn_ir::PropertyId, norn_ir::ZenExpression>>,
+        Option<&'a std::collections::BTreeMap<norn_ir::PropertyId, norn_ir::v2::core::CoreProgram>>,
 }
 
 impl UxChecker<'_, '_, '_, '_> {

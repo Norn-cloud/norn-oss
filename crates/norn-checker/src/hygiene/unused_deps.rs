@@ -115,10 +115,10 @@ fn collect_operations<'a>(
             .iter()
             .filter(|column| matches!(string(column, "field"), Some("commands" | "effects")))
         {
-            if let Some(source) = string(column, "id").and_then(|id| string(row, id))
-                && source != "[]"
+            if let Some(cell_val) = string(column, "id").and_then(|id| super::index::get(row, id))
+                && let Some(program) = crate::core_expr::decode_core_program(cell_val)
             {
-                for record in norn_expr::object_literals(source).into_iter().flatten() {
+                for record in norn_expr::object_literals(&program) {
                     for slot in ["connector", "function", "toolPort"] {
                         if let Some(norn_expr::FieldValue::String(id)) = record.fields.get(slot) {
                             users.entry(id.clone()).or_default().insert(document.id);

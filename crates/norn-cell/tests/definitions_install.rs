@@ -6,6 +6,7 @@
     reason = "integration-test assertions"
 )]
 
+use crate::hegel_support::{TestCase, assert_hegel, cases, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -17,8 +18,8 @@ use norn_cell::error::DefinitionInvariantBudget::{Fuel, Rows};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    BindingIndexSpec, CellError, CellStore, CommitBatch, CommitOutcome, DefinitionReadmission,
-    FactWriteRow, HistoricalEvidence, InstalledDefinitionInput, InstalledDefinitionSet,
+    BindingIndexSpec, CellError, CommitBatch, CommitOutcome, DefinitionReadmission, FactWriteRow,
+    HistoricalEvidence, HostStore, InstalledDefinitionInput, InstalledDefinitionSet,
     KnowledgeCutoff, LedgerHead, LinkChange, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_ir::{
@@ -69,8 +70,8 @@ fn null_text(id: &str) -> Json {
     p["id"] = json!(id);
     p
 }
-fn open_at(path: &Path, m: Model) -> CellStore {
-    CellStore::open(path, m, StoreOptions::default()).expect("store")
+fn open_at(path: &Path, m: Model) -> HostStore {
+    HostStore::open(path, m, StoreOptions::default()).expect("store")
 }
 fn set_fact(ty: &str, key: &str, prop: &str, val: &str, at: u64) -> CommitBatch {
     CommitBatch {
@@ -131,15 +132,8 @@ fn integer_property(id: &str, default: Option<i64>) -> Json {
 fn text_property(id: &str) -> Json {
     json!({"id": id, "type": {"kind": "text"}})
 }
-fn invariant(id: &str, expression: &str, message: &str) -> Json {
-    json!([{"id": id, "expression": expression, "message": message}])
-}
 fn non_negative_total() -> Json {
-    invariant(
-        "non_negative_total",
-        "self.total >= 0",
-        "total must be non-negative",
-    )
+    j(ADDED_INV)["invariants"].take()
 }
 
 fn total_invariant_model(include_total: bool, default_total: Option<i64>, with_inv: bool) -> Model {
@@ -170,7 +164,6 @@ fn keyed_item(property: &str, key_name: &str) -> Model {
     model_from_json(vec![def])
 }
 
-/// The canonical set of `model`'s definitions, declared at `scope`.
 pub(crate) fn model_set(model: &Model, scope: &Json) -> String {
     let wrap = |tn: &str, suf: &str, field: &str, val: Json| {
         let (ns, n) = tn.rsplit_once('.').unwrap_or(("definitions_test", tn));
@@ -228,7 +221,7 @@ fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
     writes_batch(SCOPE, logical_time, vec![write])
 }
 
-fn seed_batch(s: &mut CellStore, at: u64, w: &str, ws: Vec<FactWriteRow>, ls: Vec<LinkChange>) {
+fn seed_batch(s: &mut HostStore, at: u64, w: &str, ws: Vec<FactWriteRow>, ls: Vec<LinkChange>) {
     let b = CommitBatch {
         world: w.into(),
         scope: SCOPE.into(),
@@ -251,7 +244,7 @@ trait StoreExt {
     fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord>;
 }
 
-impl<E: SqlEngine> StoreExt for CellStore<E> {
+impl<E: SqlEngine> StoreExt for HostStore<E> {
     fn try_inst(&mut self, m: &Model, l: &str, at: u64, e: Option<u64>) -> DefRes {
         self.install_definitions(m.clone(), install_input(l, at, m), e, SCOPE)
     }
@@ -281,18 +274,18 @@ fn assert_mig_refused<T: std::fmt::Debug>(r: Result<T, CellError>) {
     assert_mig_msg(r, "");
 }
 
-fn assert_sqlite_err(s: &mut CellStore, w: FactWriteRow, at: u64) {
+fn assert_sqlite_err(s: &mut HostStore, w: FactWriteRow, at: u64) {
     assert!(matches!(s.commit(&batch(w, at)), Err(CellError::Sqlite(_))));
 }
 
-fn seeded(model: &Model, label: &str) -> CellStore {
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+fn seeded(model: &Model, label: &str) -> HostStore {
+    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
     store.inst(model, label, 1, Some(0));
     store
 }
 
 fn check_and_install<E: SqlEngine>(
-    store: &mut CellStore<E>,
+    store: &mut HostStore<E>,
     cand: &Model,
     ver: u64,
     at: u64,
@@ -326,7 +319,7 @@ fn check_and_install<E: SqlEngine>(
     installed
 }
 
-fn assert_migration<E: SqlEngine>(s: &mut CellStore<E>, c: &Model, v: u64, at: u64, ok: bool) {
+fn assert_migration<E: SqlEngine>(s: &mut HostStore<E>, c: &Model, v: u64, at: u64, ok: bool) {
     let before = s.read().dump().expect("before");
     let res = check_and_install(s, c, v, at);
     if ok {
@@ -337,12 +330,12 @@ fn assert_migration<E: SqlEngine>(s: &mut CellStore<E>, c: &Model, v: u64, at: u
     }
 }
 
-fn governing_law_input(expression: &str, at: u64) -> (Model, InstalledDefinitionInput) {
+fn governing_law_input(forbidden: &str, at: u64) -> (Model, InstalledDefinitionInput) {
     let plain = model(false);
     let mut input = install_input("governing-laws", at, &plain);
     let mut arts: Vec<ArtifactEnvelope> = serde_json::from_str(&input.canonical_set).expect("arts");
     let mut law = j(LAW_TMPL);
-    law["payload"]["response"]["expression"] = json!(expression);
+    law["payload"]["response"]["expression"] = json!({"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65_536},"op":{"kind":"read","path":{"alias":"self","property":"name"}}},{"id":1,"ty":{"kind":"text","maxBytes":forbidden.len()},"op":{"kind":"const","value":{"kind":"text","value":forbidden}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}});
     arts.push(from_v(law));
     let ctx = norn_checker::EntityArtifactSetContext {
         registry: &BTreeSet::new(),
@@ -384,7 +377,7 @@ enum InstallStep {
     Reopen,
 }
 
-type FaultStore = CellStore<FaultEngine<NativeEngine>>;
+type FaultStore = HostStore<FaultEngine<NativeEngine>>;
 
 struct InstallHistory {
     versions: Vec<InstalledDefinitionSet>,
@@ -545,7 +538,7 @@ fn definition_history_matches_install_and_fact_transitions() {
     let open = |path: &Path, faults: &FaultSwitch, with_note| {
         let eng = NativeEngine::open(path, StoreOptions::default()).expect("db");
         let fe = FaultEngine::new(eng, faults.clone());
-        CellStore::from_engine(fe, model(with_note)).expect("reopen")
+        HostStore::from_engine(fe, model(with_note)).expect("reopen")
     };
     let cfg = hegel::Settings::new()
         .test_cases(24)
@@ -594,8 +587,9 @@ const LINE_FACT: &str = r#"{"row_id":"line-1","idx":1,"label":"line"}"#;
 const MANIFEST_FACT: &str =
     r#"{"parentType":"defs.Parent","parentKey":"parent-1","collectionId":"lines","rowIds":[]}"#;
 
-#[test]
-fn live_owned_collections_allow_only_bound_widening() {
+#[hegel::test(cases(5))]
+fn live_owned_collections_allow_only_bound_widening(tc: TestCase) {
+    let wider = draw(&tc, 11u64..100);
     let kr = norn_cell::kernel_record_types();
     let owned_rec = json!(kr.into_iter().find(|r| r.name.as_str() == OWNED_ROWS_TYPE));
     let mk = |owned: bool| {
@@ -642,23 +636,24 @@ fn live_owned_collections_allow_only_bound_widening() {
         let child = if with_rows { line() } else { manifest() };
         seed_batch(&mut s, 2, MAIN_WORLD, vec![parent(), child], links);
         assert_migration(&mut s, &plain, 1, 3, false);
-        assert_migration(&mut s, &changed(20, true), 1, 4, true);
+        assert_migration(&mut s, &changed(wider, true), 1, 4, true);
         assert_migration(&mut s, &changed(10, true), 2, 5, false);
-        assert_migration(&mut s, &changed(20, false), 2, 5, false);
+        assert_migration(&mut s, &changed(wider, false), 2, 5, false);
         if with_rows {
             assert!(s.obj(MAIN_WORLD, "defs.Line", "line-1").is_some());
         }
     }
 }
 
-const ADDED_INV: &str = r#"{"name":"defs.Added","extends":"defs.Item","invariants":[{"id":"non_negative_total","expression":"self.total >= 0","message":"nonnegative"}]}"#;
-const QUAL_INV: &str = r#"{"name":"defs.Item","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[{"id":"name_invariant","classification":"quality","expression":"false","message":"q"}]}"#;
+const ADDED_INV: &str = r#"{"name":"defs.Added","extends":"defs.Item","invariants":[{"id":"non_negative_total","classification":"integrity","rule":{"ruleId":"non_negative_total","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"read","path":{"alias":"self","property":"total"}}},{"id":1,"ty":{"kind":"int","lo":"-9223372036854775808","hi":"9223372036854775807"},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}},"message":"total must be non-negative"}]}"#;
+const QUAL_INV: &str = r#"{"name":"defs.Item","properties":[{"id":"name","type":{"kind":"text"}}],"invariants":[{"id":"name_invariant","classification":"quality","rule":{"ruleId":"name_invariant","ruleVersion":"3","params":{},"output":{"kind":"bool"},"program":{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":false}}}],"result":0}}},"message":"q"}]}"#;
 
-#[test]
-fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
+#[hegel::test(cases(3))]
+fn invariant_scans_skip_unaffected_types_and_enforce_budgets(tc: TestCase) {
     use CellError::{
         DefinitionInvariantBudgetExceeded as Budget, DefinitionInvariantViolation as Viol,
     };
+    let population = draw(&tc, 4097usize..4140);
     let tm = |inv| total_invariant_model(true, None, inv);
     for unchanged in [false, true] {
         let base = tm(unchanged);
@@ -680,7 +675,7 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
     let row = |i, v: &str| put_type(ITEM, &format!("row-{i}"), v, None);
     let named = |n: usize, v: &str| (0..n).map(|i| row(i, v)).collect::<Vec<_>>();
     let mut s = seeded(&model(false), "old");
-    seed_batch(&mut s, 2, MAIN_WORLD, named(4097, "legacy"), vec![]);
+    seed_batch(&mut s, 2, MAIN_WORLD, named(population, "legacy"), vec![]);
     let qual = model_from_json(vec![j(QUAL_INV)]);
     assert_eq!(
         check_and_install(&mut s, &qual, 1, 3).expect("q").version,
@@ -688,16 +683,17 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
     );
     assert!(s.obj(MAIN_WORLD, ITEM, "row-0").is_some());
 
-    for (rows, len, expr) in [
-        (35, 1, "false"),
-        (4_096, 1, "true"),
-        (4_097, 1, "true"),
-        (128, 10_000, "len(self.name) >= 0"),
+    let rules = j(include_str!("../../../fixtures/law-ir/name-scan.json"));
+    for (rows, len, case) in [
+        (35, 1, "reject"),
+        (4_096, 1, "accept"),
+        (4_097, 1, "accept"),
+        (128, 10_000, "length"),
     ] {
         let mut s = seeded(&model(false), "u");
         seed_batch(&mut s, 2, MAIN_WORLD, named(rows, &"n".repeat(len)), vec![]);
         let mut def = item_type(vec![text_property("name")]);
-        def["invariants"] = invariant("name_invariant", expr, "m");
+        def["invariants"] = json!([{"id":"name_invariant","classification":"integrity","rule":rules[case],"message":"m"}]);
         match (
             rows,
             check_and_install(&mut s, &model_from_json(vec![def]), 1, 3),
@@ -738,8 +734,9 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
 const EXTRA_COLS: &str = r#"[{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"},{"id":"zz_record","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2}}]},"constraints":{"nullable":true},"default":{"amount":"1.25"}},{"id":"tag","type":{"kind":"text"},"default":"backfilled"},{"id":"enabled","type":{"kind":"boolean"},"default":true}]"#;
 const ROWID_COLS: &str = r#"[{"id":"rowid","type":{"kind":"text"},"default":"property-rowid"},{"id":"enabled","type":{"kind":"boolean"},"default":true},{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]"#;
 
-#[test]
-fn backfilled_values_preserve_defaults_and_rowid_aliases() {
+#[hegel::test(cases(5))]
+fn backfilled_values_preserve_defaults_and_rowid_aliases(tc: TestCase) {
+    let original = draw(&tc, "[a-z]{1,29}");
     let extra_cols: Vec<Json> = from_v(j(EXTRA_COLS));
     for extra in [0, 110] {
         let orig = model_from_json(vec![item_type(item_fields(extra).collect())]);
@@ -747,7 +744,7 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
         let cand = model_from_json(vec![item_type(props)]);
         let tbl = cand.schema().object_table(ITEM).expect("t");
         let mut s = seeded(&orig, "before");
-        s.put_at(put("original", None), 2);
+        s.put_at(put(original.as_str(), None), 2);
         check_and_install(&mut s, &cand, 1, 3).expect("ok");
         let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
         let rec = Value::from_json_text(r#"{"amount":1.25}"#).expect("r");
@@ -768,7 +765,7 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
         let upd = json_fact(
             ITEM,
             "item-1",
-            json!({"name": "original", "enabled": false}),
+            json!({"name": original.as_str(), "enabled": false}),
         );
         s.put_at(upd, 4);
         let got = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
@@ -795,8 +792,9 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
     }
 }
 
-#[test]
-fn additivity_only_changes_skip_scanning_stored_values() {
+#[hegel::test(cases(3))]
+fn additivity_only_changes_skip_scanning_stored_values(tc: TestCase) {
+    let population = draw(&tc, 4097..4140);
     let add_m = |int: bool, scale: u64, add: bool| {
         let mut snap = model(false).definitions_snapshot();
         let a = if add { "additive" } else { "undeclared" };
@@ -819,7 +817,13 @@ fn additivity_only_changes_skip_scanning_stored_values() {
                 json!({"name": "item", "amount": 1}),
             )
         };
-        seed_batch(&mut s, 2, MAIN_WORLD, (0..4097).map(mk).collect(), vec![]);
+        seed_batch(
+            &mut s,
+            2,
+            MAIN_WORLD,
+            (0..population).map(mk).collect(),
+            vec![],
+        );
         let r = check_and_install(&mut s, &add_m(int, scale, true), 1, 3);
         if ok {
             assert_eq!(r.expect("ok").version, 2);
@@ -835,18 +839,18 @@ fn retained_law_history_rejects_substituted_models() {
     hegel::hegel(|tc| {
         let nums = gs::vecs(gs::integers::<u16>().max_value(999));
         let vals = tc.draw(nums.min_size(2).max_size(5));
-        let mut s = CellStore::open_in_memory(model(false)).expect("s");
+        let mut s = HostStore::open_in_memory(model(false)).expect("s");
         let mut retained = Vec::new();
         for (ver, val) in (1_u64..).zip(vals) {
-            let expr = format!("self.name != 'bad-{ver}-{val}'");
-            let (cand, input) = governing_law_input(&expr, ver);
+            let bad = format!("bad-{ver}-{val}");
+            let (cand, input) = governing_law_input(&bad, ver);
             let laws = cand.governing_laws(ITEM).expect("laws");
             let bytes = serde_json::to_vec(&cand.definitions_snapshot()).expect("e");
             let dec = serde_json::from_slice(&bytes).expect("d");
             let restored = Model::from_snapshot(&dec).expect("r");
             assert_eq!(restored.model_hash(), cand.model_hash());
             assert_eq!(restored.governing_laws(ITEM).expect("l"), laws);
-            let (sub, _) = governing_law_input(&format!("self.name != 'other-{val}'"), ver);
+            let (sub, _) = governing_law_input(&format!("other-{val}"), ver);
             assert_ne!(sub.model_hash(), cand.model_hash());
             assert_eq!(sub.ddl_hash(), cand.ddl_hash());
             let prev = ver.checked_sub(1).expect("installed version");
@@ -875,9 +879,10 @@ fn retained_law_history_rejects_substituted_models() {
     });
 }
 
-#[test]
-fn law_scope_and_modality_are_checked_before_rows() {
-    let (base, base_in) = governing_law_input("self.name != 'bad'", 1);
+#[hegel::test(cases(5))]
+fn law_scope_and_modality_are_checked_before_rows(tc: TestCase) {
+    let at = draw(&tc, 2u64..40);
+    let (base, base_in) = governing_law_input("bad", 1);
     let mut snap = base.definitions_snapshot();
     snap.object_types
         .push(from_v(json!({"name": "defs.Child", "extends": ITEM})));
@@ -906,14 +911,14 @@ fn law_scope_and_modality_are_checked_before_rows() {
         Err(CellError::UnsupportedLawScope { .. })
     ));
 
-    let mut s = CellStore::open_in_memory(base.clone()).expect("s");
+    let mut s = HostStore::open_in_memory(base.clone()).expect("s");
     s.install_definitions(base, base_in, Some(0), SCOPE)
         .expect("v1");
     let patches: [fn(&mut Json); 2] = [app_root, |l| {
         l["payload"]["modality"] = json!({"kind": "eventually"});
     }];
     for patch in patches {
-        let (cand, mut inp) = governing_law_input("self.name != 'bad'", 2);
+        let (cand, mut inp) = governing_law_input("bad", at);
         let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
         patch(arts.iter_mut().find(|a| a["kind"] == "law").expect("l"));
         let envs: Vec<ArtifactEnvelope> = from_v(Json::Array(arts));
@@ -934,8 +939,9 @@ fn law_scope_and_modality_are_checked_before_rows() {
 
 const CORRUPT_ROOT: &str = r"UPDATE _norn_fact_values SET root_type='defs.Child' WHERE object_type='defs.Child' AND version=1";
 
-#[test]
-fn historical_identity_survives_type_removal_and_reparenting() {
+#[hegel::test(cases(5))]
+fn historical_identity_survives_type_removal_and_reparenting(tc: TestCase) {
+    let unrelated = draw(&tc, 1_u64..12);
     let lim = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
     let mk = |parent: Option<&str>| {
         let mut d = vec![
@@ -949,7 +955,7 @@ fn historical_identity_survives_type_removal_and_reparenting() {
     };
     let wr = |k: &str| json_fact(k, "same", json!({"name": "retained"}));
     for (old_r, new_r) in [("defs.B", "defs.A"), ("defs.A", "defs.B")] {
-        for unrelated in 1_u64..=4 {
+        {
             let orig = mk(Some(old_r));
             let dir = tempfile::tempdir().expect("dir");
             let path = dir.path().join("cell.sqlite");
@@ -965,7 +971,7 @@ fn historical_identity_survives_type_removal_and_reparenting() {
                 frontier: at,
             };
             s.put_at(delete_row("defs.Child", "same"), at.saturating_add(1));
-            let load_ev = |s: &CellStore, kind| {
+            let load_ev = |s: &HostStore, kind| {
                 let mut bud = DecodeBudget::new(&lim);
                 s.read()
                     .fact_evidence_known_at_with_budget(MAIN_WORLD, kind, "same", cut, &mut bud)
@@ -993,8 +999,9 @@ fn historical_identity_survives_type_removal_and_reparenting() {
 
 const SUB_BASE: &str = r#"[{"name":"crm.Customer","properties":[{"id":"customer_number","type":{"kind":"text"}}]},{"name":"crm.KeyAccount","extends":"crm.Customer","properties":[{"id":"account_manager","type":{"kind":"text"}}]},{"name":"test.Sub","extends":"crm.KeyAccount","identity":[]},{"name":"test.Leaf","extends":"test.Sub"}]"#;
 
-#[test]
-fn subtype_composite_keys_track_concrete_rows() {
+#[hegel::test(cases(5))]
+fn subtype_composite_keys_track_concrete_rows(tc: TestCase) {
+    let manager = draw(&tc, "mgr-[a-z]{1,20}");
     let sub_m = |key: bool| {
         let mut defs: Vec<Json> = from_v(j(SUB_BASE));
         if key {
@@ -1010,32 +1017,32 @@ fn subtype_composite_keys_track_concrete_rows() {
             json!({"account_manager": mgr, "customer_number": num}),
         )
     };
-    let mut s = CellStore::open_in_memory(sub_m(true)).expect("s");
-    s.put_at(acc("test.Sub", "a", "Sam", "123"), 1);
-    s.put_at(acc("test.Sub", "b", "Sam", "456"), 2);
-    s.put_at(acc("crm.KeyAccount", "parent", "Sam", "123"), 3);
-    assert_sqlite_err(&mut s, acc("test.Sub", "c", "Sam", "123"), 4);
+    let mut s = HostStore::open_in_memory(sub_m(true)).expect("s");
+    s.put_at(acc("test.Sub", "a", manager.as_str(), "123"), 1);
+    s.put_at(acc("test.Sub", "b", manager.as_str(), "456"), 2);
+    s.put_at(acc("crm.KeyAccount", "parent", manager.as_str(), "123"), 3);
+    assert_sqlite_err(&mut s, acc("test.Sub", "c", manager.as_str(), "123"), 4);
     let set_mgr = |m: &str, t| set_fact("crm.KeyAccount", "a", "account_manager", m, t);
     s.commit(&set_mgr("Pat", 5)).expect("set");
-    s.put_at(acc("test.Sub", "c", "Sam", "123"), 6);
+    s.put_at(acc("test.Sub", "c", manager.as_str(), "123"), 6);
     for req in [
-        set_mgr("Sam", 7),
+        set_mgr(manager.as_str(), 7),
         batch(acc("test.Sub", "c", "Pat", "123"), 7),
     ] {
         assert!(matches!(s.commit(&req), Err(CellError::Sqlite(_))));
     }
     s.put_at(acc("test.Sub", "c", "Lee", "123"), 8);
-    s.put_at(acc("test.Sub", "d", "Sam", "123"), 9);
+    s.put_at(acc("test.Sub", "d", manager.as_str(), "123"), 9);
     s.put_at(delete_row("test.Sub", "a"), 10);
     s.put_at(acc("test.Sub", "e", "Pat", "123"), 11);
 
     for (num, collides) in [("123", true), ("456", false)] {
         let mut s = seeded(&sub_m(false), "sv1");
-        s.put_at(acc("test.Sub", "a", "Sam", "123"), 2);
-        s.put_at(acc("test.Leaf", "b", "Sam", num), 3);
+        s.put_at(acc("test.Sub", "a", manager.as_str(), "123"), 2);
+        s.put_at(acc("test.Leaf", "b", manager.as_str(), num), 3);
         assert_migration(&mut s, &sub_m(true), 1, 4, !collides);
         if !collides {
-            assert_sqlite_err(&mut s, acc("test.Sub", "c", "Sam", num), 5);
+            assert_sqlite_err(&mut s, acc("test.Sub", "c", manager.as_str(), num), 5);
         }
     }
 }
@@ -1045,8 +1052,9 @@ const EXT_ORIG: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type"
 const EXT_EXT: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[{"id":"body","type":{"kind":"text"}}],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#;
 const EXT_REM: &str = r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#;
 
-#[test]
-fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties() {
+#[hegel::test(cases(5))]
+fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties(tc: TestCase) {
+    let owner = draw(&tc, "owner-[a-z]{1,20}");
     let from_raw = |s: &str| {
         let mut d: Vec<Json> = from_v(j(s));
         d.extend(from_v::<Vec<Json>>(j(EXT_DESC)));
@@ -1058,7 +1066,7 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         json_fact(ty, key, json!({"id": id, "title": title, "body": body}))
     };
     let rows = vec![
-        json_fact("app.Owner", "o-1", json!({"name": "Legal"})),
+        json_fact("app.Owner", owner.as_str(), json!({"name": "Legal"})),
         policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
         policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
     ];
@@ -1067,7 +1075,7 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         2,
         MAIN_WORLD,
         rows,
-        vec![add_link("app.Policy", "owner", "p-1", "o-1")],
+        vec![add_link("app.Policy", "owner", "p-1", owner.as_str())],
     );
     let orphan = "removing property `app.Policy.body` would orphan stored values";
     assert_mig_msg(check_and_install(&mut s, &removed, 1, 3), orphan);
@@ -1096,7 +1104,7 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     }
     let link = s
         .read()
-        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
+        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", owner.as_str());
     assert!(link.expect("link").is_some());
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
         let rd = s.read();
@@ -1125,35 +1133,43 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
 #[test]
 #[rustfmt::skip]
 fn live_upgrade_preserves_rows_and_refuses_tightening_and_stale_callers() {
-    let v1 = total_invariant_model(true, None, false);
-    let version = |minimum| {
-        let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
-        row["invariants"] = invariant("minimum", &format!("self.total >= {minimum}"), "minimum total");
-        model_from_json(vec![row])
-    };
-    let mut store = seeded(&v1, "v1");
-    store.bind("scope", SCOPE).expect("scope");
-    for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
-        store.put_at(total_fact(ITEM, key, total), time);
-    }
-    let snapshot = |s: &CellStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
-    let before = snapshot(&store);
-    let v2 = store.inst(&version(0), "v2", 4, Some(1));
-    assert_eq!(v2.version, 2);
-    let live = snapshot(&store);
-    for (old, mut new) in before.into_iter().zip(live) {
-        assert_eq!(new.values.remove("note"), Some(Value::Null));
-        assert_eq!(new, old);
-    }
-    let state = store.read().dump().expect("state");
-    assert!(matches!(store.try_inst(&version(5), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
-    assert_eq!(store.defs(None), Some(v2));
-    assert_eq!(store.read().dump().expect("state"), state);
+    assert_hegel(5, |tc| {
+        let minimum = draw(&tc, 4i64..=7);
+        let v1 = total_invariant_model(true, None, false);
+        let version = |minimum| {
+            let mut row = item_type(vec![text_property("name"), integer_property("total", None), null_text("note")]);
+            let mut inv=non_negative_total();
+            inv[0]["id"]=json!("minimum");
+            inv[0]["rule"]["ruleId"]=json!("minimum");
+            inv[0]["rule"]["program"]["body"]["lets"][1]["op"]["value"]["value"]=json!(minimum);
+            inv[0]["message"]=json!("minimum total");
+            row["invariants"]=inv;
+            model_from_json(vec![row])
+        };
+        let mut store = seeded(&v1, "v1");
+        store.bind("scope", SCOPE).expect("scope");
+        for (time, key, total) in [(2, "one", 3), (3, "two", 7)] {
+            store.put_at(total_fact(ITEM, key, total), time);
+        }
+        let snapshot = |s: &HostStore| ["one", "two"].map(|key| s.obj(MAIN_WORLD, ITEM, key).expect("live row"));
+        let before = snapshot(&store);
+        let v2 = store.inst(&version(0), "v2", 4, Some(1));
+        assert_eq!(v2.version, 2);
+        let live = snapshot(&store);
+        for (old, mut new) in before.into_iter().zip(live) {
+            assert_eq!(new.values.remove("note"), Some(Value::Null));
+            assert_eq!(new, old);
+        }
+        let state = store.read().dump().expect("state");
+        assert!(matches!(store.try_inst(&version(minimum), "v3", 5, Some(2)), Err(CellError::DefinitionInvariantViolation { .. })));
+        assert_eq!(store.defs(None), Some(v2));
+        assert_eq!(store.read().dump().expect("state"), state);
 
-    let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
-    let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
-    assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
-    assert_eq!(host.store().read().dump().expect("state"), state);
+        let mut host = norn_cell::SqliteCell::<(), (), ()>::new(store, SCOPE, |_| ()).expect("host");
+        let refused = host.with_definitions_version(1, |host| host.commit_host_events_idempotently("stale", vec![()])).expect("version pin");
+        assert!(matches!(refused, Err(CellError::DefinitionVersionConflict { expected: Some(1), actual: Some(2) })));
+        assert_eq!(host.owner().read().dump().expect("state"), state);
+    });
 }
 
 #[cfg(feature = "native")]
@@ -1167,9 +1183,9 @@ mod mitosis_split {
 
     use super::super::builders::{install_input, links_batch};
 
-    type Case = (bool, fn(&mut CellStore), &'static str);
+    type Case = (bool, fn(&mut HostStore), &'static str);
 
-    fn parent(identity: bool) -> (CellStore, SplitPlan) {
+    fn parent(identity: bool) -> (HostStore, SplitPlan) {
         let markings = if identity { "[]" } else { r#"["restricted"]"# };
         let mut def = item_type(vec![j(&format!(r#"{{"id":"name","type":{{"kind":"text"}},"markings":{markings}}}"#))]);
         def["links"] = json!([{"id":"children","target":ITEM,"cardinality":{"to":"many","from":"many"}}]);
@@ -1180,7 +1196,7 @@ mod mitosis_split {
         artifacts.as_array_mut().expect("artifacts").push(catalog);
         let (receipt, digest) = admission_receipt("0.1.0", "norn-zen/6");
         let input = InstalledDefinitionInput { admission_receipt: Some(receipt), ..install_input(canon_val(artifacts), digest, json!({}), 1) };
-        let mut parent = CellStore::provision_definitions(NativeEngine::open_in_memory().expect("engine"), model, &input, SCOPE).expect("provision");
+        let mut parent = HostStore::provision_definitions(NativeEngine::open_in_memory().expect("engine"), model, &input, SCOPE).expect("provision");
         let child = |id: &str| SplitChild { cell_id: CellId::try_from(id.repeat(32)).expect("child id"), scope: SCOPE.to_owned() };
         let (mut plan, mut batch) = (SplitPlan { left: child("a"), right: child("b"), command_owners: BTreeMap::new(), timer_owners: BTreeMap::new() }, writes_batch(SCOPE, 2, Vec::new()));
         for (from, to) in [("a-1", "a-2"), ("b-1", "b-2")] {
@@ -1194,7 +1210,7 @@ mod mitosis_split {
 
     fn command(id: &str, enqueue_position: Option<u64>) -> OutboxCommand { OutboxCommand { enqueue_position, command_id: id.to_owned(), generation: 0, idempotency_key: id.to_owned(), deadline: Some(50), command: Value::from(id) } }
     fn partition(key: &FactKey, _: &JsonObject) -> PartitionSide { if key.key.starts_with('a') { PartitionSide::Left } else { PartitionSide::Right } }
-    fn commit(parent: &mut CellStore, batch: &CommitBatch) { parent.commit(batch).expect("parent commit"); }
+    fn commit(parent: &mut HostStore, batch: &CommitBatch) { parent.commit(batch).expect("parent commit"); }
     fn touch() -> CommitBatch { writes_batch(SCOPE, 3, vec![put_type(ITEM, "a-1", "touched", None)]) }
 
     fn lineage(pairs: [(&str, &str); 2]) -> CommitBatch {
@@ -1204,14 +1220,15 @@ mod mitosis_split {
         CommitBatch { marking_write_reads: write_reads, marking_derived_properties: derived, marking_value_reads: value_reads, ..writes_batch(SCOPE, 3, writes) }
     }
 
-    type Forge = fn(&CellStore, &CellStore);
+    type Forge = fn(&HostStore, &HostStore);
     fn forged(forge: Forge) -> Result<(), CellError> {
         let (mut parent, plan) = parent(false); commit(&mut parent, &touch());
         let (left, right, proof) = mitosis(&parent, &plan, partition)?; forge(&parent, &left); verify_mitosis(&parent, &left, &right, &proof)
     }
 
-    #[test]
-    fn mitosis_conserves_both_branches_and_binds_each_child_frontier() {
+    #[hegel::test(cases(5))]
+    fn mitosis_conserves_both_branches_and_binds_each_child_frontier(tc: TestCase) {
+        let forgery = draw(&tc, "[0-9a-f]{64}");
         let (mut parent, plan) = parent(false);
         commit(&mut parent, &lineage([("a-1", "a-2"), ("b-1", "b-2")]));
         let (left, right, proof) = mitosis(&parent, &plan, partition).expect("partition");
@@ -1220,23 +1237,23 @@ mod mitosis_split {
         assert_eq!((provisioned, proof.left_count, proof.right_count), ([true, false, false], 2, 2));
         assert_eq!(proof.cross_boundary_links, Vec::<norn_kernel::LinkKey>::new());
         assert_eq!(mitosis(&parent, &plan, partition).expect("repeat").2, proof);
-        let (hash, seq) = ("0".repeat(64), proof.right_head_seq + 1);
+        let (hash, seq) = (forgery, proof.right_head_seq.saturating_add(1));
         for forged in [MitosisReceipt { left_head_hash: hash.clone(), ..proof.clone() }, MitosisReceipt { right_head_seq: seq, ..proof.clone() },
             MitosisReceipt { logical_time: 9, ..proof.clone() }, MitosisReceipt { definition_history: hash.clone(), ..proof.clone() }, MitosisReceipt { parent_commits: hash, ..proof.clone() }] {
             assert!(matches!(verify_mitosis(&parent, &left, &right, &forged), Err(CellError::ComputeRefused("mitosis.receipt_mismatch"))), "{forged:?}");
         }
         let (mut advanced, right_copy, _) = mitosis(&parent, &plan, partition).expect("partition"); advanced.put_at(put_type(ITEM, "a-1", "advanced", None), 4);
         assert!(verify_mitosis(&parent, &advanced, &right_copy, &proof).is_err(), "an advanced child no longer matches");
-        let edge = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
-        let dangling = |p: &CellStore, l: &CellStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
-        let retimed = |_: &CellStore, l: &CellStore| {
+        let edge = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'b-2', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("edge"); };
+        let dangling = |p: &HostStore, l: &HostStore| for s in [p, l] { s.conn.execute_batch("INSERT INTO _norn_link_version SELECT world, link_table, source, 'ghost', link, source_type, target_type, 1 FROM _norn_link_version WHERE source = 'a-1'").expect("dangling"); };
+        let retimed = |_: &HostStore, l: &HostStore| {
             let rec = serde_json::to_string(&l.export_record(2).expect("read").expect("record")).expect("text");
             l.conn.execute("UPDATE _norn_export_journal SET record = ?1 WHERE commit_seq = 2", &[SqlValue::Text(rec)]).expect("inline");
             let mut body = j(&l.conn.query_row("SELECT receipt FROM _norn_receipt WHERE commit_seq = 2", &[], |r| r.get::<String>(0)).expect("receipt")); body["logicalTime"] = json!(3);
             let bytes = norn_ir::canonical::canonical_json_of(&body).expect("canon"); let h = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
             l.conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = 2", &[SqlValue::Text(String::from_utf8(bytes).expect("utf8")), SqlValue::Text(h)]).expect("retime"); };
-        let asof_child = |_: &CellStore, l: &CellStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
-        let asof_parent = |p: &CellStore, _: &CellStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_child = |_: &HostStore, l: &HostStore| { l.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
+        let asof_parent = |p: &HostStore, _: &HostStore| { p.conn.execute_batch("UPDATE _norn_fact_time_state SET commit_seq = commit_seq + 1 WHERE id = 1").expect("asof"); };
         let forges: [(Forge, &str); 5] = [(edge, "mitosis.cross_boundary_link"), (dangling, "mitosis.fact_owner_missing"), (retimed, "mitosis.journal_mismatch"), (asof_child, "mitosis.receipt_mismatch"), (asof_parent, "mitosis.receipt_mismatch")];
         for (forge, code) in forges { assert!(matches!(forged(forge), Err(CellError::ComputeRefused(got)) if got == code), "{code}: {:?}", forged(forge)); }
         for (mut child, id) in [(left, "a-1"), (right, "b-1")] {
@@ -1248,8 +1265,9 @@ mod mitosis_split {
         }
     }
 
-    #[test]
-    fn mitosis_refuses_state_that_no_single_child_can_own() {
+    #[hegel::test(cases(3))]
+    fn mitosis_refuses_state_that_no_single_child_can_own(tc: TestCase) {
+        let child = draw(&tc, "c[0-9a-f]{31}");
         let cases: [Case; 9] = [
             (false, |p| commit(p, &links_batch(SCOPE, 3, vec![add_link(ITEM, "children", "a-1", "b-2")])), "mitosis.cross_boundary_link"),
             (false, |p| commit(p, &lineage([("a-1", "b-2"), ("b-1", "b-2")])), "mitosis.cross_boundary_lineage"),
@@ -1267,7 +1285,7 @@ mod mitosis_split {
             (true, |_| {}, "mitosis.cross_partition_invariant"),
         ];
         for (identity, mutate, code) in cases {
-            let (mut parent, plan) = parent(identity);
+            let (mut parent, mut plan) = parent(identity); plan.left.cell_id=CellId::try_from(child.clone()).expect("generated child");
             mutate(&mut parent);
             let refused = mitosis(&parent, &plan, partition).map(|(_, _, proof)| proof);
             assert!(matches!(refused, Err(CellError::ComputeRefused(found)) if found == code), "{code}: {refused:?}");

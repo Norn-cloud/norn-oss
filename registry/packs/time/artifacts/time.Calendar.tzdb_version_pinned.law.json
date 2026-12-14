@@ -26,7 +26,58 @@
     },
     "rationale": "Calendars must pin the exact supported IANA tzdb 2025b release (TIME-PIN-1).",
     "response": {
-      "expression": "self.tzdb_version == '2025b'",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "tzdb_version"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "2025b"
+                ]
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "2025b"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "2025b"
+                ]
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -281,98 +281,14 @@ fn caller_input_schema(action: &ActionRoot, extra_server_filled: &BTreeSet<Strin
     input_schema
 }
 
-fn is_zen_closure_builtin(ident: &str) -> bool {
-    matches!(
-        ident,
-        "all" | "none" | "some" | "one" | "filter" | "map" | "flatMap" | "count"
-    )
-}
-
-fn expression_reads_root_ident(expression: &str, target: &str) -> bool {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum TemplateState {
-        None,
-        Text,
-        Expr,
+fn program_reads_root(program: &norn_ir::v2::core::CoreProgram, target: &str) -> bool {
+    if program.params.iter().any(|param| param.name == target) {
+        return true;
     }
-
-    let mut chars = expression.chars().peekable();
-    let mut prev_dot = false;
-    let mut template = TemplateState::None;
-    while let Some(ch) = chars.next() {
-        if template == TemplateState::Text {
-            if ch == '`' {
-                template = TemplateState::None;
-                prev_dot = false;
-            } else if ch == '$' && chars.peek() == Some(&'{') {
-                let _brace = chars.next();
-                template = TemplateState::Expr;
-                prev_dot = false;
-            }
-            continue;
-        }
-        if template == TemplateState::Expr && ch == '}' {
-            template = TemplateState::Text;
-            prev_dot = false;
-        } else if ch == '`' {
-            template = if template == TemplateState::Expr {
-                TemplateState::None
-            } else {
-                TemplateState::Text
-            };
-            prev_dot = false;
-        } else if ch == '\'' || ch == '"' {
-            let quote = ch;
-            for inner in chars.by_ref() {
-                if inner == quote {
-                    break;
-                }
-            }
-            prev_dot = false;
-        } else if ch.is_ascii_alphabetic() || matches!(ch, '_' | '$' | '#') {
-            let mut ident = String::new();
-            ident.push(ch);
-            while let Some(&next) = chars.peek() {
-                if next.is_ascii_alphanumeric() || matches!(next, '_' | '$' | '#') {
-                    ident.push(next);
-                    let _consumed = chars.next();
-                } else {
-                    break;
-                }
-            }
-            if !prev_dot
-                && (ident == target
-                    || ident == "$root"
-                    || (is_zen_closure_builtin(&ident)
-                        && chars.clone().find(|next| !next.is_whitespace()) == Some('(')))
-            {
-                return true;
-            }
-            prev_dot = false;
-        } else if matches!(ch, '!' | '<' | '>') {
-            if chars.peek() == Some(&'=') {
-                let _eq = chars.next();
-            }
-            prev_dot = false;
-        } else if ch == '=' {
-            if chars.peek() == Some(&'=') {
-                let _eq = chars.next();
-                prev_dot = false;
-            } else {
-                return true;
-            }
-        } else if ch == '.' {
-            if chars.peek() == Some(&'.') {
-                let _second_dot = chars.next();
-                prev_dot = false;
-            } else {
-                prev_dot = true;
-            }
-        } else if !ch.is_whitespace() {
-            prev_dot = false;
-        }
-    }
-    false
+    program.read_paths().iter().any(|path| {
+        path.alias == target
+            || (path.alias == "self" && path.hops.is_empty() && path.property.as_str() == target)
+    })
 }
 
 fn server_filled<'a>(
@@ -384,9 +300,7 @@ fn server_filled<'a>(
     for derivation in &action.derive {
         let field = derivation.field.as_str();
         derived_fields.insert(field);
-        if !derivation.input_required
-            && expression_reads_root_ident(&derivation.expression.0, "actor")
-        {
+        if !derivation.input_required && program_reads_root(&derivation.expression, "actor") {
             filled.insert(field);
         }
     }
@@ -396,8 +310,7 @@ fn server_filled<'a>(
             .iter()
             .filter(|derivation| derivation.field == field)
             .all(|derivation| {
-                !derivation.input_required
-                    && !expression_reads_root_ident(&derivation.expression.0, "input")
+                !derivation.input_required && !program_reads_root(&derivation.expression, "input")
             })
         {
             filled.insert(field);
@@ -420,15 +333,15 @@ fn action_meta(action: &ActionRoot) -> Option<JsonObject> {
                     .derive
                     .iter()
                     .map(|derivation| {
+                        let expression = norn_ir::runtime::encode(&derivation.expression)
+                            .and_then(|value| norn_ir::runtime::decode::<JsonValue>(&value))
+                            .unwrap_or(JsonValue::Null);
                         JsonValue::Object(JsonObject::from([
                             (
                                 "field".to_owned(),
                                 JsonValue::String(derivation.field.clone()),
                             ),
-                            (
-                                "expression".to_owned(),
-                                JsonValue::String(derivation.expression.0.clone()),
-                            ),
+                            ("expression".to_owned(), expression),
                             (
                                 "inputRequired".to_owned(),
                                 JsonValue::Bool(derivation.input_required),

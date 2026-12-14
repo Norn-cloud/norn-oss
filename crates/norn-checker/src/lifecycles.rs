@@ -1,21 +1,21 @@
-//! Declared lifecycles (): the codes,
-//! the effective state machine of a lifecycle property, and the rule-write
+//! Declared lifecycles: their diagnostic codes, the effective state machine
+//! of a lifecycle property, and the rule-write
 //! conformance hook.
 //!
 //! The model-level checks (the lifecycle property, state names, structure,
 //! and narrowing along inheritance) run inside
-//! [`crate::check_entity_model`]; see `entity_model/lifecycles.rs` and
-//! `docs/platform/entity-ir-v2.md`. [`check_lifecycle_writes`] is the write
+//! [`crate::check_entity_model`]. [`check_lifecycle_writes`] is the write
 //! hook; [`crate::lifecycle_writes`] calls it over an
 //! artifact set for the states a decision creates, and rejects every other
 //! lifecycle-property write that is not a declared transition.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ArtifactEnvelope, EntityRoot, Lifecycle, LifecycleEnding, LifecycleEvent, LifecycleIgnore,
     LifecycleOutcome, ObjectTypeName, PropertyId, PropertyType, Transition, TransitionId,
-    TransitionMode, TransitionTrigger, ZenExpression,
+    TransitionMode, TransitionTrigger,
 };
 
 use crate::entity_instance::{EffectiveCatalog, EffectiveLifecycle};
@@ -151,7 +151,7 @@ pub struct Edge<'a> {
     pub(crate) from: BTreeSet<&'a str>,
     pub(crate) to: &'a str,
     /// Every guard that applies (their conjunction), inherited ones first.
-    pub(crate) guards: Vec<&'a str>,
+    pub(crate) guards: Vec<&'a CoreProgram>,
     pub(crate) guard_refusal: GuardRefusal<'a>,
     /// A timer or external event that fires it (LIFE-SOUND-3).
     pub(crate) trigger: Option<&'a TransitionTrigger>,
@@ -209,11 +209,7 @@ impl<'a> Machine<'a> {
                     trigger: transition.trigger.as_ref(),
                     mode: transition.mode,
                     compensated_by: transition.compensated_by.as_ref(),
-                    guards: transition
-                        .guards
-                        .iter()
-                        .map(norn_ir::ZenExpression::as_str)
-                        .collect(),
+                    guards: transition.guards.iter().collect(),
                 })
                 .collect(),
             states: Vec::new(),
@@ -328,11 +324,7 @@ impl<'a> Machine<'a> {
                         trigger: edge.trigger.cloned(),
                         mode: edge.mode,
                         compensated_by: edge.compensated_by.cloned(),
-                        guards: edge
-                            .guards
-                            .iter()
-                            .map(|guard| ZenExpression((*guard).to_owned()))
-                            .collect(),
+                        guards: edge.guards.iter().copied().cloned().collect(),
                     })
                     .collect(),
             },

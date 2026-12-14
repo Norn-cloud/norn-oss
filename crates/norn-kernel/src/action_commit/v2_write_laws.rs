@@ -79,9 +79,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let before = row.state.values.clone().unwrap_or_default();
             for (owner, payloads) in &self.policy.laws {
                 for payload in payloads {
-                    let program = payload.program.as_ref().ok_or_else(|| {
-                        unwired(&format!("{} carries no compiled program", payload.rule_id))
-                    })?;
+                    let program = &payload.program;
                     let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
                     footprint(&program.body, program, &mut paths, &mut ignored);
                     let mut reached = false;

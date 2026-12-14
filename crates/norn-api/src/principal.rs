@@ -254,6 +254,38 @@ fn denied() -> Refusal {
     )
 }
 
+fn claims_fresh(exp: u64, iat: u64, nbf: Option<u64>, now: u64) -> bool {
+    let late = now.saturating_add(LEEWAY_SECONDS);
+    exp.saturating_add(LEEWAY_SECONDS) > now
+        && iat <= late
+        && nbf.is_none_or(|nbf| nbf <= late)
+        && exp.saturating_sub(iat) <= MAX_LIFETIME_SECONDS
+}
+
+fn claim_attributes(
+    claims: &BTreeMap<String, ClaimAttribute>,
+) -> Option<BTreeMap<String, AttrValue>> {
+    let mut attributes = BTreeMap::new();
+    for (key, raw_value) in claims {
+        if !is_valid_principal_attribute_name(key) {
+            return None;
+        }
+        let value = match raw_value {
+            ClaimAttribute::Bool(flag) => AttrValue::Bool(*flag),
+            ClaimAttribute::Long(num) => AttrValue::Long(*num),
+            ClaimAttribute::String(text) => AttrValue::String(text.clone()),
+            ClaimAttribute::StringSet(items) => {
+                AttrValue::Set(items.iter().cloned().map(AttrValue::String).collect())
+            }
+        };
+        if !is_valid_principal_attribute_value(&value) {
+            return None;
+        }
+        attributes.insert(key.clone(), value);
+    }
+    Some(attributes)
+}
+
 impl TokenVerifier {
     /// Admit the issuer's JWKS document; only Ed25519 keys with a `kid` are kept.
     ///
@@ -315,11 +347,7 @@ impl TokenVerifier {
             Audience::One(aud) => *aud == self.audience,
             Audience::Many(auds) => auds.contains(&self.audience),
         };
-        let late = now.saturating_add(LEEWAY_SECONDS);
-        let fresh = exp.saturating_add(LEEWAY_SECONDS) > now
-            && iat <= late
-            && nbf.is_none_or(|nbf| nbf <= late)
-            && exp.saturating_sub(iat) <= MAX_LIFETIME_SECONDS;
+        let fresh = claims_fresh(exp, iat, nbf, now);
         if custom.iss != self.issuer || !audience_ok || !fresh || custom.sub.trim().is_empty() {
             return None;
         }
@@ -355,33 +383,8 @@ impl TokenVerifier {
         {
             return None;
         }
-        let mut roles: Vec<String> = base_roles.iter().map(|role| (*role).to_owned()).collect();
-        for domain_role in &norn.domain_roles {
-            if !self.valid_domain_role(domain_role) {
-                return None;
-            }
-            if !roles.contains(domain_role) {
-                roles.push(domain_role.clone());
-            }
-        }
-        let mut attributes = BTreeMap::new();
-        for (key, raw_value) in &norn.attributes {
-            if !is_valid_principal_attribute_name(key) {
-                return None;
-            }
-            let value = match raw_value {
-                ClaimAttribute::Bool(flag) => AttrValue::Bool(*flag),
-                ClaimAttribute::Long(num) => AttrValue::Long(*num),
-                ClaimAttribute::String(text) => AttrValue::String(text.clone()),
-                ClaimAttribute::StringSet(items) => {
-                    AttrValue::Set(items.iter().cloned().map(AttrValue::String).collect())
-                }
-            };
-            if !is_valid_principal_attribute_value(&value) {
-                return None;
-            }
-            attributes.insert(key.clone(), value);
-        }
+        let roles = self.principal_roles(base_roles, &norn.domain_roles)?;
+        let attributes = claim_attributes(&norn.attributes)?;
         let subject_id = format!("{prefix}:{}", custom.sub);
         if crate::timers::is_reserved_principal(&subject_id) {
             return None;
@@ -403,6 +406,19 @@ impl TokenVerifier {
             accountable_person,
             attributes,
         })
+    }
+
+    fn principal_roles(&self, base_roles: &[&str], domain_roles: &[String]) -> Option<Vec<String>> {
+        let mut roles: Vec<String> = base_roles.iter().map(|role| (*role).to_owned()).collect();
+        for domain_role in domain_roles {
+            if !self.valid_domain_role(domain_role) {
+                return None;
+            }
+            if !roles.contains(domain_role) {
+                roles.push(domain_role.clone());
+            }
+        }
+        Some(roles)
     }
 
     fn valid_domain_role(&self, role: &str) -> bool {

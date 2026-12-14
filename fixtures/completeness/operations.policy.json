@@ -1,0 +1,14 @@
+{
+  "bindingRevision": "rollout-map-1",
+  "separations": [],
+  "decisions": [
+    {
+      "requirementId": "rollout",
+      "decisionAssertion": "deployment-budget",
+      "effectAssertion": "deploy-promote",
+      "requiredKeys": {
+        "budget": "allow"
+      }
+    }
+  ]
+}

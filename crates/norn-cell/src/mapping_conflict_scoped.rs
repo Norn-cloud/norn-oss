@@ -17,7 +17,7 @@ pub(crate) use crate::mapping_dispute_verify::{
     decode_dispute_resolution_row, record_commit_dispute_resolutions,
 };
 use crate::system::INBOX;
-use crate::{CellError, StoreReader};
+use crate::{CellError, HostReader};
 
 impl SourceDisputeIndex {
     pub(crate) fn has_subject(&self, roots: Option<&[String]>, key: &str) -> bool {
@@ -61,7 +61,7 @@ impl SourceDisputeIndex {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     pub(crate) fn index_source_finding_with(
         &self,
         index: &mut SourceDisputeIndex,

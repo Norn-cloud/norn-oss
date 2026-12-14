@@ -297,7 +297,7 @@ impl<E: SqlEngine> DevHost<E> {
     ) -> Result<BTreeSet<(String, String)>, Refusal> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
-        let model = cell.store().model();
+        let model = cell.owner().model();
         let mut expanded = changed.clone();
         let mut types = BTreeMap::new();
         for (concrete, key) in changed {
@@ -366,7 +366,7 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_read()?;
         let cell = self.cell()?;
         Ok(self
-            .marking_catalog(&cell.store().read())?
+            .marking_catalog(&cell.owner().read())?
             .keys()
             .filter(|marking| self.reveals(actor, marking))
             .cloned()
@@ -465,59 +465,80 @@ pub fn expired(authorization: Option<&str>, now: u64) -> bool {
         .is_some_and(|at| at <= now)
 }
 
-#[test]
-fn evaluation_requires_equivalent_authority_and_a_live_token() {
-    let count = std::cell::Cell::new(0_u32);
-    let batch = LiveBatch::default();
-    let path = ("/v1/objects/plant.Sensor/s1", "");
-    let context = || LiveAuthority {
-        scope: "org/test".to_owned(),
-        roles: vec!["operator".to_owned()],
-        markings: vec!["financial".to_owned()],
-        policy: Some(4),
-        role_table: "v1",
-        actor_kind: "user",
-        subject: None,
-    };
-    let evaluate = || {
-        count.set(count.get().saturating_add(1));
-        LiveReply {
-            status: 200,
-            body: count.get().to_string(),
-        }
-    };
-    let first = batch.read(Some(context()), 4, path, evaluate);
-    let shared = batch.read(Some(context()), 4, path, evaluate);
-    assert_eq!(
-        first.as_ref().map(|reply| &reply.body),
-        shared.as_ref().map(|reply| &reply.body)
+#[cfg(test)]
+#[hegel::test(crate::hegel_cases(64))]
+fn a_batch_reuses_a_reply_only_for_the_same_authority_epoch_and_cacheable_path(
+    tc: hegel::TestCase,
+) {
+    use hegel::generators as gs;
+    type Read = (u8, bool, bool, u64);
+    let reads: Vec<Read> = tc.draw(
+        gs::vecs(hegel::tuples!(
+            crate::ints::<u8>(0, 31),
+            gs::booleans(),
+            gs::booleans(),
+            crate::ints::<u64>(0, 12)
+        ))
+        .min_size(1)
+        .max_size(10),
     );
-    assert_eq!(count.get(), 1);
-    for different in [
-        LiveAuthority {
-            roles: Vec::new(),
-            ..context()
-        },
-        LiveAuthority {
-            markings: Vec::new(),
-            ..context()
-        },
-        LiveAuthority {
-            scope: "other/test".to_owned(),
-            ..context()
-        },
-        LiveAuthority {
-            policy: Some(5),
-            ..context()
-        },
-    ] {
-        let reply = batch.read(Some(different), 4, path, evaluate);
-        assert_ne!(
-            reply.as_ref().map(|reply| &reply.body),
-            first.as_ref().map(|reply| &reply.body)
-        );
+    let now = tc.draw(crate::ints::<u64>(0, 12_000));
+    let batch = LiveBatch::default();
+    let mut model: BTreeMap<(u8, bool), String> = BTreeMap::new();
+    let mut evaluations = 0_u32;
+    for (bits, page, cursor, exp) in reads {
+        let token = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
+        let authorization = format!("Bearer e30.{token}.sig");
+        let authority = LiveAuthority {
+            scope: if bits & 1 == 0 {
+                "org/test"
+            } else {
+                "org/other"
+            }
+            .to_owned(),
+            roles: (bits & 2 == 0)
+                .then(|| "operator".to_owned())
+                .into_iter()
+                .collect(),
+            markings: (bits & 4 == 0)
+                .then(|| "financial".to_owned())
+                .into_iter()
+                .collect(),
+            policy: Some(if bits & 8 == 0 { 4 } else { 5 }),
+            role_table: "v1",
+            actor_kind: "user",
+            subject: None,
+        };
+        let epoch = if bits & 16 == 0 { 4 } else { 5 };
+        let path = if page {
+            "/v1/objects/plant.Sensor"
+        } else {
+            "/v1/objects/plant.Sensor/s1"
+        };
+        let live = exp.saturating_mul(1000) > now;
+        let verified = (!expired(Some(&authorization), now)).then_some(authority);
+        let mut evaluated = false;
+        let reply = batch.read(verified, epoch, (path, ""), || {
+            evaluated = true;
+            let next = if cursor { "\"c\"" } else { "null" };
+            LiveReply {
+                status: 200,
+                body: format!(r#"{{"next":{next},"n":{evaluations}}}"#),
+            }
+        });
+        if evaluated {
+            evaluations = evaluations.saturating_add(1);
+        }
+        let key = (bits, page);
+        let cached = model.get(&key).cloned();
+        assert_eq!(reply.is_some(), live);
+        assert_eq!(evaluated, live && cached.is_none());
+        if let Some(reply) = reply {
+            if let Some(cached) = cached {
+                assert_eq!(reply.body, cached);
+            } else if !page || !cursor {
+                model.insert(key, reply.body.clone());
+            }
+        }
     }
-    let verified = (!expired(Some("Bearer e30.eyJleHAiOjF9.sig"), 1000)).then(context);
-    assert!(batch.read(verified, 4, path, evaluate).is_none());
-    assert_eq!(count.get(), 5);
 }

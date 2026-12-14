@@ -323,11 +323,25 @@ fn relations(
         | Op::Exists { .. }
         | Op::Un { .. }
         | Op::Div { .. }
+        | Op::ScaledBinary { .. }
+        | Op::Tally { .. }
         | Op::DateAddMonths { .. }
+        | Op::IntervalsOverlap { .. }
+        | Op::StartsWith { .. }
+        | Op::Take { .. }
+        | Op::Tokens { .. }
+        | Op::DaysBetween { .. }
+        | Op::SecondsBetween { .. }
+        | Op::AddDays { .. }
+        | Op::AddSeconds { .. }
+        | Op::ResolveLocalTimestamp { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
         | Op::Unwrap { .. }
+        | Op::Record { .. }
+        | Op::List { .. }
+        | Op::ListConcat { .. }
         | Op::Field { .. }
         | Op::ReadSetting { .. } => Vec::new(),
     }
@@ -381,7 +395,9 @@ fn binary(
                 &upper(z),
             );
         }
-        BinOp::Mul
+        BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Mul
         | BinOp::Eq
         | BinOp::Ne
         | BinOp::Lt

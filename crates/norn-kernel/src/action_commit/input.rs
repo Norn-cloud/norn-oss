@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
+use norn_expr::TurnFuel;
 use norn_expr::schema::Schema;
-use norn_expr::{Expression, TurnFuel, Value as ExprValue};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
-    ActionCommand, ActionCommandOperation, ActionEffectProgram, ActionRoot, Decimal,
-    ResourceLimitProfile, RuntimeValue,
+    ActionCommand, ActionCommandOperation, ActionEffectProgram, ActionRoot, ResourceLimitProfile,
+    RuntimeValue,
 };
 
 use crate::cell_host::JsonObject;
-use crate::decision_commit::{DecisionRefusal, TypeCatalog, expr_value};
+use crate::decision_commit::{DecisionRefusal, TypeCatalog};
 use crate::limits::EnvelopeLimits;
 use crate::observations::LogicalTime;
 
@@ -20,8 +20,11 @@ use super::types::{
     ActionCall, ActionCallRecord, ActionDerivedValue, ActionDerivedValueRef,
     ActionInputPreparation, ActionRefusal,
 };
-
-use super::work::Environment;
+use super::work::{
+    CoreEvalError, CoreRoots, CoreScope, build_action_self_root, core_program_identity,
+    core_reads_root, core_value_to_runtime, evaluate_core_program, first_slice_derivation_index,
+    trusted_server_derived_fields,
+};
 
 /// Evaluates the declared outbound commands over the action input. The
 /// expressions remain inert IR until this admitted action is actually
@@ -29,8 +32,7 @@ use super::work::Environment;
 /// path into `perform` effects in the same commit as the transition.
 struct ActionExpressionContext<'a> {
     catalog: &'a TypeCatalog<'a>,
-    value: ExprValue,
-    environment: Arc<norn_expr::ZenTypeEnv>,
+    roots: CoreRoots<'a>,
 }
 
 pub(super) fn build_action_commands<X>(
@@ -48,17 +50,13 @@ pub(super) fn build_action_commands<X>(
             reason: format!("action command: {reason}"),
         })
     };
-    let input = input
-        .iter()
-        .map(|(name, value)| expr_value(value).map(|value| (name.clone(), value)))
-        .collect::<Result<BTreeMap<_, _>, _>>()
-        .map_err(invalid)?;
+    let self_root = JsonObject::from([("input".to_owned(), RuntimeValue::Object(input.clone()))]);
     let context = ActionExpressionContext {
         catalog,
-        value: ExprValue::object([("input", ExprValue::Object(input))]),
-        environment: catalog
-            .action_environment(action, Environment::Command, None)
-            .map_err(&invalid)?,
+        roots: CoreRoots {
+            self_root: &self_root,
+            aliases: BTreeMap::from([("input", input)]),
+        },
     };
     action
         .commands
@@ -84,8 +82,8 @@ pub(super) fn build_action_commands<X>(
                 RuntimeValue::String(command.doctype.clone()),
             );
             if let Some(name) = &command.name {
-                let value = evaluate_action_expression(name.as_str(), &context, remaining_fuel)
-                    .map_err(&invalid)?;
+                let value =
+                    evaluate_action_expression(name, &context, remaining_fuel).map_err(&invalid)?;
                 if !matches!(value, RuntimeValue::String(_)) {
                     return Err(invalid(format!(
                         "command {index} name must evaluate to a string"
@@ -104,10 +102,7 @@ pub(super) fn build_action_commands<X>(
             }
             if let Some(value) = evaluate_action_expected_modified(
                 index,
-                command
-                    .expected_modified
-                    .as_ref()
-                    .map(norn_ir::ZenExpression::as_str),
+                command.expected_modified.as_ref(),
                 &context,
                 remaining_fuel,
             )? {
@@ -117,7 +112,7 @@ pub(super) fn build_action_commands<X>(
             for (field, expression) in &command.fields {
                 fields.insert(
                     field.clone(),
-                    evaluate_action_expression(expression.as_str(), &context, remaining_fuel)
+                    evaluate_action_expression(expression, &context, remaining_fuel)
                         .map_err(&invalid)?,
                 );
             }
@@ -152,11 +147,11 @@ fn action_command_operation_name(operation: ActionCommandOperation) -> &'static 
 /// Evaluates a command's guarded source version, when present.
 fn evaluate_action_expected_modified<X>(
     command_index: usize,
-    source: Option<&str>,
+    program: Option<&CoreProgram>,
     context: &ActionExpressionContext<'_>,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<Option<RuntimeValue>, ActionRefusal<X>> {
-    let Some(source) = source else {
+    let Some(program) = program else {
         return Ok(None);
     };
     let invalid = |reason: String| {
@@ -164,7 +159,7 @@ fn evaluate_action_expected_modified<X>(
             reason: format!("action command: {reason}"),
         })
     };
-    let value = evaluate_action_expression(source, context, remaining_fuel).map_err(&invalid)?;
+    let value = evaluate_action_expression(program, context, remaining_fuel).map_err(&invalid)?;
     if !matches!(&value, RuntimeValue::String(version) if !version.trim().is_empty()) {
         return Err(invalid(format!(
             "command {command_index} expectedModified must evaluate to non-empty text"
@@ -191,7 +186,7 @@ fn build_action_child_merges<X>(
     let mut child_merges = Vec::with_capacity(command.child_merges.len());
     for merge in &command.child_merges {
         let ownership_value =
-            evaluate_action_expression(merge.ownership_value.as_str(), context, remaining_fuel)
+            evaluate_action_expression(&merge.ownership_value, context, remaining_fuel)
                 .map_err(&invalid)?;
         if !matches!(
             &ownership_value,
@@ -202,8 +197,8 @@ fn build_action_child_merges<X>(
                 merge.field
             )));
         }
-        let rows = evaluate_action_expression(merge.rows.as_str(), context, remaining_fuel)
-            .map_err(&invalid)?;
+        let rows =
+            evaluate_action_expression(&merge.rows, context, remaining_fuel).map_err(&invalid)?;
         let RuntimeValue::Array(rows) = rows else {
             return Err(invalid(format!(
                 "command {command_index} child merge {} rows must evaluate to an array",
@@ -239,27 +234,25 @@ fn build_action_child_merges<X>(
     Ok(Some(RuntimeValue::Array(child_merges)))
 }
 
-/// Evaluates one action command expression with the input under `input`.
+/// Evaluates one action command Core program with the input under `input`.
 fn evaluate_action_expression(
-    source: &str,
+    program: &CoreProgram,
     context: &ActionExpressionContext<'_>,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<RuntimeValue, String> {
-    let expression = context.catalog.compiled_expression(source)?;
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let root_bounds = norn_expr::action_expression_root_bounds(&context.environment, &limits);
-    let attempt = remaining_fuel.spend(|budget| {
-        expression.evaluate_admitted_metered_with_bounds(
-            &context.value,
-            budget,
-            &context.environment,
-            &norn_expr::Type::Json,
-            &limits,
-            &root_bounds,
-        )
-    });
-    let evaluated = attempt.result.map_err(|error| error.to_string())?;
-    expression_value_to_runtime(evaluated.value())
+    let evaluated = evaluate_core_program(
+        Some(context.catalog),
+        program,
+        CoreScope::Command,
+        &context.roots,
+        false,
+        remaining_fuel,
+    )
+    .map_err(|error| match error {
+        CoreEvalError::BudgetExceeded => "expression budget exhausted".to_owned(),
+        CoreEvalError::Failed(reason) => reason,
+    })?;
+    core_value_to_runtime(&evaluated)
 }
 
 /// Runs declarative input derivations in order, then validates the exact
@@ -341,7 +334,7 @@ fn normalize_action_input<X>(
     {
         return Err(ActionRefusal::InvalidInput { field });
     }
-    if let Some(field) = norn_expr::schema::trusted_server_derived_fields(action)
+    if let Some(field) = trusted_server_derived_fields(action)
         .into_iter()
         .find(|field| raw_input.get(field).is_some_and(|v| !v.is_null()))
     {
@@ -414,18 +407,17 @@ fn prepare_action_input_inner<'a, X>(
     )?;
     let mut derived_values = Vec::with_capacity(action.derive.len());
     let mut remaining_fuel = TurnFuel::turn(&profile);
-    let pre_slice_limit =
-        norn_expr::schema::first_slice_derivation_index(action).unwrap_or(action.derive.len());
+    let pre_slice_limit = first_slice_derivation_index(action).unwrap_or(action.derive.len());
 
-    for (index, derivation) in action.derive.iter().take(pre_slice_limit).enumerate() {
+    for derivation in action.derive.iter().take(pre_slice_limit) {
         let (value, next_receipt_bytes) = prepare_action_derivation(
             &DerivationEvalEnv {
                 catalog,
                 action,
+                schema: &schema,
                 effective_input: &effective_input,
                 stage: DerivationStage::PreSlice { actor, now },
             },
-            index,
             derivation,
             &mut remaining_fuel,
             receipt_evidence_bytes,
@@ -551,97 +543,10 @@ fn reserved_identity_member(input: &JsonObject) -> Option<&'static str> {
         .find(|field| input.contains_key(*field))
 }
 
-fn action_derivation_destination(
-    action: &ActionRoot,
-    derivation: &norn_ir::ActionInputDerivation,
-    env: &norn_expr::ZenTypeEnv,
-) -> norn_expr::Type {
-    let explicit_nullable = action
-        .input_schema
-        .get("properties")
-        .and_then(norn_ir::JsonValue::as_object)
-        .and_then(|fields| fields.get(&derivation.field))
-        .and_then(|schema| norn_expr::schema::Schema::parse(schema, "target").ok())
-        .is_some_and(|schema| matches!(schema, norn_expr::schema::Schema::Nullable(_)));
-    let declared = env
-        .record(norn_expr::env::INPUT_RECORD)
-        .and_then(|record| record.fields.get(&derivation.field))
-        .map_or(norn_expr::Type::Json, |field| field.ty.clone());
-    if !explicit_nullable && let norn_expr::Type::Optional(inner) = declared {
-        return *inner;
-    }
-    declared
-}
-
-/// ACTION-ACTOR-1 / ACTION-CLOCK-1: bind actor and commit clock data only from
-/// the authenticated call context, plus loaded slice/aggregates when post-slice.
-fn action_derivation_context<X>(
-    action: &ActionRoot,
-    effective_input: &JsonObject,
-    actor: Option<&str>,
-    now: Option<LogicalTime>,
-    slice: Option<&LoadedActionSlice>,
-    derivation: &norn_ir::ActionInputDerivation,
-) -> Result<ExprValue, ActionRefusal<X>> {
-    let empty_slice = JsonObject::new();
-    let slice_values = slice.map_or(&empty_slice, |loaded| &loaded.values);
-    let aggregates = slice
-        .filter(|_| !action.aggregates.is_empty())
-        .map(|loaded| &loaded.aggregates);
-    let mut context = action_expression_context(effective_input, slice_values, aggregates)
-        .map_err(|reason| ActionRefusal::DerivationFailed {
-            field: derivation.field.clone(),
-            expression: derivation.expression.as_str().to_owned(),
-            reason,
-        })?;
-    if let ExprValue::Object(fields) = &mut context {
-        if let Some(principal) = actor {
-            fields.insert(
-                "actor".into(),
-                ExprValue::Object(BTreeMap::from([(
-                    "subjectId".into(),
-                    ExprValue::String(principal.into()),
-                )])),
-            );
-        }
-        if let Some(instant) = now {
-            let millis = instant.as_millis();
-            let now_iso = norn_expr::temporal::format_utc_millis(millis).map_err(|error| {
-                ActionRefusal::DerivationFailed {
-                    field: derivation.field.clone(),
-                    expression: derivation.expression.as_str().to_owned(),
-                    reason: format!("commit clock out of range: {error}"),
-                }
-            })?;
-            let signed_millis =
-                i64::try_from(millis).map_err(|_error| ActionRefusal::DerivationFailed {
-                    field: derivation.field.clone(),
-                    expression: derivation.expression.as_str().to_owned(),
-                    reason: "commit clock millis out of i64 range".to_owned(),
-                })?;
-            let now_millis = expr_value(&RuntimeValue::from(signed_millis)).map_err(|reason| {
-                ActionRefusal::DerivationFailed {
-                    field: derivation.field.clone(),
-                    expression: derivation.expression.as_str().to_owned(),
-                    reason: format!("commit clock millis invalid: {reason}"),
-                }
-            })?;
-            fields.insert(
-                "clock".into(),
-                ExprValue::Object(BTreeMap::from([
-                    ("nowMillis".into(), now_millis),
-                    ("nowIso".into(), ExprValue::String(now_iso)),
-                ])),
-            );
-        }
-    }
-    Ok(context)
-}
-
 /// Phase of ordered action-input derivation evaluation.
 #[derive(Clone, Copy)]
 pub(super) enum DerivationStage<'a> {
-    /// Pre-slice input preparation: no loaded slice or catalog environment.
+    /// Pre-slice input preparation: no loaded slice.
     PreSlice {
         actor: Option<&'a str>,
         now: Option<LogicalTime>,
@@ -651,130 +556,199 @@ pub(super) enum DerivationStage<'a> {
         actor: &'a str,
         now: LogicalTime,
         slice: &'a LoadedActionSlice,
-        catalog_env: Option<&'a norn_expr::ZenTypeEnv>,
     },
 }
 
 pub(super) struct DerivationEvalEnv<'a> {
     pub(super) catalog: Option<&'a TypeCatalog<'a>>,
     pub(super) action: &'a ActionRoot,
+    pub(super) schema: &'a Schema,
     pub(super) effective_input: &'a JsonObject,
     pub(super) stage: DerivationStage<'a>,
 }
 
-pub(super) fn prepare_action_derivation<X>(
-    eval_env: &DerivationEvalEnv<'_>,
-    completed: usize,
+fn build_trusted_clock_object<X>(
+    now: LogicalTime,
     derivation: &norn_ir::ActionInputDerivation,
-    remaining_fuel: &mut TurnFuel,
+    expression_id: &str,
+) -> Result<JsonObject, ActionRefusal<X>> {
+    let millis = now.as_millis();
+    let now_iso = norn_expr::temporal::format_utc_millis(millis).map_err(|error| {
+        ActionRefusal::DerivationFailed {
+            field: derivation.field.clone(),
+            expression: expression_id.to_owned(),
+            reason: format!("commit clock out of range: {error}"),
+        }
+    })?;
+    let signed_millis =
+        i64::try_from(millis).map_err(|_error| ActionRefusal::DerivationFailed {
+            field: derivation.field.clone(),
+            expression: expression_id.to_owned(),
+            reason: "commit clock millis out of i64 range".to_owned(),
+        })?;
+    Ok(JsonObject::from([
+        ("nowMillis".to_owned(), RuntimeValue::from(signed_millis)),
+        ("nowIso".to_owned(), RuntimeValue::String(now_iso)),
+    ]))
+}
+
+fn derivation_receipt_bytes(
+    effective_input: &JsonObject,
+    field: &str,
+    value: &RuntimeValue,
     receipt_evidence_bytes: usize,
-) -> Result<(RuntimeValue, usize), ActionRefusal<X>> {
-    let fail = |reason: String| ActionRefusal::DerivationFailed {
-        field: derivation.field.clone(),
-        expression: derivation.expression.as_str().to_owned(),
-        reason,
-    };
-    let (actor, now, slice) = match eval_env.stage {
-        DerivationStage::PreSlice { actor, now } => (actor, now, None),
-        DerivationStage::PostSlice {
-            actor, now, slice, ..
-        } => (Some(actor), Some(now), Some(slice)),
-    };
-    let context = action_derivation_context(
-        eval_env.action,
-        eval_env.effective_input,
-        actor,
-        now,
-        slice,
-        derivation,
-    )?;
-    let source = derivation.expression.as_str();
-    let expression = match eval_env.catalog {
-        Some(catalog) => catalog.compiled_expression(source),
-        None => Expression::compile(source)
-            .map(Arc::new)
-            .map_err(|error| error.to_string()),
-    }
-    .map_err(&fail)?;
-    let env = match (eval_env.catalog, eval_env.stage) {
-        (Some(catalog), DerivationStage::PreSlice { .. }) => {
-            catalog.action_environment(eval_env.action, Environment::DeriveInput(completed), None)
-        }
-        (Some(catalog), DerivationStage::PostSlice { catalog_env, .. }) => catalog
-            .action_environment(
-                eval_env.action,
-                Environment::DeriveSlice(completed),
-                catalog_env,
-            ),
-        (None, DerivationStage::PreSlice { .. }) => {
-            norn_expr::schema::action_derivation_environment(eval_env.action, completed)
-                .map(Arc::new)
-        }
-        (None, DerivationStage::PostSlice { catalog_env, .. }) => {
-            norn_expr::schema::action_slice_derivation_environment(
-                eval_env.action,
-                catalog_env,
-                completed,
-            )
-            .map(Arc::new)
-        }
-    }
-    .map_err(&fail)?;
-    let expected = action_derivation_destination(eval_env.action, derivation, &env);
-    let base_limits = ResourceLimitProfile::norn_limits_v1();
-    let limits = match eval_env.stage {
-        DerivationStage::PreSlice { .. } => norn_expr::action_input_expression_limits(&base_limits),
-        DerivationStage::PostSlice { .. } => base_limits.clone(),
-    };
-    let root_bounds = norn_expr::action_expression_root_bounds(&env, &base_limits);
-    let attempt = remaining_fuel.spend(|budget| {
-        expression.evaluate_admitted_metered_with_bounds(
-            &context,
-            budget,
-            &env,
-            &expected,
-            &limits,
-            &root_bounds,
-        )
-    });
-    let evaluated = attempt.result.map_err(|e| fail(e.to_string()))?;
-    let value = expression_value_to_runtime(evaluated.value()).map_err(&fail)?;
-    let encoded = norn_ir::canonical::canonical_json_of(&ActionDerivedValueRef {
-        field: &derivation.field,
-        value: &value,
-    })
-    .map_err(|e| fail(e.to_string()))?;
-    let value_bytes = norn_ir::canonical::canonical_json_of(&value)
-        .map_err(|e| fail(e.to_string()))?
+) -> Result<usize, String> {
+    let encoded = norn_ir::canonical::canonical_json_of(&ActionDerivedValueRef { field, value })
+        .map_err(|e| e.to_string())?;
+    let value_bytes = norn_ir::canonical::canonical_json_of(value)
+        .map_err(|e| e.to_string())?
         .len();
-    let effective_growth = if let Some(previous) = eval_env.effective_input.get(&derivation.field) {
+    let effective_growth = if let Some(previous) = effective_input.get(field) {
         let previous_bytes = norn_ir::canonical::canonical_json_of(previous)
-            .map_err(|e| fail(e.to_string()))?
+            .map_err(|e| e.to_string())?
             .len();
         (
             value_bytes >= previous_bytes,
             value_bytes.abs_diff(previous_bytes),
         )
     } else {
-        let field_bytes = norn_ir::canonical::canonical_json_of(&derivation.field)
-            .map_err(|e| fail(e.to_string()))?
+        let field_bytes = norn_ir::canonical::canonical_json_of(&field)
+            .map_err(|e| e.to_string())?
             .len();
         (
             true,
             field_bytes
                 .saturating_add(1)
                 .saturating_add(value_bytes)
-                .saturating_add(usize::from(!eval_env.effective_input.is_empty())),
+                .saturating_add(usize::from(!effective_input.is_empty())),
         )
     };
-    let receipt_evidence_bytes = if effective_growth.0 {
+    let updated = if effective_growth.0 {
         receipt_evidence_bytes.saturating_add(effective_growth.1)
     } else {
         receipt_evidence_bytes.saturating_sub(effective_growth.1)
+    };
+    Ok(updated.saturating_add(encoded.len()).saturating_add(1))
+}
+
+pub(super) fn prepare_action_derivation<X>(
+    eval_env: &DerivationEvalEnv<'_>,
+    derivation: &norn_ir::ActionInputDerivation,
+    remaining_fuel: &mut TurnFuel,
+    receipt_evidence_bytes: usize,
+) -> Result<(RuntimeValue, usize), ActionRefusal<X>> {
+    let expression_id = core_program_identity(&derivation.expression);
+    let fail = |reason: String| ActionRefusal::DerivationFailed {
+        field: derivation.field.clone(),
+        expression: expression_id.clone(),
+        reason,
+    };
+    let Some(field_schema) = eval_env
+        .schema
+        .properties()
+        .and_then(|props| props.get(&derivation.field))
+    else {
+        return Err(fail("unknown derivation target".to_owned()));
+    };
+    let (actor, now, slice, scope) = match eval_env.stage {
+        DerivationStage::PreSlice { actor, now } => (
+            actor,
+            now,
+            None,
+            CoreScope::DerivePreSlice {
+                has_actor: actor.is_some(),
+                has_clock: now.is_some(),
+            },
+        ),
+        DerivationStage::PostSlice { actor, now, slice } => (
+            Some(actor),
+            Some(now),
+            Some(slice),
+            CoreScope::DerivePostSlice {
+                has_slice: !eval_env.action.slice.is_empty(),
+                has_aggregates: !eval_env.action.aggregates.is_empty(),
+            },
+        ),
+    };
+    let actor_object = actor.map(|principal| {
+        JsonObject::from([(
+            "subjectId".to_owned(),
+            RuntimeValue::String(principal.to_owned()),
+        )])
+    });
+    let clock_object = now
+        .map(|instant| build_trusted_clock_object(instant, derivation, &expression_id))
+        .transpose()?;
+    let slice_obj = slice
+        .filter(|_| !eval_env.action.slice.is_empty())
+        .map(|loaded| &loaded.values);
+    let agg_obj = slice
+        .filter(|_| !eval_env.action.aggregates.is_empty())
+        .map(|loaded| &loaded.aggregates);
+    let self_root = build_action_self_root(
+        eval_env.effective_input,
+        slice_obj,
+        agg_obj,
+        actor_object.as_ref(),
+        clock_object.as_ref(),
+    );
+    let mut aliases = BTreeMap::from([("input", eval_env.effective_input)]);
+    if let Some(actor_obj) = actor_object.as_ref() {
+        aliases.insert("actor", actor_obj);
     }
-    .saturating_add(encoded.len())
-    .saturating_add(1);
-    Ok((value, receipt_evidence_bytes))
+    if let Some(clock_obj) = clock_object.as_ref() {
+        aliases.insert("clock", clock_obj);
+    }
+    if let Some(slice_obj) = slice_obj {
+        aliases.insert("slice", slice_obj);
+    }
+    if let Some(agg_obj) = agg_obj {
+        aliases.insert("aggregates", agg_obj);
+    }
+    let roots = CoreRoots {
+        self_root: &self_root,
+        aliases,
+    };
+    let evaluated = evaluate_core_program(
+        eval_env.catalog,
+        &derivation.expression,
+        scope,
+        &roots,
+        false,
+        remaining_fuel,
+    )
+    .map_err(|error| match error {
+        CoreEvalError::BudgetExceeded => fail("expression budget exhausted".to_owned()),
+        CoreEvalError::Failed(reason) => fail(reason),
+    })?;
+    let value = if matches!(field_schema, Schema::String(None)) && derivation.is_unscaled_amount() {
+        let norn_core::Value::Dec(amount) = &evaluated else {
+            return Err(fail("unscaled amount must be a decimal".to_owned()));
+        };
+        if amount.scale() != 0 {
+            return Err(fail("unscaled amount must be integral".to_owned()));
+        }
+        RuntimeValue::String(amount.mantissa().to_string())
+    } else {
+        core_value_to_runtime(&evaluated).map_err(&fail)?
+    };
+    if !matches!(field_schema, Schema::Nullable(_)) && value.is_null() {
+        return Err(fail(
+            "derived value cannot be null for non-nullable field".to_owned(),
+        ));
+    }
+    let check_value = norn_expr::Value::try_from(&value).map_err(|e| fail(e.to_string()))?;
+    field_schema
+        .check(&check_value, &derivation.field)
+        .map_err(|violation| fail(violation.reason))?;
+    let next_receipt_bytes = derivation_receipt_bytes(
+        eval_env.effective_input,
+        &derivation.field,
+        &value,
+        receipt_evidence_bytes,
+    )
+    .map_err(&fail)?;
+    Ok((value, next_receipt_bytes))
 }
 
 pub(super) fn canonical_object_bytes<X>(object: &JsonObject) -> Result<usize, ActionRefusal<X>> {
@@ -801,35 +775,6 @@ pub(super) fn check_canonical_object_bound<X>(
         });
     }
     Ok(())
-}
-
-pub(super) fn action_expression_context(
-    input: &JsonObject,
-    slice: &JsonObject,
-    aggregates: Option<&JsonObject>,
-) -> Result<ExprValue, String> {
-    let mut context = expression_object(input)?
-        .into_iter()
-        .filter(|(name, _)| name != "input" && name != "slice")
-        .collect::<BTreeMap<_, _>>();
-    let input = expression_object(input)?;
-    let slice = expression_object(slice)?;
-    context.insert("input".to_owned(), ExprValue::Object(input));
-    context.insert("slice".to_owned(), ExprValue::Object(slice));
-    if let Some(aggregates) = aggregates {
-        context.insert(
-            "aggregates".to_owned(),
-            ExprValue::Object(expression_object(aggregates)?),
-        );
-    }
-    Ok(ExprValue::Object(context))
-}
-
-fn expression_object(values: &JsonObject) -> Result<BTreeMap<String, ExprValue>, String> {
-    values
-        .iter()
-        .map(|(name, value)| expr_value(value).map(|value| (name.clone(), value)))
-        .collect()
 }
 
 /// Whether a call's raw input is held to the receipt input bound
@@ -927,48 +872,18 @@ pub(super) fn check_action_record_size<X>(
     Ok(())
 }
 
-/// Converts an expression value without routing exact decimals through a
-/// binary JSON number.
-pub(super) fn expression_value_to_runtime(value: &ExprValue) -> Result<RuntimeValue, String> {
-    Ok(match value {
-        ExprValue::Null => RuntimeValue::Null,
-        ExprValue::Bool(flag) => RuntimeValue::Bool(*flag),
-        ExprValue::Number(number) => RuntimeValue::Number(
-            Decimal::parse(number.as_str()).map_err(|error| error.to_string())?,
-        ),
-        ExprValue::String(text) => RuntimeValue::String(text.clone()),
-        ExprValue::Array(values) => RuntimeValue::Array(
-            values
-                .iter()
-                .map(expression_value_to_runtime)
-                .collect::<Result<_, _>>()?,
-        ),
-        ExprValue::Object(values) => RuntimeValue::Object(
-            values
-                .iter()
-                .map(|(name, value)| {
-                    expression_value_to_runtime(value).map(|value| (name.clone(), value))
-                })
-                .collect::<Result<_, _>>()?,
-        ),
-    })
-}
-
 /// ACTION-ACTOR-1: the input fields an action derives from the verified actor
 /// without the caller: a derivation with `inputRequired: false` that reads
 /// `actor`. A caller never supplies them (a supplied value refuses with
 /// `action.invalid_input`), and a published caller input schema omits them.
-/// A derivation that does not parse counts as one (fail closed).
+/// A parameterized or malformed derivation counts as one (fail closed).
 #[must_use]
 pub fn actor_derived_fields(action: &ActionRoot) -> std::collections::BTreeSet<String> {
     action
         .derive
         .iter()
         .filter(|step| !step.input_required)
-        .filter(|step| {
-            norn_expr::expression_read_paths(step.expression.as_str(), norn_expr::ACTOR_VARIABLE)
-                .map_or(true, |paths| !paths.is_empty())
-        })
+        .filter(|step| core_reads_root(&step.expression, "actor"))
         .map(|step| step.field.clone())
         .collect()
 }

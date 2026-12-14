@@ -14,13 +14,8 @@
 //! defaults are checked against its effective properties (declared,
 //! inherited, and added by extensions).
 //!
-//! Every ZEN Expression site of the model (computed properties, invariants,
-//! lifecycle guards) must parse (`check_zen_syntax`).
-//! Invariant expressions are also bound and required to type-check as bool in
-//! `entity_model::links`; other expression-site typing follows
-//! . Sites read through `self`
-//! (`self.net_weight * self.reorder_quantity`), never bare property names
-//! (`docs/platform/entity-ir-v2.md`, "Expression sites").
+//! Lifecycle guards and invariants must be total Boolean Core programs over
+//! declared snapshot fields. The model checker validates their read domains.
 //!
 //! Spans are JSON pointers into the checked definition array
 //! (`/0/identity/1/properties/0`), or into the model document for
@@ -96,7 +91,7 @@ pub mod codes {
     /// A default does not have the property's type (JSON shape, literal
     /// grammar, scale, format, calendar or timezone rule, enum membership).
     pub const DEFAULT_TYPE_MISMATCH: &str = "object_type.validation.default_type_mismatch";
-    /// A decimal default is not exactly representable as a ZEN Expression
+    /// A decimal default is not exactly representable as a Core
     /// decimal, or an integer default is outside the signed 64-bit range.
     pub const DEFAULT_OUT_OF_RANGE: &str = "object_type.validation.default_out_of_range";
     /// A default violates a declared constraint (bounds, lengths, pattern).
@@ -109,8 +104,7 @@ pub mod codes {
     pub const COMPUTED_WITH_DEFAULT: &str = "object_type.validation.computed_with_default";
     /// A computed expression is blank.
     pub const EMPTY_COMPUTED: &str = "object_type.validation.empty_computed";
-    /// A computed expression does not parse as a ZEN Expression
-    /// syntax only, typing is ).
+    /// A computed program fails Core admission or property domain checks.
     pub const INVALID_COMPUTED: &str = "object_type.validation.invalid_computed";
 
     /// A local object type has the name of an installed base object type or
@@ -249,11 +243,10 @@ pub mod codes {
     /// An invariant id is declared twice in the effective type contract, or
     /// is shared by implemented interfaces (an invariant is never replaced).
     pub const DUPLICATE_INVARIANT_ID: &str = "object_type.validation.duplicate_invariant_id";
-    /// An invariant's expression is blank.
+    /// An invariant's Core program has an empty body.
     pub const EMPTY_INVARIANT_EXPRESSION: &str =
         "object_type.validation.empty_invariant_expression";
-    /// An invariant's expression does not parse, bind, or type-check as a
-    /// boolean ZEN Expression.
+    /// An invariant is not a total Boolean Core program over its owning snapshot.
     pub const INVALID_INVARIANT_EXPRESSION: &str =
         "object_type.validation.invalid_invariant_expression";
     /// An invariant's message is blank.
@@ -447,20 +440,12 @@ pub(crate) fn check_property_shape(
 
     if let Some(computed) = &property.computed {
         let at = span_at(pointer, &["computed"]);
-        if computed.as_str().trim().is_empty() {
+        if computed.body.lets.is_empty() {
             out.push(error(
                 codes::EMPTY_COMPUTED,
-                "computed expression is blank".to_owned(),
+                "computed program has no bindings".to_owned(),
                 at,
             ));
-        } else {
-            check_zen_syntax(
-                computed.as_str(),
-                codes::INVALID_COMPUTED,
-                &format!("computed expression of {:?}", property.id.as_str()),
-                at,
-                out,
-            );
         }
         if property.default.is_some() {
             out.push(error(
@@ -472,26 +457,6 @@ pub(crate) fn check_property_shape(
                 span_at(pointer, &["default"]),
             ));
         }
-    }
-}
-
-/// Report `code` at `at` when the non-blank ZEN Expression `source` does not
-/// parse. Syntax only: `norn_expr::Expression::compile` is the engine's own
-/// parser, so an admitted site never fails to compile at runtime. Names,
-/// the `self` binding, and types are checked by.
-pub(crate) fn check_zen_syntax(
-    source: &str,
-    code: &str,
-    what: &str,
-    at: crate::Span,
-    out: &mut Vec<Diagnostic>,
-) {
-    if let Err(parse_error) = norn_expr::Expression::compile(source) {
-        out.push(error(
-            code,
-            format!("{what} is not a ZEN Expression: {parse_error}"),
-            at,
-        ));
     }
 }
 
@@ -1563,11 +1528,11 @@ fn check_numeric_default(
                 ));
                 return;
             }
-            if let Err(range_error) = text.parse::<norn_expr::Number>() {
+            if !crate::property_types::fits_decimal(text, Some(scale.0)) {
                 out.push(error(
                     codes::DEFAULT_OUT_OF_RANGE,
                     format!(
-                        "default {text:?} is outside the ZEN Expression decimal range: {range_error}"
+                        "default {text:?} cannot be represented exactly at the declared Core decimal scale"
                     ),
                     at.clone(),
                 ));

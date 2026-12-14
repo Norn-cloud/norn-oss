@@ -18,7 +18,7 @@ use crate::link_claim_frontier_verify::JournalPass;
 use crate::mapping_bundle::MappingBundle;
 use crate::mapping_conflict::MappingConflict;
 use crate::mapping_identity::IdentityEvidence;
-use crate::read::{StoreReader, to_i64};
+use crate::read::{HostReader, to_i64};
 use crate::system::{FACT_VALUES, INBOX, LEDGER, RECEIPT};
 
 pub(crate) use crate::link_claim_frontier_verify::{
@@ -130,7 +130,7 @@ pub(crate) fn parse_claim_from_values(
 }
 
 fn bundle_meta_with_reader<E: SqlEngine>(
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     bundle: &MappingBundle,
 ) -> ClaimSourceMeta {
     let version_kind = if let Some(reader) = reader {
@@ -164,7 +164,7 @@ fn raw_version_kind(raw: &Value) -> VersionKind {
 
 pub(crate) fn claim_source_meta<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     commit_seq: u64,
     claim_id: Option<&str>,
     observation_id: &str,
@@ -183,7 +183,7 @@ pub(crate) fn claim_source_meta<E: SqlEngine>(
 
 pub(crate) fn claim_source_meta_cached<E: SqlEngine>(
     conn: &E,
-    reader: Option<&StoreReader<'_, E>>,
+    reader: Option<&HostReader<'_, E>>,
     commit_seq: u64,
     claim_id: Option<&str>,
     observation_id: &str,
@@ -223,7 +223,7 @@ pub(crate) fn claim_source_meta_cached<E: SqlEngine>(
 
 /// Insert one committed `norn.ObservedLinkClaim` into `_norn_link_claim_frontier`.
 pub(crate) fn record_claim_in_tx<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     commit_seq: u64,
     claim_ordinal: u64,
     key: &str,
@@ -525,7 +525,7 @@ fn decode_frontier_row(raw: Vec<crate::engine::SqlValue>) -> Result<FrontierRow,
 const SELECT_FRONTIER_COLS: &str = "\"claim_id\", \"contribution_id\", \"commit_seq\", \
      \"source_version\", \"version_kind\", \"event_keys_json\", \"active\", \"claim_json\"";
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn query_frontier_raw(
         &self,
         where_clause: &str,
@@ -680,7 +680,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 }
 
 pub(crate) fn fresh_claim_writes_match<E, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     expected_fresh: &[norn_ir::mapping::ObservedLinkClaim],
     commit: &CellCommit<E, C, I>,
 ) -> Result<bool, CommitError<CellError>> {

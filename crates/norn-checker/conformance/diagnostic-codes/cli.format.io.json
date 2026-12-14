@@ -1,7 +1,0 @@
-{
-  "code": "cli.format.io",
-  "message": "Cannot format sources; check paths and permissions.",
-  "severity": "error",
-  "since": "0.2.0",
-  "tier": "T0"
-}

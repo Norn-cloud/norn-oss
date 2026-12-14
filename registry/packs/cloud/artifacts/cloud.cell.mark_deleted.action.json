@@ -27,7 +27,30 @@
     "actionId": "cloud.cell.mark_deleted",
     "derive": [
       {
-        "expression": "null",
+        "expression": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "none"
+                  }
+                },
+                "ty": {
+                  "inner": {
+                    "kind": "text",
+                    "maxBytes": 0
+                  },
+                  "kind": "option"
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "field": "quota_holder",
         "inputRequired": false
       }

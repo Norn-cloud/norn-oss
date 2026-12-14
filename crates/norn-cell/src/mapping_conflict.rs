@@ -1,6 +1,6 @@
 //! FEED-CURSOR-1 / OBS-EVIDENCE-1: preserve immutable source-event conflicts.
 use crate::{
-    CellError, CellStore, StoreReader,
+    CellError, HostReader, HostStore,
     engine::{SqlEngine, params},
     mapping_bundle::MappingBundle,
     system::INBOX,
@@ -141,7 +141,7 @@ pub(crate) fn classify_source_event_with(
     Ok(SourceEventCapture::Fresh)
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn source_event_bundles(
         &self,
         incoming: &MappingBundle,
@@ -284,7 +284,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
 /// FEED-CURSOR-1: comparison and evidence capture share the caller's write transaction.
 pub(crate) fn capture<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     raw: &Observed<RuntimeValue>,
     bundle: &MappingBundle,
 ) -> Result<(String, bool), CellError> {
@@ -360,7 +360,7 @@ impl SourceDisputeIndex {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     fn build_source_dispute_index(&self) -> Result<SourceDisputeIndex, CellError> {
         for _attempt in 0..3 {
             let revision = self.conn.read_cache_revision()?;
@@ -783,7 +783,7 @@ fn decode_evidence_bundle(id: &str, encoded: &str) -> Option<MappingBundle> {
 }
 
 pub(crate) fn verify_mapping_binding_in_tx<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     expected_binding: Option<(&str, &str)>,
     lease: Option<(&str, &str, u64)>,
 ) -> Result<(), CellError> {
@@ -808,7 +808,7 @@ pub(crate) fn verify_mapping_binding_in_tx<E: SqlEngine>(
 }
 
 pub(crate) fn verify_source_fence_in_tx<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     fence: crate::source_cursor::SourceReportFence<'_>,
 ) -> Result<(), CellError> {
     verify_mapping_binding_in_tx(
@@ -840,6 +840,7 @@ pub(crate) fn verify_source_fence_in_tx<E: SqlEngine>(
 )]
 mod tests {
     use super::*;
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::mapping_bundle::MappingInput;
     use norn_checker::mapping::Derivation;
     use norn_ir::provenance::UtcTimestamp;
@@ -884,7 +885,7 @@ mod tests {
 
     fn open_installed_store(
         artifacts: &[ArtifactEnvelope],
-    ) -> CellStore<crate::engine::NativeEngine> {
+    ) -> HostStore<crate::engine::NativeEngine> {
         let (mut types, mut interfaces, mut properties) = (
             Vec::<ObjectTypeDef>::new(),
             Vec::<InterfaceDef>::new(),
@@ -911,7 +912,7 @@ mod tests {
                 .expect("model")
                 .with_governing_laws(artifacts)
                 .expect("laws");
-        let mut store = CellStore::open_in_memory(model.clone()).expect("store");
+        let mut store = HostStore::open_in_memory(model.clone()).expect("store");
         store.bind("scope", "org_demo/dev").expect("scope");
         store
             .install_definitions(
@@ -945,7 +946,7 @@ mod tests {
         reason = "json! literals in test fixture helper"
     )]
     fn derive_holding_obs(
-        store: &CellStore<crate::engine::NativeEngine>,
+        store: &HostStore<crate::engine::NativeEngine>,
         source_version: &str,
         event_id: &str,
         recorded_at: &str,
@@ -1042,14 +1043,15 @@ mod tests {
         .expect("insert evidence");
     }
 
-    #[test]
-    fn replay_rejects_tampered_members_and_retroactive_attribution() {
+    #[hegel::test(cases(5))]
+    fn replay_rejects_tampered_members_and_retroactive_attribution(tc: TestCase) {
+        let event = draw(&tc, "ev-[a-z]{3,24}");
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
         let q_obs = derive_holding_obs(
             &store,
             "2026-01-01",
-            "ev-badq",
+            event.as_str(),
             "2026-01-01T00:00:00Z",
             serde_json::json!("200.50"),
             Derivation::V1,
@@ -1058,7 +1060,7 @@ mod tests {
         let r_obs = derive_holding_obs(
             &store,
             "2026-01-01",
-            "ev-badq",
+            event.as_str(),
             "2026-01-01T00:00:00Z",
             serde_json::json!("200.50"),
             Derivation::CURRENT,
@@ -1137,8 +1139,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn inbox_lookup_queries_use_indexes() {
+    #[hegel::test(cases(5))]
+    fn inbox_lookup_queries_use_indexes(tc: TestCase) {
+        let frontier = draw(&tc, 0i64..10_000);
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
         let assert_uses = |label: &str,
@@ -1162,8 +1165,8 @@ mod tests {
         };
         let range_sql = format!(
             "SELECT position, observation_id, observed FROM {INBOX} \
-             WHERE observation_id COLLATE NOCASE >= ?1 AND observation_id COLLATE NOCASE < ?2 \
-             ORDER BY position"
+                         WHERE observation_id COLLATE NOCASE >= ?1 AND observation_id COLLATE NOCASE < ?2 \
+                         ORDER BY position"
         );
         assert_uses(
             "conflicts",
@@ -1183,12 +1186,12 @@ mod tests {
             "disputes",
             &format!(
                 "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                 WHERE \"consumed_commit_seq\" IS NULL \
-                   AND \"observation_id\" COLLATE NOCASE >= ?1 AND \"observation_id\" COLLATE NOCASE < ?2 \
-                 UNION ALL \
-                 SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                 WHERE \"consumed_commit_seq\" IS NULL \
-                   AND \"observation_id\" COLLATE NOCASE >= ?3 AND \"observation_id\" COLLATE NOCASE < ?4"
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" COLLATE NOCASE >= ?1 AND \"observation_id\" COLLATE NOCASE < ?2 \
+                             UNION ALL \
+                             SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" COLLATE NOCASE >= ?3 AND \"observation_id\" COLLATE NOCASE < ?4"
             ),
             params![
                 "mapping-conflict:",
@@ -1203,9 +1206,9 @@ mod tests {
             "live pending",
             &format!(
                 "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                 WHERE \"consumed_commit_seq\" IS NULL \
-                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
             ),
             params![MAPPING_ID],
             "_norn_inbox/bundle_mapping_consumed",
@@ -1215,29 +1218,30 @@ mod tests {
             "pinned pending",
             &format!(
                 "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                 WHERE \"consumed_commit_seq\" IS NULL \
-                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1 \
-                 UNION ALL \
-                 SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
-                 WHERE \"consumed_commit_seq\" > ?2 \
-                   AND \"observation_id\" LIKE 'mapping-bundle:%' \
-                   AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
+                             WHERE \"consumed_commit_seq\" IS NULL \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1 \
+                             UNION ALL \
+                             SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
+                             WHERE \"consumed_commit_seq\" > ?2 \
+                               AND \"observation_id\" LIKE 'mapping-bundle:%' \
+                               AND json_extract(\"observed\", '$.input.input.mapping') = ?1"
             ),
-            params![MAPPING_ID, 5_i64],
+            params![MAPPING_ID, frontier],
             "_norn_inbox/bundle_mapping_consumed",
             2,
         );
     }
 
-    #[test]
-    fn source_dispute_index_caches_multi_conflict_events_and_matches_pins() {
+    #[hegel::test(cases(5))]
+    fn source_dispute_index_caches_multi_conflict_events_and_matches_pins(tc: TestCase) {
+        let event = draw(&tc, "ev-[a-z]{3,24}");
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
         let base_obs = derive_holding_obs(
             &store,
             "2026-01-01",
-            "ev-multi",
+            event.as_str(),
             "2026-01-01T00:00:00Z",
             serde_json::json!(200),
             Derivation::CURRENT,
@@ -1259,7 +1263,7 @@ mod tests {
             let obs = derive_holding_obs(
                 &store,
                 ver,
-                "ev-multi",
+                event.as_str(),
                 "2026-01-01T00:00:00Z",
                 serde_json::json!(qty),
                 Derivation::CURRENT,
@@ -1312,11 +1316,18 @@ mod tests {
         assert_eq!(scoped_open, 2);
     }
 
-    #[test]
-    fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries() {
+    #[hegel::test(cases(5))]
+    fn mixed_case_dispute_ids_are_not_silently_skipped_by_indexed_range_queries(tc: TestCase) {
+        let suffix = draw(&tc, "[a-z]{1,15}");
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
-        insert_inbox_row(&store.conn, 1, "Mapping-Conflict:forged", "{}", None);
+        insert_inbox_row(
+            &store.conn,
+            1,
+            &format!("Mapping-Conflict:{suffix}"),
+            "{}",
+            None,
+        );
         let conflict_err = store.read().source_conflict_findings("test.Holding", "k1");
         assert!(
             conflict_err.is_err(),
@@ -1324,7 +1335,13 @@ mod tests {
         );
 
         let store_id = open_installed_store(&artifacts);
-        insert_inbox_row(&store_id.conn, 1, "Mapping-Identity:forged", "{}", None);
+        insert_inbox_row(
+            &store_id.conn,
+            1,
+            &format!("Mapping-Identity:{suffix}"),
+            "{}",
+            None,
+        );
         let identity_err = store_id.read().identity_findings("test.Holding", "k1");
         assert!(
             identity_err.is_err(),

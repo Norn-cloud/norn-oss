@@ -11,6 +11,9 @@
 //! or malformed members become `norn-checker` diagnostics); the checker decodes
 //! its members into these types.
 
+mod unscaled;
+pub use unscaled::decimal_to_unscaled_core;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -18,7 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::members::{IrVersion01, present_non_null};
 use crate::rule::JsonObject;
-use crate::{ActionAggregateInput, ActionEffectProgram, SliceDeclaration, ZenExpression};
+use crate::v2::core::{CoreProgram, Op, ReadPath};
+use crate::v2::idx::Idx;
+use crate::v2::ty::CoreType;
+use crate::{ActionAggregateInput, ActionEffectProgram, SliceDeclaration};
 
 pub use crate::v2::ingress::{ActionSpec, ActionSpecError, V2_EXTENSION_SLOT, V2ActionEnvelope};
 
@@ -50,10 +56,10 @@ pub struct ActionRoot {
     pub input_schema: JsonObject,
     /// Closed JSON Schema of the action output.
     pub output_schema: JsonObject,
-    /// Boolean ZEN Expression preconditions over the input and the declared
+    /// Boolean Core program preconditions over the input and the declared
     /// slice; all must hold before the action's effects are prepared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preconditions: Vec<ZenExpression>,
+    pub preconditions: Vec<CoreProgram>,
     /// Bounded object reads used by preconditions, resolved in the action's
     /// commit against the versions they read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -197,20 +203,20 @@ impl From<ActionLedgerEffect> for bool {
     }
 }
 
-/// One deterministic ZEN derivation of an action input field.
+/// One deterministic Core derivation of an action input field.
 ///
 /// Derivations run in list order. Every target must be a declared
 /// `inputSchema` property; repeated targets are permitted and let a later
 /// derivation refine an earlier result. When `input_required` is false, the
 /// caller may omit the target before derivation. The derivation must still
 /// produce a value accepted by the final input schema.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionInputDerivation {
     /// The input field written by this derivation.
     pub field: String,
-    /// ZEN Expression evaluated against the input, including prior derivations.
-    pub expression: ZenExpression,
+    /// Core program evaluated against the input, including prior derivations.
+    pub expression: CoreProgram,
     /// Whether the caller must supply the target field before derivation.
     /// Defaults to `true` and is omitted from the canonical representation.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -251,15 +257,92 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// ACTOR-STAMP-1: the one derivation expression that stamps the verified
-/// execution principal's id into an input field.
+/// ACTOR-STAMP-1: canonical diagnostic name of the server principal stamp
+/// (`self.actor.subjectId`).
 pub const ACTOR_SUBJECT_STAMP: &str = "actor.subjectId";
 
-/// ACTION-CLOCK-1: canonical UTC ISO-8601 commit timestamp (`call.turn.now`).
+/// ACTION-CLOCK-1: canonical diagnostic name of the UTC ISO-8601 commit
+/// timestamp stamp (`self.clock.nowIso`, `call.turn.now`).
 pub const CLOCK_NOW_ISO_STAMP: &str = "clock.nowIso";
 
-/// ACTION-CLOCK-1: canonical epoch-millisecond commit instant (`call.turn.now`).
+/// ACTION-CLOCK-1: canonical diagnostic name of the epoch-millisecond commit
+/// instant stamp (`self.clock.nowMillis`, `call.turn.now`).
 pub const CLOCK_NOW_MILLIS_STAMP: &str = "clock.nowMillis";
+
+fn is_root_field_stamp(
+    program: &CoreProgram,
+    expected_root: &str,
+    expected_field: &str,
+    valid_leaf_ty: fn(&CoreType) -> bool,
+) -> bool {
+    if !program.params.is_empty() || !program.tables.is_empty() {
+        return false;
+    }
+    let [root, leaf] = program.body.lets.as_slice() else {
+        return false;
+    };
+    if root.id.raw() != 0 || leaf.id.raw() != 1 || program.body.result != leaf.id {
+        return false;
+    }
+    let CoreType::Record { members } = &root.ty else {
+        return false;
+    };
+    if members.get(expected_field) != Some(&leaf.ty) || !valid_leaf_ty(&leaf.ty) {
+        return false;
+    }
+    matches!(
+        (&root.op, &leaf.op),
+        (
+            Op::Read {
+                path: ReadPath {
+                    alias,
+                    hops,
+                    property,
+                },
+            },
+            Op::Field { record, field },
+        ) if alias == "self"
+            && hops.is_empty()
+            && property.as_str() == expected_root
+            && *record == root.id
+            && field == expected_field
+    )
+}
+
+/// Whether `program` is the exact canonical typed Core stamp for
+/// [`ACTOR_SUBJECT_STAMP`] (`self.actor.subjectId` with no parameters, match
+/// tables, hops, extra bindings, or fallback logic).
+#[must_use]
+pub fn is_actor_subject_stamp(program: &CoreProgram) -> bool {
+    is_root_field_stamp(program, "actor", "subjectId", |ty| {
+        matches!(ty, CoreType::Text { .. })
+    })
+}
+
+/// Whether `program` is the exact canonical typed Core stamp for
+/// [`CLOCK_NOW_ISO_STAMP`] (`self.clock.nowIso`).
+#[must_use]
+pub fn is_clock_now_iso_stamp(program: &CoreProgram) -> bool {
+    is_root_field_stamp(program, "clock", "nowIso", |ty| {
+        matches!(ty, CoreType::Text { .. } | CoreType::Instant)
+    })
+}
+
+/// Whether `program` is the exact canonical typed Core stamp for
+/// [`CLOCK_NOW_MILLIS_STAMP`] (`self.clock.nowMillis`).
+#[must_use]
+pub fn is_clock_now_millis_stamp(program: &CoreProgram) -> bool {
+    is_root_field_stamp(program, "clock", "nowMillis", |ty| {
+        matches!(ty, CoreType::Int(_))
+    })
+}
+
+/// Whether `program` is an exact canonical typed Core commit clock stamp
+/// ([`CLOCK_NOW_ISO_STAMP`] or [`CLOCK_NOW_MILLIS_STAMP`]).
+#[must_use]
+pub fn is_clock_stamp(program: &CoreProgram) -> bool {
+    is_clock_now_iso_stamp(program) || is_clock_now_millis_stamp(program)
+}
 
 impl ActionRoot {
     /// Whether this action's declared slice, aggregates, effect target, or
@@ -296,9 +379,7 @@ impl ActionRoot {
     pub fn actor_stamped_fields(&self) -> BTreeSet<String> {
         self.derive
             .iter()
-            .filter(|step| {
-                !step.input_required && step.expression.as_str().trim() == ACTOR_SUBJECT_STAMP
-            })
+            .filter(|step| !step.input_required && is_actor_subject_stamp(&step.expression))
             .filter(|step| {
                 self.derive
                     .iter()
@@ -317,13 +398,7 @@ impl ActionRoot {
     pub fn clock_stamped_fields(&self) -> BTreeSet<String> {
         self.derive
             .iter()
-            .filter(|step| {
-                !step.input_required
-                    && matches!(
-                        step.expression.as_str().trim(),
-                        CLOCK_NOW_ISO_STAMP | CLOCK_NOW_MILLIS_STAMP
-                    )
-            })
+            .filter(|step| !step.input_required && is_clock_stamp(&step.expression))
             .filter(|step| {
                 self.derive
                     .iter()
@@ -522,36 +597,46 @@ pub struct ActionCommand {
     pub operation: ActionCommandOperation,
     /// The source document type, for example `Sales Order`.
     pub doctype: String,
-    /// ZEN Expression yielding the source document name. Required for submit,
+    /// Core program yielding the source document name. Required for submit,
     /// update, and cancel operations; optional for create.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<ZenExpression>,
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "CoreProgram")]
+    pub name: Option<CoreProgram>,
     /// Source fields whose values are derived from the action input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub fields: BTreeMap<String, ZenExpression>,
+    pub fields: BTreeMap<String, CoreProgram>,
     /// Expected source version for a guarded update. The evaluated value is
     /// carried as `expectedModified` to the connector perform contract.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_modified: Option<ZenExpression>,
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "CoreProgram")]
+    pub expected_modified: Option<CoreProgram>,
     /// Owner-scoped child-table replacements declared by this command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub child_merges: Vec<ActionCommandChildMerge>,
+    pub child_merges: Vec<ActionCommandChildMerge<CoreProgram>>,
 }
 
 /// A declarative owner-scoped complete desired set for one source child table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionCommandChildMerge {
+pub struct ActionCommandChildMerge<E> {
     /// Parent field holding the source child rows.
     pub field: String,
     /// Child row field that records Norn ownership.
     pub ownership_field: String,
-    /// ZEN Expression yielding the owner marker written to each desired row.
-    pub ownership_value: ZenExpression,
+    /// Expression yielding the owner marker written to each desired row.
+    pub ownership_value: E,
     /// Child row field used to match an existing owned row.
     pub row_key_field: String,
-    /// ZEN Expression yielding the complete desired row array.
-    pub rows: ZenExpression,
+    /// Expression yielding the complete desired row array.
+    pub rows: E,
 }
 
 /// Closed set of outbound command operations.

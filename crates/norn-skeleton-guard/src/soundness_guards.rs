@@ -16,7 +16,7 @@ use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-/// Forbids raw `StoreReader` link reads in actor-facing `norn-api` modules outside
+/// Forbids raw `HostReader` link reads in actor-facing `norn-api` modules outside
 /// `object_links.rs` and `privacy/`.
 pub(crate) const ACTOR_LINK_READ_GUARD: &str = "actor-link-read-boundary";
 
@@ -329,6 +329,8 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
     let doc: VerusManifestDoc =
         serde_json::from_str(&raw).map_err(|err| format!("{VERUS_MANIFEST_PATH}: {err}"))?;
     let mut findings = Vec::new();
+    check_version_contract(root, &doc.modules, &mut findings)?;
+    check_admission_contract(root, &doc.modules, &mut findings)?;
     if doc.modules.is_empty() {
         findings.push(violation(
             VERUS_MANIFEST_GUARD,
@@ -393,23 +395,693 @@ pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<V
     Ok(findings)
 }
 
+fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> bool {
+    let implementation =
+        format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures {post}, ))] fn {symbol}");
+    contains_tokens(source, &implementation)
+        && syn::parse_file(source).is_ok_and(|file| {
+            file.items.iter().any(|item| {
+                matches!(item, syn::Item::Macro(item) if item.mac.path.is_ident("verus")
+                && contains_tokens(&item.mac.tokens.to_string(), spec))
+            })
+        })
+}
+
+/// Pin both ends of the correspondence and the executable harness. A digest
+/// update cannot silently drop module selection or detach a postcondition.
+fn required<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a serde_json::Value, String> {
+    value.get(key).ok_or_else(|| format!("missing {key}"))
+}
+
+fn check_admission_contract(
+    root: &Path,
+    modules: &[String],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    const MANIFEST: &str = "verification/kernel-v2/manifest.json";
+    const CAS: &str = "crates/norn-kernel/src/commit_versions.rs";
+    const REPLAY: &str = "crates/norn-kernel/src/replay_decision.rs";
+    const ADMISSION_REPLAY: &str = "cargo test --locked -p norn-cell --lib suites::kernel_quint::commit_admission_quint_traces -- --exact";
+    let manifest: serde_json::Value = serde_json::from_str(&read(&root.join(MANIFEST))?)
+        .map_err(|error| format!("{MANIFEST}: {error}"))?;
+    check_retained_claims(root, &manifest, findings)?;
+    check_approval_contract(root, &manifest, findings)?;
+    check_timer_contract(root, &manifest, modules, findings)?;
+    check_federation_contract(root, &manifest, findings)?;
+    check_model_replay_contract(root, &manifest, findings)?;
+    let contract = required(&manifest, "commitAdmissionCorrespondence")?;
+    let pins = contract
+        .get("sha256")
+        .ok_or_else(|| format!("{MANIFEST}: missing admission pins"))?;
+    for path in [
+        CAS,
+        REPLAY,
+        "crates/norn-kernel/src/commit/stages.rs",
+        "crates/norn-kernel/src/commit/pre.rs",
+        "crates/norn-kernel/src/action_commit/mod.rs",
+        "verification/kernel-v2/models/commit-admission.spock",
+    ] {
+        let source = read(&root.join(path))?;
+        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+        let attached = match path {
+            CAS => admission_attached(
+                &source,
+                "observation(key, expected, observed, r)",
+                "compare_version",
+                "spec fn observation<K, E>(
+                    key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,
+                ) -> bool {
+                    match observed {
+                        Err(error) => result == Err(error),
+                        Ok(current) => if current == expected { result == Ok(None) }
+                            else { result == Ok(Some((key, expected, current))) },
+                    }
+                }",
+            ),
+            REPLAY => admission_attached(
+                &source,
+                "replay_result(recorded, same, r)",
+                "disposition",
+                "spec fn replay_result<R>(slot: Recorded<R>, same: bool, result: ReplayDecision<R>) -> bool {
+                    match slot {
+                        Recorded::Empty => result == ReplayDecision::Fresh,
+                        Recorded::Unreadable => result == ReplayDecision::Conflict,
+                        Recorded::Record(record) => if same { result == ReplayDecision::Replay(record) }
+                            else { result == ReplayDecision::Conflict },
+                    }
+                }",
+            ),
+            _ => true,
+        };
+        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str())
+            || !attached
+            || (matches!(path, CAS | REPLAY) && !modules.iter().any(|entry| entry == path))
+        {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!(
+                "{path}: review commit admission correspondence, refusal semantics and proof selection against {MANIFEST}"
+            )));
+        }
+    }
+    if contract.get("theorem").and_then(serde_json::Value::as_str) != Some("admission")
+        || contract
+            .get("nativeReplay")
+            .and_then(serde_json::Value::as_str)
+            != Some(ADMISSION_REPLAY)
+        || !contains_tokens(
+            &read(&root.join("crates/norn-cell/tests/kernel_quint.rs"))?,
+            "#[test] fn commit_admission_quint_traces()",
+        )
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{MANIFEST}: missing admission theorem or Spock admission trace replay"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_contract_pins(
+    root: &Path,
+    contract: &serde_json::Value,
+    label: &str,
+    paths: &[&str],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+    let pins = contract
+        .get("sha256")
+        .ok_or_else(|| format!("missing {label} pins"))?;
+    for &path in paths {
+        let digest = format!("{:x}", Sha256::digest(read(&root.join(path))?.as_bytes()));
+        if pins.get(path).and_then(serde_json::Value::as_str) != Some(digest.as_str()) {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!(
+                    "{path}: review {label} correspondence in verification/kernel-v2/manifest.json"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Keep the obligations visible even when only some have production-linked
+/// replacements. Source pins detect edits. Lean replay runs separately.
+fn retained_claims_match(manifest: &serde_json::Value) -> bool {
+    const CLAIMS: &[(&str, &str)] = &[
+        ("kernel-l1/VersionProof.lean", "version_correspondence"),
+        (
+            "hosted-timers-v1/models/HostedTimersProofs.lean",
+            "typeOk_holds wakeCovers_holds expiryRecoverable_holds expiryAtomic_holds timerRunsPinnedRule_holds",
+        ),
+        (
+            "hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+            "dueProgress_holds healthyNotStarved_holds typeOk_holds",
+        ),
+        (
+            "hosted-timers-v1/models/ApprovalFencingProofs.lean",
+            "typeOk_holds noStaleApprovedExecution_holds",
+        ),
+        (
+            "exact-arith-v1/DecimalProof.lean and LedgerProof.lean",
+            "canonical_parts_correct canonical_parts_unique checked_pow10_correct rescale_correct checked_add_correct checked_sub_correct checked_mul_correct",
+        ),
+        (
+            "exact-arith-v1/ScaledProof.lean and QuotientProof.lean",
+            "to_decimal_correct coefficient_correct exact_result_scale_correct rescale_correct exact_compare_correct exact_binary_correct binary_correct divide_correct rounding_site_correct rounded_quotient_correct",
+        ),
+        (
+            "exact-arith-v1/RationalProof.lean",
+            "normalize_correct new_correct checked_add_correct checked_sub_correct checked_mul_correct checked_div_correct checked_neg_correct cmp_correct",
+        ),
+    ];
+    let Some(claims) = manifest
+        .get("retainedLeanClaims")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    claims.len() == CLAIMS.len()
+        && CLAIMS.iter().all(|&(key, expected)| {
+            claims
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| {
+                    let names: BTreeSet<_> = text
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .collect();
+                    expected.split_whitespace().all(|name| names.contains(name))
+                })
+        })
+}
+
+fn check_retained_claims(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    if !retained_claims_match(manifest) {
+        findings.push(violation(VERUS_MANIFEST_GUARD, "verification/kernel-v2/manifest.json: retained Lean theorem inventory changed without a reviewed replacement".to_owned()));
+    }
+    let contract = required(manifest, "exactArithmeticCorrespondence")?;
+    check_contract_pins(
+        root,
+        contract,
+        "exact arithmetic",
+        &[
+            "crates/norn-checker/src/entity_instance.rs",
+            "crates/norn-core/src/num.rs",
+            "crates/norn-expr/src/convert.rs",
+            "crates/norn-ir/src/rounding.rs",
+            "crates/norn-ir/src/runtime.rs",
+            "crates/norn-ir/tests/golden/runtime-decimals.json",
+            "crates/norn-checker/src/exact_rational.rs",
+            "crates/norn-ir/src/quantity_ledger/decimal.rs",
+            "vendor/zen/core/expression/src/scaled.rs",
+            "verification/exact-arith-v1/CoreModels.lean",
+            "verification/exact-arith-v1/Decimal/FunsExternal.lean",
+            "verification/exact-arith-v1/DecimalProof.lean",
+            "verification/exact-arith-v1/DecimalReference.lean",
+            "verification/exact-arith-v1/ExactRational/FunsExternal.lean",
+            "verification/exact-arith-v1/LedgerProof.lean",
+            "verification/exact-arith-v1/LedgerReference.lean",
+            "verification/exact-arith-v1/QuotientProof.lean",
+            "verification/exact-arith-v1/RationalProof.lean",
+            "verification/exact-arith-v1/RationalReference.lean",
+            "verification/exact-arith-v1/RoundingMath.lean",
+            "verification/exact-arith-v1/RoundingReference.lean",
+            "verification/exact-arith-v1/Scaled/FunsExternal.lean",
+            "verification/exact-arith-v1/Scaled/TypesExternal.lean",
+            "verification/exact-arith-v1/ScaledProof.lean",
+            "verification/exact-arith-v1/ScaledReference.lean",
+        ],
+        findings,
+    )
+}
+
+fn check_model_replay_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    let contract = required(manifest, "modelReplayCorrespondence")?;
+    for (suite, registration) in [
+        (
+            "crates/norn-cell/src/suites.rs",
+            r#"#[path = "../tests/kernel_quint.rs"] mod kernel_quint;"#,
+        ),
+        ("crates/norn-checker/tests/suites.rs", "mod artifact_set;"),
+    ] {
+        if !contains_tokens(&read(&root.join(suite))?, registration) {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!("{suite}: restore {registration}"),
+            ));
+        }
+    }
+    check_contract_pins(
+        root,
+        contract,
+        "model replay",
+        &[
+            "verification/kernel-v2/admission.mjs",
+            "verification/kernel-v2/models/commit-admission.spock",
+            "verification/kernel-v2/models/approval.spock",
+            "verification/kernel-v2/models/visibility.spock",
+            "verification/kernel-v2/models/timers.spock",
+            "verification/kernel-v2/models/overlay.spock",
+            "verification/kernel-v2/models/outbox.spock",
+            "verification/kernel-v2/models/quantity-ledger.spock",
+            "verification/kernel-v2/quantity.mjs",
+            "verification/kernel-v2/replay.mjs",
+            "verification/kernel-v2/projection.mjs",
+            "verification/kernel-v2/models/projection-trust.spock",
+            "verification/kernel-v2/traces/index.json",
+            "crates/norn-cell/tests/kernel_quint.rs",
+            "formal/spock/handoff.spock",
+            "formal/spock/reconciliation.spock",
+            "formal/spock/reconciliation.mjs",
+            "crates/norn-checker-wasm/examples/pack_admission.rs",
+            "crates/norn-checker/tests/fixtures/composition-bindings.json",
+            "formal/spock/backup.spock",
+            "crates/norn-checker/src/artifact_set/bindings.rs",
+            "crates/norn-checker/src/artifact_set/pack_instances.rs",
+            "crates/norn-checker/tests/artifact_set.rs",
+        ],
+        findings,
+    )
+}
+
+fn check_federation_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    let contract = required(manifest, "federationCorrespondence")?;
+    check_contract_pins(
+        root,
+        contract,
+        "federation",
+        &[
+            "crates/norn-kernel/src/cell_commitment.rs",
+            "crates/norn-kernel/src/escrow.rs",
+            "crates/norn-cell/src/federation/mod.rs",
+            "crates/norn-cell/src/federation/actor.rs",
+            "crates/norn-cell/src/federation/decision.rs",
+            "crates/norn-cell/src/federation/storage.rs",
+            "crates/norn-checker/src/partition_analysis/graph.rs",
+            "crates/norn-checker/src/partition_analysis/paths.rs",
+            "crates/norn-checker/src/partition_analysis/proposal.rs",
+            "crates/norn-checker/src/partition_analysis/scorer.rs",
+            "crates/norn-checker/src/partition_analysis/topology.rs",
+            "crates/norn-cell-do/src/federation.rs",
+            "crates/norn-cell-do/src/tenant.rs",
+            "crates/norn-cell-do/src/tenant/dispatch.rs",
+            "crates/norn-cell-rivet/src/actor.rs",
+            "crates/norn-cell-rivet/src/core.rs",
+            "crates/norn-cell-rivet/src/config.rs",
+            "crates/norn-cell-rivet/src/actor/federation.rs",
+            "crates/norn-cell-do/tests/federation.rs",
+            "crates/norn-cell-do/tests/fixtures/federation.json",
+            "crates/norn-cell/examples/commitment_trace.rs",
+            "crates/norn-cell/examples/protocol_trace.rs",
+            "crates/norn-cell/examples/protocol_trace/worker.rs",
+            "crates/norn-cell/examples/protocol_trace/reactivity.rs",
+            "formal/spock/trace.schema.json",
+            "formal/spock/cell_fork.spock",
+            "formal/spock/definitions_apply.spock",
+            "formal/spock/upload_worker.spock",
+            "formal/spock/commit_reactivity.spock",
+            "formal/spock/commitment.spock",
+            "formal/spock/native.mjs",
+            "formal/spock/validate_traces.mjs",
+            "verification/protocols-v1/models/cell-commitment-escrow.qnt",
+        ],
+        findings,
+    )?;
+    if !contains_tokens(
+        &read(&root.join("crates/norn-cell-do/tests/suites.rs"))?,
+        r#"#[path = "federation.rs"] mod federation;"#,
+    ) || !contains_tokens(
+        &read(&root.join("crates/norn-cell-rivet/src/actor.rs"))?,
+        "mod federation;",
+    ) {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            "restore the signed federation replay suite and hosted dispatch module".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_timer_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    modules: &[String],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    const SCHEDULE: &str = "crates/norn-kernel/src/timer_schedule.rs";
+    let contract = required(manifest, "timerRetryCorrespondence")?;
+    check_contract_pins(
+        root,
+        contract,
+        "timer retry",
+        &[
+            SCHEDULE,
+            "crates/norn-cell/src/due_retry.rs",
+            "crates/norn-api/src/timers.rs",
+            "crates/norn-cell-do/tests/timers.rs",
+            "crates/norn-kernel/tests/host_parity.rs",
+            "verification/hosted-timers-v1/models/hosted-timers.qnt",
+            "verification/hosted-timers-v1/models/HostedTimersProofs.lean",
+            "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean",
+        ],
+        findings,
+    )?;
+    if !modules.iter().any(|entry| entry == SCHEDULE)
+        || !contains_tokens(
+            &read(&root.join("crates/norn-kernel/tests/suites.rs"))?,
+            r#"#[cfg(not(target_arch = "wasm32"))]
+            mod host_parity;"#,
+        )
+        || !contains_tokens(
+            &read(&root.join("crates/norn-cell-do/tests/suites.rs"))?,
+            r#"#[path = "timers.rs"] mod timers;"#,
+        )
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            "review timer proof selection and native kernel and hosted suite registration"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The hosted proof remains required. Pin its sources alongside the narrower
+/// native kernel model and check both levels of suite registration.
+fn check_approval_contract(
+    root: &Path,
+    manifest: &serde_json::Value,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    const COMMAND_REPLAY: &str = "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact";
+    const REPLAY: &str = "RUSTFLAGS='--cfg kernel_trace' cargo test --locked -p norn-kernel --test suites action_commit::approval_trace::trace_approval -- --exact";
+    let contract = required(manifest, "approvalFencingCorrespondence")?;
+    check_contract_pins(
+        root,
+        contract,
+        "approval fencing",
+        &[
+            "crates/norn-kernel/src/action_commit/approval.rs",
+            "crates/norn-api/src/approvals.rs",
+            "crates/norn-api/tests/fixtures/parked-approval.json",
+            APPROVAL_DRIVER,
+            APPROVAL_MODEL,
+            "verification/hosted-timers-v1/models/approval-fencing.qnt",
+            "verification/hosted-timers-v1/models/ApprovalFencingProofs.lean",
+        ],
+        findings,
+    )?;
+    let tests = root.join("crates/norn-kernel/tests");
+    let model_source = read(&root.join(APPROVAL_MODEL))?;
+    if !approval_correspondence_matches(contract, &model_source) {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            "verification/kernel-v2/manifest.json: approval decision, retry and mutant-control claims must retain their implementation anchors"
+                .to_owned(),
+        ));
+    }
+    if contract
+        .get("nativeReplay")
+        .and_then(serde_json::Value::as_str)
+        != Some(REPLAY)
+        || contract
+            .get("commandReplay")
+            .and_then(serde_json::Value::as_str)
+            != Some(COMMAND_REPLAY)
+        || !contains_tokens(
+            &read(&tests.join("suites.rs"))?,
+            r#"#[path = "action_commit.rs"] mod action_commit;"#,
+        )
+        || !contains_tokens(
+            &read(&tests.join("action_commit.rs"))?,
+            r#"#[cfg(kernel_trace)]
+            #[path = "../../../verification/kernel-v2/drivers/approval.rs"] mod approval_trace;"#,
+        )
+        || !contains_tokens(
+            &read(&tests.join("support.rs"))?,
+            r#"fn grant(
+            c: &Cell, cat: &norn_kernel::TypeCatalog<'_>, req: &mut norn_kernel::ActionCall<'_>, auth: &dyn ActionAuthorizer,
+        ) -> Vec<FactWrite> {
+            use norn_kernel::{Prepared, prepare_action_intent};
+            let Ok(Prepared::Commit(i)) = prepare_action_intent(c, cat, req, auth) else {
+                unreachable!("expected prepared commit")
+            };
+            req.approved_intent = Some(i.digest);
+            i.writes
+        }"#,
+        )
+    {
+        findings.push(violation(VERUS_MANIFEST_GUARD,
+            "review native approval suite registration, replay command and production grant binding".to_owned()));
+    }
+    Ok(())
+}
+
+const APPROVAL_DRIVER: &str = "verification/kernel-v2/drivers/approval.rs";
+const APPROVAL_MODEL: &str = "verification/kernel-v2/models/approval.spock";
+
+/// Keep the prose claims attached to concrete replay hooks. Source hashes alone
+/// do not detect a dropped or relabeled correspondence entry after a pin update.
+fn approval_correspondence_matches(contract: &serde_json::Value, model_source: &str) -> bool {
+    let Some(correspondence) = contract.get("correspondence") else {
+        return false;
+    };
+    let anchored_claim = |key: &str, anchors: &[&str]| {
+        correspondence
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|claim| anchors.iter().all(|anchor| claim.contains(anchor)))
+    };
+    anchored_claim(
+        "decision",
+        &["independent_accountable_people", "retained_person_matches"],
+    ) && anchored_claim("retry", &["prepare_action_intent", "ApprovedIntentChanged"])
+        && anchored_claim(
+            "controls",
+            &[
+                "self_approval must violate independent",
+                "stale_approval must violate current",
+            ],
+        )
+        && [
+            "model self_approval { ..approval; const SELF_APPROVAL = true; expect = invariant(State::independent); }",
+            "model stale_approval { ..approval; const DROP_DIGEST = true; expect = invariant(State::current); }",
+        ]
+        .iter()
+        .all(|control| model_source.contains(control))
+}
+
+mod version_contract;
+
+const VERSION_SOURCE: &str = "crates/norn-kernel/src/version_check.rs";
+const VERSION_CONTRACT: &str =
+    "crates/norn-skeleton-guard/src/soundness_guards/version_contract.rs";
+
+/// Compare complete token groups so comments, strings and nested examples cannot
+/// stand in for the proof or detach its postcondition from the executable body.
+fn version_contract_matches(modules: &[String], source: &str) -> bool {
+    use version_contract::{EXHAUSTION, POSTCONDITION as POST, SUCCESS, SYMBOL};
+    const UNIQUENESS: &str = "proof fn successor_injective(left: u64, right: u64, next: u64)
+        requires successor(left, Some(next)), successor(right, Some(next)),
+        ensures left == right,";
+    if !modules.iter().any(|path| path == VERSION_SOURCE) {
+        return false;
+    }
+
+    let implementation = format!(
+        r#"
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+            #![verifier::proof_note("successor")]
+            {POST},
+        ))]
+        pub(crate) const fn {SYMBOL}(version: u64) -> Option<u64> {{
+            version.checked_add(1)
+        }}"#
+    );
+    let specification = format!(
+        "spec fn successor(version: u64, result: Option<u64>) -> bool {{
+        match result {{ {SUCCESS}, {EXHAUSTION}, }}
+    }}"
+    );
+    let Ok(file) = syn::parse_file(source) else {
+        return false;
+    };
+    contains_tokens(source, &implementation)
+        && file.items.iter().any(|item| {
+            matches!(item, syn::Item::Macro(item) if item.mac.path.is_ident("verus")
+            && contains_tokens(&item.mac.tokens.to_string(), &specification)
+            && contains_tokens(&item.mac.tokens.to_string(), UNIQUENESS))
+        })
+}
+
+fn contains_tokens(source: &str, pattern: &str) -> bool {
+    let tokens = |text: &str| {
+        text.parse::<proc_macro2::TokenStream>().ok().map(|stream| {
+            stream
+                .into_iter()
+                .map(|token| token.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    matches!((tokens(source), tokens(pattern)), (Some(actual), Some(expected))
+        if !expected.is_empty() && actual.windows(expected.len()).any(|window| window == expected))
+}
+
+/// Check source correspondence pins on every guard run, including local fast checks.
+/// Replaying the actual theorem remains a separate verification step.
+fn check_version_contract(
+    root: &Path,
+    modules: &[String],
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    let evidence = &version_contract::EVIDENCE;
+    let texts = [
+        evidence.claim,
+        evidence.theorem,
+        evidence.definition,
+        evidence.grade,
+        evidence.run,
+        evidence.verifier,
+        evidence.assumptions,
+        evidence.negative_control,
+        evidence.retirement,
+    ];
+    if texts.iter().any(|text| text.trim().is_empty())
+        || evidence.bits != 64
+        || evidence.boundary_cases.is_empty()
+        || evidence.revision.len() != 40
+        || !evidence
+            .revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{VERSION_CONTRACT}: incomplete version evidence record"),
+        ));
+    }
+    for pin in &version_contract::PINS {
+        let path = pin.path;
+        let source = read(&root.join(path))?;
+        if pin.key == "production" && !version_contract_matches(modules, &source) {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!(
+                "{VERSION_CONTRACT}: expected {path} in {VERUS_MANIFEST_PATH} with checked_next_version proving exact successor and MAX refusal"
+            )));
+        }
+        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+        if digest != pin.sha256
+            || pin.required.is_empty()
+            || pin
+                .required
+                .iter()
+                .any(|anchor| anchor.is_empty() || !source.contains(anchor))
+        {
+            findings.push(violation(VERUS_MANIFEST_GUARD, format!("{path}: version successor evidence drifted. Review exhaustion and failure semantics before updating {VERSION_CONTRACT}")));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
 
-    #[rustfmt::skip]
+    type Scanner = fn(&str, &str, &mut Vec<Violation>);
+    type ScannerCase = (Scanner, &'static str, &'static [(&'static str, bool)]);
+
+    const SCANNERS: [ScannerCase; 3] = [
+        (
+            scan_actor_link_reads,
+            ACTOR_LINK_READ_GUARD,
+            &[
+                ("reader.links(a)", true),
+                ("reader.links_touching(a)", true),
+                ("reader.links_touching_page_with_budget(a, 1)", true),
+                ("path.links.is_empty()", false),
+                ("reader.linked(a)", false),
+            ],
+        ),
+        (
+            scan_precondition_coercion,
+            NO_PRECONDITION_COERCION_GUARD,
+            &[
+                (
+                    "x.map_err(|r| ActionRefusal::PreconditionFailed { precondition: String::new(), reason: Some(r) })",
+                    true,
+                ),
+                ("x.map_err(ActionRefusal::PreconditionFailed)", true),
+                (
+                    "Err::<(), _>(ActionRefusal::PreconditionFailed { precondition: String::new(), reason: None })",
+                    false,
+                ),
+                ("x.map_err(ActionRefusal::Other)", false),
+            ],
+        ),
+        (
+            scan_obligations_subtype_match,
+            OBLIGATIONS_SUBTYPE_GUARD,
+            &[
+                ("object_kind == subject", true),
+                ("subject != object_kind", true),
+                ("law.object_kind == *subject", true),
+                ("object_kind.as_str() == &subject", true),
+                ("law.subject == subject", false),
+                ("object_kind < subject", false),
+            ],
+        ),
+    ];
+
     #[test]
-    fn guards_detect_violations_without_false_positives() {
-        type Scanner = fn(&str, &str, &mut Vec<Violation>);
-        let cases: [(Scanner, &str, &str, usize); 3] = [
-            (scan_actor_link_reads, "crates/norn-api/src/inbox.rs", "fn f() { let _ = reader.links_touching_page(a); let _ = reader.links(a); let _ = path.links.is_empty(); }", 2),
-            (scan_precondition_coercion, "crates/norn-kernel/src/action_commit/preconditions.rs", "fn f() -> Result<(), E> { x.map_err(|r| ActionRefusal::PreconditionFailed { precondition: String::new(), reason: Some(r) })?; if !b { return Err(ActionRefusal::PreconditionFailed { precondition: String::new(), reason: None }); } Ok(()) }", 1),
-            (scan_obligations_subtype_match, "crates/norn-checker/src/obligations/prove.rs", "fn f() -> bool { (object_kind != subject) && (object_kind == subject) && (law.subject == subject) }", 2),
-        ];
-        for (scan, path, src, expected) in cases {
+    fn scanners_report_each_production_hit_once() {
+        Hegel::new(|tc| {
+            let (scan, rule, cases) = SCANNERS[tc.draw(gs::integers::<usize>().max_value(2))];
+            let index = gs::integers::<usize>().max_value(cases.len().saturating_sub(1));
+            let picks = tc.draw(gs::vecs(hegel::tuples!(index, gs::booleans())).max_size(6));
+            let body = |test: bool| {
+                picks
+                    .iter()
+                    .filter(|(_, in_test)| *in_test == test)
+                    .map(|(case, _)| format!("let _ = {};", cases[*case].0))
+                    .collect::<Vec<_>>()
+                    .concat()
+            };
+            let source = format!(
+                "fn f() {{ {} }}\n#[cfg(test)]\nmod t {{\n    fn g() {{ {} }}\n}}\n",
+                body(false),
+                body(true)
+            );
             let mut findings = Vec::new();
-            scan(path, src, &mut findings);
-            assert_eq!(findings.len(), expected);
-        }
+            scan("crates/x/src/lib.rs", &source, &mut findings);
+            let hits = picks
+                .iter()
+                .filter(|(case, in_test)| cases[*case].1 && !*in_test)
+                .count();
+            let rules: Vec<&str> = findings.iter().map(|finding| finding.rule).collect();
+            assert_eq!(rules, vec![rule; hits], "{source}");
+        })
+        .settings(
+            Settings::new()
+                .test_cases(32)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

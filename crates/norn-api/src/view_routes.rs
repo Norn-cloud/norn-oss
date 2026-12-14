@@ -7,7 +7,7 @@
 //! markings, so a view reading data the caller's reveal clearance does not
 //! cover is refused (`view.withheld`) instead of answering over masked or
 //! fewer columns. Execution is the governed Arrow snapshot bus
-//! ([`norn_olap_datafusion::v2_view`]); a host built without it refuses
+//! (`norn_olap_datafusion::v2_view`); a host built without it refuses
 //! `view.unavailable`.
 //!
 //! An answer also carries the store version it was read at and, for each
@@ -521,9 +521,7 @@ fn column_metadata(view: &ViewIrV2, object: &Value) -> (ColumnLabels, ColumnLabe
                 reads.insert(path.property.as_str().to_owned());
             }
             ViewValue::Computed { rule } => {
-                if let Some(program) = &rule.program {
-                    scan_program(program, &mut reads, &mut reveals);
-                }
+                scan_program(&rule.program, &mut reads, &mut reveals);
             }
             ViewValue::Aggregate { path: None, .. } => {}
         }
@@ -585,10 +583,24 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::IntervalsOverlap { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
+            | Op::Record { .. }
+            | Op::List { .. }
             | Op::Field { .. }
             | Op::Endorse { .. }
+            | Op::StartsWith { .. }
+            | Op::Take { .. }
+            | Op::Tokens { .. }
+            | Op::DaysBetween { .. }
+            | Op::SecondsBetween { .. }
+            | Op::AddDays { .. }
+            | Op::AddSeconds { .. }
+            | Op::ResolveLocalTimestamp { .. }
+            | Op::ListConcat { .. }
+            | Op::ScaledBinary { .. }
+            | Op::Tally { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -618,19 +630,31 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                 | Op::Bin { .. }
                 | Op::Div { .. }
                 | Op::DateAddMonths { .. }
+                | Op::IntervalsOverlap { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
+                | Op::Record { .. }
+                | Op::List { .. }
                 | Op::Field { .. }
                 | Op::Endorse { .. }
+                | Op::StartsWith { .. }
+                | Op::Take { .. }
+                | Op::Tokens { .. }
+                | Op::DaysBetween { .. }
+                | Op::SecondsBetween { .. }
+                | Op::AddDays { .. }
+                | Op::AddSeconds { .. }
+                | Op::ResolveLocalTimestamp { .. }
+                | Op::ListConcat { .. }
+                | Op::ScaledBinary { .. }
+                | Op::Tally { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }
     }
     let mut rules = BTreeSet::new();
     for (_, rule) in view.rules() {
-        let Some(program) = &rule.program else {
-            continue;
-        };
+        let program = &rule.program;
         walk_block(&program.body, &mut rules);
         for arm in program.tables.iter().flat_map(|table| table.arms.iter()) {
             walk_block(&arm.body, &mut rules);
@@ -649,9 +673,7 @@ fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
         out.insert(path.property.as_str().to_owned());
     }
     for (_, rule) in view.rules() {
-        if let Some(program) = &rule.program {
-            scan_program(program, &mut out, &mut reveals);
-        }
+        scan_program(&rule.program, &mut out, &mut reveals);
     }
     out
 }
@@ -786,7 +808,13 @@ fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) 
             "the view reads data the caller may not see",
             format!("{view_id} reads data whose markings the caller's clearance does not reveal"),
         ),
-        other => Refusal::new(
+        other @ (ViewError::NoColumns
+        | ViewError::HopUnsupported(_)
+        | ViewError::Admit(_)
+        | ViewError::Contract(_)
+        | ViewError::Trap(_)
+        | ViewError::Column { .. }
+        | ViewError::Bus(_)) => Refusal::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "view.refused",
             "the view could not be evaluated",

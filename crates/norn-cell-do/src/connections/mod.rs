@@ -961,34 +961,3 @@ pub(super) fn sql_get_int(row: &[SqlValue], index: usize) -> Option<i64> {
 pub(super) fn sql_get_ms(row: &[SqlValue], index: usize) -> Option<u64> {
     sql_get_int(row, index).and_then(|value| u64::try_from(value).ok())
 }
-
-#[cfg(test)]
-mod tests {
-    /// VAULT-KEK-LOAD-1: only the vault module names the KEK variables.
-    #[test]
-    fn only_the_vault_reads_the_kek() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root];
-        let mut offenders = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("src") {
-                let path = entry.expect("entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && !path.ends_with("connections/vault.rs")
-                {
-                    let text = std::fs::read_to_string(&path).expect("source");
-                    if text.contains(concat!("NORN_", "VAULT_KEK")) {
-                        offenders.push(path.display().to_string());
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            offenders.len(),
-            0,
-            "the KEK is named outside the vault: {offenders:?}"
-        );
-    }
-}

@@ -26,7 +26,58 @@
     },
     "rationale": "DATA-CAUSAL-1: an input snapshot cannot be known after the deriving activity ended (forbids future-knowledge leakage / ML lookahead).",
     "response": {
-      "expression": "timestamp(self.input_snapshot.known_at) <= timestamp(self.activity.ends_at)",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "input_snapshot"
+                  ],
+                  "property": "known_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "activity"
+                  ],
+                  "property": "ends_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "le",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

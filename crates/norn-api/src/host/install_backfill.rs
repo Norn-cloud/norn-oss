@@ -41,7 +41,7 @@ impl<E: SqlEngine> DevHost<E> {
         check_reopens(
             &candidate_model,
             &input.canonical_set,
-            serves_actions(cell.store().model()),
+            serves_actions(cell.owner().model()),
         )?;
         let candidate_types: Vec<norn_ir::ObjectTypeDef> =
             candidate_model.object_types().cloned().collect();
@@ -58,6 +58,15 @@ impl<E: SqlEngine> DevHost<E> {
                 operation: Operation::CallAction(call.action_id.clone()),
             })?;
         }
+        let mut checked;
+        let input = if self.pack_seal.is_some() {
+            checked = input.clone();
+            self.enforce_pack_seal(cell.owner(), &mut checked, expected_version)?;
+            &checked
+        } else {
+            Self::check_seal_fields(input)?;
+            input
+        };
         let installed = cell
             .install_definitions_with_backfill(
                 candidate_model,

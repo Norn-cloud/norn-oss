@@ -1,6 +1,6 @@
 //! Row and edge selection after canonical identity and CAS have been checked.
 //! Slots identify proposed live rows. Unwritten identities retain their snapshot row.
-//! Verus checks the laws below on this file (`scripts/verify-kernel-overlay-verus.sh`).
+//! Verus checks the laws below on this file (see `.github/workflows/nightly.yml`).
 
 #![deny(clippy::default_numeric_fallback)]
 

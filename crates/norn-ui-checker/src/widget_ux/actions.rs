@@ -1,26 +1,21 @@
-//! Action bindings, ZEN input mappings, placements, and confirmation strength checks.
+//! Action bindings, typed Core input mappings, placements, and confirmation strength checks.
 
-use std::collections::BTreeMap;
-
+use norn_expr::ZenTypeEnv;
 use norn_expr::schema::Schema;
-use norn_expr::{
-    ConstructionSource, Expression, InferredType, Type, ZenTypeEnv, check_expression_with_sources,
-};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ActionEffectProgram, ArtifactKind, ArtifactPayload, WidgetActionConfirmation,
     WidgetActionLocation, WidgetActionSeverity, WidgetExpressionInputs, WidgetSelectionMode,
     WidgetUxActionBinding,
 };
 
-use super::types::{
-    inferred_matches_schema, property_type, schema_accepts_empty_array, type_is_integer_source,
-    value_type,
-};
+use super::types::schema_accepts_empty_array;
 use super::{ParsedAction, UxChecker};
 
 #[derive(Clone, Copy)]
 struct MappedExpression<'a> {
-    source: &'a norn_ir::ZenExpression,
+    source: &'a CoreProgram,
     schema: &'a Schema,
     required: bool,
     binding: &'a WidgetUxActionBinding,
@@ -151,13 +146,6 @@ impl UxChecker<'_, '_, '_, '_> {
         let Some(env) = env else {
             return;
         };
-        let expression = match Expression::compile(source.as_str()) {
-            Ok(expression) => expression,
-            Err(error) => {
-                self.error(path, format!("ZEN mapping does not compile: {error}"));
-                return;
-            }
-        };
         if self.is_parent_rows_draft_json_mapping(
             source,
             schema,
@@ -166,56 +154,44 @@ impl UxChecker<'_, '_, '_, '_> {
             action_field_name,
             action,
         ) {
+            if let Err(errors) = crate::ui_core::admit_ui_structure(source) {
+                for error in errors {
+                    self.error(path, format!("Core mapping failed admission: {error}"));
+                }
+            }
             return;
         }
-        if source.as_str().trim() == "[]" && schema_accepts_empty_array(schema) {
+        if crate::ui_core::is_empty_list(source) && schema_accepts_empty_array(schema) {
+            if let Err(errors) = crate::ui_core::admit_ui_program(source, env) {
+                for error in errors {
+                    self.error(path, format!("Core mapping failed admission: {error}"));
+                }
+            }
             return;
         }
-        match check_expression_with_sources(
-            &expression,
-            env,
-            &Type::Json,
-            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-        ) {
-            Ok((checked, construction)) => {
-                let sources = construction.as_ref().map(|source| vec![source]);
-                #[expect(
-                    clippy::wildcard_enum_match_arm,
-                    reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
-                )]
-                let inferred = match checked.inferred() {
-                    InferredType::Optional(actual)
-                        if !required
-                            && self.is_optional_draft_member_mapping(source, &binding.inputs) =>
-                    {
-                        actual.as_ref()
-                    }
-                    inferred => inferred,
+        match crate::ui_core::admit_ui_program(source, env) {
+            Ok(_core) => {
+                let Some(result_ty) = crate::ui_core::result_core_type(source) else {
+                    self.error(path, "Core mapping result binding is missing");
+                    return;
                 };
-                let mut integer_proof = |sources: &[&ConstructionSource], leaf_path: &str| {
-                    !sources.is_empty()
-                        && sources.iter().all(|source| {
-                            matches!(source, ConstructionSource::Scalar(source)
-                                if self.integer_source_proven(source, &binding.inputs, leaf_path))
-                        })
+                let actual = if let CoreType::Option { inner } = result_ty
+                    && !required
+                    && self.is_optional_draft_member_mapping(source, &binding.inputs)
+                {
+                    inner.as_ref()
+                } else {
+                    result_ty
                 };
-                let schema_result = inferred_matches_schema(
-                    inferred,
-                    schema,
-                    sources.as_deref(),
-                    &mut integer_proof,
-                    path,
-                );
-                if let Err(error) = schema_result {
+                if let Err(error) =
+                    crate::ui_core::program_matches_schema(source, actual, schema, path)
+                {
                     self.error(path, error);
                 }
             }
             Err(errors) => {
                 for error in errors {
-                    self.error(
-                        path,
-                        format!("ZEN mapping has incompatible type: {}", error.message),
-                    );
+                    self.error(path, format!("Core mapping has incompatible type: {error}"));
                 }
             }
         }
@@ -223,7 +199,7 @@ impl UxChecker<'_, '_, '_, '_> {
 
     fn is_parent_rows_draft_json_mapping(
         &self,
-        source: &norn_ir::ZenExpression,
+        source: &CoreProgram,
         schema: &Schema,
         required: bool,
         binding: &WidgetUxActionBinding,
@@ -247,7 +223,7 @@ impl UxChecker<'_, '_, '_, '_> {
         if binding.input_mapping.get(action_field_name) != Some(source) {
             return false;
         }
-        if source.as_str().trim() != format!("input.draft.{action_field_name}") {
+        if crate::ui_core::direct_draft_member(source) != Some(action_field_name) {
             return false;
         }
         let Some(form_id) = binding.inputs.draft_form_id.as_deref() else {
@@ -264,19 +240,12 @@ impl UxChecker<'_, '_, '_, '_> {
 
     fn is_optional_draft_member_mapping(
         &self,
-        source: &norn_ir::ZenExpression,
+        source: &CoreProgram,
         inputs: &WidgetExpressionInputs,
     ) -> bool {
-        let mut parts = source.as_str().trim().split('.');
-        if parts.next() != Some("input") || parts.next() != Some("draft") {
-            return false;
-        }
-        let Some(name) = parts.next() else {
+        let Some(name) = crate::ui_core::direct_draft_member(source) else {
             return false;
         };
-        if parts.next().is_some() {
-            return false;
-        }
         let Some(form_id) = inputs.draft_form_id.as_deref() else {
             return false;
         };
@@ -293,81 +262,6 @@ impl UxChecker<'_, '_, '_, '_> {
             .get(binding.binding_id.as_str())
             .and_then(|action| action.fields.get(name))
             .is_some_and(|(_, required)| !required)
-    }
-
-    fn integer_source_proven(
-        &self,
-        source: &str,
-        inputs: &WidgetExpressionInputs,
-        path: &str,
-    ) -> bool {
-        self.direct_input_type(source, inputs, path)
-            .as_ref()
-            .is_some_and(type_is_integer_source)
-            || norn_ir::Decimal::parse(source.trim()).is_ok_and(|value| value.is_integer())
-    }
-
-    fn direct_input_type(
-        &self,
-        source: &str,
-        inputs: &WidgetExpressionInputs,
-        path: &str,
-    ) -> Option<Type> {
-        let trimmed = source.trim();
-        let mut parts = trimmed.split('.');
-        if parts.next()? != "input" {
-            return None;
-        }
-        let source_kind = parts.next()?;
-        let member = parts.next();
-        if parts.next().is_some() {
-            return None;
-        }
-        if source_kind == "recordKey" || source_kind == "recordVersion" {
-            inputs.record_binding_id.as_ref()?;
-            return Some(Type::text());
-        }
-        let member = member?;
-        match source_kind {
-            "record" => {
-                let binding_id = inputs.record_binding_id.as_deref()?;
-                let property = norn_ir::PropertyRef {
-                    binding_id: binding_id.to_owned(),
-                    property_id: member.to_owned(),
-                };
-                self.resolve_property(&property, path)
-                    .and_then(property_type)
-            }
-            "context" => {
-                let page_id = inputs.context_page_id.as_deref()?;
-                let page = self.pages.get(page_id)?;
-                let param = page
-                    .context_params
-                    .iter()
-                    .find(|param| param.param_id == member)?;
-                Some(value_type(param.value_type, param.required))
-            }
-            "draft" => {
-                let form_id = inputs.draft_form_id.as_deref()?;
-                let form = self.forms.get(form_id).copied()?;
-                let binding = self
-                    .action_bindings
-                    .get(form.submit_binding_id.as_str())
-                    .copied()?;
-                let (schema, required) = self
-                    .actions
-                    .get(binding.binding_id.as_str())?
-                    .fields
-                    .get(member)?;
-                let mut records = BTreeMap::new();
-                let mut type_ = self.schema_type(schema, &mut records);
-                if !required {
-                    type_ = type_.optional();
-                }
-                Some(type_)
-            }
-            _ => None,
-        }
     }
 
     pub(super) fn check_placements(&mut self) {
@@ -697,9 +591,10 @@ impl UxChecker<'_, '_, '_, '_> {
 }
 
 pub(super) fn direct_draft_mapping(binding: &WidgetUxActionBinding, input_name: &str) -> bool {
-    let expected = format!("input.draft.{input_name}");
     binding
         .input_mapping
         .get(input_name)
-        .is_some_and(|expression| expression.as_str().trim() == expected)
+        .is_some_and(|expression| {
+            crate::ui_core::direct_draft_member(expression) == Some(input_name)
+        })
 }

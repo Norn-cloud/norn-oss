@@ -26,7 +26,7 @@ use crate::{
     scope::{CellScope, ScopeQuery},
 };
 use norn_cell::{
-    CellError, CellStore, KnowledgeCutoff, ObjectRecord,
+    CellError, HostStore, KnowledgeCutoff, ObjectRecord,
     compute::{
         ForkQuestionResult, HistoricalQuestionResult, QueryContext, QueryResult, RowVisibilityRole,
         lineage::{LineageDisclosure, keyed_receipt_handle, lineage_handle_matches},
@@ -74,7 +74,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// Unavailable or unauthenticated dependencies refuse rather than being fabricated.
     fn snapshot(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal>;
@@ -85,7 +85,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// Unavailable or unauthenticated dependencies refuse rather than being fabricated.
     fn snapshot_at(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,
@@ -142,7 +142,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// A typed compute refusal, or a host engine failure.
     fn evaluate(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         visible: QuestionVisibility<'_>,
@@ -158,7 +158,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// A typed compute refusal, or a host engine failure.
     fn evaluate_known_at(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: norn_cell::KnowledgeCutoff,
@@ -174,7 +174,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
     /// A typed world/compute refusal, or a host engine failure.
     fn evaluate_in_fork(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
         visible: QuestionVisibility<'_>,
@@ -315,7 +315,7 @@ pub(crate) fn answer_plan<E: SqlEngine>(
 /// the analytical engine. Uses the live-safe O(1) manifest presence check so
 /// native exact questions never scan `_norn_ledger` or block on checkpoint scrub.
 pub(crate) fn plan_uses_loaded_dataset<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
 ) -> Result<bool, CellError> {
     let mut bases = BTreeSet::from([plan.grain().as_str()]);
@@ -339,9 +339,9 @@ pub(crate) fn plan_uses_loaded_dataset<E: SqlEngine>(
 /// descendant subtype) is a loaded dataset whose rows live only in the
 /// analytical engine.
 pub(crate) fn exact_or_refuse<E: SqlEngine, T>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     plan: &QuestionPlan,
-    evaluate_exact: impl FnOnce(&CellStore<E>) -> Result<T, CellError>,
+    evaluate_exact: impl FnOnce(&HostStore<E>) -> Result<T, CellError>,
 ) -> Result<T, CellError> {
     if plan_uses_loaded_dataset(store, plan)? {
         return Err(CellError::ComputeRefused(
@@ -354,7 +354,7 @@ pub(crate) fn exact_or_refuse<E: SqlEngine, T>(
 /// Callback that verifies a `norn.question@1` step's pin inside the evaluation
 /// cell lock before a snapshot is read (`STEP-PIN-1`).
 pub(crate) type PinVerifier<'a, E> =
-    &'a dyn Fn(&norn_cell::StoreReader<'_, E>) -> Result<(), Refusal>;
+    &'a dyn Fn(&norn_cell::HostReader<'_, E>) -> Result<(), Refusal>;
 
 /// Evaluate `plan` for `actor` under one held cell lock and snapshot check,
 /// optionally running `verify_pin` on that reader and collecting step evidence.
@@ -373,47 +373,47 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
     for_step: bool,
 ) -> Result<crate::flow_question::QuestionStepEval, Refusal> {
     let cell = host.cell()?;
-    if cell.store().fork_pin().is_some() {
+    if cell.owner().fork_pin().is_some() {
         return Err(Refusal::from_compute(CellError::ForkInvalidWorld));
     }
-    let checked_version = crate::object_routes::version_of(&cell.store().read())?;
+    let checked_version = crate::object_routes::version_of(&cell.owner().read())?;
     if let Some(check_pin) = verify_pin {
-        check_pin(&cell.store().read())?;
+        check_pin(&cell.owner().read())?;
     }
-    let snapshot = runtime.snapshot(cell.store(), plan, actor)?;
+    let snapshot = runtime.snapshot(cell.owner(), plan, actor)?;
     if snapshot.context.scope != host.scope().key() {
         return Err(read_denied());
     }
     let historical = snapshot.cutoff.is_some() || plan.as_of();
     let world_name = snapshot.context.world.clone();
     let snapshot_now_ms = snapshot.context.now_ms;
-    refuse_labeled_paths_on(host, &cell.store().read(), plan, &world_name, historical)?;
+    refuse_labeled_paths_on(host, &cell.owner().read(), plan, &world_name, historical)?;
     let ctx = (actor, question, world_name.as_str());
     let mut disclosure = crate::flow_question::RowDisclosureState::default();
     let mut visible = |r: &ObjectRecord, role| {
-        row_visible((host, runtime, cell.store()), ctx, r, role, &mut disclosure)
+        row_visible((host, runtime, cell.owner()), ctx, r, role, &mut disclosure)
     };
     let exact_linked_step = for_step && plan.sums().iter().any(|sum| sum.time_link.is_some());
     let outcome = match (snapshot.cutoff, exact_linked_step) {
-        (Some(cutoff), true) => exact_or_refuse(cell.store(), plan, |store| {
+        (Some(cutoff), true) => exact_or_refuse(cell.owner(), plan, |store| {
             store.evaluate_question_known_at_with_role(plan, snapshot.context, cutoff, &mut visible)
         })
         .map(QuestionAnswer::Historical),
-        (None, true) => exact_or_refuse(cell.store(), plan, |store| {
+        (None, true) => exact_or_refuse(cell.owner(), plan, |store| {
             store.evaluate_question_with_role(plan, snapshot.context, &mut visible)
         })
         .map(QuestionAnswer::Live),
         (Some(cutoff), false) => runtime
-            .evaluate_known_at(cell.store(), plan, snapshot.context, cutoff, &mut visible)
+            .evaluate_known_at(cell.owner(), plan, snapshot.context, cutoff, &mut visible)
             .map(QuestionAnswer::Historical),
         (None, false) => runtime
-            .evaluate(cell.store(), plan, snapshot.context, &mut visible)
+            .evaluate(cell.owner(), plan, snapshot.context, &mut visible)
             .map(QuestionAnswer::Live),
     };
     let evaluated_frontier = outcome.as_ref().ok().map(|a| a.result().known_as_of);
     let disclosed = outcome.map(|a| {
         project_answer(
-            (host, runtime, cell.store()),
+            (host, runtime, cell.owner()),
             (actor, question, key, plan),
             (&disclosure, for_step),
             a,
@@ -421,7 +421,7 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
     });
     let evidence = crate::flow_question::maybe_step_evidence(
         for_step,
-        (host, runtime, cell.store()),
+        (host, runtime, cell.owner()),
         (actor, question, &world_name, plan),
         (snapshot.cutoff, snapshot_now_ms),
         &disclosed,
@@ -437,7 +437,7 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
             FrontierCheck::AtOrBeforeCheckedVersion
         },
     };
-    verify_checked_snapshot(host, cell.store(), plan, &checked)?;
+    verify_checked_snapshot(host, cell.owner(), plan, &checked)?;
     let disclosed = disclosed.map_err(Refusal::from_compute)??;
     Ok(crate::flow_question::QuestionStepEval {
         all_values_authorized: !disclosure.has_withheld_for(disclosed.as_answer().result())
@@ -459,7 +459,7 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
 pub(crate) fn disclosed_receipt<E: SqlEngine>(
     host: &DevHost<E>,
     runtime: Option<&dyn AdHocQuestions<E>>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
     receipt_hash: &str,
 ) -> Result<Option<String>, Refusal> {
@@ -484,7 +484,7 @@ pub(crate) fn disclosed_receipt<E: SqlEngine>(
 pub(crate) fn world_values<E: SqlEngine>(
     host: &DevHost<E>,
     runtime: &dyn QuestionRuntime<E>,
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     actor: &str,
 ) -> bool {
     let unmarked = host
@@ -560,21 +560,21 @@ fn trace_plan<E: SqlEngine>(
     answered: Option<(u64, u64)>,
 ) -> Result<DisclosedTrace, Refusal> {
     let cell = host.cell()?;
-    let checked_version = crate::object_routes::version_of(&cell.store().read())?;
-    let snapshot = runtime.snapshot_at(cell.store(), plan, actor, answered)?;
+    let checked_version = crate::object_routes::version_of(&cell.owner().read())?;
+    let snapshot = runtime.snapshot_at(cell.owner(), plan, actor, answered)?;
     if snapshot.context.scope != host.scope().key() {
         return Err(read_denied());
     }
     let historical = snapshot.cutoff.is_some() || answered.is_some() || plan.as_of();
     let world_name = snapshot.context.world.clone();
-    refuse_labeled_paths_on(host, &cell.store().read(), plan, &world_name, historical)?;
+    refuse_labeled_paths_on(host, &cell.owner().read(), plan, &world_name, historical)?;
     if snapshot.cutoff.is_some() {
         return Err(Refusal::from_compute(CellError::ComputeRefused(
             "core.compute.unsupported_engine",
         )));
     }
     let ctx = (actor, question, world_name.as_str());
-    let permits = |r: &ObjectRecord, g| row_allowed((host, runtime, cell.store()), ctx, r, g);
+    let permits = |r: &ObjectRecord, g| row_allowed((host, runtime, cell.owner()), ctx, r, g);
     let mut disclosure = crate::flow_question::RowDisclosureState::default();
     let matches = |internal: &str| lineage_handle_matches(key, internal, lineage);
     let disclosure_gate = LineageDisclosure {
@@ -582,9 +582,9 @@ fn trace_plan<E: SqlEngine>(
         source: &mut |row| permits(row, Sources),
     };
     let mut visible = |r: &ObjectRecord, role| {
-        row_visible((host, runtime, cell.store()), ctx, r, role, &mut disclosure)
+        row_visible((host, runtime, cell.owner()), ctx, r, role, &mut disclosure)
     };
-    let outcome = exact_or_refuse(cell.store(), plan, |store| match answered {
+    let outcome = exact_or_refuse(cell.owner(), plan, |store| match answered {
         Some((frontier, _now)) => store.trace_question_answered_matching_with_role(
             plan,
             snapshot.context,
@@ -606,7 +606,7 @@ fn trace_plan<E: SqlEngine>(
     let evaluated_frontier = outcome.as_ref().ok().map(|t| t.result.known_as_of);
     let disclosed = outcome.map(|trace| {
         project_trace(
-            (host, runtime, cell.store()),
+            (host, runtime, cell.owner()),
             (actor, question, &world_name, plan),
             (key, lineage),
             &disclosure,
@@ -624,7 +624,7 @@ fn trace_plan<E: SqlEngine>(
             FrontierCheck::AtOrBeforeCheckedVersion
         },
     };
-    verify_checked_snapshot(host, cell.store(), plan, &checked)?;
+    verify_checked_snapshot(host, cell.owner(), plan, &checked)?;
     disclosed.map_err(Refusal::from_compute)?
 }
 
@@ -1119,7 +1119,7 @@ pub fn question_catalog<E: SqlEngine>(
     metrics.sort_by(|a, b| a.name.cmp(&b.name));
     let object_types = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         types
             .into_iter()
             .filter(|name| reader.model().has_type(name))
@@ -1195,7 +1195,7 @@ impl<E: SqlEngine, A: revision::RevisionAccess> QuestionRuntime<E>
     }
     fn snapshot(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -1203,7 +1203,7 @@ impl<E: SqlEngine, A: revision::RevisionAccess> QuestionRuntime<E>
     }
     fn snapshot_at(
         &self,
-        store: &CellStore<E>,
+        store: &HostStore<E>,
         plan: &QuestionPlan,
         actor: &str,
         answered: Option<(u64, u64)>,

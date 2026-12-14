@@ -86,7 +86,7 @@ export const ArchiveContact = Norn.action({
   ledgerCategory: "crm.contact",
   input: ContactRef,
   output: ContactRef,
-  preconditions: [Norn.unsafeZen<boolean>("len(contact_id) > 0")],
+  preconditions: [(ctx) => Norn.byteLength(ctx.input.contact_id) > 0],
   writes: [{ type: Contact, change: "modified" }],
   effect: { kind: "fire_transition", type: Contact, objectIdField: "contact_id", lifecycle: "status", transition: "archive" },
   compensation: RestoreContact,

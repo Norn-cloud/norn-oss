@@ -8,8 +8,7 @@
 //! older engine could misread bumps it, and every bump comes with one
 //! migration step. Releases that share a storage version are
 //! interchangeable for a cell, so a host may roll back between them; across
-//! a bump it may not. The release channel is described in
-//! `docs/platform/engine-upgrades.md`.
+//! a bump it may not.
 //!
 //! [`STORE_FORMAT`](crate::system::STORE_FORMAT) stays the format family:
 //! ledger events name it, so it never changes for an upgradable cell.
@@ -23,7 +22,7 @@
 //! fails later (a schema mismatch, a ledger that does not verify) rolls the
 //! upgrade back with it. It lives below the host seam: the native host, the
 //! Durable Object host and the Rivet host all open through
-//! [`CellStore`](crate::CellStore), which calls it.
+//! [`HostStore`](crate::HostStore), which calls it.
 
 use serde::{Deserialize, Serialize};
 
@@ -222,8 +221,7 @@ pub fn admit(stored: &StoredVersion, engine: EngineVersion) -> Result<Admission,
 
 /// Decide what `engine` does with an export whose newest record says it was
 /// written at storage version `storage`. A record without one predates the
-/// field and counts as storage version 1
-/// (`docs/platform/engine-upgrades.md`). [`Admission::Upgrade`] means the
+/// field and counts as storage version 1. [`Admission::Upgrade`] means the
 /// restore rebuilds an older export under this engine; the rebuilt file is
 /// written at this engine's version.
 ///
@@ -345,7 +343,7 @@ pub fn durability<E: SqlEngine>(engine: &E) -> Result<Durability, CellError> {
     })
 }
 
-impl<E: SqlEngine> crate::CellStore<E> {
+impl<E: SqlEngine> crate::HostStore<E> {
     /// The [`Durability`] of this store's connection.
     ///
     /// # Errors
@@ -576,19 +574,20 @@ fn stamp_text() -> Result<String, CellError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_channel_is_contiguous_and_ends_at_this_engine() {
-        let versions: Vec<u32> = CHANNEL.iter().map(|entry| entry.version).collect();
-        let expected: Vec<u32> = (1..=STORAGE_VERSION).collect();
-        assert_eq!(versions, expected);
-        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
-    }
+    use crate::hegel_support::{TestCase, cases, draw};
 
     #[cfg(feature = "native")]
-    #[test]
-    fn every_version_after_the_floor_has_a_migration() {
+    #[hegel::test(cases(5))]
+    fn every_version_after_the_floor_has_a_migration(tc: TestCase) {
+        let future = draw(&tc, 1u32..100_000);
         let engine = crate::engine::NativeEngine::open_in_memory().expect("in-memory engine");
+        assert!((1..=STORAGE_VERSION).contains(&UPGRADES_FROM));
+        assert!(
+            CHANNEL
+                .iter()
+                .map(|entry| entry.version)
+                .eq(1..=STORAGE_VERSION)
+        );
         let mut ran = Vec::new();
         let chain = run_chain(UPGRADES_FROM, STORAGE_VERSION, |to| {
             ran.push(to);
@@ -598,30 +597,39 @@ mod tests {
         let expected: Vec<u32> = (UPGRADES_FROM.saturating_add(1)..=STORAGE_VERSION).collect();
         assert_eq!(ran, expected);
         assert!(matches!(
-            migrate_to(&engine, STORAGE_VERSION.saturating_add(1)),
+            migrate_to(&engine, STORAGE_VERSION.saturating_add(future)),
             Err(CellError::EngineUpgradeUnsupported { .. })
         ));
     }
 
-    #[test]
-    fn the_chain_runs_in_order_and_stops_at_the_first_refusal() {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[hegel::test(cases(256))]
+    fn first_refusal_stops_the_upgrade_prefix(tc: TestCase) {
+        let from = draw(&tc, 1u32..100);
+        let steps = draw(&tc, 1u32..100);
+        let failure = draw(&tc, 1u32..120);
+        let end = from.saturating_add(steps);
+        let stop = from.saturating_add(failure);
         let mut ran = Vec::new();
-        let result = run_chain(1, 5, |to| {
+        let result = run_chain(from, end, |to| {
             ran.push(to);
-            if to == 3 {
+            if to == stop {
                 Err(CellError::EngineUpgradeUnsupported {
-                    cell: 2,
-                    engine: 5,
+                    cell: to.saturating_sub(1),
+                    engine: end,
                     reason: "refused".to_owned(),
                 })
             } else {
                 Ok(())
             }
         });
-        assert_eq!(ran, [2, 3]);
-        assert!(matches!(
-            result,
-            Err(CellError::EngineUpgradeUnsupported { cell: 2, .. })
-        ));
+        assert!(ran.into_iter().eq(from.saturating_add(1)..=end.min(stop)));
+        if stop <= end {
+            assert!(
+                matches!(result,Err(CellError::EngineUpgradeUnsupported{cell,..}) if cell==stop.saturating_sub(1))
+            );
+        } else {
+            assert!(result.is_ok());
+        }
     }
 }

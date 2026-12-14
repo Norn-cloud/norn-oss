@@ -1,4 +1,3 @@
-//! DATA-LINEAGE / LINEAGE-SUM-1: canonical contributions resolve through admitted bundles.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -10,15 +9,36 @@
 
 use super::query_support;
 use super::query_support::*;
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::compute::lineage::{ContributionSource, LineageDisclosure};
-use norn_cell::{CellStore, MAIN_WORLD};
+use norn_cell::{HostStore, MAIN_WORLD};
 #[path = "support/query_lineage.rs"]
 mod lineage_support;
 use lineage_support::*;
-#[test]
-fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents() {
-    let (cell, plan, context, raws, _directory) = loaded();
-    let store = cell.store();
+#[allow(clippy::expect_used, reason = "test helper")]
+fn payload(input: &norn_ir::RuntimeValue) -> &norn_ir::RuntimeObject {
+    input.as_object().expect("envelope")["payload"]
+        .as_object()
+        .expect("payload")
+}
+
+#[hegel::test(cases(3))]
+fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_documents(
+    tc: TestCase,
+) {
+    assert_scrap_yield_case(&tc);
+}
+
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test helper"
+)]
+fn assert_scrap_yield_case(tc: &TestCase) {
+    let extra = draw(tc, 0usize..200);
+    let (cell, plan, context, raws, _directory) = loaded_with_extra_source_bytes(extra);
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
@@ -54,21 +74,13 @@ fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_docu
         };
         let raw = raws
             .iter()
-            .find(|r| {
-                r.input.as_object().expect("envelope")["payload"]
-                    .as_object()
-                    .expect("payload")["id"]
-                    .as_str()
-                    == Some(&contribution.fact.key)
-            })
+            .find(|r| payload(&r.input)["id"].as_str() == Some(&contribution.fact.key))
             .expect("sealed source row");
         assert_eq!(
             provenance.source_record_ref.record,
             format!(
                 "conversions/{}",
-                raw.input.as_object().expect("envelope")["payload"]
-                    .as_object()
-                    .expect("payload")["source_row"]
+                payload(&raw.input)["source_row"]
                     .as_str()
                     .expect("semantic source row")
             )
@@ -117,10 +129,11 @@ fn scrap_yield_drills_from_294_over_300_to_exact_authorized_source_rows_and_docu
         assert_eq!(contribution.receipt_hash, Some(receipt_hash));
     }
 }
-#[test]
-fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership() {
-    let (cell, plan, context, _, _directory) = loaded();
-    let store = cell.store();
+#[hegel::test(cases(3))]
+fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership(tc: TestCase) {
+    let extra = draw(&tc, 0usize..200);
+    let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
@@ -184,15 +197,16 @@ fn source_disclosure_is_independent_of_canonical_values_and_numeric_membership()
     assert_eq!(store.verified_head().expect("unchanged"), head);
 }
 
-#[test]
-fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() {
-    let (cell, plan, context, _, _directory) = loaded();
+#[hegel::test(cases(3))]
+fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant(tc: TestCase) {
+    let extra = draw(&tc, 0usize..200);
+    let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let trace_with = |values_allowed: bool| {
-        cell.store()
+        cell.owner()
             .trace_question(
                 &plan,
                 context.clone(),
@@ -241,15 +255,16 @@ fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() 
     );
 }
 
-#[test]
-fn source_grants_apply_to_each_canonical_contribution_identity() {
-    let (cell, plan, context, _, _directory) = loaded();
+#[hegel::test(cases(3))]
+fn source_grants_apply_to_each_canonical_contribution_identity(tc: TestCase) {
+    let extra = draw(&tc, 0usize..200);
+    let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let trace = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context,
@@ -282,15 +297,16 @@ fn source_grants_apply_to_each_canonical_contribution_identity() {
     }
 }
 
-#[test]
-fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
-    let (cell, plan, context, _, directory) = loaded();
+#[hegel::test(cases(3))]
+fn source_bundle_edge_survives_redelivery_and_real_cell_restart(tc: TestCase) {
+    let extra = draw(&tc, 0usize..200);
+    let (cell, plan, context, _, directory) = loaded_with_extra_source_bytes(extra);
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");
     let first = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context.clone(),
@@ -303,9 +319,9 @@ fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
             },
         )
         .expect("source trace");
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     drop(cell);
-    let store = CellStore::open(
+    let store = HostStore::open(
         &directory.path().join("cell.sqlite"),
         model,
         norn_cell::StoreOptions::default(),
@@ -329,15 +345,16 @@ fn source_bundle_edge_survives_redelivery_and_real_cell_restart() {
         serde_json::to_value(resumed).expect("after")
     );
 }
-#[test]
-fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
-    let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(500_000);
+#[hegel::test(cases(3))]
+fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace(tc: TestCase) {
+    let extra = draw(&tc, 500_000usize..600_000);
+    let (cell, plan, context, _, _directory) = loaded_with_extra_source_bytes(extra);
     let result = cell
-        .store()
+        .owner()
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("numeric result");
     let hidden = cell
-        .store()
+        .owner()
         .trace_question(
             &plan,
             context.clone(),
@@ -352,7 +369,7 @@ fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
         .expect("restricted source requires no document decode");
     assert_eq!(hidden.result, result);
     assert!(matches!(
-        cell.store().trace_question(
+        cell.owner().trace_question(
             &plan,
             context,
             &result.lineage_ref,
@@ -368,10 +385,11 @@ fn source_budget_exhaustion_refuses_instead_of_returning_a_partial_trace() {
         ))
     ));
 }
-#[test]
-fn corrupt_source_journal_refuses_while_numeric_membership_remains_pinned() {
-    let (cell, plan, context, _, directory) = loaded();
-    let store = cell.store();
+#[hegel::test(cases(3))]
+fn corrupt_source_journal_refuses_while_numeric_membership_remains_pinned(tc: TestCase) {
+    let extra = draw(&tc, 0usize..200);
+    let (cell, plan, context, _, directory) = loaded_with_extra_source_bytes(extra);
+    let store = cell.owner();
     let result = store
         .evaluate_question(&plan, context.clone(), |_| Ok(true))
         .expect("exact");

@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::codec::{canonical_json, hash_json};
 use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
-use crate::read::{LedgerEntry, StoreReader, to_i64, to_u64};
+use crate::read::{HostReader, LedgerEntry, to_i64, to_u64};
 use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 
 pub(crate) mod install;
@@ -320,7 +320,7 @@ pub(crate) fn admit_events<S: SqlEngine>(
         check_request(engine, batch, request)?;
     }
     let new_boundary = if boundary.is_none() {
-        let reader = StoreReader::new(engine, model);
+        let reader = HostReader::new(engine, model);
         Some(FormatBoundary {
             seq: reader
                 .ledger_tail()?
@@ -1226,10 +1226,12 @@ fn verify_original<S: SqlEngine>(
 mod tests {
     use super::*;
     use crate::engine::{NativeEngine, SqlValue};
+    use crate::hegel_support::{TestCase, cases, draw};
     use crate::system::SYSTEM_DDL;
 
-    #[test]
-    fn quantity_integrity_lookups_seek_indexes() {
+    #[hegel::test(cases(5))]
+    fn quantity_integrity_lookups_seek_indexes(tc: TestCase) {
+        let cutoff = draw(&tc, 0i64..=crate::engine::MAX_SAFE_INTEGER);
         let engine = NativeEngine::open_in_memory().expect("engine");
         for ddl in SYSTEM_DDL {
             engine.execute(ddl, &[]).expect("schema");
@@ -1257,7 +1259,7 @@ mod tests {
                 r#"SELECT commit_seq,timer_id,due,timer FROM "_norn_timer" INDEXED BY "_norn_timer/quantity_due" WHERE timer_id>='norn.quantity.expiry/' AND timer_id<'norn.quantity.expiry0' AND due<=?1 ORDER BY due,timer_id LIMIT 1"#,
                 "_norn_timer/quantity_due",
                 "due<?",
-                vec![100_i64.into()],
+                vec![cutoff.into()],
             ),
             (
                 LATEST_TRANSITION_SQL,
@@ -1270,16 +1272,16 @@ mod tests {
                 .query(&format!("EXPLAIN QUERY PLAN {sql}"), &bindings)
                 .expect("plan");
             assert!(
-                plan.iter()
-                    .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
-                if detail.contains("SEARCH") && detail.contains(index) && detail.contains(key))),
-                "{plan:?}"
-            );
+                            plan.iter()
+                                .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
+                            if detail.contains("SEARCH") && detail.contains(index) && detail.contains(key))),
+                            "{plan:?}"
+                        );
             assert!(
                 !plan
                     .iter()
                     .any(|row| matches!(row.get(3), Some(SqlValue::Text(detail))
-                if detail.contains("SCAN"))),
+                            if detail.contains("SCAN"))),
                 "{plan:?}"
             );
         }

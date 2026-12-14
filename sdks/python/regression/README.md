@@ -46,7 +46,7 @@ whose fields hold numbers or numeric text, such as a dataset uploaded as CSV.
 - `check_regression.py`: the notebook cell (`# %%`).
 - `synthetic.py`: a seeded dataset with known violations: heteroscedastic, AR(1) errors in `t`, `x3` collinear with `x1` and `x2`.
 - `test_suite.py`: the suite against known violations, without a cell.
-- `run-demo.sh WORKDIR`: generates the client, runs the tests, serves `definitions/` with `norn dev`, seeds 2,000 samples, and runs the notebook and `e2e_check.py`. The end-to-end check includes the worker running one queued request and failing one with its reason.
+- `bun run-demo.ts WORKDIR`: generates the client, runs tests, serves `definitions/` with `norn dev`, seeds 2,000 samples, and runs the notebook and `e2e_check.py`. The end-to-end check includes the worker running one queued request and failing one with its reason.
 - `norn_regression/worker.py` and `Dockerfile`: the hosted job runner.
 
 **Limits.**

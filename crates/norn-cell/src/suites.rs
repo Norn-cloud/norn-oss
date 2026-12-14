@@ -11,6 +11,8 @@
 mod builders;
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../tests/support/core_builders.rs"]
+mod core_builders;
 #[cfg(feature = "native")]
 #[path = "../tests/support/engine_fixture.rs"]
 mod engine_fixture;

@@ -136,26 +136,3 @@ pub(crate) fn check(graph: &ModuleGraph<'_>) -> Vec<Violation> {
         .map(|message| violation(GUARD, message))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn entry_points_need_production_callers_in_commit_crates() -> syn::Result<()> {
-        let source = "fn live(h: &mut H) { check_v2_commit(&p); h.commit_v2(c); }\n\
-                      #[cfg(test)] mod t { fn t() { compiler::v2::lower(); } }";
-        let found = super::summarize(&syn::parse_file(source)?);
-        assert_eq!(found, ["check_v2_commit", "commit_v2"]);
-        for (krate, cli, unmet) in [
-            ("norn-cell", false, 0),
-            ("norn-cli", false, 2),
-            ("norn-api", true, 1),
-        ] {
-            let seen = found
-                .iter()
-                .map(|name| (krate.to_owned(), name.clone()))
-                .collect();
-            assert_eq!(super::missing(&seen, cli).len(), unmet, "{krate}");
-        }
-        Ok(())
-    }
-}

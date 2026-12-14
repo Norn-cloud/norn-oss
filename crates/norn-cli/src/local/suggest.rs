@@ -56,22 +56,22 @@ fn edit_distance(left: &str, right: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{closest, did_you_mean, edit_distance};
+    use norn_testkit::hegel::generators as gs;
 
     #[test]
-    fn edit_distance_is_case_insensitive_levenshtein() {
-        assert_eq!(edit_distance("kitten", "sitting"), 3);
-        assert_eq!(edit_distance("actionid", "actionId"), 0);
-        assert_eq!(edit_distance("", "abc"), 3);
-    }
-
-    #[test]
-    fn closest_rejects_distant_and_short_noise() {
-        assert_eq!(
-            closest("idempotencyKy", &["idempotencyKey", "input"]),
-            Some("idempotencyKey")
-        );
-        assert_eq!(closest("ms", &["op"]), None);
-        assert_eq!(closest("sourc", &["source", "artifacts"]), Some("source"));
-        assert_eq!(did_you_mean("zzzzzz", &["source"]), "");
+    fn suggestions_respect_distance_and_case() {
+        crate::test_support::assert_hegel(256, |tc| {
+            let word = tc.draw(gs::from_regex("[a-z]{1,20}"));
+            let suffix = tc.draw(gs::from_regex("[a-z]{0,6}"));
+            let candidate = word.to_uppercase() + &suffix;
+            assert_eq!(edit_distance(&word, &candidate), suffix.len());
+            let accepted = suffix.len() <= word.len().div_ceil(3).min(3);
+            assert_eq!(
+                closest(&word, &[&candidate]),
+                accepted.then_some(candidate.as_str())
+            );
+            assert_eq!(did_you_mean(&word, &[&candidate]).is_empty(), !accepted);
+            Ok(())
+        });
     }
 }

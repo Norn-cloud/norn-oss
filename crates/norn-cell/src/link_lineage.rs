@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::CellError;
 use crate::engine::{SqlEngine, params};
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::{FactWriteRow, LinkChange};
 use crate::system::LINK_MARKINGS;
 use crate::write::Writer;
@@ -150,7 +150,7 @@ pub(crate) fn endpoint_markings<E: SqlEngine>(
 /// plus those properties, where the empty liveness property names occurrence
 /// alone; `None` for occurrence plus all properties).
 pub(crate) fn fact_property_markings<E: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, E>,
+    reader: &crate::read::HostReader<'_, E>,
     key: &norn_kernel::FactKey,
     version: norn_kernel::FactVersion,
     properties: Option<&[&str]>,
@@ -316,7 +316,7 @@ fn record_link_markings<E: SqlEngine>(
 /// Collect every per-link classification marking carried by links traversed in
 /// `link_reads` so downstream writes and link mutations inherit them.
 pub(crate) fn traversed_link_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     link_reads: &[norn_kernel::LinkReadExpectation],
 ) -> Result<BTreeSet<String>, CellError> {
@@ -338,7 +338,7 @@ pub(crate) fn traversed_link_markings<E: SqlEngine>(
 /// Resolve per-link classification markings for a kernel [`norn_kernel::LinkKey`]
 /// in `MAIN_WORLD`.
 pub(crate) fn link_markings_for_key<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     key: &norn_kernel::LinkKey,
 ) -> Result<Option<BTreeSet<String>>, CellError> {
     reader
@@ -352,7 +352,7 @@ pub(crate) fn link_markings_for_key<E: SqlEngine>(
         .map(Some)
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Classification markings persisted on one live link edge, or empty when
     /// the edge carries no link-level markings.
     ///

@@ -447,10 +447,19 @@ impl<'a> Checker<'a, '_> {
             ));
         }
         let mut declared = BTreeSet::new();
+        let domains = std::cell::OnceCell::new();
         for (position, lifecycle) in def.lifecycles.iter().enumerate() {
             let position = position.to_string();
             let at = [base, &["lifecycles", position.as_str()]].concat();
-            self.check_guards(&at, lifecycle);
+            self.check_guards(
+                &at,
+                lifecycle,
+                domains.get_or_init(|| {
+                    self.invariant_property_types(
+                        crate::entity_model::links::InvariantSubject::Interface(&def.name),
+                    )
+                }),
+            );
             if !declared.insert(&lifecycle.property) {
                 self.out.push(error(
                     codes::DUPLICATE_LIFECYCLE,

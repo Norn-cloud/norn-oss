@@ -49,6 +49,9 @@ use crate::egress::perform;
 use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
+mod federation;
+pub use federation::{FederationHost, FederationPeerClient};
+mod labels;
 mod live;
 #[cfg(feature = "datafusion")]
 mod mirror;
@@ -451,23 +454,6 @@ impl CellActor {
         state.scope = AlarmScope::Pending;
     }
 
-    /// The alarm's trigger fired at `now` (Unix ms): the `WakeNow` handler.
-    /// A refused cell's actor does not start, so this is not reached for
-    /// one; checked again, the wake writes nothing for a cell restamped
-    /// while its actor runs.
-    pub(crate) async fn wake(self: &Arc<Self>, ctx: &Ctx<Self>, now: i64) -> Result<()> {
-        if !self.storage_admitted().await? {
-            return Ok(());
-        }
-        let actor = Arc::clone(self);
-        let woken = ctx.clone();
-        self.alarm
-            .fire(ctx, now, |_delivery| async move {
-                actor.alarm_run(&woken).await
-            })
-            .await
-    }
-
     async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
         let header = req
             .headers()
@@ -524,9 +510,10 @@ impl CellActor {
         } else {
             None
         };
+        let if_none_match = labels::joined_if_none_match(req.headers());
         let call = Call {
             method: req.method().as_str().to_owned(),
-            path,
+            path: path.clone(),
             query: req.uri().query().unwrap_or_default().to_owned(),
             authorization: req
                 .headers()
@@ -540,7 +527,8 @@ impl CellActor {
         if self.config.conformance {
             return crate::conformance::serve_cell(self, ctx, &req, scope, call).await;
         }
-        self.fetch(ctx, scope, call).await
+        let response = self.fetch(ctx, scope, call).await;
+        labels::apply_etag(&path, if_none_match.as_deref(), response)
     }
 
     /// Serve one request of `scope` (`Cell.fetch`).
@@ -694,6 +682,8 @@ impl CellActor {
             lineage_key: self.config.storage_secrets.lineage_key.clone(),
         };
         let web_fetch = self.config.web_fetch.clone();
+        let federation_host = self.config.federation_host.clone();
+        let federation_scope = scope.clone();
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
         let olap = self
@@ -706,6 +696,9 @@ impl CellActor {
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
+                if let Some(host) = federation_host {
+                    host.mount(&federation_scope, &mut core)?;
+                }
                 core.web_fetch = web_fetch;
                 if let Some(worlds) = worlds {
                     core.enable_forks(worlds)
@@ -854,7 +847,11 @@ impl CellActor {
     }
 
     /// The alarm fired (`Cell.alarm`, `Wake.alarm`).
-    async fn alarm_run(self: &Arc<Self>, ctx: &Ctx<Self>) -> Result<()> {
+    async fn alarm_run(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        federation_client: Option<&dyn FederationPeerClient>,
+    ) -> Result<()> {
         let Some(kept) = self.alarm.scope(ctx).await? else {
             return Ok(());
         };
@@ -874,6 +871,13 @@ impl CellActor {
             .await?
             .context("the cell closed")?
             .map_err(|error| anyhow!(error))?;
+        let federation_retry = if let Some(client) = federation_client {
+            let (sweep, has_more) = self.dispatch_federation_page(ctx, now, client).await?;
+            (sweep.attempted > sweep.acknowledged || has_more)
+                .then(|| now.saturating_add(RECOVERY_MS))
+        } else {
+            None
+        };
         let sync = self
             .cell
             .call(move |slot| slot.core.as_mut().and_then(|core| core.sync_due(now)))
@@ -881,7 +885,7 @@ impl CellActor {
         {
             let _decision = self.deadline_lock().await;
             let writing = self.writing.load(Ordering::Acquire) > 0;
-            let next = self.next_due(now).await?;
+            let next = crate::core::earliest(self.next_due(now).await?, federation_retry);
             let recovery = now.saturating_add(RECOVERY_MS);
             #[cfg(feature = "conformance")]
             self.seam.decided().await;

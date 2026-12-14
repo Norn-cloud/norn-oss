@@ -20,7 +20,8 @@ pub use crate::semantic_anchors::{
     WidgetApp, WidgetCompositionTier, WidgetPageComposition, WidgetPageRef, WidgetRoute,
     WidgetRouteParameter, WidgetTier, WidgetTier2Waiver,
 };
-use crate::{JsonValue, UiSemanticAnchor, ZenExpression};
+use crate::v2::core::CoreProgram;
+use crate::{JsonValue, UiSemanticAnchor};
 
 /// Exact version of the first closed Widget UX contract.
 pub const WIDGET_UX_V1_VERSION: &str = "0.1";
@@ -567,15 +568,15 @@ pub struct WidgetMachineTransition {
     pub on: String,
     /// Target state.
     pub target: String,
-    /// Boolean ZEN guard over `input.fields` and `input.event`. A guarded
+    /// Boolean Core guard over `input.fields` and `input.event`. A guarded
     /// transition refines; it never counts as covering an outcome.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenExpression")]
-    pub guard: Option<ZenExpression>,
+    #[schemars(with = "CoreProgram")]
+    pub guard: Option<CoreProgram>,
     /// A guard the catalog component's own code decides (a Foldkit `when` or
     /// `otherwise` edge), named for reviewers. The checker treats the
     /// transition as possibly disabled (May); the host accepts it only with
@@ -587,10 +588,10 @@ pub struct WidgetMachineTransition {
     )]
     #[schemars(with = "String")]
     pub component_guard: Option<String>,
-    /// New field values, each a ZEN expression over `input.fields` and
+    /// New field values, each a Core program over `input.fields` and
     /// `input.event`, typed as the field.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub assign: BTreeMap<String, ZenExpression>,
+    pub assign: BTreeMap<String, CoreProgram>,
     /// Effects run when the transition fires, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<WidgetMachineEffect>,
@@ -608,10 +609,10 @@ pub enum WidgetMachineEffect {
     /// Start the call or read; its outcome arrives as an `outcome` event.
     Start {
         call: WidgetMachineCall,
-        /// Request members, each a ZEN expression over `input.fields` and
+        /// Request members, each a Core program over `input.fields` and
         /// `input.event`. An action binding maps its own inputs and takes none.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        input: BTreeMap<String, ZenExpression>,
+        input: BTreeMap<String, CoreProgram>,
     },
     /// Cancel the awaited call; its outcome arrives as `cancelled`.
     Cancel,
@@ -923,7 +924,7 @@ pub enum WidgetComponent {
     Catalog {
         entry: WidgetCatalogRef,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        props: BTreeMap<String, ZenExpression>,
+        props: BTreeMap<String, CoreProgram>,
         /// Page machine states the layer is open in; one that refuses a
         /// dismissal there must be waiting, asking or offering Cancel.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1295,8 +1296,8 @@ pub struct WidgetUxActionBinding {
     pub binding_id: String,
     /// Exact ActionIR artifact to invoke.
     pub action: ArtifactRef,
-    /// Action input member to ZEN expression mapping.
-    pub input_mapping: BTreeMap<String, ZenExpression>,
+    /// Action input member to Core program mapping.
+    pub input_mapping: BTreeMap<String, CoreProgram>,
     /// Explicit sources available to each input expression as `input.record`,
     /// `input.draft`, `input.selection`, and `input.context`. Child-row field
     /// conditions may additionally name their enclosing grid to supply `input.row`.
@@ -1353,12 +1354,12 @@ pub struct WidgetExpressionInputs {
     pub row_grid_id: Option<String>,
 }
 
-/// A Boolean ZEN condition over explicitly named Widget UX inputs.
+/// A Boolean Core condition over explicitly named Widget UX inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ZenCondition {
-    /// ZEN source, type-checked to Boolean by `norn-checker`.
-    pub expression: ZenExpression,
+pub struct WidgetCondition {
+    /// Core program, type-checked to Boolean by `norn-checker`.
+    pub expression: CoreProgram,
     /// Declared records available to the condition.
     pub inputs: WidgetExpressionInputs,
 }
@@ -1414,24 +1415,24 @@ pub struct FieldConditions {
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenCondition")]
-    pub visible_when: Option<ZenCondition>,
+    #[schemars(with = "WidgetCondition")]
+    pub visible_when: Option<WidgetCondition>,
     /// Whether this field is required.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenCondition")]
-    pub required_when: Option<ZenCondition>,
+    #[schemars(with = "WidgetCondition")]
+    pub required_when: Option<WidgetCondition>,
     /// Whether this field is read-only.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenCondition")]
-    pub read_only_when: Option<ZenCondition>,
+    #[schemars(with = "WidgetCondition")]
+    pub read_only_when: Option<WidgetCondition>,
 }
 
 /// The authoritative source of a field's value and type.
@@ -1646,15 +1647,15 @@ pub struct WidgetActionPlacement {
     #[schemars(with = "String")]
     pub selection_binding_id: Option<String>,
     /// Selected values mapped to the action input members.
-    pub selection_input_mapping: BTreeMap<String, ZenExpression>,
+    pub selection_input_mapping: BTreeMap<String, CoreProgram>,
     /// Boolean condition required to enable the placement.
     #[serde(
         default,
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenCondition")]
-    pub enabled_when: Option<ZenCondition>,
+    #[schemars(with = "WidgetCondition")]
+    pub enabled_when: Option<WidgetCondition>,
     /// Required severity and confirmation strength for this placement.
     pub confirmation: WidgetActionConfirmation,
     /// Whether this placement exposes a retry affordance.
@@ -1755,8 +1756,8 @@ pub struct WidgetNavigationItem {
         deserialize_with = "present_non_null",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schemars(with = "ZenCondition")]
-    pub visible_when: Option<ZenCondition>,
+    #[schemars(with = "WidgetCondition")]
+    pub visible_when: Option<WidgetCondition>,
 }
 
 /// Supported navigation destinations.
@@ -1826,7 +1827,7 @@ pub enum WidgetOverrideValue {
     /// Change grouping label.
     Grouping { value: String },
     /// Add or replace a visibility condition.
-    Visibility { condition: ZenCondition },
+    Visibility { condition: WidgetCondition },
     /// Select a supported control.
     Control { control: WidgetFieldControl },
     /// Select an action placement by id.

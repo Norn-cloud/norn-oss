@@ -29,7 +29,7 @@ use norn_kernel::result_reconciliation::{
 use norn_kernel::{FactKey, FactVersion, Generation, LogicalTime};
 #[cfg(not(target_arch = "wasm32"))]
 use norn_testkit::hegel::{
-    self, Hegel, Settings,
+    self, Hegel, Settings, TestCase,
     generators::{self as gs, Generator as _},
 };
 use serde_json::json;
@@ -146,26 +146,6 @@ impl StateView for Unchanged {
     }
 }
 
-/// Reconcile `receipt` as the perform's result under the issued-only contract.
-fn deliver(
-    manifest: &Registered,
-    invocation: &FunctionInvocation,
-    issued: &BTreeSet<Digest>,
-    receipt: &FunctionReceipt,
-) -> Reconciliation {
-    let profile = manifest.manifest().execution_profile_digest().unwrap();
-    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
-    reconcile_issued(
-        &dispatched,
-        &CommandState::dispatched(&dispatched),
-        manifest.digest(),
-        issued,
-        receipt,
-        5_000,
-        ReconcilePolicy::DEFAULT,
-    )
-}
-
 fn reconcile_issued(
     dispatched: &DispatchedCommand,
     state: &CommandState,
@@ -204,86 +184,116 @@ fn reconcile_issued(
     .unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_client_supplied_result_is_refused_however_well_formed() {
     let manifest = manifest();
     let body = request(&json!({}));
     let invocation = invocation(&manifest, &body);
-    let held = roles(&["finance.approver"]);
-    let laws = roles(&["law.two_person"]);
-    let issued = issue(
-        &manifest,
-        &invocation,
-        &body,
-        &DeciderEvidence {
+    let (held, laws) = (roles(&["finance.approver"]), roles(&["law.two_person"]));
+    let profile = manifest.manifest().execution_profile_digest().unwrap();
+    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
+    let choices = ["publish", "hold", "ship"];
+    Hegel::new(|tc| {
+        let picked = tc.draw(gs::integers::<usize>().max_value(1));
+        let claimed = tc.draw(gs::integers::<usize>().max_value(2));
+        let recorded = tc.draw(gs::booleans());
+        let at = tc.draw(gs::integers::<u64>().max_value(DEADLINE - 1));
+        let evidence = DeciderEvidence {
             actor: &ada(),
             roles: &held,
             satisfied_laws: &laws,
-        },
-        &decide("hold"),
-        5_000,
-    )
-    .unwrap();
-    let mut forged = issued.receipt().clone();
-    if let FunctionOutcome::Success(success) = &mut forged.outcome {
-        success.summary.insert(
-            "choice".to_owned(),
-            norn_ir::RuntimeValue::String("publish".to_owned()),
-        );
-        success.output_manifest =
-            norn_ir::function::output_manifest_digest(&success.outputs, &success.summary).unwrap();
-    }
-    let ledger = BTreeSet::from([issued.digest().clone()]);
-    for (receipt, ledger) in [(&forged, ledger), (issued.receipt(), BTreeSet::new())] {
-        let Reconciliation::Refused(refused) = deliver(&manifest, &invocation, &ledger, receipt)
-        else {
-            panic!("a receipt the cell did not issue is refused")
         };
-        assert!(
-            format!("{:?}", refused.record.reason).contains("decision.receipt_not_cell_issued"),
-            "{:?}",
-            refused.record.reason
+        let issued = issue(
+            &manifest,
+            &invocation,
+            &body,
+            &evidence,
+            &decide(choices[picked]),
+            at,
         );
-    }
+        let issued = issued.unwrap();
+        let mut receipt = issued.receipt().clone();
+        if let FunctionOutcome::Success(success) = &mut receipt.outcome {
+            let claim = norn_ir::RuntimeValue::String(choices[claimed].to_owned());
+            success.summary.insert("choice".to_owned(), claim);
+            success.output_manifest =
+                norn_ir::function::output_manifest_digest(&success.outputs, &success.summary)
+                    .unwrap();
+        }
+        let ledger: BTreeSet<_> = recorded
+            .then(|| issued.digest().clone())
+            .into_iter()
+            .collect();
+        let state = CommandState::dispatched(&dispatched);
+        let policy = ReconcilePolicy::DEFAULT;
+        match reconcile_issued(
+            &dispatched,
+            &state,
+            manifest.digest(),
+            &ledger,
+            &receipt,
+            at,
+            policy,
+        ) {
+            Reconciliation::Accepted(_) => assert!(recorded && picked == claimed),
+            Reconciliation::Refused(refused) => {
+                assert!(!recorded || picked != claimed);
+                let reason = format!("{:?}", refused.record.reason);
+                assert!(
+                    reason.contains("decision.receipt_not_cell_issued"),
+                    "{reason}"
+                );
+            }
+        }
+    })
+    .settings(Settings::new().test_cases(64))
+    .run();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn drawn_roles(tc: &TestCase) -> BTreeSet<String> {
+    let names = ["finance.viewer", "finance.approver", "law.two_person"];
+    let picks = tc.draw(gs::vecs(gs::integers::<usize>().max_value(2)).max_size(3));
+    picks.into_iter().map(|at| names[at].to_owned()).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_non_decider_is_refused_before_any_receipt_exists() {
     let manifest = manifest();
     let body = request(&json!({}));
     let invocation = invocation(&manifest, &body);
-    let laws = roles(&["law.two_person"]);
-    let none = BTreeSet::new();
-    let approver = roles(&["finance.approver"]);
-    let agent = Authority {
-        kind: AuthorityKind::Service,
-        id: "agent:copilot".to_owned(),
-    };
-    for (actor, held, satisfied, refusal) in [
-        (
-            ada(),
-            roles(&["finance.viewer"]),
-            laws.clone(),
-            DecisionRefusal::NotADecider,
-        ),
-        (agent, approver.clone(), laws, DecisionRefusal::NotADecider),
-        (ada(), approver, none, DecisionRefusal::LawNotSatisfied),
-    ] {
-        let refused = issue(
+    Hegel::new(|tc| {
+        let person = tc.draw(gs::booleans());
+        let (held, satisfied) = (drawn_roles(&tc), drawn_roles(&tc));
+        let actor = Authority {
+            kind: [AuthorityKind::Service, AuthorityKind::Actor][usize::from(person)],
+            id: ["agent:copilot", "user:ada"][usize::from(person)].to_owned(),
+        };
+        let eligible = person && held.contains("finance.approver");
+        let evidence = DeciderEvidence {
+            actor: &actor,
+            roles: &held,
+            satisfied_laws: &satisfied,
+        };
+        let result = issue(
             &manifest,
             &invocation,
             &body,
-            &DeciderEvidence {
-                actor: &actor,
-                roles: &held,
-                satisfied_laws: &satisfied,
-            },
+            &evidence,
             &decide("publish"),
             5_000,
-        )
-        .unwrap_err();
-        assert_eq!(refused, refusal, "{}", refused.code());
-    }
+        );
+        let expected = match (eligible, satisfied.contains("law.two_person")) {
+            (false, _) => Err(DecisionRefusal::NotADecider),
+            (true, false) => Err(DecisionRefusal::LawNotSatisfied),
+            (true, true) => Ok(()),
+        };
+        assert_eq!(result.map(|_issued| ()), expected);
+    })
+    .settings(Settings::new().test_cases(64))
+    .run();
 }
 
 /// One cell-side attempt to resolve the decision at a logical time.

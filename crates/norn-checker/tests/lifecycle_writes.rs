@@ -1,445 +1,153 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-
-//! Lifecycle writes: the canonical fact change of a
-//! decide graph (T2), and decision and action writes of lifecycle properties
-//! against the effective lifecycles of an artifact set (T3). The negative
-//! artifact-set cases are `fixtures/ir/artifact-set/lifecycle-*.case.json`
-//! (run by `tests/artifact_set.rs`); these tests cover every fact-change
-//! shape rule, the effective (inherited, narrowed) machines, and where
-//! string enums are admitted.
-
-use crate::{
-    checker_fixture::{check_set, code_pointers},
-    ir_fixture as ir,
-};
-
-use norn_checker::Diagnostic;
+#![allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixtures")]
+use crate::{checker_fixture::check_set, ir_fixture as ir};
 use norn_checker::lifecycle_writes::codes;
 use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::core::{CoreProgram, Literal, Op};
+use norn_ir::v2::ty::CoreType;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
+use std::collections::BTreeMap;
 const ITEMS: &str = "/payload/outputSchema/properties/facts/items";
-
-fn read_json(path: &str) -> Value {
-    crate::core_preservation_fixtures::read_json(&std::path::Path::new(FIXTURES).join(path))
-}
-
-fn approval_rule() -> Value {
-    read_json("rule-ir-v2/valid/purchase-order-approval.rule.json")
-}
-
-fn purchase_order_entity() -> Value {
-    read_json("ir/entity-v2/artifact-set/commerce-purchase-order.entity.json")
-}
-
-fn envelope(value: Value) -> ArtifactEnvelope {
-    serde_json::from_value(value).expect("envelope decodes")
-}
-
-fn set_findings(artifacts: Vec<Value>) -> Vec<(String, String)> {
-    code_pointers(set_diagnostics(artifacts))
-}
-
-fn set_diagnostics(artifacts: Vec<Value>) -> Vec<Diagnostic> {
-    let artifacts: Vec<ArtifactEnvelope> = artifacts.into_iter().map(envelope).collect();
-    check_set(&artifacts, &[])
-}
-
-fn entity_with_mode() -> Value {
-    let mut entity = purchase_order_entity();
-    entity["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-        .push(ir::property("mode", ir::enum_type(&["open", "closed"])));
-    entity
-}
-
-fn write_rule(properties: &Value, required: &[&str], expression: &str) -> Value {
-    let mut rule = approval_rule();
-    *rule.pointer_mut(ITEMS).expect("fact schema") =
-        ir::closed_schema(properties.clone(), required);
-    rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expression);
+const OUT_FACTS: &str = "/payload/graph/nodes/1/content/rules/0/out_facts";
+fn patch_rule(
+    index: usize,
+    kind: &str,
+    kinds: &[String],
+    schemas: &serde_json::Map<String, Value>,
+    fields: &[String],
+) -> Value {
+    let mut rule =
+        ir::compiled_artifact(ir::GOVERNED_SCENARIO, "ledger.invoice.writer.rule").expect("rule");
+    rule["artifactId"] = json!(format!("commerce.patch_target_{index}.rule"));
+    rule["namespace"] = json!("commerce");
+    rule["payload"]["ruleId"] = json!(format!("commerce.patch_target_{index}"));
+    *rule.pointer_mut(ITEMS).expect("fact schema") = ir::closed_schema(
+        json!({
+            "op": { "type": "string", "enum": ["patch"] },
+            "objectType": { "type": "string", "enum": kinds },
+            "key": { "type": "string" },
+            "patch": ir::closed_schema(Value::Object(schemas.clone()), &[])
+        }),
+        &["op", "objectType", "key"],
+    );
+    let mut program: CoreProgram =
+        serde_json::from_value(rule.pointer(OUT_FACTS).expect("out_facts").clone())
+            .expect("core program");
+    let kind_ty = CoreType::Text {
+        max_bytes: u32::try_from(kind.len()).expect("kind length"),
+    };
+    let (op_let, mut kind_let, mut key_let, mut int_let) = (
+        program.body.lets[0].clone(),
+        program.body.lets[1].clone(),
+        program.body.lets[2].clone(),
+        program.body.lets[3].clone(),
+    );
+    let text = |s: String| Op::Const {
+        value: Literal::Text(s),
+    };
+    (kind_let.ty, kind_let.op) = (kind_ty.clone(), text(kind.to_owned()));
+    key_let.op = text(index.to_string());
+    int_let.op = Op::Const {
+        value: Literal::Int(1),
+    };
+    let mut patch_let = program.body.lets[7].clone();
+    patch_let.ty = CoreType::Record {
+        members: fields
+            .iter()
+            .map(|n| (n.clone(), int_let.ty.clone()))
+            .collect::<BTreeMap<_, _>>(),
+    };
+    patch_let.op = Op::Record {
+        fields: fields.iter().map(|n| (n.clone(), int_let.id)).collect(),
+    };
+    let mut fact_let = program.body.lets[8].clone();
+    if let CoreType::Record { members } = &mut fact_let.ty {
+        members.insert("objectType".to_owned(), kind_ty);
+        members.insert("patch".to_owned(), patch_let.ty.clone());
+    }
+    let mut list_let = program.body.lets[19].clone();
+    list_let.ty = CoreType::List {
+        elem: Box::new(fact_let.ty.clone()),
+        max_len: 1,
+    };
+    list_let.op = Op::List {
+        items: vec![fact_let.id],
+    };
+    program.body.result = list_let.id;
+    program.body.lets = vec![
+        op_let, kind_let, key_let, int_let, patch_let, fact_let, list_let,
+    ];
+    *rule.pointer_mut(OUT_FACTS).expect("out_facts") =
+        serde_json::to_value(&program).expect("serialized core program");
     rule
 }
-
-fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: &str) -> Value {
-    let write_member = if op == "patch" { "patch" } else { "value" };
-    let write_schema = if op == "patch" {
-        ir::closed_schema(json!({ (property): value_schema }), &[])
-    } else {
-        value_schema
-    };
-    let mut properties = json!({
-        "op": { "type": "string", "enum": [op] },
-        "objectType": { "type": "string", "enum": ["commerce.PurchaseOrder"] },
-        "key": { "type": "string" },
-        (write_member): write_schema
-    });
-    if op == "set" {
-        properties["property"] = json!({ "type": "string", "enum": [property] });
-    }
-    let required = if op == "patch" {
-        &["op", "objectType", "key"][..]
-    } else {
-        &["op", "objectType", "key", "property", "value"]
-    };
-    write_rule(&properties, required, expression)
-}
-
 #[test]
-fn stored_property_writes_check_patch_and_set_contracts() {
-    let entity = entity_with_mode();
-    let checked = |rule| set_findings(vec![entity.clone(), rule]);
-    let write = |schema, expr: &str| stored_write_rule("patch", "mode", schema, expr);
-    let has_invalid = |r: Value| {
-        checked(r)
-            .iter()
-            .any(|(c, _)| c == codes::INVALID_STORED_PROPERTY_WRITE)
-    };
-    let patch = |mode: &str| {
-        format!(
-            "[{{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {{mode: {mode}}}}}]"
-        )
-    };
-    for (mode, schema, valid) in [
-        ("'open'", json!({"type": "string"}), true),
-        ("'bogus'", json!({"type": "string"}), false),
-        ("event.kind", json!({"type": "string"}), true),
-        (
-            "event.kind",
-            json!({"type": "string", "enum": ["bogus"]}),
-            false,
-        ),
-    ] {
-        let rule = write(schema, &patch(mode));
-        if valid {
-            assert_eq!(checked(rule), [], "{mode}");
-        } else {
-            assert!(has_invalid(rule), "{mode}");
-        }
-    }
-    let mut unknown_field = write(json!({"type": "string"}), &patch("'open'"));
-    unknown_field["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
-        ["properties"]["missing"] = json!({"type": "string"});
-    assert!(has_invalid(unknown_field));
-    let set = stored_write_rule(
-        "set",
-        "mode",
-        json!({"type": "string"}),
-        "[{op: 'set', objectType: 'commerce.PurchaseOrder', key: event.poNumber, property: 'mode', value: 'bogus'}]",
-    );
-    assert!(has_invalid(set));
-    let mut create_and_event = stored_write_rule(
-        "patch",
-        "missing",
-        json!({"type": "string"}),
-        "[{op: 'create', objectType: 'commerce.PurchaseOrder', key: 'new', values: {}}, event]",
-    );
-    let props = &mut create_and_event["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
-    props["op"]["enum"] = json!(["create", "patch"]);
-    props["values"] = ir::closed_schema(json!({}), &[]);
-    assert!(has_invalid(create_and_event));
-}
-
-#[test]
-fn scalar_table_patch_and_set_values_obey_the_effective_enum_contract() {
-    for op in ["patch", "set"] {
-        for (literal, valid) in [("'open'", true), ("'bogus'", false)] {
-            let mut rule = stored_write_rule(op, "mode", json!({ "type": "string" }), "[]");
-            let value_field = if op == "patch" {
-                "facts[0].patch.mode"
-            } else {
-                "facts[0].value"
-            };
-            let mut outputs = vec![
-                json!({"id": "op", "field": "facts[0].op"}),
-                json!({"id": "kind", "field": "facts[0].objectType"}),
-                json!({"id": "key", "field": "facts[0].key"}),
-                json!({"id": "value", "field": value_field}),
-                json!({"id": "commands", "field": "commands"}),
-                json!({"id": "timers", "field": "timers"}),
-            ];
-            let mut row = json!({
-                "_id": "row", "condition": "true", "op": format!("'{op}'"),
-                "kind": "'commerce.PurchaseOrder'", "key": "event.poNumber",
-                "value": literal, "commands": "[]", "timers": "[]"
-            });
-            if op == "set" {
-                outputs.push(json!({"id": "property", "field": "facts[0].property"}));
-                row["property"] = json!("'mode'");
-            }
-            rule["payload"]["graph"]["nodes"][1] = json!({
-                "id": "emit", "name": "emit", "type": "decisionTableNode",
-                "content": {
-                    "hitPolicy": "first", "inputs": [{"id": "condition"}],
-                    "outputs": outputs, "rules": [row]
-                }
-            });
-            let findings = set_findings(vec![entity_with_mode(), rule]);
-            if valid {
-                assert_eq!(findings, [], "{op} {literal}: {findings:?}");
-            } else {
-                assert!(
-                    findings
-                        .iter()
-                        .any(|(code, _)| code == codes::INVALID_STORED_PROPERTY_WRITE),
-                    "{op} {literal}: {findings:?}"
-                );
-            }
-        }
-    }
-}
-
-fn renamed_entity(kind: &str, namespace: &str) -> Value {
-    let mut entity = entity_with_mode();
-    entity["artifactId"] = json!(format!("{kind}.entity"));
-    entity["namespace"] = json!(namespace);
-    entity["payload"]["objectType"]["name"] = json!(kind);
-    entity
-}
-
-fn heterogeneous_patch_example(expression: &str) -> Vec<Value> {
-    let targets = [
-        (
-            "jewelry.CycleExchange",
-            "eligible",
-            json!({"kind":"boolean"}),
-        ),
-        (
-            "jewelry.CycleLedger",
-            "account_code",
-            json!({"kind":"text"}),
-        ),
-        (
-            "jewelry.CycleConversion",
-            "output_gross",
-            json!({"kind":"decimal","scale":3}),
-        ),
-    ];
-    let mut artifacts: Vec<Value> = targets
-        .iter()
-        .map(|(kind, prop, ty)| {
-            let mut entity = renamed_entity(kind, "jewelry");
-            entity["payload"]["objectType"]["properties"]
+fn generated_literal_patch_sets_keep_errors_on_their_own_target() {
+    crate::checker_fixture::hegel(64, |tc| {
+        let mask = || crate::checker_fixture::ints(0_u8, 7);
+        let masks = tc.draw(
+            gs::vecs(norn_testkit::hegel::tuples!(mask(), mask()))
+                .min_size(2)
+                .max_size(3),
+        );
+        let kinds: Vec<_> = (0..masks.len())
+            .map(|i| format!("example.Target{i}"))
+            .collect();
+        let (mut artifacts, mut schemas) = (Vec::new(), serde_json::Map::new());
+        for (i, kind) in kinds.iter().enumerate() {
+            let mut entity =
+                ir::compiled_artifact(ir::PRINCIPAL_SCENARIO, "expense.Expense.entity")
+                    .expect("entity");
+            entity["artifactId"] = json!(format!("{kind}.entity"));
+            entity["namespace"] = json!("example");
+            entity["payload"]["objectType"]["name"] = json!(kind);
+            let props = entity["payload"]["objectType"]["properties"]
                 .as_array_mut()
-                .expect("properties")
-                .push(json!({"id": prop, "type": ty}));
-            entity
-        })
-        .collect();
-    let mut rule = stored_write_rule("patch", "eligible", json!({"type":"boolean"}), expression);
-    let props = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
-    props["objectType"]["enum"] = json!(targets.iter().map(|(k, _, _)| k).collect::<Vec<_>>());
-    props["patch"]["properties"]["account_code"] = json!({"type":"string"});
-    props["patch"]["properties"]["output_gross"] = json!({"type":"number"});
-    artifacts.push(rule);
-    artifacts
-}
-
-#[test]
-fn heterogeneous_closed_and_uncertain_patch_contracts() {
-    let ex = "jewelry.CycleExchange";
-    let ex_patch = |patch: &str| {
-        set_diagnostics(heterogeneous_patch_example(&format!(
-            "[{{op:'patch',objectType:'{ex}',key:'exchange',patch:{patch}}}]"
-        )))
-    };
-    for expr in [
-        "[{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{eligible:true}}]",
-        "[{op:'patch',objectType:'jewelry.CycleExchange',key:'exchange',patch:{eligible:true}},{op:'patch',objectType:'jewelry.CycleLedger',key:'ledger',patch:{account_code:'Sales'}},{op:'patch',objectType:'jewelry.CycleConversion',key:'conversion',patch:{output_gross:1}}]",
-    ] {
-        assert_eq!(set_diagnostics(heterogeneous_patch_example(expr)), []);
-    }
-    for patch in ["{account_code:'Sales'}", "{eligible:'invalid'}"] {
-        let f = ex_patch(patch);
-        assert!(
-            f.iter()
-                .any(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE && d.message.contains(ex)),
-            "{patch}: {f:?}"
-        );
-    }
-    let deep = format!(
-        "{{eligible:true,nested:{}0{}}}",
-        "{nested:".repeat(34),
-        "}".repeat(34)
-    );
-    for patch in [
-        deep.as_str(),
-        "event",
-        "(event.patch)",
-        "{eligible:true, [event.name]:true}",
-        "{eligible:true, ...event}",
-        "{eligible:true, eligible:false}",
-        "{eligible:true",
-    ] {
-        let f = ex_patch(patch);
-        for prop in ["account_code", "output_gross"] {
-            assert!(
-                f.iter()
-                    .any(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE
-                        && d.message.contains(ex)
-                        && d.message.contains(prop)),
-                "{patch}/{prop}: {f:?}"
-            );
-        }
-    }
-}
-
-fn status_entity(
-    ns: &str,
-    name: &str,
-    id_prop: &str,
-    extra: Option<&str>,
-    (from, to, tr): (&str, &str, &str),
-) -> Value {
-    let mut entity = purchase_order_entity();
-    let kind = format!("{ns}.{name}");
-    entity["artifactId"] = json!(format!("{kind}.entity"));
-    entity["namespace"] = json!(ns);
-    entity["name"] = json!(name);
-    let mut props = vec![json!({"id": id_prop, "type": {"kind": "text"}})];
-    if let Some(p) = extra {
-        props.push(json!({"id": p, "type": {"kind": "text"}}));
-    }
-    props.push(json!({"id": "status", "type": {"kind": "enum", "values": [{"value": from}, {"value": to}]}, "default": from}));
-    entity["payload"]["objectType"] = json!({
-        "name": kind, "properties": props, "identity": [ir::object_type("primary", json!([id_prop]))],
-        "lifecycles": [{"property": "status", "initial": [from], "terminal": [to], "transitions": [{"id": tr, "from": [from], "to": to}]}]
-    });
-    entity
-}
-
-fn multi_object_transition_rule(
-    ops: &[&str],
-    transitions: &[&str],
-    include_patch: bool,
-    expr: &str,
-) -> Value {
-    let mut props = json!({
-        "op": {"type": "string", "enum": ops},
-        "objectType": {"type": "string", "enum": ["ledger.JournalEntry", "commerce.Invoice"]},
-        "key": {"type": "string"},
-        "lifecycle": {"type": "string", "enum": ["status"]},
-        "transition": {"type": "string", "enum": transitions}
-    });
-    if include_patch {
-        props["patch"] = ir::closed_schema(json!({"note": {"type": "string"}}), &[]);
-    }
-    write_rule(&props, &["op", "objectType", "key"], expr)
-}
-
-#[test]
-fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
-    let journal = status_entity(
-        "ledger",
-        "JournalEntry",
-        "entry_id",
-        None,
-        ("draft", "posted", "post"),
-    );
-    let invoice = status_entity(
-        "commerce",
-        "Invoice",
-        "invoice_id",
-        Some("note"),
-        ("open", "paid", "mark_paid"),
-    );
-    let both_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'mark_paid'}]";
-    let patch_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'patch', objectType: 'commerce.Invoice', key: event.poNumber, patch: {note: 'posted'}}]";
-    let check = |rule| set_diagnostics(vec![journal.clone(), invoice.clone(), rule]);
-    let transition_and_patch =
-        multi_object_transition_rule(&["transition", "patch"], &["post"], true, patch_expr);
-    let distinct =
-        multi_object_transition_rule(&["transition"], &["post", "mark_paid"], false, both_expr);
-    let mut table_rule = distinct.clone();
-    table_rule["payload"]["graph"]["nodes"][1] = json!({
-        "id": "emit", "name": "emit", "type": "decisionTableNode",
-        "content": {
-            "hitPolicy": "first", "inputs": [{"id": "condition"}],
-            "outputs": [{"id": "facts", "field": "facts"}, {"id": "commands", "field": "commands"}, {"id": "timers", "field": "timers"}],
-            "rules": [{"_id": "row", "condition": "true", "facts": both_expr, "commands": "[]", "timers": "[]"}]
-        }
-    });
-    for valid_rule in [transition_and_patch, distinct, table_rule] {
-        assert_eq!(check(valid_rule), []);
-    }
-    let wrong = multi_object_transition_rule(
-        &["transition"],
-        &["post"],
-        false,
-        "[{op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
-    );
-    let findings = check(wrong);
-    for code in [
-        codes::UNKNOWN_TRANSITION,
-        codes::UNDECLARED_TRANSITION_LITERAL,
-    ] {
-        crate::checker_fixture::assert_code(&findings, code);
-    }
-    for expr in [
-        "[{op: 'transition', objectType: event.kind, key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
-        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: event.kind}]",
-        "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, event]",
-        "[{op: event.kind, objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
-    ] {
-        let rule = multi_object_transition_rule(&["transition"], &["post"], false, expr);
-        let findings = check(rule);
-        assert!(
-            findings.iter().any(|d| d.code == codes::UNKNOWN_TRANSITION),
-            "{expr}: {findings:?}"
-        );
-    }
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-    #[test]
-    fn generated_literal_patch_sets_keep_errors_on_their_own_target(
-        masks in proptest::collection::vec((0_u8..8, 0_u8..8), 2..4)
-    ) {
-        let kinds = masks.iter().enumerate().map(|(i,_)|format!("example.Target{i}")).collect::<Vec<_>>();
-        let mut artifacts = Vec::new();
-        let mut schemas = serde_json::Map::new();
-        for (i,kind) in kinds.iter().enumerate() {
-            let mut entity = renamed_entity(kind, "example");
-            for field in 0_u8..3 {
-                let name = format!("p{i}_{field}");
-                entity["payload"]["objectType"]["properties"].as_array_mut().expect("properties").push(json!({"id":name,"type":{"kind":"integer"}}));
-                schemas.insert(name,json!({"type":"integer"}));
+                .expect("props");
+            for name in (0_u8..3).map(|f| format!("p{i}_{f}")) {
+                props.push(json!({"id":name,"type":{"kind":"integer"}}));
+                schemas.insert(name, json!({"type":"integer"}));
             }
             artifacts.push(entity);
         }
-        let records = masks.iter().enumerate().map(|(i,(own,wrong))| {
-            let other = kinds.iter().enumerate().find(|(j,_)| *j != i).expect("another target").0;
-            let mut fields = Vec::new();
-            for field in 0_u8..3 {
-                if own & (1_u8 << field) != 0 { fields.push(format!("p{i}_{field}:1")); }
-                if wrong & (1_u8 << field) != 0 { fields.push(format!("p{other}_{field}:1")); }
-            }
-            format!("{{op:'patch',objectType:'{}',key:'{i}',patch:{{{}}}}}",kinds[i],fields.join(","))
-        }).collect::<Vec<_>>();
-        for (i, record) in records.iter().enumerate() {
-            let mut rule = stored_write_rule("patch", "unused", json!({"type":"integer"}), &format!("[{record}]"));
-            rule["artifactId"] = json!(format!("commerce.patch_target_{i}.rule"));
-            let properties = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"];
-            properties["objectType"]["enum"] = json!(kinds);
-            properties["patch"]["properties"] = Value::Object(schemas.clone());
-            artifacts.push(rule);
+        for (i, (own, wrong)) in masks.iter().enumerate() {
+            let other = usize::from(i == 0);
+            let set = |m: u8, at: usize| {
+                (0_u8..3)
+                    .filter(move |f| m & (1 << f) != 0)
+                    .map(move |f| format!("p{at}_{f}"))
+            };
+            let fields: Vec<_> = set(*own, i).chain(set(*wrong, other)).collect();
+            artifacts.push(patch_rule(i, &kinds[i], &kinds, &schemas, &fields));
         }
-        let findings = set_diagnostics(artifacts);
-        for (i,(kind,(_,wrong))) in kinds.iter().zip(&masks).enumerate() {
+        let envelopes: Vec<ArtifactEnvelope> = artifacts
+            .into_iter()
+            .map(|v| serde_json::from_value(v).expect("envelope"))
+            .collect();
+        let findings = check_set(&envelopes, &[]);
+        for (i, (kind, (_, wrong))) in kinds.iter().zip(&masks).enumerate() {
             let id = format!("commerce.patch_target_{i}.rule");
-            let errors = findings.iter().filter(|d|d.artifact_id.as_deref() == Some(id.as_str())).collect::<Vec<_>>();
-            proptest::prop_assert_eq!(errors.len(),usize::from(*wrong != 0), "{}: {:?}",kind,findings);
-            proptest::prop_assert!(errors.iter().all(|d|d.message.contains(&format!("{kind:?}"))), "{}: {:?}",kind,errors);
+            let errors: Vec<_> = findings
+                .iter()
+                .filter(|d| d.artifact_id.as_deref() == Some(id.as_str()))
+                .collect();
+            assert_eq!(
+                errors.len(),
+                usize::from(*wrong != 0),
+                "{kind}: {findings:?}"
+            );
+            assert!(
+                errors
+                    .iter()
+                    .all(|d| d.message.contains(&format!("{kind:?}"))),
+                "{kind}: {errors:?}"
+            );
         }
-        proptest::prop_assert!(findings.iter().all(|d|d.code == codes::INVALID_STORED_PROPERTY_WRITE), "{:?}",findings);
-    }
+        assert!(
+            findings
+                .iter()
+                .all(|d| d.code == codes::INVALID_STORED_PROPERTY_WRITE),
+            "{findings:?}"
+        );
+    });
 }

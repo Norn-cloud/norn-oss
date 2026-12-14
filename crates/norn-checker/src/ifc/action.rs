@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::AccessCondition;
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, AggregateFunction, ArtifactEnvelope, MarkingId,
     UpsertWriteMode,
@@ -122,7 +123,7 @@ pub(super) fn check(
     let total = super::totality::pc_free_derives(action, &CheckerTypes { catalog, laws });
     for (index, step) in action.derive.iter().enumerate() {
         let node = format!("/payload/derive/{index}");
-        analysis.expression(step.expression.as_str(), &node);
+        analysis.expression(&step.expression, &node);
         analysis.inputs.insert(step.field.as_str(), node);
     }
     let all: BTreeSet<usize> = (0..action.derive.len()).collect();
@@ -130,7 +131,7 @@ pub(super) fn check(
         analysis.flow.edge(&format!("/payload/derive/{index}"), PC);
     }
     for condition in &action.preconditions {
-        analysis.expression(condition.as_str(), PC);
+        analysis.expression(condition, PC);
     }
     analysis.local_effect();
     analysis.outbound_effects();
@@ -167,7 +168,7 @@ struct ActionAnalysis<'a> {
 }
 
 impl ActionAnalysis<'_> {
-    fn expression(&mut self, expression: &str, node: &str) {
+    fn expression(&mut self, expression: &CoreProgram, node: &str) {
         if self.action.slice.is_empty()
             && self.action.aggregates.is_empty()
             && self.inputs.is_empty()
@@ -178,35 +179,32 @@ impl ActionAnalysis<'_> {
             node,
             slice_labels(expression, &self.action.slice, self.catalog),
         );
-        if let Ok(paths) = norn_expr::expression_read_paths(expression, "input") {
-            for path in paths {
-                if let Some(field) = path.first() {
-                    if let Some(source) = self.inputs.get(field.as_str()) {
-                        self.flow.edge(source, node);
-                    }
-                } else {
-                    for source in self.inputs.values() {
-                        self.flow.edge(source, node);
-                    }
+        for path in norn_expr::program_read_paths(expression, "input") {
+            if let Some(field) = path.first() {
+                if let Some(source) = self.inputs.get(field.as_str()) {
+                    self.flow.edge(source, node);
+                }
+            } else {
+                for source in self.inputs.values() {
+                    self.flow.edge(source, node);
                 }
             }
         }
         for (field, source) in &self.inputs {
-            if norn_expr::expression_read_paths(expression, field)
-                .is_ok_and(|paths| !paths.is_empty())
-            {
+            if !norn_expr::program_read_paths(expression, field).is_empty() {
                 self.flow.edge(source, node);
             }
         }
-        if let Ok(paths) = norn_expr::expression_read_paths(expression, "aggregates") {
+        let aggregate_paths = norn_expr::program_read_paths(expression, "aggregates");
+        if !aggregate_paths.is_empty() {
             let mut matching: BTreeMap<_, _> = self
                 .action
                 .aggregates
                 .iter()
                 .map(|aggregate| (aggregate.name.as_str(), aggregate))
                 .collect();
-            if !paths.contains(&Vec::new()) {
-                let names: std::collections::BTreeSet<_> = paths
+            if !aggregate_paths.contains(&Vec::new()) {
+                let names: std::collections::BTreeSet<_> = aggregate_paths
                     .iter()
                     .filter_map(|path| path.first().map(String::as_str))
                     .collect();
@@ -356,7 +354,7 @@ impl ActionAnalysis<'_> {
                         .flat_map(|merge| [&merge.ownership_value, &merge.rows]),
                 )
             {
-                self.expression(expression.as_str(), &pointer);
+                self.expression(expression, &pointer);
             }
             self.public_sink(pointer, "Outbound action command");
         }

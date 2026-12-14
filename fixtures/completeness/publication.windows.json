@@ -1,0 +1,43 @@
+[
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["submit@1", "approve@1"],
+    "gapFree": true,
+    "coverage": [
+      {"requirementId": "publication", "assertionId": "review", "kind": "decision", "causalLinksComplete": true}
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["submit@1", "request-publication@1"],
+    "gapFree": true,
+    "coverage": [
+      {"requirementId": "publication", "assertionId": "request", "kind": "original", "causalLinksComplete": true}
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["request-publication@1", "authorize@1"],
+    "gapFree": true,
+    "coverage": [
+      {"requirementId": "publication", "assertionId": "permission", "kind": "decision", "causalLinksComplete": true}
+    ]
+  },
+  {
+    "firstCommit": 1,
+    "throughCommit": 10,
+    "sources": ["request-publication@1", "publish@1"],
+    "gapFree": true,
+    "coverage": [
+      {
+        "requirementId": "publication",
+        "assertionId": "publication",
+        "kind": "original",
+        "causalLinksComplete": true
+      }
+    ]
+  }
+]

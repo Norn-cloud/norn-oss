@@ -120,6 +120,11 @@ impl<I: Idx, T> IdxVec<I, T> {
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.items.iter()
     }
+
+    /// Mutate elements in id order without changing their positions.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.items.iter_mut()
+    }
 }
 
 impl<I: Idx, T> Default for IdxVec<I, T> {

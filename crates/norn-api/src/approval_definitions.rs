@@ -293,7 +293,7 @@ pub(crate) fn approval_context<E: SqlEngine>(
 ) -> Result<(BTreeMap<String, bool>, BTreeSet<String>), Refusal> {
     let actions = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         reader
             .installed_definitions(None)
             .map_err(Refusal::host)?
@@ -326,13 +326,13 @@ pub(crate) fn active_approvals<E: SqlEngine>(
     host: &DevHost<E>,
 ) -> Result<Vec<RetainedDefinition>, Refusal> {
     let cell = host.cell()?;
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     active_approvals_in(&reader)
 }
 
 /// Every active approval revision from an open store reader, ordered by id.
 pub(crate) fn active_approvals_in<E: SqlEngine>(
-    reader: &norn_cell::StoreReader<'_, E>,
+    reader: &norn_cell::HostReader<'_, E>,
 ) -> Result<Vec<RetainedDefinition>, Refusal> {
     let limit = crate::definition_routes::MAX_LIST_LIMIT;
     let mut approvals = Vec::new();
@@ -351,28 +351,47 @@ pub(crate) fn active_approvals_in<E: SqlEngine>(
 }
 
 #[cfg(test)]
-#[allow(clippy::indexing_slicing, reason = "fixture findings")]
 mod tests {
     //! APPROVAL-WHEN-1: a narrowed approval is checked and restated.
     use super::*;
+    use hegel::generators as gs;
     use serde_json::json;
 
-    #[test]
-    fn a_clock_deriving_action_cannot_be_gated() {
-        let payload = json!({
-            "action": "test.payout.create",
-            "decider": { "roles": ["admin"] },
-            "question": "Approve payout?",
-            "risk": "high"
-        });
-        let found = check_against(
-            &payload,
-            &BTreeMap::from([("test.payout.create".to_owned(), true)]),
-            &["admin"],
-            &BTreeSet::new(),
-        );
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, codes::INVALID);
-        assert!(found[0].message.contains("clock"), "{found:?}");
+    #[hegel::test(crate::hegel_cases(32))]
+    fn findings_match_the_target_role_and_risk_model(tc: hegel::TestCase) {
+        let target = tc.draw(crate::ints::<usize>(0, 4));
+        let known_role = tc.draw(gs::booleans());
+        let risk = tc.draw(gs::from_regex("low|medium|high|[a-z]{1,6}"));
+        let role = if known_role { "admin" } else { "auditor" };
+        let mut payload =
+            json!({"decider":{"roles":[role]}, "question":"Approve payout?", "risk":risk});
+        if let Some(id) = ["test.clock", "test.gated", "test.free", "test.unknown"].get(target) {
+            payload["action"] = (*id).into();
+        }
+        let actions = BTreeMap::from([
+            ("test.clock".to_owned(), true),
+            ("test.gated".to_owned(), false),
+            ("test.free".to_owned(), false),
+        ]);
+        let gated = BTreeSet::from(["test.gated".to_owned()]);
+        let found = check_against(&payload, &actions, &["admin"], &gated);
+        let clock = found.iter().any(|f| f.message.contains("clock"));
+        assert_eq!(clock, target == 0, "{found:?}");
+        let action = match target {
+            0 | 4 => Some(codes::INVALID),
+            1 => Some(codes::DUPLICATE),
+            3 => Some(codes::ACTION_UNKNOWN),
+            _ => None,
+        };
+        let bad_risk = !matches!(risk.as_str(), "low" | "medium" | "high");
+        let mut expected: Vec<&str> = action
+            .into_iter()
+            .chain((!known_role).then_some(codes::ROLE_UNKNOWN))
+            .chain(bad_risk.then_some(codes::INVALID))
+            .collect();
+        let mut got: Vec<String> = found.into_iter().map(|f| f.code).collect();
+        expected.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, expected);
     }
 }

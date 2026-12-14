@@ -10,7 +10,7 @@ use super::MAX_PREIMAGES_PER_COMMIT;
 use super::trigger_index::{has_action_rules, has_row_rules_for_root, has_row_rules_for_type};
 use crate::engine::SqlEngine;
 use crate::error::CellError;
-use crate::read::{ObjectRecord, StoreReader};
+use crate::read::{HostReader, ObjectRecord};
 use crate::store::{CommitBatch, FactWriteRow};
 
 /// Pre-commit trigger probe results and pre-write object snapshots captured
@@ -56,7 +56,7 @@ pub(super) fn at_or_after(root: &str, id: &str, cutoff: Option<(&str, &str)>) ->
 
 /// Pre-commit snapshot reads bounded by `limit` ([`preimage_limit`]).
 struct PreimageBudget<'r, 's, E: SqlEngine> {
-    reader: &'r StoreReader<'s, E>,
+    reader: &'r HostReader<'s, E>,
     world: &'r str,
     limit: usize,
     before: BTreeMap<(String, String), Option<ObjectRecord>>,
@@ -116,7 +116,7 @@ impl<'a> ActionCallFields<'a> {
 }
 
 pub(super) fn extract_action_call<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     fields: &ActionCallFields<'_>,
 ) -> Option<ActionCallMeta> {
     let action_id = fields.action_id?.as_str()?;
@@ -209,7 +209,7 @@ pub(crate) fn preimage_limit(retained: Option<&crate::export::ExportRecord>) -> 
 /// [`preimage_limit`]). Returns immediately with zero object reads when no
 /// rule matches.
 pub(crate) fn capture_before<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     batch: &CommitBatch,
     limit: usize,
 ) -> Result<AutomationWatch, CellError> {
@@ -307,7 +307,7 @@ pub(crate) fn capture_before<E: SqlEngine>(
 }
 
 fn target_type_may_match_row_rules<'a, E: SqlEngine>(
-    reader: &'a StoreReader<'_, E>,
+    reader: &'a HostReader<'_, E>,
     target_type: &'a str,
     type_has_row_rules: &mut HashMap<&'a str, bool>,
     target_matches_row_rules: &mut HashMap<&'a str, bool>,

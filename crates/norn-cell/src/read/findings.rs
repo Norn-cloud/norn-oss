@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{LedgerEntry, StoreReader, to_i64, to_u64};
+use super::{HostReader, LedgerEntry, to_i64, to_u64};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::payload_storage::EVENT_BYTES;
@@ -23,7 +23,7 @@ pub struct FindingLedgerPage {
     pub scanned_commits: BTreeSet<u64>,
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Scan ledger positions while decoding only finding producer candidates
     /// and their same-commit observation metadata. Unrelated payloads consume
     /// the row budget without consuming the candidate payload byte budget.

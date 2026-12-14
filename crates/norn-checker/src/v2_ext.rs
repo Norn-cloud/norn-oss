@@ -13,6 +13,8 @@ mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 pub mod law_flow;
+mod obligations;
+pub(crate) use obligations::laws;
 mod view;
 
 use flow_text::{blame, describe, release};
@@ -24,7 +26,9 @@ use norn_ir::access::{
     AccessCondition, AccessRule, decode_policy_declassify_rules, decode_policy_reveal_rules,
 };
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
-use norn_ir::v2::core::{CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::core::{
+    CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3, TallyFilter, TallyMeasure,
+};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{ImplicitRead, IntegrityLevel, LabelExpr, LabelSet, grants_endorse};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
@@ -90,7 +94,7 @@ pub struct V2Law {
 pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
     let mut out = Vec::new();
     for (artifact, payload) in extensions(artifacts) {
-        for (_, rule) in laws(at(&payload, EXT)) {
+        for (_, rule) in laws(&payload) {
             let law_id = at(&rule, "/ruleId").as_str().unwrap_or_default().to_owned();
             let refusal = match decode(&rule) {
                 Ok(payload) => ProgramFacts::admit_rule(&payload, &env(&payload.slice))
@@ -130,6 +134,13 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        if ext.pointer("/object/invariants").is_some() {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/object/invariants"),
+                "declare classified invariants on objectType".to_owned(),
+            );
+        }
         for (suffix, msg) in law_flow::bad_timezones(ext) {
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
@@ -139,7 +150,7 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
         for (index, view) in array(at(ext, "/views")).iter().enumerate() {
             world.view(&mut site, index, view, at(ext, "/object/name").as_str());
         }
-        for (pointer, rule) in laws(ext) {
+        for (pointer, rule) in laws(payload) {
             if let Some((payload, facts)) = site.admit(&pointer, &rule, &env_of(&rule)) {
                 site.matches(&pointer, &payload.rule_id, &facts);
             }
@@ -231,10 +242,14 @@ impl World {
                 && let Some(name) = at(object, "/name").as_str()
             {
                 objects.insert(name.to_owned(), object.clone());
-                let rules = laws(ext).into_iter().map(|(_, rule)| rule).collect();
+                let rules: Vec<_> = laws(&payload).into_iter().map(|(_, rule)| rule).collect();
                 governed.insert(name.to_owned(), rules);
             } else if let Some((name, object)) = law_flow::entity_object_shape(&payload) {
-                objects.entry(name).or_insert(object);
+                let rules: Vec<_> = laws(&payload).into_iter().map(|(_, rule)| rule).collect();
+                objects.entry(name.clone()).or_insert(object);
+                if !rules.is_empty() {
+                    governed.entry(name).or_insert(rules);
+                }
             }
             if let Some(id) = at(&payload, "/policyId").as_str()
                 && let Ok(mut rules) = decode_policy_reveal_rules(artifact)
@@ -274,7 +289,7 @@ impl World {
         let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
         for (binding, object_type) in law_flow::written(action) {
             for rule in self.governed.get(object_type).into_iter().flatten() {
-                let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
+                let Some(core) = decode(rule).ok().map(|payload| payload.program) else {
                     continue;
                 };
                 let trigger = trigger(rule);
@@ -691,9 +706,7 @@ impl Site<'_> {
                     AdmissionRefusal::Core(error) if error.code == ErrorCode::Overlap => {
                         codes::MATCH_OVERLAP
                     }
-                    AdmissionRefusal::Core(_)
-                    | AdmissionRefusal::Lowering(_)
-                    | AdmissionRefusal::NoProgram => codes::CORE_ADMIT,
+                    AdmissionRefusal::Core(_) => codes::CORE_ADMIT,
                 };
                 self.push(code, pointer, format!("{}: {refusal}", payload.rule_id));
                 None
@@ -736,7 +749,7 @@ impl Site<'_> {
 }
 
 /// The slice alias a law names its governed row by.
-fn trigger(rule: &Value) -> String {
+pub(crate) fn trigger(rule: &Value) -> String {
     array(at(rule, "/slice"))
         .iter()
         .find(|entry| at(entry, "/key").as_str() == Some("triggerObject"))
@@ -868,29 +881,8 @@ fn programs(action: &Value) -> Vec<Program<'_>> {
     out
 }
 
-/// Every v2 invariant, law and ledger law of one extension, with its pointer.
-pub(crate) fn laws(ext: &Value) -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    for (index, rule) in array(at(ext, "/object/invariants")).iter().enumerate() {
-        out.push((format!("{SLOT}/object/invariants/{index}"), rule.clone()));
-    }
-    for (index, rule) in array(at(ext, "/laws")).iter().enumerate() {
-        out.push((format!("{SLOT}/laws/{index}"), rule.clone()));
-    }
-    for (index, ledger) in array(at(ext, "/ledgers")).iter().enumerate() {
-        if at(ledger, "/law").is_object() {
-            out.push((
-                format!("{SLOT}/ledgers/{index}/law"),
-                at(ledger, "/law").clone(),
-            ));
-        }
-    }
-    out
-}
-
 pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
-    serde_json::from_value(rule.clone())
-        .map_err(|error| format!("v2 rule does not decode: {error}"))
+    RulePayloadV3::decode(rule.clone()).map_err(|error| format!("v2 rule does not decode: {error}"))
 }
 
 pub(crate) fn env_of(rule: &Value) -> CoreEnv {
@@ -909,11 +901,15 @@ fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
 }
 
 /// Every envelope of `artifacts` carrying the extension, with its payload JSON.
-fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
+pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelope, Value)> {
     artifacts
         .iter()
         .map(|artifact| (artifact, payload_json(artifact)))
-        .filter(|(_, payload)| payload.pointer(EXT).is_some())
+        .filter(|(artifact, payload)| {
+            payload.pointer(EXT).is_some()
+                || (artifact.kind() == norn_ir::ArtifactKind::Entity
+                    && !array(at(payload, "/objectType/invariants")).is_empty())
+        })
         .collect()
 }
 
@@ -923,7 +919,7 @@ fn payload_json(artifact: &ArtifactEnvelope) -> Value {
 
 /// `value` with every integral number an integer again: envelope payloads
 /// hold binary64 numbers, and v2 types and ids decode only from integers.
-fn exact(value: Value) -> Value {
+pub(crate) fn exact(value: Value) -> Value {
     match value {
         Value::Number(number) => number
             .to_string()
@@ -968,6 +964,22 @@ fn strings(value: &Value) -> Vec<String> {
 /// Visit every operation of `core`: its body, branches, fold steps and match arms.
 pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     law_flow::each_let(core, &mut |binding| visit(&binding.op));
+}
+
+/// Every outer value an [`Op::Tally`] reads: its list, then the optional
+/// filter and `SumCompare` right-hand sides.
+pub(crate) fn tally_operands(
+    list: ValueId,
+    filter: Option<&TallyFilter>,
+    measure: &TallyMeasure,
+) -> Vec<ValueId> {
+    let mut operands = vec![list];
+    operands.extend(filter.map(|filter| filter.rhs));
+    match measure {
+        TallyMeasure::Count {} => {}
+        TallyMeasure::SumCompare { rhs, .. } => operands.push(*rhs),
+    }
+    operands
 }
 
 fn declassifications(core: &CoreProgram) -> BTreeSet<String> {

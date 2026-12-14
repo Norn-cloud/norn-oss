@@ -1,70 +1,61 @@
 {
-  "irVersion": "0.1",
   "artifactId": "time.profile",
-  "kind": "business_pack",
-  "namespace": "time",
-  "name": "Time L1 profile pin",
-  "version": "0.1.0",
-  "lifecycle": "active",
-  "scope": {},
   "dependencies": [
     {
       "artifactId": "time.Calendar.tzdb_version_pinned.law",
       "kind": "law",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "time.CalendarException.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "time.MaterializedWindow.entity",
       "kind": "entity",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
       "kind": "law",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "time.WorkingWindow.entity",
       "kind": "entity",
-      "version": "0.2.0",
-      "required": false
+      "required": false,
+      "version": "0.2.0"
     },
     {
       "artifactId": "time.WorkingWindow.valid_local_window.law",
       "kind": "law",
-      "version": "0.2.0",
-      "required": false
+      "required": false,
+      "version": "0.2.0"
     },
     {
       "artifactId": "time.window.materialize.rule",
       "kind": "rule",
-      "version": "0.1.0",
-      "required": false
+      "required": false,
+      "version": "0.1.0"
     },
     {
       "artifactId": "time.window.materialize_interval.action",
       "kind": "action",
-      "version": "0.2.0",
-      "required": false
+      "required": false,
+      "version": "0.2.0"
     }
   ],
-  "provenance": {
-    "source": "system",
-    "sourcePath": "registry/core/src/constitution.rs"
-  },
+  "irVersion": "0.1",
+  "kind": "business_pack",
+  "lifecycle": "active",
+  "name": "Time L1 profile pin",
+  "namespace": "time",
   "payload": {
-    "packId": "norn.profile.time",
-    "packVersion": "0.1.0",
-    "packKind": "composition",
     "artifacts": [
       {
         "artifactId": "time.Calendar.entity",
@@ -74,60 +65,69 @@
     ],
     "extensions": {
       "norn.profile/1.0.0": {
-        "members": [
-          {
-            "artifactId": "time.Calendar.entity",
-            "version": "0.1.0",
-            "digest": "c5558c5a1223d7caf1dcd676e78abd5e9e6e40f399f85c8aa967a760272f5c6c"
-          },
-          {
-            "artifactId": "time.Calendar.tzdb_version_pinned.law",
-            "version": "0.1.0",
-            "digest": "264dc628ac32ded628667c9225bce5122793741f0b0f1f88a49d7ed86bf43d90"
-          },
-          {
-            "artifactId": "time.CalendarException.entity",
-            "version": "0.1.0",
-            "digest": "fa67f1936f39136b3c11b0d2aeaa53320ed6b08d345b6df9f26c2c2f59d9a890"
-          },
-          {
-            "artifactId": "time.MaterializedWindow.entity",
-            "version": "0.1.0",
-            "digest": "8b00129d0e0bed46f517dd4b7a29600d38bb49594434cac28736a1afbe9d3bb1"
-          },
-          {
-            "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
-            "version": "0.1.0",
-            "digest": "91e68f08a65ad09eb753c0ca52972b5f52675434c0d2c354c84162a9e80d4db4"
-          },
-          {
-            "artifactId": "time.WorkingWindow.entity",
-            "version": "0.2.0",
-            "digest": "449acb114a5325bf639bfc1e6b0c83d30f9a74f5ab54028be134f287d225c32c"
-          },
-          {
-            "artifactId": "time.WorkingWindow.valid_local_window.law",
-            "version": "0.2.0",
-            "digest": "28c901c573e83a5efae991a44759b7f71d5471c3dde5d9874f635b0277fcef3d"
-          },
-          {
-            "artifactId": "time.window.materialize.rule",
-            "version": "0.1.0",
-            "digest": "c99191a8d1e2a64ccfd20b9b6d085ce4f2649fffb502efc5c748394df2dd7e2c"
-          },
-          {
-            "artifactId": "time.window.materialize_interval.action",
-            "version": "0.2.0",
-            "digest": "dca16860604971c0f0b555e55f9ac9ed25964af061370efaef5556fadfdc96a8"
-          }
-        ],
+        "digest": "c9f02b7e707b9f88bc9eae3d8d8060e3f596d758a10298d980b5fa1f03e692f6",
         "laws": [
           "time.Calendar.tzdb_version_pinned",
           "time.MaterializedWindow.resolved_matches_bounds",
           "time.WorkingWindow.valid_local_window"
         ],
-        "digest": "9cb95f5b074046c5ed0a336e87450a013ea4331c72bfbec1bf74ec201cd7be42"
+        "members": [
+          {
+            "artifactId": "time.Calendar.entity",
+            "digest": "c5558c5a1223d7caf1dcd676e78abd5e9e6e40f399f85c8aa967a760272f5c6c",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.Calendar.tzdb_version_pinned.law",
+            "digest": "4047a5f11507b6844442bd0d6fc3e2614c584d7208cab8164b578c84150f6580",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.CalendarException.entity",
+            "digest": "fa67f1936f39136b3c11b0d2aeaa53320ed6b08d345b6df9f26c2c2f59d9a890",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.MaterializedWindow.entity",
+            "digest": "8b00129d0e0bed46f517dd4b7a29600d38bb49594434cac28736a1afbe9d3bb1",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
+            "digest": "84e778dab5c4f027f96a4832cb0e335d3f37fee3482f9635323b20a21a6f0dd8",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.WorkingWindow.entity",
+            "digest": "449acb114a5325bf639bfc1e6b0c83d30f9a74f5ab54028be134f287d225c32c",
+            "version": "0.2.0"
+          },
+          {
+            "artifactId": "time.WorkingWindow.valid_local_window.law",
+            "digest": "db33f0a943f455c7648fbf151fdde7d085e1e29a182d795dd6117b9aad0e6ffd",
+            "version": "0.2.0"
+          },
+          {
+            "artifactId": "time.window.materialize.rule",
+            "digest": "20d7a01dcfe6338147f429343769eb3a4c33d5f5785dad1c5aef346f1619b51c",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "time.window.materialize_interval.action",
+            "digest": "52b3c21de8acedef23d65285a3608424034dc168678e2f6b6152705f64d08598",
+            "version": "0.2.0"
+          }
+        ]
       }
-    }
-  }
+    },
+    "packId": "norn.profile.time",
+    "packKind": "composition",
+    "packVersion": "0.1.0"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/src/constitution.rs"
+  },
+  "scope": {},
+  "version": "0.1.0"
 }

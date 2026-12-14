@@ -1,13 +1,3 @@
-//! A committed cell at an older storage version (ENGINE-UPGRADE-1):
-//! the scenario that writes it, and a lossless JSON image of its SQLite file.
-//!
-//! Only APIs that every storage version has are used here, so the recorder
-//! (`tests/engine_fixture_record.rs`) builds against the release whose
-//! storage version it records; on a release before the test door
-//! drop the `TestCommit` import, as `CellStore::commit` was public there. The image holds the catalog in creation
-//! order and every table's rows by rowid, so loading it rebuilds the same
-//! logical database.
-
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -29,7 +19,7 @@ use norn_cell::decision_ledger::{DecisionAttribution, DecisionResolved, Resoluti
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model, SqliteCell, StoreOptions,
+    CommitBatch, FactWriteRow, HostStore, MAIN_WORLD, Model, SqliteCell, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue, runtime_object};
 use norn_kernel::cell_host::JsonObject;
@@ -39,30 +29,15 @@ use norn_kernel::{
 };
 use serde_json::{Value, json};
 
-/// Encoding of the image.
 pub const IMAGE_FORMAT: &str = "norn.cell.sqlite-image/1";
-/// The scope the fixture cell is bound to.
 pub const SCOPE: &str = "fixture/dev";
 const OBJECT_TYPE: &str = "fixture.Item";
 const CELL_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
-/// The fixture's one object type: an integer with an invariant, a text with
-/// a default.
 pub fn object_type() -> ObjectTypeDef {
-    serde_json::from_value(json!({
-        "name": OBJECT_TYPE,
-        "properties": [
-            {"id": "qty", "type": {"kind": "integer"}},
-            {"id": "label", "type": {"kind": "text"}, "default": "item"}
-        ],
-        "invariants": [
-            {"id": "non_negative", "expression": "self.qty >= 0", "message": "qty is not negative"}
-        ]
-    }))
-    .expect("object type")
+    serde_json::from_str(include_str!("../fixtures/engine-item-core.json")).expect("object type")
 }
 
-/// The model the fixture cell was written under.
 pub fn model() -> Model {
     Model::from_definitions(&[object_type()], &[]).expect("model")
 }
@@ -75,9 +50,6 @@ fn put(key: &str, qty: i64) -> FactWriteRow {
     }
 }
 
-/// The recorded commits, in order: creates with a ledger event, an update,
-/// a delete. Each carries an idempotency key, so replaying one after an
-/// upgrade must return its recorded receipt.
 pub fn batches() -> Vec<CommitBatch> {
     let batch = |time: u64, key: &str, writes: Vec<FactWriteRow>, events| CommitBatch {
         world: MAIN_WORLD.to_owned(),
@@ -108,20 +80,14 @@ pub fn batches() -> Vec<CommitBatch> {
     ]
 }
 
-/// The parked direct call the fixture approves (APPROVAL-1): its command id
-/// carries the approval prefix, as every parked action call's does.
 pub const APPROVAL_COMMAND: &str = "norn.approval/fixture-call";
-/// The decision that approves it.
 pub const APPROVAL_DECISION: &str = "dec_0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-/// Commits the fixture cell holds: [`batches`], the park, the approval.
 pub const COMMITS: u64 = 5;
 
 fn text_value(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
 
-/// The parked call's `norn.decision@1` perform, shaped as an approval-gated
-/// action call parks it (`norn-api` `approvals::park`).
 fn approval_payload() -> JsonObject {
     let approval: JsonObject = BTreeMap::from([
         ("definition".to_owned(), text_value("fixture.approval")),
@@ -155,11 +121,7 @@ fn approval_payload() -> JsonObject {
     ])
 }
 
-/// Park the direct call, then approve it: the answer is the parked
-/// command's result, consumed by the commit that records the resolution
-/// (`norn-api` `decisions::resolve_call`). Only kernel-path APIs every
-/// storage version since DECISION-LEDGER-1 has.
-fn park_and_approve(store: CellStore<NativeEngine>) -> CellStore<NativeEngine> {
+fn park_and_approve(store: HostStore<NativeEngine>) -> HostStore<NativeEngine> {
     let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject, NativeEngine> =
         SqliteCell::new(store, SCOPE, |_command: &Command<JsonObject>| {
             JsonObject::new()
@@ -208,11 +170,9 @@ fn park_and_approve(store: CellStore<NativeEngine>) -> CellStore<NativeEngine> {
     cell.into_store()
 }
 
-/// Write the fixture cell at `path` with whatever engine this build is:
-/// [`batches`], then a direct call that parks and is approved.
 pub fn write_cell(path: &Path) {
     let engine = NativeEngine::open(path, StoreOptions::default()).expect("engine");
-    let mut store = CellStore::from_engine_with_identity_source(engine, model(), |_| {
+    let mut store = HostStore::from_engine_with_identity_source(engine, model(), |_| {
         Ok(CellId::try_from(CELL_ID.to_owned()).expect("identity"))
     })
     .expect("new cell");
@@ -223,8 +183,6 @@ pub fn write_cell(path: &Path) {
     drop(park_and_approve(store));
 }
 
-/// Options for the portable, synthetic checkpoint fixture. This public test
-/// key authenticates fixture rows only.
 pub fn checkpoint_fixture_options() -> StoreOptions {
     StoreOptions {
         checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes(
@@ -234,10 +192,6 @@ pub fn checkpoint_fixture_options() -> StoreOptions {
     }
 }
 
-/// Model for the storage-version-7 fixture: carries both
-/// unmarked objects and a marked object type so v7 → v8 upgrade tests prove
-/// exact `nonempty_slots` backfill across unmarked, marked, and declassified
-/// snapshots.
 pub fn v7_marked_model() -> Result<Model, norn_cell::CellError> {
     let marked: ObjectTypeDef = serde_json::from_value(json!({
         "name": "fixture.MarkedItem",
@@ -249,16 +203,12 @@ pub fn v7_marked_model() -> Result<Model, norn_cell::CellError> {
     Model::from_definitions(&[object_type(), marked], &[])
 }
 
-/// Write a committed cell exercising unmarked rows, a marked row (`m2`), and
-/// a marked-then-declassified row (`m1`, where current is `∅` and historical
-/// version 1 retains `["pii.contact"]`). Used both by the v7 → v8 upgrade test
-/// and by `engine_fixture_record::record_engine_storage_v7_fixture` on `main`.
 pub fn write_v7_marked_cell(path: &Path) -> Result<(), norn_cell::CellError> {
     let engine = NativeEngine::open(path, StoreOptions::default())?;
     let cell_id = CellId::try_from(CELL_ID.to_owned())
         .map_err(|error| norn_cell::CellError::Encoding(error.to_string()))?;
     let mut store =
-        CellStore::from_engine_with_identity_source(engine, v7_marked_model()?, |_| {
+        HostStore::from_engine_with_identity_source(engine, v7_marked_model()?, |_| {
             Ok(cell_id.clone())
         })?;
     store.bind("scope", SCOPE)?;
@@ -356,7 +306,6 @@ fn text(value: &SqlValue) -> String {
     }
 }
 
-/// The logical contents of `engine`'s database.
 pub fn image(engine: &NativeEngine) -> Value {
     let catalog = engine
         .query(
@@ -416,7 +365,6 @@ pub fn image(engine: &NativeEngine) -> Value {
     json!({ "format": IMAGE_FORMAT, "storage": storage, "schema": schema, "tables": tables })
 }
 
-/// Rebuild `image` into a new SQLite file at `path`.
 pub fn load(image: &Value, path: &Path) {
     assert_eq!(image["format"], IMAGE_FORMAT, "image format");
     assert!(!path.exists(), "load writes a new file");
@@ -462,9 +410,6 @@ pub fn load(image: &Value, path: &Path) {
     engine.close().expect("close");
 }
 
-/// The image of the SQLite file at `path`, read through a fresh read-only
-/// connection, so imaging a cell this engine refuses neither fails nor
-/// writes.
 pub fn image_of(path: &Path) -> Value {
     let engine = NativeEngine::open_read_only(path).expect("engine");
     let image = image(&engine);

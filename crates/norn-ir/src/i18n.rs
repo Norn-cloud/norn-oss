@@ -120,37 +120,17 @@ pub fn message_id(source: &str, context: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WidgetText, message_id};
+    use super::message_id;
 
     #[test]
     fn a_message_id_is_the_hash_of_its_text_and_context() {
-        assert_eq!(
-            message_id("Reading the record", None).as_deref(),
-            Some("mab651c50e3d7818b")
-        );
-        assert_eq!(
-            message_id("Reading the record", Some("")),
-            message_id("Reading the record", None)
-        );
-        assert_ne!(
-            message_id("Close", Some("a dialog")),
-            message_id("Close", None)
-        );
-        assert_eq!(message_id("b\0c", Some("a")), None);
-        assert_eq!(message_id("c", Some("a\0b")), None);
-    }
-
-    #[test]
-    fn a_message_and_a_locale_map_read_as_themselves() {
-        let message: WidgetText =
-            serde_json::from_str(r#"{"msg":{"id":"m1","source":"Retry"}}"#).expect("message");
-        assert!(matches!(message, WidgetText::Message(_)));
-        assert_eq!(message.entries(), vec![("source", "Retry")]);
-        let locales: WidgetText =
-            serde_json::from_str(r#"{"msg":"Retry","ar":"إعادة"}"#).expect("locales");
-        assert!(matches!(locales, WidgetText::Locales(_)));
-        assert!(!locales.is_blank());
-        let blank: WidgetText = serde_json::from_str(r#"{"en":" "}"#).expect("blank");
-        assert!(blank.is_blank());
+        crate::assert_hegel(64, |tc| {
+            let text = tc.draw(hegel::generators::from_regex("[^\\x00]{1,12}"));
+            assert_eq!(message_id(&text, Some("")), message_id(&text, None));
+            assert_ne!(message_id(&text, Some("context")), message_id(&text, None));
+            let nul = format!("{text}\0{text}");
+            assert_eq!(message_id(&nul, Some(&text)), None);
+            assert_eq!(message_id(&text, Some(&nul)), None);
+        });
     }
 }

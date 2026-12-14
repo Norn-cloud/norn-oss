@@ -9,7 +9,7 @@ use norn_ir::{ArtifactEnvelope, ArtifactKind, RuntimeValue};
 
 use super::{CONNECTION_TYPE, mapping_binding_key};
 use crate::engine::{SqlEngine, SqlRow, params};
-use crate::{CellError, InstalledDefinitionSet, MAIN_WORLD, ObjectRecord, StoreReader};
+use crate::{CellError, HostReader, InstalledDefinitionSet, MAIN_WORLD, ObjectRecord};
 
 const MAPPING_BINDING_TABLE: &str = "_norn_definition_mapping_binding";
 
@@ -184,7 +184,7 @@ fn indexed_bindings_valid<E: SqlEngine>(
 }
 
 fn resolve_version_mapping_bindings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     def_ver: u64,
     receipt_sha256: &str,
     indexed_receipt: Option<&str>,
@@ -214,7 +214,7 @@ fn resolve_version_mapping_bindings<E: SqlEngine>(
     Ok(Some(bindings))
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Resolve the active definition set's revision-pinned mapping binding
     /// (`<artifact_id>@<version>#<sha256>`) for `mapping_id`, if installed.
     ///
@@ -283,7 +283,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 }
 
 fn definition_version_matches_mapping<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     def_ver: u64,
     mapping_id: &str,
     expected_binding: &str,
@@ -325,7 +325,7 @@ fn definition_version_matches_mapping<E: SqlEngine>(
 }
 
 fn commit_seq_matches_mapping_binding<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     commit_seq: u64,
     mapping_id: &str,
     expected_binding: &str,
@@ -339,7 +339,7 @@ fn commit_seq_matches_mapping_binding<E: SqlEngine>(
 /// Earliest `commit_seq` of the contiguous tail of `_norn_definition_version`
 /// rows up to `conn_seq` where `mapping_id` had `expected_binding`.
 pub(in crate::compute) fn mapping_binding_valid_since<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     conn_seq: u64,
     mapping_id: &str,
     expected_binding: &str,
@@ -390,7 +390,7 @@ pub(in crate::compute) fn mapping_binding_valid_since<E: SqlEngine>(
 }
 
 pub(in crate::compute) fn connection_world_and_commit_seq<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     conn: &ObjectRecord,
 ) -> Result<Option<(String, u64)>, CellError> {
@@ -418,7 +418,7 @@ pub(in crate::compute) fn connection_world_and_commit_seq<E: SqlEngine>(
 }
 
 pub(super) fn conn_matches_mapping_binding<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     conn: &ObjectRecord,
     mapping_id: &str,

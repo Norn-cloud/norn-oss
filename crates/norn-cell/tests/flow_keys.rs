@@ -1,11 +1,10 @@
-//! Derived attempt identities deduplicate real SQLite effects across reopen.
 #![allow(clippy::expect_used, missing_docs, reason = "integration assertions")]
 
+use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellStore, CommitBatch, CommitOutcome, Model, StoreOptions};
+use norn_cell::{CommitBatch, CommitOutcome, HostStore, Model, StoreOptions};
 use norn_ir::RuntimeValue;
 use norn_kernel::flow_identity::FlowStepIdentity;
-use norn_testkit::proptest::prelude::*;
 
 fn batch(attempt: u64) -> CommitBatch {
     let identity = FlowStepIdentity {
@@ -26,37 +25,45 @@ fn batch(attempt: u64) -> CommitBatch {
     }
 }
 
-#[test]
-fn reopen_replays_same_receipt_and_changed_payload_refuses() {
+#[hegel::test(cases(24))]
+fn generated_redeliveries_never_double_effect(tc: TestCase) {
+    let attempts = draw(&tc, VecOf((0_u64..8, Gen(gs::booleans())), 1..24));
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
-    let model = Model::from_definitions(&[], &[]).expect("model");
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+    let open = || {
+        HostStore::open(
+            &path,
+            Model::from_definitions(&[], &[]).expect("model"),
+            StoreOptions::default(),
+        )
+        .expect("open")
+    };
+    let mut store = open();
     store.bind("scope", "tenant/dev").expect("scope");
-    let first = store.commit(&batch(0)).expect("commit");
-    drop(store);
-    let mut store = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
-    let replay = store.commit(&batch(0)).expect("replay");
-    assert!(matches!(replay, CommitOutcome::Replayed(_)));
-    assert_eq!(first.receipt(), replay.receipt());
-    let mut changed = batch(0);
-    changed.events = vec![RuntimeValue::String("changed".into())];
-    assert!(store.commit(&changed).is_err());
-    assert_eq!(store.read().ledger(0).expect("ledger").len(), 1);
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
-    #[test]
-    fn generated_redeliveries_never_double_effect(attempts in prop::collection::vec(0_u64..8, 1..24)) {
-        let mut store = CellStore::open_in_memory(Model::from_definitions(&[], &[]).expect("model")).expect("store");
-        store.bind("scope", "tenant/dev").expect("scope");
-        let mut seen = std::collections::BTreeSet::new();
-        for attempt in attempts {
-            let outcome = store.commit(&batch(attempt)).expect("commit");
-            let fresh = seen.insert(attempt);
-            prop_assert_eq!(matches!(outcome, CommitOutcome::Committed(_)), fresh);
+    let mut receipts = std::collections::BTreeMap::new();
+    for (index, (attempt, restart)) in attempts.into_iter().enumerate() {
+        let outcome = store.commit(&batch(attempt)).expect("commit");
+        let fresh = !receipts.contains_key(&attempt);
+        assert_eq!(matches!(outcome, CommitOutcome::Committed(_)), fresh);
+        let receipt = receipts
+            .entry(attempt)
+            .or_insert_with(|| outcome.receipt().clone());
+        assert_eq!(outcome.receipt(), &*receipt);
+        if restart || index == 0 {
+            drop(store);
+            store = open();
         }
-        prop_assert_eq!(store.read().ledger(0).expect("ledger").len(), seen.len());
+        let replay = store.commit(&batch(attempt)).expect("replay");
+        assert!(matches!(replay, CommitOutcome::Replayed(_)));
+        assert_eq!(replay.receipt(), &*receipt);
+        let mut changed = batch(attempt);
+        changed.events = vec![RuntimeValue::String(format!("changed:{index}"))];
+        let before = store.read().dump().expect("preimage");
+        assert!(store.commit(&changed).is_err());
+        assert_eq!(store.read().dump().expect("postimage"), before);
+        assert_eq!(
+            store.read().ledger(0).expect("ledger").len(),
+            receipts.len()
+        );
     }
 }

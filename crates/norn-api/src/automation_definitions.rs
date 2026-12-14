@@ -402,7 +402,7 @@ pub(crate) fn validate_for_host<E: SqlEngine>(
 ) -> Result<(Vec<RefusalDiagnostic>, Option<CheckedAutomation>), Refusal> {
     let (object_types, interfaces, property_types, actions) = {
         let cell = host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let model = reader.model();
         let object_types: Vec<norn_ir::ObjectTypeDef> = model.object_types().cloned().collect();
         let interfaces: Vec<norn_ir::InterfaceDef> = model.interfaces().cloned().collect();
@@ -470,7 +470,7 @@ pub(crate) fn bind_authority<E: SqlEngine>(
     definitions_version: u64,
 ) -> Result<RetainedAuthority, Refusal> {
     let (_, admitted) = host
-        .retained(&cell.store().read())?
+        .retained(&cell.owner().read())?
         .ok_or_else(read_denied)?;
     let (_, action) = admitted
         .actions
@@ -484,7 +484,7 @@ pub(crate) fn bind_authority<E: SqlEngine>(
                 "read the current definition and retry with its version",
             )
         })?;
-    let model_ref = cell.store().model();
+    let model_ref = cell.owner().model();
     let matched_types: Vec<String> = model_ref
         .object_types()
         .filter(|def| model_ref.is_a(def.name.as_str(), &checked.object_type))
@@ -565,7 +565,7 @@ pub fn pending_automation_triggers<E: SqlEngine>(
 ) -> Result<Vec<AutomationTriggerCandidate>, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    cell.store()
+    cell.owner()
         .read()
         .pending_automation_triggers(norn_cell::MAIN_WORLD, limit)
         .map_err(Refusal::host)
@@ -582,7 +582,7 @@ pub fn automation_triggers_for_commit<E: SqlEngine>(
 ) -> Result<Vec<AutomationTriggerCandidate>, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    cell.store()
+    cell.owner()
         .read()
         .automation_triggers_for_commit(norn_cell::MAIN_WORLD, commit_seq)
         .map_err(Refusal::host)
@@ -595,7 +595,7 @@ pub fn automation_triggers_for_commit<E: SqlEngine>(
 pub fn pending_automation_trigger_count<E: SqlEngine>(host: &DevHost<E>) -> Result<u64, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    cell.store()
+    cell.owner()
         .read()
         .pending_automation_trigger_count(norn_cell::MAIN_WORLD)
         .map_err(Refusal::host)
@@ -610,7 +610,7 @@ pub fn pending_automation_continuation_count<E: SqlEngine>(
 ) -> Result<u64, Refusal> {
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    cell.store()
+    cell.owner()
         .read()
         .pending_automation_continuation_count(norn_cell::MAIN_WORLD)
         .map_err(Refusal::host)

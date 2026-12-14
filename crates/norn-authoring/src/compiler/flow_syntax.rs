@@ -30,7 +30,7 @@ use super::flow_source_map::{
 use super::types::{
     CompileError, CompilerInstant, CompilerLimits, SchemaBudget, source_location_of,
 };
-use super::value_schema::{BudgetExceeded, ExpansionBudget, ValueSchema};
+use super::value_schema::{BudgetExceeded, ExpansionBudget};
 
 /// Lexical symbol → compiled expression environment.
 pub(crate) type Env = HashMap<P<Symbol>, Expr>;
@@ -51,17 +51,6 @@ pub(crate) trait DecisionHooks {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<Expr, CompileError>;
-
-    fn on_escape(
-        &mut self,
-        node: P<Node>,
-        text: &str,
-        schema: ValueSchema,
-    ) -> Result<Expr, CompileError>;
-
-    fn supports_escape(&self) -> bool {
-        true
-    }
 }
 
 /// Intermediate composition plan for an Effect expression.

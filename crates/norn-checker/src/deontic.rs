@@ -1,169 +1,17 @@
 //! Conservative lowering and finite admission of normative declarations.
 //! Structural authority bindings grant no permissions or proof status.
-use norn_ir::deontic::{DeonticModality, DeonticRule, RuleSourceSpan};
-use norn_ir::{LawIR, LawModality, LawResponse, LawRoot};
 
+mod lowering;
 mod subject;
+
+pub(crate) use lowering::valid_source;
+pub use lowering::{
+    LawLoweringRefusal, LoweredDeonticLaw, MAX_WITHIN_MILLIS, canonical_positive_millis,
+    lower_deontic_law, lower_requirement, lower_theorem_candidate,
+};
+use norn_ir::deontic::{DeonticModality, DeonticRule};
+use norn_ir::{LawModality, LawResponse, LawRoot};
 use subject::{admission_subject, normative_schema, separate_laws};
-
-/// Why a declaration cannot be represented faithfully as an ordinary law.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LawLoweringRefusal {
-    /// Permissions do not assert that an action must occur.
-    Permission,
-    /// Defeasible applicability requires the Datalog profile, not Boolean erasure.
-    Defeasible,
-    /// The law template contradicts its normative grade.
-    ModalityMismatch,
-    /// Temporal constraints on prohibition have no admitted interpretation here.
-    ProhibitionTiming,
-    /// Invalid or missing source identity/range.
-    InvalidSource,
-    /// L1 v1 supports only untimed always/never, never progress claims.
-    UnsupportedProofFragment,
-    /// A LAW-WITHIN-1 trigger, retrigger and cancel policy has no `LawIR` form.
-    ActivationTiming,
-    /// The rule and its embedded law both declare exceptions; one home only.
-    ExceptionHome,
-}
-
-/// Exact law plus the source link consumed by a later proof bridge.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LoweredDeonticLaw {
-    /// Exact ordinary law; still requires `LawIR` admission.
-    pub law: LawIR,
-    /// Original structured declaration location.
-    pub source: RuleSourceSpan,
-    /// Declared source identity, not verified authority.
-    pub authority_id: String,
-    /// Exact declared source version.
-    pub authority_version: String,
-}
-
-/// Lower only unconditional-in-the-defeasibility-sense obligations/prohibitions.
-/// Existing `LawIR` conditions and deadlines are preserved verbatim. A
-/// `StructuredRequirement` must go through [`lower_requirement`] instead, which
-/// refuses `within` rather than drop its trigger, retrigger and cancel policy.
-/// The result must still pass ordinary `LawIR` admission; no assurance label
-/// is issued here.
-///
-/// # Errors
-/// Returns a typed refusal rather than silently weakening unsupported semantics.
-pub fn lower_deontic_law(rule: &DeonticRule) -> Result<LoweredDeonticLaw, LawLoweringRefusal> {
-    if !valid_source(&rule.source) {
-        return Err(LawLoweringRefusal::InvalidSource);
-    }
-    if !rule.exceptions.is_empty() && !rule.law.exceptions.is_empty() {
-        return Err(LawLoweringRefusal::ExceptionHome);
-    }
-    if !rule.exceptions.is_empty()
-        || !rule.law.exceptions.is_empty()
-        || !rule.defeated_by.is_empty()
-    {
-        return Err(LawLoweringRefusal::Defeasible);
-    }
-    match rule.modality {
-        DeonticModality::Permission => return Err(LawLoweringRefusal::Permission),
-        DeonticModality::Obligation => {
-            if !matches!(
-                rule.law.modality,
-                LawModality::Always {} | LawModality::Eventually {}
-            ) {
-                return Err(LawLoweringRefusal::ModalityMismatch);
-            }
-        }
-        DeonticModality::Prohibition => {
-            if !matches!(rule.law.modality, LawModality::Never {}) {
-                return Err(LawLoweringRefusal::ModalityMismatch);
-            }
-            if rule.law.timing.is_some() {
-                return Err(LawLoweringRefusal::ProhibitionTiming);
-            }
-        }
-    }
-    Ok(LoweredDeonticLaw {
-        law: rule.law.clone(),
-        source: rule.source.clone(),
-        authority_id: rule.authority_id.clone(),
-        authority_version: rule.authority_version.clone(),
-    })
-}
-
-/// Lower a structured requirement. A `DeonticRule` carries no trigger,
-/// retrigger or cancel policy, so this is the only lowering entry for a
-/// `StructuredRequirement`: a `within` requirement refuses rather than lose
-/// its activation semantics in plain `LawIR`.
-///
-/// # Errors
-/// [`LawLoweringRefusal::ActivationTiming`] for `within`, else as
-/// [`lower_deontic_law`].
-pub fn lower_requirement(
-    requirement: &norn_ir::deontic::StructuredRequirement,
-) -> Result<LoweredDeonticLaw, LawLoweringRefusal> {
-    if matches!(
-        requirement.timing,
-        norn_ir::deontic::RequirementTiming::Within(_)
-    ) {
-        return Err(LawLoweringRefusal::ActivationTiming);
-    }
-    lower_deontic_law(&requirement.norm)
-}
-
-/// Select a candidate for L1's `norn.theorem-input/0.1` closed fragment.
-/// This does not produce a theorem input: L1 must still bind the hashed state
-/// model, validate/typecheck ZEN, bind sources and authorities, and hash `LawIR`.
-/// An accepted candidate carries no proof status or evidence label.
-///
-/// # Errors
-/// Refuses all temporal progress/timing and unsupported normative constructs.
-pub fn lower_theorem_candidate(
-    rule: &DeonticRule,
-) -> Result<LoweredDeonticLaw, LawLoweringRefusal> {
-    let candidate = lower_deontic_law(rule)?;
-    if candidate.law.timing.is_some()
-        || !matches!(
-            candidate.law.modality,
-            LawModality::Always {} | LawModality::Never {}
-        )
-    {
-        return Err(LawLoweringRefusal::UnsupportedProofFragment);
-    }
-    Ok(candidate)
-}
-
-pub(crate) fn valid_source(source: &RuleSourceSpan) -> bool {
-    !source.artifact_id.trim().is_empty()
-        && valid_pointer(&source.pointer)
-        && source.bytes.as_ref().is_none_or(|r| r.start <= r.end)
-}
-
-fn valid_pointer(pointer: &str) -> bool {
-    if !pointer.is_empty() && !pointer.starts_with('/') {
-        return false;
-    }
-    let mut chars = pointer.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '~' && !matches!(chars.next(), Some('0' | '1')) {
-            return false;
-        }
-    }
-    true
-}
-
-/// `LawTiming::Within` text rule: positive canonical u64 decimal (no sign,
-/// leading zero or overflow). The one parser for every admission path.
-#[must_use]
-pub fn canonical_positive_millis(text: &str) -> Option<u64> {
-    text.parse::<u64>()
-        .ok()
-        .filter(|value| *value > 0 && value.to_string() == text)
-}
-
-/// Largest admitted `within` window: 2^63 ms. The cell's committed clock is a
-/// nonnegative SQLite INTEGER, so `t ≤ 2^63 − 1` and `t + millis ≤ u64::MAX`:
-/// opening an activation can never overflow, so no deadline law can refuse a
-/// business commit.
-pub const MAX_WITHIN_MILLIS: u64 = 1 << 63;
 
 /// Why a structured requirement's timing has no admitted shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,13 +241,73 @@ pub fn check_defeasible_requirement(
     check(requirement, env, true).map_err(DefeasibleWithinRefusal::Requirement)
 }
 
+/// Only exact domains may justify totality. In particular a generic number
+/// cannot be assumed integral, and an integer cannot be narrowed by a read.
+fn cancel_read_covers(ty: &norn_ir::v2::ty::CoreType, input: &norn_expr::Type) -> bool {
+    use norn_expr::Type;
+    use norn_ir::v2::ty::CoreType;
+    match (ty, input) {
+        (CoreType::Bool, Type::Bool)
+        | (CoreType::Date, Type::Date)
+        | (CoreType::Duration, Type::Duration) => true,
+        (CoreType::Int(range), Type::Integer) => range.lo == i64::MIN && range.hi == i64::MAX,
+        (CoreType::Enum { values }, Type::Enum { values: actual }) => values.iter().eq(actual),
+        (CoreType::Option { inner }, Type::Optional(field)) => cancel_read_covers(inner, field),
+        _ => false,
+    }
+}
+
+fn check_within_rules(
+    within: &norn_ir::deontic::WithinTiming,
+    rule: &DeonticRule,
+    cancellation_proved: bool,
+) -> Result<(), RequirementRefusal> {
+    use RequirementRefusal as R;
+    let law = &rule.law;
+    if within.calendar.is_some() {
+        return Err(R::UnsupportedCalendar);
+    }
+    if law.condition.is_some()
+        || !law.scope.lifecycle_states.is_empty()
+        || !law.scope.commitments.is_empty()
+        || (!cancellation_proved && (!rule.exceptions.is_empty() || !law.exceptions.is_empty()))
+        || !rule.defeated_by.is_empty()
+    {
+        return Err(R::UnsupportedActivation);
+    }
+    if !matches!(law.response, LawResponse::Predicate { .. }) {
+        return Err(R::UnsupportedResponse);
+    }
+    if within.trigger.trim().is_empty() || within.accountable.trim().is_empty() {
+        return Err(R::InvalidBinding);
+    }
+    Ok(())
+}
+
+fn check_input_core_program(
+    program: &norn_ir::v2::core::CoreProgram,
+    env: &norn_expr::ZenTypeEnv,
+) -> Result<(), RequirementRefusal> {
+    let admitted = crate::lifecycle_guard::admit(program)
+        .map_err(|_error| RequirementRefusal::PredicateType)?;
+    let input = env.record(norn_expr::env::INPUT_RECORD);
+    for (path, ty) in admitted.read_types() {
+        if !input
+            .and_then(|record| record.fields.get(path.property.as_str()))
+            .is_some_and(|field| cancel_read_covers(ty, &field.ty))
+        {
+            return Err(RequirementRefusal::PredicateType);
+        }
+    }
+    Ok(())
+}
+
 fn check(
     requirement: &norn_ir::deontic::StructuredRequirement,
     env: &norn_expr::ZenTypeEnv,
     cancellation_proved: bool,
 ) -> Result<(), RequirementRefusal> {
     use RequirementRefusal as R;
-    use norn_expr::{Expression, Type, check_expression};
     let rule = &requirement.norm;
     let law = &rule.law;
     let root = match &law.scope.root {
@@ -412,23 +320,7 @@ fn check(
         TimingShapeError::InvalidDuration => R::InvalidDuration,
     })?;
     if let Some((within, _millis)) = within {
-        if within.calendar.is_some() {
-            return Err(R::UnsupportedCalendar);
-        }
-        if law.condition.is_some()
-            || !law.scope.lifecycle_states.is_empty()
-            || !law.scope.commitments.is_empty()
-            || (!cancellation_proved && (!rule.exceptions.is_empty() || !law.exceptions.is_empty()))
-            || !rule.defeated_by.is_empty()
-        {
-            return Err(R::UnsupportedActivation);
-        }
-        if !matches!(law.response, LawResponse::Predicate { .. }) {
-            return Err(R::UnsupportedResponse);
-        }
-        if within.trigger.trim().is_empty() || within.accountable.trim().is_empty() {
-            return Err(R::InvalidBinding);
-        }
+        check_within_rules(within, rule, cancellation_proved)?;
     }
     let declared = exception_home(rule).ok_or(R::ExceptionHome)?;
     let mut exceptions = std::collections::BTreeSet::new();
@@ -475,16 +367,27 @@ fn check(
     if !declared.is_empty() && matches!(law.response, LawResponse::Invariant { .. }) {
         return Err(R::ExceptionResponse);
     }
-    let cancel = within.and_then(|(w, _millis)| w.cancel.as_ref());
+    if let Some(cancel) = within.and_then(|(w, _millis)| w.cancel.as_ref()) {
+        check_input_core_program(cancel, env)?;
+    }
     for predicate in law
         .condition
         .iter()
         .chain(response)
-        .chain(cancel)
         .chain(declared.iter().map(|e| &e.condition))
     {
-        let expression = Expression::compile(&predicate.0).map_err(|_error| R::PredicateType)?;
-        check_expression(&expression, env, &Type::Bool).map_err(|_error| R::PredicateType)?;
+        if env.record(law.subject.as_str()).is_some() {
+            crate::law_core::admit_law_program(
+                predicate,
+                env,
+                law.subject.as_str(),
+                &law.settings,
+                false,
+            )
+            .map_err(|_error| R::PredicateType)?;
+        } else {
+            check_input_core_program(predicate, env)?;
+        }
     }
     Ok(())
 }
@@ -576,30 +479,17 @@ pub fn lower_declared_order(
             excepted: BTreeSet::new(),
         })
         .collect();
+    let admitted_response = crate::lifecycle_guard::admit(response).map_err(Unknown::Expression)?;
+    let admitted_rules = admit_order_predicates(rules)?;
     for (context, input) in domain.values.into_iter().enumerate() {
-        let runtime: norn_ir::RuntimeValue = serde_json::from_value(input)
-            .map_err(|error| Unknown::Expression(error.to_string()))?;
-        let value = norn_expr::Value::try_from(&runtime)
-            .map_err(|error| Unknown::Expression(error.to_string()))?;
-        normative_boolean(&response.0, &value)?;
-        for (rule, norm) in rules.iter().zip(&mut norms) {
-            let applicable = rule.law.condition.as_ref().map_or(Ok(true), |condition| {
-                normative_boolean(&condition.0, &value)
-            })?;
-            let declared = exception_home(rule).ok_or_else(invalid)?;
-            let matched = declared
-                .iter()
-                .map(|exception| normative_boolean(&exception.condition.0, &value))
-                .collect::<Result<Vec<_>, _>>()?;
-            let (excepted, _applied) =
-                crate::law_exceptions::fold(&rule.law.id, declared, &matched);
-            if applicable {
-                norm.applicable.insert(context);
-                if excepted {
-                    norm.excepted.insert(context);
-                }
-            }
-        }
+        ground_order_context(
+            context,
+            input,
+            &admitted_response,
+            rules,
+            &admitted_rules,
+            &mut norms,
+        )?;
     }
     Ok(LoweredNormOrder {
         norms,
@@ -609,20 +499,85 @@ pub fn lower_declared_order(
     })
 }
 
-fn normative_boolean(
-    expression: &str,
-    context: &norn_expr::Value,
-) -> Result<bool, crate::table_analysis::Unknown> {
-    match crate::finite::expression(expression, context)? {
-        norn_expr::Value::Bool(value) => Ok(value),
-        norn_expr::Value::Null
-        | norn_expr::Value::Number(_)
-        | norn_expr::Value::String(_)
-        | norn_expr::Value::Array(_)
-        | norn_expr::Value::Object(_) => Err(crate::table_analysis::Unknown::Expression(
-            "normative predicate is not Boolean".into(),
-        )),
+type AdmittedRulePredicates<'a> = (
+    Option<norn_core::AdmittedCore>,
+    &'a [norn_ir::LawException],
+    Vec<norn_core::AdmittedCore>,
+);
+
+fn admit_order_predicates(
+    rules: &[DeonticRule],
+) -> Result<Vec<AdmittedRulePredicates<'_>>, crate::table_analysis::Unknown> {
+    use crate::table_analysis::Unknown;
+    let invalid = || Unknown::Expression("invalid normative source or binding".into());
+    let mut admitted_rules = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let cond = rule
+            .law
+            .condition
+            .as_ref()
+            .map(crate::lifecycle_guard::admit)
+            .transpose()
+            .map_err(Unknown::Expression)?;
+        let declared = exception_home(rule).ok_or_else(invalid)?;
+        let excs = declared
+            .iter()
+            .map(|exception| crate::lifecycle_guard::admit(&exception.condition))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Unknown::Expression)?;
+        admitted_rules.push((cond, declared, excs));
     }
+    Ok(admitted_rules)
+}
+
+fn ground_order_context(
+    context: usize,
+    input: serde_json::Value,
+    admitted_response: &norn_core::AdmittedCore,
+    rules: &[DeonticRule],
+    admitted_rules: &[AdmittedRulePredicates<'_>],
+    norms: &mut [crate::norm_precedence::GroundedNorm],
+) -> Result<(), crate::table_analysis::Unknown> {
+    use crate::table_analysis::Unknown;
+    let runtime: norn_ir::RuntimeValue =
+        serde_json::from_value(input).map_err(|error| Unknown::Expression(error.to_string()))?;
+    let norn_ir::RuntimeValue::Object(root_map) = &runtime else {
+        return Err(Unknown::Expression(
+            "normative context must be an object".into(),
+        ));
+    };
+    let Some(norn_ir::RuntimeValue::Object(self_row)) = root_map.get("self") else {
+        return Err(Unknown::Expression(
+            "normative context must bind `self` as an object".into(),
+        ));
+    };
+    normative_boolean(admitted_response, self_row)?;
+    for ((rule, norm), (cond, declared, excs)) in rules.iter().zip(norms).zip(admitted_rules) {
+        let applicable = cond
+            .as_ref()
+            .map_or(Ok(true), |condition| normative_boolean(condition, self_row))?;
+        let matched = excs
+            .iter()
+            .map(|exception| normative_boolean(exception, self_row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (excepted, _applied) = crate::law_exceptions::fold(&rule.law.id, declared, &matched);
+        if applicable {
+            norm.applicable.insert(context);
+            if excepted {
+                norm.excepted.insert(context);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normative_boolean(
+    core: &norn_core::AdmittedCore,
+    row: &norn_ir::RuntimeObject,
+) -> Result<bool, crate::table_analysis::Unknown> {
+    let mut work = crate::law_core::LAW_CORE_BUDGET;
+    crate::lifecycle_guard::evaluate_admitted_runtime_row(core, row, &mut work)
+        .map_err(crate::table_analysis::Unknown::Expression)
 }
 
 fn normative_binding(rule: &DeonticRule, first: &DeonticRule) -> bool {

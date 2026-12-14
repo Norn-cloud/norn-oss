@@ -3,7 +3,7 @@
 //!
 //! Each source connection holds at most one active lease in `_norn_source_lease`
 //! with a strictly monotonic fencing `generation`. Page capture
-//! ([`crate::CellStore::capture_source_page`]) verifies the active lease, checks
+//! ([`crate::HostStore::capture_source_page`]) verifies the active lease, checks
 //! the expected previous cursor in `_norn_source_cursor` and recorded digests
 //! in `_norn_source_pending` (admitting exact full-page idempotent duplicate
 //! deliveries—including nonterminal cursor pages—without creating fresh inbox
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
-use crate::read::StoreReader;
-use crate::store::CellStore;
+use crate::read::HostReader;
+use crate::store::HostStore;
 
 /// Durable source-sync lease table (one row per connection; monotonic `generation`).
 pub(crate) const SOURCE_LEASE: &str = "_norn_source_lease";
@@ -624,7 +624,7 @@ pub(crate) fn commit_cursor_in_tx<E: SqlEngine>(
     Ok(())
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Acquire or take over an expired durable sync lease for `connection_id`
     /// with a strictly monotonic fencing `generation`.
     ///
@@ -890,7 +890,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Current durable lease row for `connection_id`, if any.
     ///
     /// # Errors

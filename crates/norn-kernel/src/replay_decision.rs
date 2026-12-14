@@ -1,8 +1,7 @@
 //! K6 idempotency replay decision, the pure core of `action_commit::replay`.
 //!
-//! This file compiles standalone (core only): Charon extracts it with
-//! `--start-from` and `verification/kernel-proof-v1/Binding` proves it. Record
-//! decoding and the callers' early return stay glue in `action_commit`.
+//! Verus checks slot classification and disposition given an identity comparison.
+//! Decoding, equality and the caller's early return remain outside the proof.
 
 #![deny(clippy::default_numeric_fallback)]
 
@@ -97,6 +96,7 @@ pub(crate) const fn classify_replay_slot(version: u64, has_values: bool) -> Repl
 }
 
 /// What an idempotency key holds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Recorded<R> {
     /// Nothing was committed under the key.
     Empty,
@@ -107,6 +107,7 @@ pub(crate) enum Recorded<R> {
 }
 
 /// What a repeated idempotency key decides.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum ReplayDecision<R> {
     /// Nothing was committed under the key: run the call.
     Fresh,
@@ -118,15 +119,43 @@ pub(crate) enum ReplayDecision<R> {
 
 /// Decide a call against what its idempotency key holds.
 pub(crate) fn decide_replay<R: RecordedCall>(recorded: Recorded<R>, call: &R) -> ReplayDecision<R> {
+    let same = matches!(&recorded, Recorded::Record(record) if record.same_call(call));
+    disposition(recorded, same)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn replay_result<R>(slot: Recorded<R>, same: bool, result: ReplayDecision<R>) -> bool {
+        match slot {
+            Recorded::Empty => result == ReplayDecision::Fresh,
+            Recorded::Unreadable => result == ReplayDecision::Conflict,
+            Recorded::Record(record) => if same {
+                result == ReplayDecision::Replay(record)
+            } else {
+                result == ReplayDecision::Conflict
+            },
+        }
+    }
+
+    #[verifier::verify]
+    proof fn fresh_iff_vacant<R>(slot: Recorded<R>, same: bool)
+        ensures replay_result(slot, same, ReplayDecision::Fresh) <==> slot == Recorded::Empty,
+    {
+        match slot {
+            Recorded::Empty => {},
+            Recorded::Record(_) => {},
+            Recorded::Unreadable => {},
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    replay_result(recorded, same, r),
+))]
+fn disposition<R>(recorded: Recorded<R>, same: bool) -> ReplayDecision<R> {
     match recorded {
         Recorded::Empty => ReplayDecision::Fresh,
-        Recorded::Record(record) => {
-            if record.same_call(call) {
-                ReplayDecision::Replay(record)
-            } else {
-                ReplayDecision::Conflict
-            }
-        }
-        Recorded::Unreadable => ReplayDecision::Conflict,
+        Recorded::Record(record) if same => ReplayDecision::Replay(record),
+        Recorded::Record(_) | Recorded::Unreadable => ReplayDecision::Conflict,
     }
 }

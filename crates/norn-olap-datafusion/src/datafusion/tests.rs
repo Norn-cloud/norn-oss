@@ -59,10 +59,10 @@ fn staging_is_empty(dir: &std::path::Path) -> bool {
     std::fs::read_dir(staging).map_or(true, |mut entries| entries.next().is_none())
 }
 
-fn a_cell_past_its_bound_refuses_and_leaves_nothing_staged() {
+fn a_cell_past_its_bound_refuses_and_leaves_nothing_staged(size: usize) {
     let (dir, engine) = engine("8MB");
     let mut csv = b"text\n".to_vec();
-    csv.extend(std::iter::repeat_n(b'w', 3 << 20));
+    csv.extend(std::iter::repeat_n(b'w', size));
     csv.push(b'\n');
     let (path, request) = source(&engine, &csv, FileFormat::Csv);
     let refused = engine
@@ -108,12 +108,8 @@ fn held_landing(
 fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     let (dir, mut engine) = engine("64MB");
     for landing in 0..16 {
-        assert_eq!(
-            held_landing(&engine, landing)
-                .expect("residue")
-                .residue_total,
-            1
-        );
+        let result = held_landing(&engine, landing).expect("residue");
+        assert_eq!(result.residue_total, 1);
     }
     assert_eq!(held_landing(&engine, 16).expect_err("17th").code, EXHAUSTED);
     let scratch = dir.path().join("t").join(tenant().as_str()).join("scratch");
@@ -124,20 +120,33 @@ fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     assert_eq!(count(), 1, "the expired landings' directories are removed");
 }
 
-/// N6.5: an instant filter over a keyless value satisfies neither eq nor ne.
 #[test]
-fn a_keyless_instant_satisfies_no_filter_negated_or_not() {
-    use super::query::{Typed, TypedFilter, filters_hold};
-    use super::values::Cell;
-    let keyless = [Cell::Text("2024-01-01".into())];
-    for negate in [false, true] {
-        let f = TypedFilter {
-            index: 0,
-            negate,
-            test: Typed::Instant(0, 0),
-        };
-        assert_eq!(filters_hold(&[f], &keyless), (false, false));
-    }
+fn load_bounds_and_keyless_filters() {
+    norn_testkit::assert_hegel(3, |tc| {
+        use super::query::{Typed, TypedFilter, filters_hold};
+        use super::values::Cell;
+        use norn_testkit::hegel::generators as gs;
+        let day = tc.draw(gs::integers::<u8>().min_value(1).max_value(28));
+        let size = tc.draw(
+            gs::integers::<usize>()
+                .min_value(3_145_728)
+                .max_value(4_194_303),
+        );
+        let keyless = [Cell::Text(format!("2024-01-{day:02}"))];
+        for negate in [false, true] {
+            let f = TypedFilter {
+                index: 0,
+                negate,
+                test: Typed::Instant(0, 0),
+            };
+            assert_eq!(filters_hold(&[f], &keyless), (false, false));
+        }
+        a_cell_past_its_bound_refuses_and_leaves_nothing_staged(size);
+        a_footer_past_its_bound_refuses_before_it_is_parsed();
+        landings_are_bounded_and_idle_ones_expire_with_their_files();
+        a_parquet_source_decodes_only_declared_columns_as_dictionary_views();
+        wide_parquet_rows_load_in_batches_their_size_allows();
+    });
 }
 
 /// Blocker R2: a Parquet source decodes only its declared columns, and a
@@ -145,29 +154,16 @@ fn a_keyless_instant_satisfies_no_filter_negated_or_not() {
 /// undeclared 32 MiB column and a 32 KiB value repeated 1,024 times load
 /// under a 16 MiB chunk bound.
 fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
-    use std::sync::Arc;
-
-    use datafusion::arrow::array::{ArrayRef, StringArray};
-    use datafusion::arrow::datatypes::{DataType, Field, Schema};
-    use datafusion::arrow::record_batch::RecordBatch;
-
+    use super::tests_bounds::array_ref;
+    use datafusion::arrow::{array::StringArray, record_batch::RecordBatch};
     let (_dir, engine) = engine("64MB");
     let wide = "w".repeat(32 << 10);
-    let distinct: Vec<String> = (0..1024_u32)
-        .map(|i| format!("{i:08}{}", "u".repeat(32 << 10)))
-        .collect();
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("undeclared", DataType::Utf8, true),
-        Field::new("text", DataType::Utf8, true),
-    ]));
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from_iter_values(distinct.iter())),
-        Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-            wide.as_str(),
-            1024,
-        ))),
-    ];
-    let batch = RecordBatch::try_new(schema, columns).expect("batch");
+    let distinct = (0..1024_u32).map(|i| format!("{i:08}{}", "u".repeat(32 << 10)));
+    let repeated = std::iter::repeat_n(wide.as_str(), 1024);
+    let extra = array_ref(StringArray::from_iter_values(distinct));
+    let text = array_ref(StringArray::from_iter_values(repeated));
+    let columns = [("undeclared", extra, true), ("text", text, true)];
+    let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("batch");
     let bytes = super::tests_bounds::parquet(&batch, WriterProperties::default());
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
     let loaded = engine.load(&request, &path).expect("a bounded load");
@@ -189,74 +185,74 @@ fn wide_parquet_rows_load_in_batches_their_size_allows() {
     assert_eq!((loaded.rows, loaded.rejected), (300, 0));
 }
 
-/// R3 (N5): held parts merge in key order with ties preserved.
-fn held_parts_merge_in_key_order_with_ties() {
-    use super::columnar::{self, Sink};
-    use super::files::{Caps, Meter};
-    use super::laws::HeldRow;
-    use super::staging::{held_schema, write_held};
-    let dir = tempfile::tempdir().expect("dir");
-    let table = table();
-    let held = |row: u64, rule: Option<&str>, reason: &str| HeldRow {
-        row,
-        reason: reason.into(),
-        rule: rule.map(str::to_owned),
-        holds: true,
-        values: vec![Some(format!("{row}-{reason}"))],
-    };
-    let parts = [
-        vec![held(1, None, "bulk.required"), held(3, Some("r1"), "l")],
-        vec![held(1, Some("r1"), "l"), held(2, None, "bulk.not_date")],
-        vec![held(1, Some("r1"), "l"), held(3, Some("r0"), "a")],
-    ];
-    let mut paths = Vec::new();
-    for (at, rows) in parts.iter().enumerate() {
-        let path = dir.path().join(format!("part-{at}.parquet"));
-        let mut sink = Sink::create(&path, &held_schema(&table)).expect("part");
-        write_held(&mut sink, &table, rows).expect("rows");
-        sink.finish().expect("finish");
-        paths.push(path);
-    }
-    let out = dir.path().join("held.parquet");
-    let mut sink = Sink::create(&out, &held_schema(&table)).expect("out");
-    let meter = Meter::new(Caps::of(1 << 20));
-    super::merge::merge_held(&table, &paths, &meter, &mut sink).expect("merge");
-    assert_eq!(sink.finish().expect("finish"), 6);
-    let file = std::fs::File::open(&out).expect("open");
-    let b =
-        parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).expect("r");
-    let mut keys = Vec::new();
-    for batch in b.build().expect("build") {
-        let batch = batch.expect("batch");
-        let rows = columnar::system(&batch, ":row", columnar::u64_at).expect("rows");
-        let rules = columnar::system(&batch, ":rule", columnar::text_at).expect("rules");
-        let reasons = columnar::system(&batch, ":reason", columnar::text_at).expect("reasons");
-        keys.extend(
-            rows.into_iter()
-                .zip(rules)
-                .zip(reasons)
-                .map(|((r, u), s)| (r, u, s)),
-        );
-    }
-    let mut sorted = keys.clone();
-    sorted.sort();
-    assert_eq!((keys.len(), keys), (6, sorted));
-}
-
 #[test]
-fn datafusion_core_cases() {
-    let cases: [fn(); 6] = [
-        a_cell_past_its_bound_refuses_and_leaves_nothing_staged,
-        a_footer_past_its_bound_refuses_before_it_is_parsed,
-        landings_are_bounded_and_idle_ones_expire_with_their_files,
-        a_parquet_source_decodes_only_declared_columns_as_dictionary_views,
-        wide_parquet_rows_load_in_batches_their_size_allows,
-        held_parts_merge_in_key_order_with_ties,
-    ];
-    let mut ran = 0_usize;
-    for case in cases {
-        case();
-        ran += 1;
-    }
-    assert_eq!(ran, cases.len());
+fn held_merge_matches_in_memory_sort() {
+    norn_testkit::assert_hegel(6, |tc| {
+        use super::columnar::{self, Sink};
+        use super::files::{Caps, Meter};
+        use super::laws::HeldRow;
+        use super::staging::{held_schema, write_held};
+        use norn_testkit::hegel::generators as gs;
+        let parts = tc.draw(
+            gs::vecs(
+                gs::vecs(gs::tuples!(
+                    gs::integers::<u64>().min_value(1).max_value(4),
+                    gs::optional(gs::from_regex("r[0-2]")),
+                    gs::from_regex("[a-c]")
+                ))
+                .min_size(1)
+                .max_size(11),
+            )
+            .min_size(2)
+            .max_size(5),
+        );
+        let dir = tempfile::tempdir().expect("dir");
+        let table = table();
+        let mut expected = Vec::new();
+        let mut paths = Vec::new();
+        for (at, rows) in parts.iter().enumerate() {
+            let path = dir.path().join(format!("part-{at}.parquet"));
+            let mut sink = Sink::create(&path, &held_schema(&table)).expect("part");
+            let mut part = rows.clone();
+            part.sort();
+            let held = part
+                .into_iter()
+                .map(|(row, rule, reason)| {
+                    expected.push((Some(row), rule.clone(), Some(reason.clone())));
+                    HeldRow {
+                        row,
+                        rule,
+                        reason,
+                        holds: true,
+                        values: vec![Some(row.to_string())],
+                    }
+                })
+                .collect::<Vec<_>>();
+            write_held(&mut sink, &table, &held).expect("rows");
+            sink.finish().expect("finish");
+            paths.push(path);
+        }
+        let out = dir.path().join("held.parquet");
+        let mut sink = Sink::create(&out, &held_schema(&table)).expect("out");
+        let meter = Meter::new(Caps::of(1 << 20));
+        super::merge::merge_held(&table, &paths, &meter, &mut sink).expect("merge");
+        assert_eq!(
+            sink.finish().expect("finish"),
+            u64::try_from(expected.len()).expect("count")
+        );
+        let file = std::fs::File::open(&out).expect("open");
+        let b = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+            .expect("r");
+        let mut keys = Vec::new();
+        for batch in b.build().expect("build") {
+            let batch = batch.expect("batch");
+            let rows = columnar::system(&batch, ":row", columnar::u64_at).expect("rows");
+            let rules = columnar::system(&batch, ":rule", columnar::text_at).expect("rules");
+            let reasons = columnar::system(&batch, ":reason", columnar::text_at).expect("reasons");
+            let pairs = rows.into_iter().zip(rules);
+            keys.extend(pairs.zip(reasons).map(|((r, u), s)| (r, u, s)));
+        }
+        expected.sort();
+        assert_eq!(keys, expected);
+    });
 }

@@ -8,7 +8,7 @@ use super::{
     DisclosureError, DisclosureRole, MarkingCatalog, catalog, label,
 };
 use crate::engine::SqlEngine;
-use crate::{CellError, CellStore, MAIN_WORLD, ObjectRecord, StoreReader};
+use crate::{CellError, HostReader, HostStore, MAIN_WORLD, ObjectRecord};
 
 const SCAN_PAGE: usize = 128;
 
@@ -17,16 +17,61 @@ const SCAN_PAGE: usize = 128;
 /// Filters, limits and cursors operate on the disclosed view. The projection
 /// omits withheld fields and never includes raw version or ledger counters.
 pub struct GovernedReadView<'a, E: SqlEngine = crate::engine::DefaultEngine> {
-    store: &'a CellStore<E>,
+    store: &'a HostStore<E>,
     authority: &'a CallerAuthority,
 }
 
-impl<E: SqlEngine> CellStore<E> {
-    /// Borrow the Cell's classification and disclosure boundary.
+/// A caller-facing borrow of a single Cell. Only the host owns storage,
+/// issues authority, and can inspect unprojected records. Pass this handle
+/// to consumers that should see only disclosed data.
+///
+/// ```
+/// use norn_cell::{CellStore, disclosure::*};
+/// fn inspect(store: CellStore<'_>, auth: &CallerAuthority) -> Result<(), DisclosureError> {
+///     let view = store.read(auth);
+///     let _: Option<DisclosedObject> = view.object("Item", "1")?;
+///     let _: Vec<DisclosedRow> = view.list("Item", None, 10)?;
+///     let _: DisclosedExportBatch = view.export("Item", None, 10)?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// fn unscoped(store: norn_cell::CellStore<'_>) {
+///     let _ = store.read();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn elevate(store: norn_cell::CellStore<'_>, grants: norn_cell::disclosure::AuthorityGrants) {
+///     let _ = store.issue_caller_authority(grants);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn raw(store: norn_cell::CellStore<'_>, auth: &norn_cell::disclosure::CallerAuthority) {
+///     let _: Option<norn_cell::ObjectRecord> = store.read(auth).object("Item", "1").unwrap();
+/// }
+/// ```
+pub struct CellStore<'a, E: SqlEngine = crate::engine::DefaultEngine>(&'a HostStore<E>);
+
+impl<E: SqlEngine> HostStore<E> {
+    /// Lend only the disclosure boundary to a caller.
     #[must_use]
-    pub const fn governed<'a>(&'a self, authority: &'a CallerAuthority) -> GovernedReadView<'a, E> {
+    pub const fn caller_store(&self) -> CellStore<'_, E> {
+        CellStore(self)
+    }
+}
+
+impl<'store, E: SqlEngine> CellStore<'store, E> {
+    /// Bind reads to the caller. Each operation checks its own role and scope.
+    #[must_use]
+    pub const fn read<'a>(&self, authority: &'a CallerAuthority) -> GovernedReadView<'a, E>
+    where
+        'store: 'a,
+    {
         GovernedReadView {
-            store: self,
+            store: self.0,
             authority,
         }
     }
@@ -158,7 +203,7 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
 }
 
 struct Projection<'a, E: SqlEngine> {
-    reader: StoreReader<'a, E>,
+    reader: HostReader<'a, E>,
     catalog: Arc<MarkingCatalog>,
     authority: &'a CallerAuthority,
     role: DisclosureRole,

@@ -568,7 +568,7 @@
         ],
         "mapping": "partial",
         "mappingEvidence": [
-          "crates/norn-checker/tests/quantity_unit_ontology_pack.rs",
+          "crates/norn-checker/tests/ontology_registry.rs",
           "registry/core/artifacts/std.value_types.entity.json"
         ],
         "importerIssue": null

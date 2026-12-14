@@ -1,7 +1,4 @@
-//! End-to-end checked v2 connector-to-Function binding, in-process HTTP
-//! deduplication, crash recovery across perform/record/commit boundaries,
-//! single-use receipt consumption, and mismatch/unqualified-provider fencing.
-
+use crate::hegel_support::{assert_hegel, draw};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -189,13 +186,13 @@ fn build_pack() -> Result<Pack, Box<dyn Error>> {
         decode_artifact_json(&json!({"artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": kind, "lifecycle": "draft", "name": name, "namespace": "order", "payload": payload, "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "org_demo", "environmentId": "dev"}, "version": "1.0.0"})).map_err(|diags| format!("{diags:?}").into())
     };
     let order_obj = json!({"name": ORDER, "identity": [{"name": "primary", "properties": ["order_id"]}], "properties": [{"id": "order_id", "type": {"kind": "text"}}, {"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": "dispatched"}, {"value": "confirmed"}]}, "default": "draft"}, {"id": "receipt_digest", "type": {"kind": "text"}, "constraints": {"nullable": true}}, {"id": "charge_id", "type": {"kind": "text"}, "constraints": {"nullable": true}}], "lifecycles": [{"property": "status", "initial": ["draft"], "terminal": ["confirmed"], "transitions": [{"id": "dispatch", "from": ["draft"], "to": "dispatched"}, {"id": "confirm", "from": ["dispatched"], "to": "confirmed"}]}]});
-    let entity = env("order.Order.entity", "entity", "Order", json!({"entityVersion": "2.0", "objectType": order_obj, "extensions": {ext: {"object": {"name": ORDER, "version": "1.0.0", "properties": {"order_id": {"type": {"kind": "text", "maxBytes": 64}}, "status": {"type": st}, "receipt_digest": {"type": {"kind": "text", "maxBytes": 128}}, "charge_id": {"type": {"kind": "text", "maxBytes": 64}}}, "invariants": []}}}}))?;
+    let entity = env("order.Order.entity", "entity", "Order", json!({"entityVersion": "2.0", "objectType": order_obj, "extensions": {ext: {"object": {"name": ORDER, "version": "1.0.0", "properties": {"order_id": {"type": {"kind": "text", "maxBytes": 64}}, "status": {"type": st}, "receipt_digest": {"type": {"kind": "text", "maxBytes": 128}}, "charge_id": {"type": {"kind": "text", "maxBytes": 64}}}}}}}))?;
     let conn = env("order.payments.connector", "connector", "payments", json!({"auth": {"authId": "pay_key", "kind": "api_key", "name": "Authorization", "placement": "header", "prefix": "Bearer ", "secretRef": "secrets.pay"}, "connectorVersion": "0.1", "mappings": [{"externalSource": "pay", "kind": "external_id", "resourceId": "charges", "sourcePath": "/id", "targetObjectKind": ORDER}], "resources": [{"cursorParam": "after", "endpoint": "/charges", "itemsPath": "/data", "kind": "cursor", "missingItemsIsEmpty": true, "nextCursorPath": "/data/0/id", "resourceId": "charges"}], "extensions": {TOOL_EFFECT_EXTENSION: {"bindings": [{"id": "charge_idem", "effect": {"kind": "command", "providerKey": "idempotencyKey"}, "inputSchema": {"type": "object", "properties": {"idempotencyKey": {"type": "string"}}}}, {"id": "charge_status", "effect": {"kind": "query"}}, {"id": "charge_none", "effect": {"kind": "command", "reconcile": "charge_status"}, "inputSchema": {"type": "object", "properties": {}}}]}}}))?;
-    let cst = |id: &str, val: &str| json!({"ruleId": id, "ruleVersion": "3", "body": format!("\"{val}\""), "params": {}, "output": st, "slice": [], "program": {"params": [], "body": {"result": 0, "lets": [{"id": 0, "ty": st, "op": {"kind": "const", "value": {"kind": "enum", "value": val}}}]}}});
+    let cst = |id: &str, val: &str| json!({"ruleId": id, "ruleVersion": "3", "params": {}, "output": st, "slice": [], "program": {"params": [], "body": {"result": 0, "lets": [{"id": 0, "ty": st, "op": {"kind": "const", "value": {"kind": "enum", "value": val}}}]}}});
     let mk_disp = |aid: &str, dedup: &str, tool: &str| json!({"actionId": aid, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": ORDER, "change": "modified"}], "extensions": {ext: {"action": {"contract": {"actionId": aid, "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": ORDER}]}, "inputSchema": {}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": ORDER, "property": "status", "rule": cst(&format!("{aid}.status"), "dispatched")}], "commands": [{"connector": "order.payments.connector", "operation": "create", "doctype": "Charge", "fields": {"order": "ids.order"}, "functionBinding": {"manifestDigest": m_ok.0, "executionProfile": prof.0, "receivingAction": "order.confirm", "authority": {"kind": "service", "id": AUTHORITY_ID}, "runBinding": "order", "dedupContract": dedup, "toolBinding": tool, "deadlineAfter": "PT1H", "freshness": "relevant_state", "pinBindings": ["order"], "retry": {"maxAttempts": 2, "maxCostUnits": 10}}}]}}}});
     let mk_conf = |aid: &str, m: &Digest| json!({"actionId": aid, "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true, "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "writes": [{"entityKind": ORDER, "change": "modified"}], "extensions": {ext: {"action": {"contract": {"actionId": aid, "actionVersion": "2", "bindings": [{"mode": "pin", "name": "order", "objectType": ORDER}]}, "inputSchema": {"receipt": {"kind": "text", "maxBytes": 128}}, "slice": [], "preconditions": [], "refusals": [], "scope": [], "writes": [{"binding": "order", "objectType": ORDER, "property": "status", "rule": cst(&format!("{aid}.status"), "confirmed")}], "acceptReceipt": {"binding": "order", "referenceField": "receipt", "manifestDigest": m.0, "digestProperty": "receipt_digest", "resultBindings": {"charge_id": "charge_id"}}}}}});
-    let (d_idem, d_none, c_ok, c_wr, c_wm) = (mk_disp("order.dispatch", "operationKeyIdempotent", "charge_idem"), mk_disp("order.dispatch_unqualified", "none", "charge_none"), mk_conf("order.confirm", &m_ok), mk_conf("order.wrong_receiver", &m_ok), mk_conf("order.wrong_manifest", &m_other));
-    let artifacts = vec![entity, conn, env("order.dispatch.action", "action", "dispatch", d_idem.clone())?, env("order.dispatch_unqualified.action", "action", "dispatch_unqualified", d_none.clone())?, env("order.confirm.action", "action", "confirm", c_ok.clone())?, env("order.wrong_receiver.action", "action", "wrong_receiver", c_wr.clone())?, env("order.wrong_manifest.action", "action", "wrong_manifest", c_wm.clone())?];
+    let (d_idem, d_none, c_ok, c_wr, c_mismatch) = (mk_disp("order.dispatch", "operationKeyIdempotent", "charge_idem"), mk_disp("order.dispatch_unqualified", "none", "charge_none"), mk_conf("order.confirm", &m_ok), mk_conf("order.wrong_receiver", &m_ok), mk_conf("order.wrong_manifest", &m_other));
+    let artifacts = vec![entity, conn, env("order.dispatch.action", "action", "dispatch", d_idem.clone())?, env("order.dispatch_unqualified.action", "action", "dispatch_unqualified", d_none.clone())?, env("order.confirm.action", "action", "confirm", c_ok.clone())?, env("order.wrong_receiver.action", "action", "wrong_receiver", c_wr.clone())?, env("order.wrong_manifest.action", "action", "wrong_manifest", c_mismatch.clone())?];
     let registry = BTreeSet::new();
     let errs: Vec<_> = check_artifact_set(&artifacts, &EntityArtifactSetContext { registry: &registry, base: &[], tenant: None }).into_iter().filter(norn_checker::Diagnostic::is_error).collect();
     assert!(errs.is_empty(), "pack must pass Ring-0 admission: {errs:?}");
@@ -203,7 +200,7 @@ fn build_pack() -> Result<Pack, Box<dyn Error>> {
     let mut defs = kernel_record_types_recording_claim_deltas();
     defs.push(function_command_record_type());
     defs.push(decode::<ObjectTypeDef>(order_obj)?);
-    Ok(Pack { model: Model::from_definitions(&defs, &[])?, policy, dispatch_idem: decode(d_idem)?, dispatch_none: decode(d_none)?, confirm: decode(c_ok)?, wrong_receiver: decode(c_wr)?, wrong_manifest: decode(c_wm)? })
+    Ok(Pack { model: Model::from_definitions(&defs, &[])?, policy, dispatch_idem: decode(d_idem)?, dispatch_none: decode(d_none)?, confirm: decode(c_ok)?, wrong_receiver: decode(c_wr)?, wrong_manifest: decode(c_mismatch)? })
 }
 
 #[rustfmt::skip]
@@ -224,8 +221,8 @@ fn seed_order(cell: &mut Sqlite, id: &str, status: &str) -> TestResult {
 #[rustfmt::skip]
 fn invoke_v2(cell: &mut Sqlite, pack: &Pack, action: &ActionRoot, aid: &str, key: &str, body: Value) -> Result<ActionOutcome, String> {
     let (types, authz, input) = (TypeCatalog::new(pack.model.object_types()), AllowV2(&pack.policy), serde_json::from_value::<JsonObject>(body).map_err(|e| e.to_string())?);
-    let call = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None } };
-    commit_action(cell, &types, &call, &authz).map_err(|r| if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &r { refusal.code.clone() } else { r.code().to_owned() })
+    let request = ActionCall { action, action_artifact_id: aid, action_version: "1.0.0", scope: BTreeMap::from([("orgId".to_owned(), "org_demo".to_owned()), ("environmentId".to_owned(), "dev".to_owned())]), actor: "user:ops".to_owned(), approved_intent: None, input, idempotency_key: key.to_owned(), object_type: None, trace: None, turn: DecisionTurn { id: format!("turn-{key}"), now: LogicalTime::from_millis(NOW_MS), world: World::Main, consumes: None } };
+    commit_action(cell, &types, &request, &authz).map_err(|r| if let norn_kernel::ActionRefusal::V2Domain { refusal, .. } = &r { refusal.code.clone() } else { r.code().to_owned() })
 }
 
 #[rustfmt::skip]
@@ -236,114 +233,126 @@ fn make_receipt(d: &DispatchedCommand, charge_id: &str) -> Result<FunctionReceip
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_crash_recovery_dedup_and_single_use_commit() -> TestResult {
-    let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
-    let path = dir.path().join("cell.sqlite");
-    let mut cell = open_cell(&path, &pack.model, true)?;
-    seed_order(&mut cell, "ord-1", "draft")?;
-    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "disp-1", json!({"ids": {"order": "ord-1"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
-    assert_eq!(cell.load(&FactKey::new(ORDER, "ord-1"))?.version, FactVersion(2));
+fn connector_function_crash_recovery_dedup_and_single_use_commit() {
+    assert_hegel(3, |tc| {
+        let key = draw(&tc, "key-[a-z]{1,14}");
+        let run = || -> TestResult {
+            let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
+            let path = dir.path().join("cell.sqlite");
+            let mut cell = open_cell(&path, &pack.model, true)?;
+            seed_order(&mut cell, "ord-1", "draft")?;
+            assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "disp-1", json!({"ids": {"order": "ord-1"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+            assert_eq!(cell.load(&FactKey::new(ORDER, "ord-1"))?.version, FactVersion(2));
 
-    let ClaimOutcome::Fresh(cmd0) = cell.claim_perform()? else { return Err("expected fresh gen-0 claim".into()); };
-    let (status0, reply0) = provider.post_charge(&cmd0.idempotency_key.0, r#"{"order":"ord-1"}"#)?;
-    assert_eq!((cmd0.generation, status0, reply0.get("charge_id").and_then(Value::as_str)), (Generation(0), 200, Some("chg-1")));
-    assert_eq!(provider.snapshot()?, (vec![cmd0.idempotency_key.0.clone()], 1));
-    drop(cell);
+            let ClaimOutcome::Fresh(cmd0) = cell.claim_perform()? else { return Err("expected fresh gen-0 claim".into()); };
+            let (status0, reply0) = provider.post_charge(&cmd0.idempotency_key.0, r#"{"order":"ord-1"}"#)?;
+            assert_eq!((cmd0.generation, status0, reply0.get("charge_id").and_then(Value::as_str)), (Generation(0), 200, Some("chg-1")));
+            assert_eq!(provider.snapshot()?, (vec![cmd0.idempotency_key.0.clone()], 1));
+            drop(cell);
 
-    let mut rec = open_cell(&path, &pack.model, true)?;
-    assert_eq!(rec.claim_perform()?, ClaimOutcome::OutcomeUnknown(cmd0.clone()));
-    assert!(matches!(rec.perform(), Err(CellError::PerformOutcomeUnknown { generation: 0, .. })));
-    let reissued = rec.reissue_idempotent_connector_command(&cmd0.id)?;
-    assert_eq!((reissued.generation, &reissued.idempotency_key), (Generation(1), &cmd0.idempotency_key));
-    let ClaimOutcome::Fresh(cmd1) = rec.claim_perform()? else { return Err("expected fresh gen-1 claim".into()); };
-    assert_eq!((cmd1.generation, &cmd1.idempotency_key), (Generation(1), &cmd0.idempotency_key));
-    let (status1, reply1) = provider.post_charge(&cmd1.idempotency_key.0, r#"{"order":"ord-1"}"#)?;
-    assert_eq!((status1, reply1.get("charge_id").and_then(Value::as_str)), (200, Some("chg-1")));
-    assert_eq!(provider.snapshot()?, (vec![cmd0.idempotency_key.0.clone(), cmd1.idempotency_key.0.clone()], 1));
+            let mut rec = open_cell(&path, &pack.model, true)?;
+            assert_eq!(rec.claim_perform()?, ClaimOutcome::OutcomeUnknown(cmd0.clone()));
+            assert!(matches!(rec.perform(), Err(CellError::PerformOutcomeUnknown { generation: 0, .. })));
+            let reissued = rec.reissue_idempotent_connector_command(&cmd0.id)?;
+            assert_eq!((reissued.generation, &reissued.idempotency_key), (Generation(1), &cmd0.idempotency_key));
+            let ClaimOutcome::Fresh(cmd1) = rec.claim_perform()? else { return Err("expected fresh gen-1 claim".into()); };
+            assert_eq!((cmd1.generation, &cmd1.idempotency_key), (Generation(1), &cmd0.idempotency_key));
+            let (status1, reply1) = provider.post_charge(&cmd1.idempotency_key.0, r#"{"order":"ord-1"}"#)?;
+            assert_eq!((status1, reply1.get("charge_id").and_then(Value::as_str)), (200, Some("chg-1")));
+            assert_eq!(provider.snapshot()?, (vec![cmd0.idempotency_key.0.clone(), cmd1.idempotency_key.0.clone()], 1));
 
-    let (dispatched0, _) = dispatched_from_command(&cmd0)?.ok_or("gen-0 binding")?;
-    let stale_receipt = make_receipt(&dispatched0, "chg-1")?;
-    let ok_pol = ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: true };
-    let checks = ResultChecks { authorizer: &ok_pol, validator: &ok_pol };
-    assert!(matches!(rec.retain_function_receipt(&dispatched0, &Completion { receipt: &stale_receipt, command: &cmd0.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &checks), Err(ReceiptIntakeError::NotPending)));
+            let (dispatched0, _) = dispatched_from_command(&cmd0)?.ok_or("gen-0 binding")?;
+            let stale_receipt = make_receipt(&dispatched0, "chg-1")?;
+            let ok_pol = ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: true };
+            let checks = ResultChecks { authorizer: &ok_pol, validator: &ok_pol };
+            assert!(matches!(rec.retain_function_receipt(&dispatched0, &Completion { receipt: &stale_receipt, command: &cmd0.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &checks), Err(ReceiptIntakeError::NotPending)));
 
-    let (dispatched1, binding1) = dispatched_from_command(&cmd1)?.ok_or("gen-1 binding")?;
-    assert_eq!(binding1.receiving_action, "order.confirm");
-    let receipt1 = make_receipt(&dispatched1, "chg-1")?;
-    assert!(rec.complete_perform(&cmd1, decode(serde_json::to_value(&receipt1)?)?)?.is_some());
-    drop(rec);
+            let (dispatched1, binding1) = dispatched_from_command(&cmd1)?.ok_or("gen-1 binding")?;
+            assert_eq!(binding1.receiving_action, "order.confirm");
+            let receipt1 = make_receipt(&dispatched1, "chg-1")?;
+            assert!(rec.complete_perform(&cmd1, decode(serde_json::to_value(&receipt1)?)?)?.is_some());
+            drop(rec);
 
-    let mut after_rec = open_cell(&path, &pack.model, true)?;
-    let ClaimOutcome::Recorded { command: redel, performed } = after_rec.claim_perform()? else { return Err("expected recorded gen-1 delivery".into()); };
-    assert_eq!((redel.generation, provider.snapshot()?.0.len()), (Generation(1), 2));
-    let rec_rcpt: FunctionReceipt = decode(serde_json::to_value(&performed.input)?)?;
-    let digest = after_rec.retain_function_receipt(&dispatched1, &Completion { receipt: &rec_rcpt, command: &cmd1.id, generation: Generation(1), authenticated_executor: Some(EXECUTOR) }, &checks)?;
+            let mut after_rec = open_cell(&path, &pack.model, true)?;
+            let ClaimOutcome::Recorded { command: redel, performed } = after_rec.claim_perform()? else { return Err("expected recorded gen-1 delivery".into()); };
+            assert_eq!((redel.generation, provider.snapshot()?.0.len()), (Generation(1), 2));
+            let rec_rcpt: FunctionReceipt = decode(serde_json::to_value(&performed.input)?)?;
+            let digest = after_rec.retain_function_receipt(&dispatched1, &Completion { receipt: &rec_rcpt, command: &cmd1.id, generation: Generation(1), authenticated_executor: Some(EXECUTOR) }, &checks)?;
 
-    let (before_commit, after_commit) = (dir.path().join("before.sqlite"), dir.path().join("after.sqlite"));
-    common::crash_image(&path, &before_commit);
-    let conf_in = json!({"ids": {"order": "ord-1"}, "input": {"receipt": digest.0}});
-    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-1", conf_in.clone()), Ok(ActionOutcome::Committed { .. })));
-    assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-1", conf_in.clone()), Ok(ActionOutcome::Replayed { .. })));
-    assert_eq!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-2", conf_in.clone()).err().as_deref(), Some("action.receipt_replayed"));
-    let row = after_rec.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?;
-    assert_eq!((row.get("status").and_then(RuntimeValue::as_str), row.get("charge_id").and_then(RuntimeValue::as_str), row.get("receipt_digest").and_then(RuntimeValue::as_str)), (Some("confirmed"), Some("chg-1"), Some(digest.0.as_str())));
-    common::crash_image(&path, &after_commit);
-    drop(after_rec);
+            let (before_commit, after_commit) = (dir.path().join("before.sqlite"), dir.path().join("after.sqlite"));
+            common::crash_image(&path, &before_commit);
+            let conf_in = json!({"ids": {"order": "ord-1"}, "input": {"receipt": digest.0}});
+            assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", key.as_str(), conf_in.clone()), Ok(ActionOutcome::Committed { .. })));
+            assert!(matches!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", key.as_str(), conf_in.clone()), Ok(ActionOutcome::Replayed { .. })));
+            assert_eq!(invoke_v2(&mut after_rec, &pack, &pack.confirm, "order.confirm.action", "conf-2", conf_in.clone()).err().as_deref(), Some("action.receipt_replayed"));
+            let row = after_rec.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?;
+            assert_eq!((row.get("status").and_then(RuntimeValue::as_str), row.get("charge_id").and_then(RuntimeValue::as_str), row.get("receipt_digest").and_then(RuntimeValue::as_str)), (Some("confirmed"), Some("chg-1"), Some(digest.0.as_str())));
+            common::crash_image(&path, &after_commit);
+            drop(after_rec);
 
-    for (img, want_status, key, expect_ok) in [(&before_commit, "dispatched", "conf-1", true), (&after_commit, "confirmed", "conf-3", false)] {
-        let mut rec_img = open_cell(img, &pack.model, true)?;
-        assert_eq!(rec_img.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?.get("status").and_then(RuntimeValue::as_str), Some(want_status));
-        let res = invoke_v2(&mut rec_img, &pack, &pack.confirm, "order.confirm.action", key, conf_in.clone());
-        if expect_ok { assert!(matches!(res, Ok(ActionOutcome::Committed { .. }))); } else { assert_eq!(res.err().as_deref(), Some("action.receipt_replayed")); }
-    }
-    Ok(())
+            for (img, want_status, key, expect_ok) in [(&before_commit, "dispatched", key.as_str(), true), (&after_commit, "confirmed", "conf-3", false)] {
+                let mut rec_img = open_cell(img, &pack.model, true)?;
+                assert_eq!(rec_img.load(&FactKey::new(ORDER, "ord-1"))?.values.ok_or("ord-1")?.get("status").and_then(RuntimeValue::as_str), Some(want_status));
+                let res = invoke_v2(&mut rec_img, &pack, &pack.confirm, "order.confirm.action", key, conf_in.clone());
+                if expect_ok { assert!(matches!(res, Ok(ActionOutcome::Committed { .. }))); } else { assert_eq!(res.err().as_deref(), Some("action.receipt_replayed")); }
+            }
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }
 
 #[test]
 #[rustfmt::skip]
-fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() -> TestResult {
-    let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
-    let u_path = dir.path().join("unqualified.sqlite");
-    let mut ucell = open_cell(&u_path, &pack.model, true)?;
-    seed_order(&mut ucell, "ord-u", "draft")?;
-    assert!(matches!(invoke_v2(&mut ucell, &pack, &pack.dispatch_none, "order.dispatch_unqualified.action", "u-1", json!({"ids": {"order": "ord-u"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
-    let ClaimOutcome::Fresh(u0) = ucell.claim_perform()? else { return Err("expected fresh unqualified claim".into()); };
-    assert_eq!(provider.post_charge(&u0.idempotency_key.0, r#"{"order":"ord-u"}"#)?.0, 200);
-    drop(ucell);
+fn connector_function_refuses_mismatches_and_fences_unqualified_unknown_outcomes() {
+    assert_hegel(3, |tc| {
+        let key = draw(&tc, "key-[a-z]{1,14}");
+        let run = || -> TestResult {
+            let (pack, provider, dir) = (build_pack()?, HttpProvider::start()?, tempfile::tempdir()?);
+            let u_path = dir.path().join("unqualified.sqlite");
+            let mut ucell = open_cell(&u_path, &pack.model, true)?;
+            seed_order(&mut ucell, "ord-u", "draft")?;
+            assert!(matches!(invoke_v2(&mut ucell, &pack, &pack.dispatch_none, "order.dispatch_unqualified.action", "u-1", json!({"ids": {"order": "ord-u"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+            let ClaimOutcome::Fresh(u0) = ucell.claim_perform()? else { return Err("expected fresh unqualified claim".into()); };
+            assert_eq!(provider.post_charge(&u0.idempotency_key.0, r#"{"order":"ord-u"}"#)?.0, 200);
+            drop(ucell);
 
-    let mut urec = open_cell(&u_path, &pack.model, true)?;
-    assert_eq!(urec.claim_perform()?, ClaimOutcome::OutcomeUnknown(u0.clone()));
-    assert!(matches!(urec.reissue_idempotent_connector_command(&u0.id), Err(CellError::OutboxLedgerRefused { refusal: OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 0 }, .. })));
-    assert!(matches!(urec.perform(), Err(CellError::PerformOutcomeUnknown { generation: 0, .. })));
-    assert_eq!(urec.claim_perform()?, ClaimOutcome::OutcomeUnknown(u0));
+            let mut urec = open_cell(&u_path, &pack.model, true)?;
+            assert_eq!(urec.claim_perform()?, ClaimOutcome::OutcomeUnknown(u0.clone()));
+            assert!(matches!(urec.reissue_idempotent_connector_command(&u0.id), Err(CellError::OutboxLedgerRefused { refusal: OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 0 }, .. })));
+            assert!(matches!(urec.perform(), Err(CellError::PerformOutcomeUnknown { generation: 0, .. })));
+            assert_eq!(urec.claim_perform()?, ClaimOutcome::OutcomeUnknown(u0));
 
-    let m_path = dir.path().join("mismatch.sqlite");
-    let mut cell = open_cell(&m_path, &pack.model, true)?;
-    seed_order(&mut cell, "ord-2", "draft")?;
-    seed_order(&mut cell, "ord-3", "draft")?;
-    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-1", json!({"ids": {"order": "ord-2"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
-    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-3", json!({"ids": {"order": "ord-3"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
-    let ClaimOutcome::Fresh(cmd) = cell.claim_perform()? else { return Err("expected fresh claim".into()); };
-    let (dispatched, _) = dispatched_from_command(&cmd)?.ok_or("binding")?;
-    let receipt = make_receipt(&dispatched, "chg-2")?;
-    assert!(cell.complete_perform(&cmd, decode(serde_json::to_value(&receipt)?)?)?.is_some());
+            let m_path = dir.path().join("mismatch.sqlite");
+            let mut cell = open_cell(&m_path, &pack.model, true)?;
+            seed_order(&mut cell, "ord-2", "draft")?;
+            seed_order(&mut cell, "ord-3", "draft")?;
+            assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", key.as_str(), json!({"ids": {"order": "ord-2"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+            assert!(matches!(invoke_v2(&mut cell, &pack, &pack.dispatch_idem, "order.dispatch.action", "m-3", json!({"ids": {"order": "ord-3"}, "input": {}})), Ok(ActionOutcome::Committed { .. })));
+            let ClaimOutcome::Fresh(cmd) = cell.claim_perform()? else { return Err("expected fresh claim".into()); };
+            let (dispatched, _) = dispatched_from_command(&cmd)?.ok_or("binding")?;
+            let receipt = make_receipt(&dispatched, "chg-2")?;
+            assert!(cell.complete_perform(&cmd, decode(serde_json::to_value(&receipt)?)?)?.is_some());
 
-    let (ok_p, deny_p) = (ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: true }, ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: false });
-    assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: None }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthenticated, .. })));
-    assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &deny_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthorized { .. }, .. })));
-    assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(1), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::BindingMismatch { .. }, .. })));
-    let digest = cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p })?;
+            let (ok_p, deny_p) = (ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: true }, ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: false });
+            assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: None }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthenticated, .. })));
+            assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &deny_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthorized { .. }, .. })));
+            assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(1), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::BindingMismatch { .. }, .. })));
+            let digest = cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p })?;
 
-    cell.set_result_authorizer(Some(Box::new(deny_p)));
-    assert_eq!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "auth-deny", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})).err().as_deref(), Some("action.receipt_not_accepted"));
-    cell.set_result_authorizer(Some(Box::new(ok_p)));
-    for (label, action, artifact, order_id, want) in [
-        ("manifest", &pack.wrong_manifest, "order.wrong_manifest.action", "ord-2", "action.receipt_unknown"),
-        ("receiver", &pack.wrong_receiver, "order.wrong_receiver.action", "ord-2", "action.receipt_binding_mismatch"),
-        ("target-run", &pack.confirm, "order.confirm.action", "ord-3", "action.receipt_run_mismatch"),
-    ] {
-        assert_eq!(invoke_v2(&mut cell, &pack, action, artifact, label, json!({"ids": {"order": order_id}, "input": {"receipt": digest.0}})).err().as_deref(), Some(want), "{label}");
-    }
-    assert!(matches!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "ok-confirm", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})), Ok(ActionOutcome::Committed { .. })));
-    Ok(())
+            cell.set_result_authorizer(Some(Box::new(deny_p)));
+            assert_eq!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "auth-deny", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})).err().as_deref(), Some("action.receipt_not_accepted"));
+            cell.set_result_authorizer(Some(Box::new(ok_p)));
+            for (label, action, artifact, order_id, want) in [
+                ("manifest", &pack.wrong_manifest, "order.wrong_manifest.action", "ord-2", "action.receipt_unknown"),
+                ("receiver", &pack.wrong_receiver, "order.wrong_receiver.action", "ord-2", "action.receipt_binding_mismatch"),
+                ("target-run", &pack.confirm, "order.confirm.action", "ord-3", "action.receipt_run_mismatch"),
+            ] {
+                assert_eq!(invoke_v2(&mut cell, &pack, action, artifact, label, json!({"ids": {"order": order_id}, "input": {"receipt": digest.0}})).err().as_deref(), Some(want), "{label}");
+            }
+            assert!(matches!(invoke_v2(&mut cell, &pack, &pack.confirm, "order.confirm.action", "ok-confirm", json!({"ids": {"order": "ord-2"}, "input": {"receipt": digest.0}})), Ok(ActionOutcome::Committed { .. })));
+            Ok(())
+        };
+        run().unwrap_or_else(|error| panic!("{error}"));
+    });
 }

@@ -16,7 +16,7 @@
 //!    the whole document with a stable [`AuthzCode`]. Only compiled policies
 //!    are admitted; there is no entry point for hand-written Cedar.
 //! 3. **Decide** ([`Pdp`]): the AND rule — capability grants
-//!    ([`CapabilityGrant`], compiled to Cedar with `norn-engine`'s exact-match
+//!    ([`CapabilityGrant`], compiled to Cedar with exact-match
 //!    semantics) ∧ the Biscuit slot ([`Delegation`]; any token denies until
 //!    Biscuit lands) ∧ the admitted [`ValidatedPolicySet`]. Any error
 //!    denies. The kernel calls it through `norn_kernel::authz`.
@@ -111,3 +111,10 @@ mod projected_tests;
 #[cfg(feature = "cedar")]
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}

@@ -1,3 +1,4 @@
+import { Data, Result } from "effect"
 /**
  * The legacy structural adapter and the shared implementation behind
  * the native Effect v4 entry point.
@@ -13,24 +14,22 @@ import type { EffectLike } from "./perform.ts"
 import type { DiffOptions, ForkOptions } from "./scenarios.ts"
 
 /** Tagged error raised in the Effect failure channel when the cell returns a `Refusal@2`. */
-export class NornRefusalError extends Error {
-  readonly _tag = "NornRefusal" as const
+export class NornRefusalError extends Data.TaggedError("NornRefusal")<{ message: string }> {
   readonly refusal: Refusal
 
   constructor(refusal: Refusal) {
-    super(`${refusal.code}: ${refusal.message}`)
+    super({ message: `${refusal.code}: ${refusal.message}` })
     this.name = "NornRefusalError"
     this.refusal = refusal
   }
 }
 
 /** Tagged error raised by `callReceipt` when an approval gate parks the call as `pending`. */
-export class NornPendingError extends Error {
-  readonly _tag = "NornPending" as const
+export class NornPendingError extends Data.TaggedError("NornPending")<{ message: string }> {
   readonly decision: PendingDecision
 
   constructor(decision: PendingDecision) {
-    super(`action pending approval (${decision.id})`)
+    super({ message: `action pending approval (${decision.id})` })
     this.name = "NornPendingError"
     this.decision = decision
   }
@@ -86,8 +85,10 @@ export interface EffectFileSuccess {
 }
 
 function asTransportError(error: unknown): NornUnavailable {
-  if (error instanceof NornUnavailable) return error
-  throw error
+  return Result.getOrThrowWith(Result.gen(function* () {
+    if (error instanceof NornUnavailable) return error
+    return yield* Result.fail(error)
+  }), error => error)
 }
 
 type Refused = { readonly kind: "refused" } & Refusal

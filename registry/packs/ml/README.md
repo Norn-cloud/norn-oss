@@ -21,16 +21,13 @@ pack holds what happens to a trained model:
   `ml.forecast.evaluate` v1 Function manifest digest. Derives
   `evaluation_receipt`, `evaluation_revision`, `metric_name`, `metric_value`,
   and `contracts_passed` exclusively from the host-authenticated receipt.
-- **ml.modelversion.promote**: the `promote` transition (`evaluated` →
-  `production`), guarded by the law `ml.promotion_policy` (invariant
-  `evaluated_on_pinned_dataset`): no version reaches production unless it
-  carries an authenticated evaluation receipt (`evaluation_receipt != null`),
-  its evaluation read the pinned dataset revision, and every contract held. A
-  failed guard refuses with `core.projection.publication_guard`
-  (ANALYSIS-PUBLISH-1: an evaluation on another revision than the pinned one
-  is temporal leakage). Separation of duties: `independentOf: ["registered_by"]`
-  (ACTOR-INDEPENDENT-1), so the principal who registered a version never
-  promotes it.
+- **ml.modelversion.promote** (`evaluated` → `production`) requires both
+  production invariants. Under `ml.promotion_policy`, `evaluated_on_pinned_dataset`
+  requires an authenticated receipt, the pinned revision and passing contracts.
+  `evaluated_artifact_matches_registered` checks the model hash and size.
+  Either guard can refuse with `core.projection.publication_guard`
+  (ANALYSIS-PUBLISH-1). The registrant cannot promote the model
+  (`independentOf: ["registered_by"]`, ACTOR-INDEPENDENT-1).
 - **ml.modelversion.retire**: the `retire` transition, under the same
   separation of duties.
 - **Sign-off**: `promote.approval.json` is an APPROVAL-1 definition. Installed
@@ -46,8 +43,8 @@ pack holds what happens to a trained model:
 - **ml.access**: members register, accept authenticated evaluation receipts,
   request promotion and record prediction batches; admins and owners retire.
 
-`sdks/python/models/run-demo.sh` (`e2e_promotion.py` and `e2e_apply.py`)
-requires host-retained evaluation receipts (`NORN_EVALUATION_RECEIPT_1` and
+`bun sdks/python/models/run-demo.ts` (`e2e_promotion.py`, `e2e_apply.py`)
+needs host-retained evaluation receipts (`NORN_EVALUATION_RECEIPT_1` and
 `NORN_EVALUATION_RECEIPT_10`; wiring supervisor receipt intake into
 `norn-dev-host` is tracked). The approval gate needs a hosted
 cell's roles (a dev host declares none); `crates/norn-cell-do/tests/ml_approval.rs`

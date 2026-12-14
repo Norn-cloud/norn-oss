@@ -1,6 +1,6 @@
 //! OBS-EVIDENCE-1: resolve source lineage only from independently committed bundle inputs.
 use crate::{
-    CellError, ObjectRecord, StoreReader,
+    CellError, HostReader, ObjectRecord,
     engine::{SqlEngine, params},
     mapping_bundle::MappingBundle,
     reactive::{BudgetedRead, DecodeBudget},
@@ -50,7 +50,7 @@ pub struct InstanceSourceProvenance {
 /// 1.3 MB.
 const TRACE_RECEIPT_ALLOWANCE: u64 = 2 * 1024 * 1024;
 
-impl<E: SqlEngine> StoreReader<'_, E> {
+impl<E: SqlEngine> HostReader<'_, E> {
     /// Resolve an immutable fact's consumed bundle under current host disclosure policy.
     /// The host must authorize source-provenance disclosure separately from numeric
     /// membership or canonical-value visibility. Call within its stable read snapshot.

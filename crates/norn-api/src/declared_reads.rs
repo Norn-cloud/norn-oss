@@ -146,11 +146,11 @@ fn is_role_only_rule(rule: &AccessRule) -> bool {
 
 fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&AccessRule]) -> bool {
     rule.all_of.iter().any(|cond| {
-        let AccessCondition::Role(role) = cond else {
+        let AccessCondition::Role(granted) = cond else {
             return false;
         };
-        !role.any_of.is_empty()
-            && role.any_of.iter().all(|role_name| {
+        !granted.any_of.is_empty()
+            && granted.any_of.iter().all(|role_name| {
                 unconditional.iter().any(|grant| {
                     grant
                         .scope

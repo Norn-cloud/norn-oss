@@ -24,6 +24,13 @@
 //!   [`ValidatedInputs::with_settings`] answer `ReadSetting`: the one version
 //!   active on the read date, else `None` for an optional binding and a
 //!   `SettingMissing` trap otherwise.
+//! - [`eval_with_budget`] runs [`eval`] under an effective fuel cap of
+//!   `core.budget().min(limit)`, stopping immediately with
+//!   [`EvalExit::OutOfFuel`] when a charge passes that cap.
+//! - [`eval_with_budget_in`] runs the same budgeted evaluation against a
+//!   caller-selected [`TimeZoneResolver`] with no fallback to
+//!   [`PinnedTzdb::v2025b`]; callers verify [`TimeZoneResolver::sha256`]
+//!   separately.
 //! - [`eval_elided`] runs the same evaluation but skips the declared-range
 //!   check of each integer binding an [`ElisionCertificate`](norn_ir::v2::core::ElisionCertificate)
 //!   names. Checks stay on by default: the certificate must be sealed to the
@@ -54,16 +61,32 @@ mod abs;
 mod check;
 mod eval;
 mod footprint;
+pub mod lower_core;
 mod num;
 mod ops;
 mod pat;
+pub mod persisted;
+pub mod scaled;
+pub mod scaled_alignment;
+pub mod scaled_policy;
+pub mod scaled_quotient;
 mod settings;
+mod tally;
+mod temporal;
+mod tokens;
+mod tzdb;
 mod value;
 
 pub use abs::Abs;
 pub use check::{AdmittedCore, CheckError, CoreEnv, ErrorCode, Totality, admit_core};
-pub use eval::{ContractError, EvalExit, EvalReport, ValidatedInputs, eval, eval_elided};
+pub use eval::{
+    ContractError, EvalExit, EvalReport, ValidatedInputs, eval, eval_elided, eval_with_budget,
+    eval_with_budget_in,
+};
 pub use footprint::{Footprints, ReadSet};
 pub use num::{MAX_MANTISSA, MAX_SCALE};
+pub use scaled::{QuotientRefusal, ScaledArithmetic, ScaledOp, ScaledRefusal};
 pub use settings::{SettingVersion, Settings};
+pub use temporal::{DstPolicy, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, resolve_local_timestamp};
+pub use tzdb::{PinnedTzdb, TZDB_RELEASE_2025B, TZDB_SHA256_2025B, TimeZoneResolver};
 pub use value::{Date, Dec, Value, add_months};

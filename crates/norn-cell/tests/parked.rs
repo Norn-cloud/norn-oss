@@ -1,8 +1,3 @@
-//! PARKED-1: a `norn.decision@1` perform waits outside the FIFO perform queue
-//! and completes out of order, at most once; every other command keeps strict
-//! FIFO order. P3: a parked result is recorded only by the commit that
-//! consumes it ([`Settlement::Record`]), so a result row exists iff its
-//! consuming commit does.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,6 +5,7 @@
     reason = "integration assertions"
 )]
 
+use crate::hegel_support::{Gen, TestCase, VecOf, With, cases, draw, gs};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -21,7 +17,6 @@ use norn_kernel::{
     CellCommit, CellHost, Command, CommandId, CommitError, Consumed, Effect, FactEvent,
     FreshnessPolicy, Generation, IdempotencyKey,
 };
-use norn_testkit::proptest::prelude::*;
 
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
@@ -29,7 +24,6 @@ fn text(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
 
-/// A flow's perform record, as the flow rule emits it.
 fn perform(function: &str, version: &str) -> JsonObject {
     BTreeMap::from([
         ("kind".to_owned(), text("perform")),
@@ -40,10 +34,6 @@ fn perform(function: &str, version: &str) -> JsonObject {
 
 fn decision() -> JsonObject {
     perform("norn.decision", "1")
-}
-
-fn question() -> JsonObject {
-    perform("norn.question", "1")
 }
 
 fn tool() -> JsonObject {
@@ -81,7 +71,6 @@ fn consume(cell: &mut Cell, id: &str) -> Result<(), CommitError<CellError>> {
     .map(|_| ())
 }
 
-/// Record `choice` as parked `id`'s result and consume it, in one commit.
 fn settle(
     cell: &mut Cell,
     id: &str,
@@ -130,21 +119,20 @@ fn open_at(path: &std::path::Path) -> Cell {
     .unwrap()
 }
 
-/// A file an engine before P3 wrote can hold a parked result recorded apart
-/// from its consuming commit; recovery consumes exactly that result, once.
-#[test]
-fn a_result_recorded_apart_is_final_and_consumed_once() {
+#[hegel::test(cases(8))]
+fn a_result_recorded_apart_is_final_and_consumed_once(tc: TestCase) {
+    let choice = draw(&tc, "choice-[a-z]{1,14}");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
     dispatch(&mut open_at(&path), vec![command("ask", decision())]);
     {
-        let mut store = norn_cell::CellStore::open(
+        let mut store = norn_cell::HostStore::open(
             &path,
             Model::from_definitions(&[], &[]).unwrap(),
             StoreOptions::default(),
         )
         .unwrap();
-        let approve = RuntimeValue::Object(answer("approve"));
+        let approve = RuntimeValue::Object(answer(&choice));
         assert!(store.record_parked_apart("ask", 1, &approve).unwrap());
     }
     {
@@ -153,10 +141,10 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
             not_pending(&settle(&mut cell, "ask", 1, answer("reject"))),
             "the recorded result is final across restart"
         );
-        let parked = cell.store().read().parked_commands().unwrap();
+        let parked = cell.owner().read().parked_commands().unwrap();
         assert_eq!(
             parked[0].result,
-            Some(RuntimeValue::Object(answer("approve")))
+            Some(RuntimeValue::Object(answer(&choice)))
         );
         let consumed = Consumed::Result {
             command: CommandId("ask".into()),
@@ -173,17 +161,17 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
         not_pending(&consume(&mut cell, "ask")),
         "a retried delivery is refused"
     );
-    assert_eq!(cell.store().read().parked_commands().unwrap(), []);
-    cell.store().verified_head().unwrap();
+    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
+    cell.owner().verified_head().unwrap();
 }
 
-/// A refused settled commit records nothing: no result row outlives its
-/// consuming commit (P3 settlement invariant).
-#[test]
-fn a_refused_settlement_records_no_result() {
+#[hegel::test(cases(8))]
+fn a_refused_settlement_records_no_result(tc: TestCase) {
+    let missing = draw(&tc, "missing-[a-z]{1,16}");
     let mut cell = fresh();
     dispatch(&mut cell, vec![command("ask", decision())]);
-    let refused = settle(&mut cell, "missing", 1, answer("approve"));
+    let before = cell.owner().image().unwrap();
+    let refused = settle(&mut cell, &missing, 1, answer("approve"));
     assert!(matches!(
         refused,
         Err(CommitError::Host(CellError::NotPending(_)))
@@ -193,14 +181,13 @@ fn a_refused_settlement_records_no_result() {
         mismatched,
         Err(CommitError::Host(CellError::Encoding(_)))
     ));
-    assert_eq!(cell.store().read().runs("ask").unwrap().len(), 0);
-    let parked = cell.store().read().parked_commands().unwrap();
+    assert_eq!(cell.owner().read().runs("ask").unwrap().len(), 0);
+    let parked = cell.owner().read().parked_commands().unwrap();
     assert_eq!(parked[0].result, None, "nothing recorded");
+    assert_eq!(cell.owner().image().unwrap(), before);
     settle(&mut cell, "ask", 1, answer("approve")).unwrap();
 }
 
-/// Run `first` and `second` on two connections to one database file,
-/// released together by a barrier; returns both outcomes.
 fn race<T: Send + 'static>(
     path: &std::path::Path,
     first: impl FnOnce(&mut Cell) -> T + Send + 'static,
@@ -221,8 +208,9 @@ fn race<T: Send + 'static>(
     (a.join().unwrap(), b.join().unwrap())
 }
 
-#[test]
-fn racing_connections_resolve_and_consume_a_parked_command_once() {
+#[hegel::test(cases(8))]
+fn racing_connections_resolve_and_consume_a_parked_command_once(tc: TestCase) {
+    let choice = draw(&tc, "choice-[a-z]{1,12}");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
     dispatch(&mut open_at(&path), vec![command("ask", decision())]);
@@ -234,7 +222,7 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
     };
     let (decided, expired) = race(
         &path,
-        move |cell| settled(settle(cell, "ask", 1, answer("approve"))),
+        move |cell| settled(settle(cell, "ask", 1, answer(&choice))),
         move |cell| {
             let expired = BTreeMap::from([("_tag".to_owned(), text("Expired"))]);
             settled(settle(cell, "ask", 1, expired))
@@ -249,27 +237,26 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
         "exactly one resolution is recorded: {decided:?} {expired:?}"
     );
     let cell = open_at(&path);
-    assert_eq!(cell.store().read().parked_commands().unwrap(), []);
+    assert_eq!(cell.owner().read().parked_commands().unwrap(), []);
     assert_eq!(
-        cell.store().read().runs("ask").unwrap().len(),
+        cell.owner().read().runs("ask").unwrap().len(),
         1,
         "one run attempt"
     );
     let consuming = cell
-        .store()
-        .read()
-        .receipts()
-        .unwrap()
-        .into_iter()
-        .filter(|receipt| {
-            matches!(&receipt.body.consumed, Some(norn_cell::Consumption::Result { command_id, .. }) if command_id == "ask")
-        })
-        .count();
+    .owner()
+    .read()
+    .receipts()
+    .unwrap()
+    .into_iter()
+    .filter(|receipt| {
+        matches!(&receipt.body.consumed, Some(norn_cell::Consumption::Result { command_id, .. }) if command_id == "ask")
+    })
+    .count();
     assert_eq!(consuming, 1, "one consuming commit");
-    cell.store().verified_head().unwrap();
+    cell.owner().verified_head().unwrap();
 }
 
-/// One step of an arbitrary interleaving.
 #[derive(Debug, Clone)]
 enum Step {
     Perform,
@@ -278,91 +265,112 @@ enum Step {
     ConsumeParked(usize),
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
-    /// For any interleaving of performs, resolutions and consumptions over a
-    /// mixed queue: parked commands are never performed, each completes and is
-    /// consumed at most once with its first result, and ordinary commands are
-    /// performed in enqueue order.
-    #[test]
-    fn any_interleaving_keeps_fifo_and_at_most_once(
-        kinds in prop::collection::vec(any::<bool>(), 1..6),
-        steps in prop::collection::vec(prop_oneof![
-            Just(Step::Perform),
-            Just(Step::ConsumeHead),
-            (0_usize..6, any::<bool>()).prop_map(|(at, first)| Step::Resolve(at, first)),
-            (0_usize..6).prop_map(Step::ConsumeParked),
-        ], 1..24),
-    ) {
-        let mut cell = fresh();
-        let ids: Vec<String> = (0..kinds.len()).map(|n| format!("c{n}")).collect();
-        dispatch(&mut cell, kinds.iter().zip(&ids).map(|(parked, id)| {
-            command(id, if *parked { decision() } else { tool() })
-        }).collect());
-        let ordinary: Vec<&String> = kinds.iter().zip(&ids).filter(|(parked, _)| !**parked).map(|(_, id)| id).collect();
-        let parked: Vec<&String> = kinds.iter().zip(&ids).filter(|(parked, _)| **parked).map(|(_, id)| id).collect();
-        let mut performed_order = Vec::new();
-        let mut resolved: BTreeMap<String, String> = BTreeMap::new();
-        let mut consumed: Vec<String> = Vec::new();
-        for step in steps {
-            match step {
-                Step::Perform => {
-                    if let Some(performed) = cell.perform().unwrap() {
-                        prop_assert!(!parked.contains(&&performed.command.0), "a parked command is never performed");
-                        if performed_order.last() != Some(&performed.command.0) {
-                            performed_order.push(performed.command.0);
-                        }
-                    }
-                }
-                Step::ConsumeHead => {
-                    if let Some(head) = performed_order.last().cloned()
-                        && !consumed.contains(&head)
-                        && consume(&mut cell, &head).is_ok()
-                    {
-                        consumed.push(head);
-                    }
-                }
-                Step::Resolve(at, first) => {
-                    if let Some(id) = parked.get(at.checked_rem(parked.len()).unwrap_or(0)) {
-                        let choice = if first { "approve" } else { "reject" };
-                        let done = settle(&mut cell, id, 1, answer(choice));
-                        prop_assert_eq!(done.is_ok(), !resolved.contains_key(*id));
-                        prop_assert!(done.is_ok() || not_pending(&done));
-                        if done.is_ok() {
-                            resolved.insert((*id).clone(), choice.to_owned());
-                            consumed.push((*id).clone());
-                        }
-                    }
-                }
-                Step::ConsumeParked(at) => {
-                    if let Some(id) = parked.get(at.checked_rem(parked.len()).unwrap_or(0)) {
-                        prop_assert!(not_pending(&consume(&mut cell, id)));
+#[hegel::test(cases(48))]
+fn any_interleaving_keeps_fifo_and_at_most_once(tc: TestCase) {
+    let kinds = draw(&tc, VecOf(Gen(gs::booleans()), 1..6));
+    let steps = draw(
+        &tc,
+        VecOf(
+            With(|tc: &TestCase| match draw(tc, 0_u8..4) {
+                0 => Step::Perform,
+                1 => Step::ConsumeHead,
+                2 => Step::Resolve(draw(tc, 0_usize..6), draw(tc, Gen(gs::booleans()))),
+                _ => Step::ConsumeParked(draw(tc, 0_usize..6)),
+            }),
+            1..24,
+        ),
+    );
+    let mut cell = fresh();
+    let ids: Vec<String> = (0..kinds.len()).map(|n| format!("c{n}")).collect();
+    dispatch(
+        &mut cell,
+        kinds
+            .iter()
+            .zip(&ids)
+            .map(|(parked, id)| command(id, if *parked { decision() } else { tool() }))
+            .collect(),
+    );
+    let ordinary: Vec<&String> = kinds
+        .iter()
+        .zip(&ids)
+        .filter(|(parked, _)| !**parked)
+        .map(|(_, id)| id)
+        .collect();
+    let parked: Vec<&String> = kinds
+        .iter()
+        .zip(&ids)
+        .filter(|(parked, _)| **parked)
+        .map(|(_, id)| id)
+        .collect();
+    let mut performed_order = Vec::new();
+    let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+    let mut consumed: Vec<String> = Vec::new();
+    for step in steps {
+        match step {
+            Step::Perform => {
+                if let Some(performed) = cell.perform().unwrap() {
+                    assert!(
+                        !parked.contains(&&performed.command.0),
+                        "a parked command is never performed"
+                    );
+                    if performed_order.last() != Some(&performed.command.0) {
+                        performed_order.push(performed.command.0);
                     }
                 }
             }
+            Step::ConsumeHead => {
+                if let Some(head) = performed_order.last().cloned()
+                    && !consumed.contains(&head)
+                    && consume(&mut cell, &head).is_ok()
+                {
+                    consumed.push(head);
+                }
+            }
+            Step::Resolve(at, first) => {
+                if let Some(id) = parked.get(at.checked_rem(parked.len()).unwrap_or(0)) {
+                    let choice = if first { "approve" } else { "reject" };
+                    let done = settle(&mut cell, id, 1, answer(choice));
+                    assert_eq!(done.is_ok(), !resolved.contains_key(*id));
+                    assert!(done.is_ok() || not_pending(&done));
+                    if done.is_ok() {
+                        resolved.insert((*id).clone(), choice.to_owned());
+                        consumed.push((*id).clone());
+                    }
+                }
+            }
+            Step::ConsumeParked(at) => {
+                if let Some(id) = parked.get(at.checked_rem(parked.len()).unwrap_or(0)) {
+                    assert!(not_pending(&consume(&mut cell, id)));
+                }
+            }
         }
-        let expected: Vec<String> = ordinary.iter().take(performed_order.len()).map(|id| (*id).clone()).collect();
-        prop_assert_eq!(performed_order, expected);
-        let mut unique = consumed.clone();
-        unique.sort();
-        unique.dedup();
-        prop_assert_eq!(unique.len(), consumed.len());
     }
+    let expected: Vec<String> = ordinary
+        .iter()
+        .take(performed_order.len())
+        .map(|id| (*id).clone())
+        .collect();
+    assert_eq!(performed_order, expected);
+    let mut unique = consumed.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), consumed.len());
 }
 
-#[test]
-fn a_claim_on_a_parked_command_is_refused_by_name() {
+#[hegel::test(cases(8))]
+fn a_claim_on_a_parked_command_is_refused_by_name(tc: TestCase) {
+    let id = draw(&tc, "ask-[a-z]{1,14}");
     let mut cell = fresh();
-    dispatch(&mut cell, vec![command("ask", decision())]);
+    dispatch(&mut cell, vec![command(&id, decision())]);
     let mut store =
-        norn_cell::CellStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
+        norn_cell::HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
     store.bind("scope", "org_demo/dev").unwrap();
     let enqueue = norn_cell::CommitBatch {
         world: "main".into(),
         scope: "org_demo/dev".into(),
         logical_time: 1,
         effects: vec![norn_cell::EffectRow::Enqueue {
-            command: cell.store().read().parked_commands().unwrap()[0]
+            command: cell.owner().read().parked_commands().unwrap()[0]
                 .command
                 .clone(),
         }],
@@ -374,14 +382,14 @@ fn a_claim_on_a_parked_command_is_refused_by_name() {
         scope: "org_demo/dev".into(),
         logical_time: 2,
         effects: vec![norn_cell::EffectRow::ClaimPerform {
-            command_id: "ask".into(),
+            command_id: id.clone(),
             generation: 1,
         }],
         ..norn_cell::CommitBatch::default()
     };
     let refused = store.commit(&claim).unwrap_err();
     assert!(
-        matches!(refused, CellError::ParkedClaimUnsupported { ref command_id, generation: 1 } if command_id == "ask"),
+        matches!(refused, CellError::ParkedClaimUnsupported { ref command_id, generation: 1 } if command_id == &id),
         "{refused}"
     );
     assert!(
@@ -396,16 +404,13 @@ fn a_claim_on_a_parked_command_is_refused_by_name() {
     );
 }
 
-/// Ordinary queue progress reads only the rows it selects. A
-/// backlog of parked decisions whose recorded results no longer decode never
-/// blocks the FIFO head, its claim, its completion or its consumption, nor
-/// the completion of another parked command.
-#[test]
-fn queue_progress_never_decodes_unrelated_parked_results() {
+#[hegel::test(cases(8))]
+fn queue_progress_never_decodes_unrelated_parked_results(tc: TestCase) {
+    let backlog = draw(&tc, 1usize..20);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
     let mut cell = open_at(&path);
-    let mut commands: Vec<_> = (0..8)
+    let mut commands: Vec<_> = (0..backlog)
         .map(|index| command(&format!("ask{index}"), decision()))
         .collect();
     commands.push(command("notify", tool()));
@@ -413,14 +418,14 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
     dispatch(&mut cell, commands);
     drop(cell);
     {
-        let mut store = norn_cell::CellStore::open(
+        let mut store = norn_cell::HostStore::open(
             &path,
             Model::from_definitions(&[], &[]).unwrap(),
             StoreOptions::default(),
         )
         .unwrap();
         let approve = RuntimeValue::Object(answer("approve"));
-        for index in 0..8 {
+        for index in 0..backlog {
             assert!(
                 store
                     .record_parked_apart(&format!("ask{index}"), 1, &approve)
@@ -431,14 +436,14 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
     let mut cell = open_at(&path);
     let raw = rusqlite::Connection::open(&path).unwrap();
     let corrupted = raw
-        .execute(
-            "UPDATE \"_norn_outbox\" SET \"result\" = 'unreadable' WHERE \"command_id\" LIKE 'ask%'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(corrupted, 8);
+    .execute(
+        "UPDATE \"_norn_outbox\" SET \"result\" = 'unreadable' WHERE \"command_id\" LIKE 'ask%'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(corrupted, backlog);
     drop(raw);
-    assert!(cell.store().read().parked_commands().is_err());
+    assert!(cell.owner().read().parked_commands().is_err());
     let performed = cell.perform().unwrap().expect("the tool call is the head");
     assert_eq!(performed.command.0, "notify");
     consume(&mut cell, "notify").unwrap();
@@ -447,7 +452,7 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
 }
 
 fn queues(cell: &Cell) -> Vec<(String, Queue)> {
-    cell.store()
+    cell.owner()
         .read()
         .pending_commands()
         .unwrap()
@@ -464,11 +469,9 @@ fn reissue(cell: &mut Cell, command: Command<JsonObject>) -> Result<(), CommitEr
     .map(|_| ())
 }
 
-/// The queue is stored once, at enqueue, and survives reopen. A
-/// newer generation cannot move a command to another queue, and an equal or
-/// older generation never re-executes or rewrites the stored payload.
-#[test]
-fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
+#[hegel::test(cases(8))]
+fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it(tc: TestCase) {
+    let divergent = draw(&tc, 2u32..100_000);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
     let mut cell = open_at(&path);
@@ -482,7 +485,10 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     ];
     assert_eq!(queues(&cell), stored);
     reissue(&mut cell, command("notify", tool())).unwrap();
-    let diverged = reissue(&mut cell, command("notify", perform("billing.notify", "2")));
+    let diverged = reissue(
+        &mut cell,
+        command("notify", perform("billing.notify", &divergent.to_string())),
+    );
     assert!(
         matches!(
             diverged,
@@ -513,7 +519,7 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
 
     let cell = open_at(&path);
     assert_eq!(queues(&cell), stored);
-    let head = cell.store().read().head_command().unwrap().unwrap();
+    let head = cell.owner().read().head_command().unwrap().unwrap();
     assert_eq!(
         (head.command.command_id.as_str(), head.command.generation),
         ("notify", 1)
@@ -527,11 +533,9 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     assert_eq!(version, Some("1"));
 }
 
-/// An empty queue and a head a restore fenced are different
-/// answers; a reconciled claim takes only its own target, and only at a
-/// generation above the fence.
-#[test]
-fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed() {
+#[hegel::test(cases(8))]
+fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_claimed(tc: TestCase) {
+    let later = draw(&tc, "later-[a-z]{1,12}");
     let mut empty = fresh();
     assert_eq!(empty.claim_perform().unwrap(), ClaimOutcome::Empty);
     let dir = tempfile::tempdir().unwrap();
@@ -539,7 +543,7 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
     let mut cell = open_at(&path);
     dispatch(
         &mut cell,
-        vec![command("notify", tool()), command("later", tool())],
+        vec![command("notify", tool()), command(&later, tool())],
     );
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute(
@@ -561,8 +565,8 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
         fenced
     );
     assert!(matches!(
-        cell.claim_reconciled_perform(&CommandId("later".to_owned()), Generation(1)),
-        Err(CellError::PerformClaimNotPending { ref command_id, generation: 1 }) if command_id == "later"
+        cell.claim_reconciled_perform(&CommandId(later.clone()), Generation(1)),
+        Err(CellError::PerformClaimNotPending { ref command_id, generation: 1 }) if command_id == &later
     ));
     let mut next = command("notify", tool());
     next.generation = Generation(2);
@@ -593,5 +597,5 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
             .unwrap(),
         ClaimOutcome::Fresh(next)
     );
-    assert!(cell.store().read().perform_claimed("notify", 2).unwrap());
+    assert!(cell.owner().read().perform_claimed("notify", 2).unwrap());
 }

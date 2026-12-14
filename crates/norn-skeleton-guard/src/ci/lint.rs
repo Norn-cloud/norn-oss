@@ -16,30 +16,60 @@ use crate::{Violation, violation};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Rule {
+    SimilarBinding,
+    AssertEmpty,
+    GateFunctionLength,
     AllowWithoutReason,
     UnsafeCode,
     BareDocUrl,
     FormatPushString,
+    UncheckedCountSum,
+    StringIndexWrite,
+    DiscardedError,
     VerusAdmitOrAssumeFalse,
 }
 
 impl Rule {
     const fn label(self) -> &'static str {
         match self {
+            Self::SimilarBinding => "similar-binding",
+            Self::AssertEmpty => "assert-empty",
+            Self::GateFunctionLength => "guard-function-length",
             Self::AllowWithoutReason => "allow-without-reason",
             Self::UnsafeCode => "unsafe-code",
             Self::BareDocUrl => "bare-doc-url",
             Self::FormatPushString => "format-push-string",
+            Self::UncheckedCountSum => "unchecked-count-sum",
+            Self::StringIndexWrite => "string-index-write",
+            Self::DiscardedError => "discarded-error",
             Self::VerusAdmitOrAssumeFalse => "verus-admit-or-assume-false",
         }
     }
 
     const fn detail(self) -> &'static str {
         match self {
+            Self::AssertEmpty => {
+                "compare with the empty value using assert_eq! or assert_ne! when possible to show the actual value"
+            }
+            Self::SimilarBinding => {
+                "local name differs from a parameter by one letter. Check clippy::similar_names"
+            }
+            Self::GateFunctionLength => {
+                "guard function exceeds 100 nonblank body lines excluding line comments"
+            }
             Self::AllowWithoutReason => "add a reason to the allow attribute",
             Self::UnsafeCode => "unsafe Rust syntax",
             Self::BareDocUrl => "wrap the URL in angle brackets or use a Markdown link",
             Self::FormatPushString => "write formatted text directly to the string",
+            Self::DiscardedError => {
+                "map_err discards the source when constructing a replacement error"
+            }
+            Self::StringIndexWrite => {
+                "use checked mutation such as as_object_mut()?.insert(...) instead of string indexing (clippy::indexing_slicing)"
+            }
+            Self::UncheckedCountSum => {
+                "adding a length and iterator count requires explicit overflow handling"
+            }
             Self::VerusAdmitOrAssumeFalse => "replace the Verus proof escape with a proof",
         }
     }
@@ -64,12 +94,74 @@ impl Hit {
 }
 
 #[derive(Default)]
-struct Lints {
+struct Lints<'a> {
+    gate_lines: Option<Vec<&'a str>>,
     hits: Vec<Hit>,
     in_fence: bool,
 }
 
-impl Lints {
+impl Lints<'_> {
+    fn check_function(&mut self, signature: &syn::Signature, body: &syn::Block) {
+        let parameters: Vec<_> = signature
+            .inputs
+            .iter()
+            .filter_map(|arg| {
+                let syn::FnArg::Typed(arg) = arg else {
+                    return None;
+                };
+                let syn::Pat::Ident(id) = arg.pat.as_ref() else {
+                    return None;
+                };
+                Some(id.ident.to_string())
+            })
+            .collect();
+        for statement in &body.stmts {
+            let syn::Stmt::Local(local) = statement else {
+                continue;
+            };
+            let syn::Pat::Ident(id) = &local.pat else {
+                continue;
+            };
+            let name = id.ident.to_string();
+            if name.len() >= 5
+                && name.is_ascii()
+                && parameters.iter().any(|arg| {
+                    arg.len() == name.len()
+                        && arg
+                            .bytes()
+                            .zip(name.bytes())
+                            .filter(|(a, b)| a != b)
+                            .take(2)
+                            .count()
+                            == 1
+                })
+            {
+                self.hits
+                    .push(Hit::new(Rule::SimilarBinding, id.ident.span()));
+            }
+        }
+        let Some(lines) = &self.gate_lines else {
+            return;
+        };
+        let braces = body.brace_token.span;
+        let start = braces.open().start().line;
+        let end = braces.close().start().line.saturating_sub(1);
+        if end.saturating_sub(start) > 100
+            && let Some(interior) = lines.get(start..end)
+            && interior
+                .iter()
+                .filter(|line| {
+                    let text = line.trim();
+                    !text.is_empty() && !text.starts_with("//")
+                })
+                .nth(100)
+                .is_some()
+        {
+            self.hits
+                .push(Hit::new(Rule::GateFunctionLength, signature.ident.span()));
+        }
+    }
+
     fn attribute(&mut self, meta: &Meta) {
         if let Meta::List(list) = meta {
             let path = &list.path;
@@ -164,7 +256,17 @@ fn borrowed_format(expr: &Expr) -> bool {
     }
 }
 
-impl<'ast> Visit<'ast> for Lints {
+impl<'ast> Visit<'ast> for Lints<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.check_function(&item.sig, &item.block);
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.check_function(&item.sig, &item.block);
+        visit::visit_impl_item_fn(self, item);
+    }
+
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         self.attribute(&attr.meta);
     }
@@ -176,9 +278,35 @@ impl<'ast> Visit<'ast> for Lints {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let mut proof = Proof::default();
+        if mac.path.is_ident("assert")
+            && mac
+                .tokens
+                .clone()
+                .into_iter()
+                .any(|token| matches!(token, TokenTree::Ident(id) if id == "is_empty"))
+            && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+            && args.len() == 1
+            && let Some(condition) = args.first()
+            && let Expr::MethodCall(call) = (if let Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Not(_),
+                expr,
+                ..
+            }) = condition
+            {
+                expr.as_ref()
+            } else {
+                condition
+            })
+            && call.method == "is_empty"
+            && call.args.is_empty()
+            && call.turbofish.is_none()
+        {
+            self.hits
+                .push(Hit::new(Rule::AssertEmpty, call.method.span()));
+        }
+        let mut proof = ProductionLints::default();
         proof.visit_macro(mac);
-        self.hits.append(&mut proof.0);
+        self.hits.append(&mut proof.escapes);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -186,10 +314,27 @@ impl<'ast> Visit<'ast> for Lints {
             self.hits
                 .push(Hit::new(Rule::FormatPushString, call.method.span()));
         }
+        if call.method == "map_err"
+            && let Some(Expr::Closure(handler)) = call.args.first()
+            && matches!(handler.inputs.first(), Some(syn::Pat::Wild(_)))
+        {
+            self.hits
+                .push(Hit::new(Rule::DiscardedError, call.method.span()));
+        }
         visit::visit_expr_method_call(self, call);
     }
 
     fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        if let syn::BinOp::Add(token) = &expr.op
+            && let (Expr::MethodCall(left), Expr::MethodCall(right)) = (&*expr.left, &*expr.right)
+            && left.args.is_empty()
+            && right.args.is_empty()
+            && ((left.method == "len" && right.method == "count")
+                || (left.method == "count" && right.method == "len"))
+        {
+            let [span] = token.spans;
+            self.hits.push(Hit::new(Rule::UncheckedCountSum, span));
+        }
         if let syn::BinOp::AddAssign(token) = &expr.op
             && borrowed_format(&expr.right)
         {
@@ -203,9 +348,12 @@ impl<'ast> Visit<'ast> for Lints {
 }
 
 #[derive(Default)]
-struct Proof(Vec<Hit>);
+pub(crate) struct ProductionLints {
+    pub(crate) escapes: Vec<Hit>,
+    pub(crate) writes: Vec<Hit>,
+}
 
-impl Proof {
+impl ProductionLints {
     fn tokens(&mut self, tokens: TokenStream) {
         let mut tokens = tokens.into_iter().peekable();
         while let Some(token) = tokens.next() {
@@ -229,7 +377,7 @@ impl Proof {
                                 }
                         };
                         if escape {
-                            self.0
+                            self.escapes
                                 .push(Hit::new(Rule::VerusAdmitOrAssumeFalse, ident.span()));
                         }
                     }
@@ -240,10 +388,23 @@ impl Proof {
     }
 }
 
-impl<'ast> Visit<'ast> for Proof {
+impl<'ast> Visit<'ast> for ProductionLints {
     production_node!(visit_item, Item);
     production_node!(visit_expr, Expr);
     production_members!();
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        if let Expr::Index(place) = &*assign.left
+            && let Expr::Lit(key) = &*place.index
+            && matches!(key.lit, syn::Lit::Str(_))
+        {
+            self.writes.push(Hit::new(
+                Rule::StringIndexWrite,
+                place.bracket_token.span.open(),
+            ));
+        }
+        visit::visit_expr_assign(self, assign);
+    }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if mac
@@ -257,16 +418,25 @@ impl<'ast> Visit<'ast> for Proof {
     }
 }
 
-pub(crate) fn proof(syntax: &syn::File) -> Vec<Hit> {
-    let mut proof = Proof::default();
-    if crate::production_ast::production(&syntax.attrs) {
-        proof.visit_file(syntax);
-    }
-    proof.0
+pub(crate) fn gate_lengths(files: &crate::ci::cache::Summaries) -> Vec<Violation> {
+    files
+        .iter()
+        .flat_map(|(file, summary)| {
+            summary
+                .facts
+                .lint
+                .iter()
+                .filter(|hit| matches!(hit.0, Rule::GateFunctionLength))
+                .map(|hit| hit.violation(file))
+        })
+        .collect()
 }
 
-pub(crate) fn summarize(source: &str, syntax: &syn::File) -> Vec<Hit> {
-    let mut lints = Lints::default();
+pub(crate) fn summarize(source: &str, syntax: &syn::File, gate: bool) -> Vec<Hit> {
+    let mut lints = Lints {
+        gate_lines: gate.then(|| source.lines().collect()),
+        ..Lints::default()
+    };
     lints.visit_file(syntax);
     if source.contains("unsafe") {
         let mut cursor = Cursor::new(source, FrontmatterAllowed::Yes);
@@ -298,6 +468,12 @@ pub(crate) fn summarize(source: &str, syntax: &syn::File) -> Vec<Hit> {
         }
     }
     lints.hits
+}
+
+/// Syntax alone cannot establish these Clippy findings. Keep them advisory in both modes.
+#[must_use]
+pub fn is_advisory(hit: &Violation) -> bool {
+    matches!(hit.rule, "similar-binding" | "assert-empty")
 }
 
 /// Check the cached syntactic lints for the provided workspace-relative Rust paths.

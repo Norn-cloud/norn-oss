@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 /**
  * The documents the client returns as typed values, as the OpenAPI contract
  * (`sdks/openapi/norn-api.openapi.json`) declares them: every required and optional member, its
@@ -135,18 +136,22 @@ const matches = (pattern: string, value: string): boolean => {
   return compiled.test(value)
 }
 /** JSON Schema counts a string's length in code points. */
-const length = (value: string): number => [...value].length
+const length = (value: string): number => Array.from(value).length
+
+const isCount = Schema.is(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+const isBoolean = Schema.is(Schema.Boolean)
+const isText = Schema.is(Schema.String)
 
 function admits(check: Check, value: unknown): boolean {
   switch (check.kind) {
     case "string":
-      return typeof value === "string"
+      return isText(value)
         && (check.minLength === undefined || length(value) >= check.minLength)
         && (check.maxLength === undefined || length(value) <= check.maxLength)
         && (check.pattern === undefined || matches(check.pattern, value))
-    case "boolean": return typeof value === "boolean"
-    case "count": return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    case "enum": return typeof value === "string" && check.values.includes(value)
+    case "boolean": return isBoolean(value)
+    case "count": return isCount(value)
+    case "enum": return isText(value) && check.values.includes(value)
     case "record": return isRecord(value)
     case "nullable": return value === null || admits(check.of, value)
     case "null": return value === null

@@ -2,9 +2,9 @@ use std::path::Path;
 
 use crate::engine::NativeEngine;
 use crate::error::CellError;
-use crate::store::CellStore;
+use crate::store::HostStore;
 
-impl CellStore<NativeEngine> {
+impl HostStore<NativeEngine> {
     /// Fold this store's write-ahead log into the main file and truncate it.
     ///
     /// # Errors

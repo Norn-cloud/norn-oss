@@ -1,11 +1,11 @@
 //! The [`CellHost`] driver over the normalized SQLite store
 //!
 //! [`SqliteCell`] implements the kernel's four-verb trait over one
-//! [`CellStore`]:
+//! [`HostStore`]:
 //!
 //! - **commit** runs the kernel's own admission check ([`Proposed`] →
 //!   [`Checked`], [`norn_kernel::check_commit`]) *inside* the store's commit transaction
-//!   (`CellStore::commit_guarded_submitted`, which demands the check's
+//!   (`HostStore::commit_guarded_submitted`, which demands the check's
 //!   [`norn_kernel::CommitSeal`]), then writes the consumed delivery, the
 //!   whole-object writes, the ledger events, and the command/timer enqueues
 //!   in that one SQLite transaction: commit and enqueue are atomic, and a
@@ -58,12 +58,12 @@ use crate::error::CellError;
 use crate::model::Model;
 use crate::predicate_scan::{self, predicate_objects};
 use crate::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
-use crate::read::{PendingTimer, StoreReader};
+use crate::read::{HostReader, PendingTimer};
 use crate::store::At;
 #[cfg(feature = "native")]
 use crate::store::StoreOptions;
 use crate::store::{
-    CellStore, CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError,
+    CommitBatch, CommitOutcome, Consumption, EffectRow, FactWriteRow, GuardedError, HostStore,
     InstalledDefinitionInput, InstalledDefinitionSet, LinkChange, MAIN_WORLD,
     MarkingDeclassification, MarkingReveal, OutboxCommand, SystemWrite, TimerEntry,
 };
@@ -97,9 +97,9 @@ pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I + Send>;
 
 pub use claim::ClaimOutcome;
 
-/// A `CellHost` over a [`CellStore`], using its selected SQL engine.
+/// A `CellHost` over a [`HostStore`], using its selected SQL engine.
 pub struct SqliteCell<E, C, I, S: SqlEngine = DefaultEngine> {
-    pub(crate) store: CellStore<S>,
+    pub(crate) store: HostStore<S>,
     pub(crate) scope: String,
     now: LogicalTime,
     responder: Responder<C, I>,
@@ -129,14 +129,14 @@ where
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// A driver over `store`, recording created objects under tenant
     /// `scope`, at the epoch, whose outside world is `responder`. The store
-    /// is bound to `scope` ([`CellStore::bind`]), so a file is never served
+    /// is bound to `scope` ([`HostStore::bind`]), so a file is never served
     /// under another tenant scope.
     ///
     /// # Errors
     ///
     /// [`CellError::BindingMismatch`] for a file of another scope.
     pub fn new(
-        mut store: CellStore<S>,
+        mut store: HostStore<S>,
         scope: impl Into<String>,
         responder: impl FnMut(&Command<C>) -> I + Send + 'static,
     ) -> Result<Self, CellError> {
@@ -155,9 +155,15 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         })
     }
 
-    /// The underlying store.
+    /// Borrow the caller-facing store without granting host privileges.
     #[must_use]
-    pub const fn store(&self) -> &CellStore<S> {
+    pub const fn store(&self) -> crate::CellStore<'_, S> {
+        self.store.caller_store()
+    }
+
+    /// Privileged storage access for the host that owns this driver.
+    #[must_use]
+    pub const fn owner(&self) -> &HostStore<S> {
         &self.store
     }
 
@@ -165,7 +171,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// on a store it then serves through another (for example, mapping
     /// recorded observations before serving actions).
     #[must_use]
-    pub fn into_store(self) -> CellStore<S> {
+    pub fn into_store(self) -> HostStore<S> {
         self.store
     }
 
@@ -188,7 +194,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
     /// The store, for in-crate captures the cell makes itself
     /// (MAP-REPROCESS-1).
-    pub(crate) const fn store_mut(&mut self) -> &mut CellStore<S> {
+    pub(crate) const fn store_mut(&mut self) -> &mut HostStore<S> {
         &mut self.store
     }
 
@@ -203,7 +209,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// FORK-LIFE-1: close an open fork as `discarded`.
     ///
     /// # Errors
-    /// As [`CellStore::discard_fork`].
+    /// As [`HostStore::discard_fork`].
     pub fn discard_fork(&mut self) -> Result<(), CellError> {
         self.store.discard_fork()
     }
@@ -211,7 +217,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// FORK-LIFE-1: close an open fork as `expired`.
     ///
     /// # Errors
-    /// As [`CellStore::expire_fork`].
+    /// As [`HostStore::expire_fork`].
     pub fn expire_fork(&mut self) -> Result<(), CellError> {
         self.store.expire_fork()
     }
@@ -229,7 +235,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// Capture a page of raw source records read from one dataset
-    /// (OBS-PAGE-1); see [`CellStore::inject_mapping_page`].
+    /// (OBS-PAGE-1); see [`HostStore::inject_mapping_page`].
     ///
     /// # Errors
     /// Framing refusals, invalid pins, or the durable inbox failure.
@@ -385,7 +391,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     /// return its identity and receipt (MANIFEST-04 binds `request`).
     ///
     /// # Errors
-    /// As [`CellStore::commit_dataset_manifest`].
+    /// As [`HostStore::commit_dataset_manifest`].
     pub fn commit_dataset_manifest(
         &mut self,
         manifest: &crate::dataset_manifest::DatasetManifest,
@@ -548,7 +554,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     }
 
     /// Install one retained (non-kernel) definition revision through the
-    /// governed definitions install; see [`CellStore::install_retained_definition`].
+    /// governed definitions install; see [`HostStore::install_retained_definition`].
     ///
     /// # Errors
     ///
@@ -573,7 +579,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
     /// Install a checker-admitted definition set with retained revisions
     /// riding it, in one transaction; see
-    /// [`CellStore::install_definitions_riding`].
+    /// [`HostStore::install_definitions_riding`].
     ///
     /// # Errors
     ///
@@ -615,11 +621,11 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
 
 #[cfg(feature = "native")]
 impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
-    /// A driver over the store file at `path` (see [`CellStore::open`]).
+    /// A driver over the store file at `path` (see [`HostStore::open`]).
     ///
     /// # Errors
     ///
-    /// As [`CellStore::open`].
+    /// As [`HostStore::open`].
     pub fn open(
         path: &Path,
         model: Model,
@@ -627,20 +633,20 @@ impl<E, C, I> SqliteCell<E, C, I, NativeEngine> {
         scope: impl Into<String>,
         responder: impl FnMut(&Command<C>) -> I + Send + 'static,
     ) -> Result<Self, CellError> {
-        Self::new(CellStore::open(path, model, options)?, scope, responder)
+        Self::new(HostStore::open(path, model, options)?, scope, responder)
     }
 
     /// A driver over an in-memory store.
     ///
     /// # Errors
     ///
-    /// As [`CellStore::open_in_memory`].
+    /// As [`HostStore::open_in_memory`].
     pub fn open_in_memory(
         model: Model,
         scope: impl Into<String>,
         responder: impl FnMut(&Command<C>) -> I + Send + 'static,
     ) -> Result<Self, CellError> {
-        Self::new(CellStore::open_in_memory(model)?, scope, responder)
+        Self::new(HostStore::open_in_memory(model)?, scope, responder)
     }
 }
 
@@ -705,7 +711,7 @@ fn from_runtime<T: DeserializeOwned>(value: &Value) -> Result<T, CellError> {
 
 /// The version of `key` as the kernel sees it.
 pub(crate) fn version_of<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     key: &FactKey,
 ) -> Result<FactVersion, CellError> {
     reader
@@ -715,14 +721,14 @@ pub(crate) fn version_of<S: SqlEngine>(
 
 /// The committed state of link `key` as the kernel sees it.
 pub(crate) fn link_state<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     key: &LinkKey,
 ) -> Result<LinkState, CellError> {
     crate::link_guard::link_state(reader, key)
 }
 
 /// What the kernel's admission check reads, inside the commit transaction.
-pub(crate) struct GuardView<'r, 'c, S: SqlEngine>(pub(crate) &'r StoreReader<'c, S>);
+pub(crate) struct GuardView<'r, 'c, S: SqlEngine>(pub(crate) &'r HostReader<'c, S>);
 
 impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     type Error = CellError;
@@ -868,7 +874,7 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
 }
 
 pub(crate) fn sort_link_read_targets<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     reads: &mut [LinkReadTarget],
 ) {
     reads.sort_by(|left, right| {
@@ -1536,7 +1542,7 @@ where
                 batch.logical_time = receipt.body.logical_time;
             }
         }
-        let guard = |reader: &StoreReader<'_, S>| {
+        let guard = |reader: &HostReader<'_, S>| {
             if let Some(head) = bookkeeping_head
                 && reader.head_commit_seq().map_err(CommitError::Host)? != head
             {

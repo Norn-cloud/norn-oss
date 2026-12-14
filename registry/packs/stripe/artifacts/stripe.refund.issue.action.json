@@ -30,9 +30,73 @@
         "connector": "stripe.connector",
         "doctype": "Refund",
         "fields": {
-          "amount": "input.amount_cents",
-          "charge": "input.charge_id",
-          "reason": "input.reason"
+          "amount": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "amount_cents"
+                    }
+                  },
+                  "ty": {
+                    "hi": "9223372036854775807",
+                    "kind": "int",
+                    "lo": "-9223372036854775808"
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "charge": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "charge_id"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "reason": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "reason"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          }
         },
         "operation": "create"
       }
@@ -85,7 +149,129 @@
       "type": "object"
     },
     "preconditions": [
-      "(input.amount_cents > 0) and (input.charge_id != '')"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "amount_cents"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "gt",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "charge_id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": ""
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "ne",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 7
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

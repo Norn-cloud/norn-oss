@@ -2,14 +2,14 @@
 //!
 //! Workspace policy forbids raw `panic!` in production code (`clippy::panic = "deny"`).
 //! When a cell-level invariant fails in debug or release builds,
-//! [`crate::norn_cell_invariant!`] and [`CellStore::enforce_invariant`] fence only
+//! [`crate::norn_cell_invariant!`] and [`HostStore::enforce_invariant`] fence only
 //! that single tenant cell and return [`CellError::InvariantViolation`] so one broken
 //! tenant cell never crashes a shared host isolate and never silently degrades.
 
 use crate::engine::{SqlEngine, params};
 use crate::read::to_u64;
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, RECEIPT};
-use crate::{CellError, CellStore, GuardedError, Model, Receipt};
+use crate::{CellError, GuardedError, HostStore, Model, Receipt};
 
 /// Always-on cell invariant check evaluated in both debug and release builds.
 ///
@@ -31,7 +31,7 @@ macro_rules! norn_cell_invariant {
     };
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// Always-on invariant check for this tenant cell.
     ///
     /// Evaluated unconditionally in both debug and release builds. When
@@ -143,10 +143,10 @@ impl<E: SqlEngine> CellStore<E> {
 /// Paired post-open invariant checks ensuring the opened store's active
 /// definitions and commit head agree with the loaded model.
 pub(crate) fn check_open<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     verified_commits: u64,
 ) -> Result<(), CellError> {
-    if let Some(active) = CellStore::<E>::read_active_definitions(&store.conn)? {
+    if let Some(active) = HostStore::<E>::read_active_definitions(&store.conn)? {
         crate::norn_cell_invariant!(
             store,
             active.model_hash == store.model.model_hash()
@@ -172,7 +172,7 @@ pub(crate) fn check_open<E: SqlEngine>(
 /// Paired post-commit invariant checks ensuring commit sequence advances
 /// monotonically by 1 and active definitions agree with the commit model.
 pub(crate) fn check_commit<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     commit_model: &Model,
     old_commits: u64,
     receipt: &Receipt,

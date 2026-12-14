@@ -22,6 +22,7 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 # EntityIR v2 types the type environment is derived from, and the Norn1
 # canonical form (re-exported) it is content-addressed with.
 norn-ir = { path = "../norn-ir" }
+norn-core = { path = "../norn-core" }
 zen-expression = { workspace = true }
 # Typed admission and evaluation errors of the decision graph API.
 thiserror = "2.0.20"
@@ -36,3 +37,4 @@ strum = { version = "0.27", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 norn-testkit = { path = "../norn-testkit" }
+assert_cmd = { version = "2", default-features = false }

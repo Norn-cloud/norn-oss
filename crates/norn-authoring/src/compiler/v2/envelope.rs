@@ -22,8 +22,9 @@ use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
 use super::envelope_ext as ext;
+use super::invariant::classify_invariant;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LifecycleDecl,
+    AccessDecl, ActionDecl, DomainDecl, InheritedSingleton, LedgerDecl, LexiconDecl, LifecycleDecl,
     NoOverlapDecl, ObjectDecl, RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
@@ -48,6 +49,7 @@ struct Module<'a> {
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
     views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
+    lexicons: Vec<&'a LexiconDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
 }
@@ -138,6 +140,20 @@ pub fn envelopes_with_base(
         let version = module.version(namespace_of(interface));
         envelope("entity", interface.to_owned(), version, payload)?;
     }
+    for lexicon in &module.lexicons {
+        let payload = super::dx_lexicon::lexicon_payload(lexicon)?;
+        let meta = EnvelopeMeta {
+            kind: "labels".to_owned(),
+            artifact_id: format!("{}.labels", lexicon.id),
+            namespace: namespace_of(&lexicon.id).to_owned(),
+            name: lexicon.title.clone(),
+            version: lexicon.version.clone(),
+            dependencies: module.dependencies(&lexicon.id),
+        };
+        build_envelope(meta, payload, options)
+            .map(|env| out.push(env))
+            .map_err(|err| err.to_string())?;
+    }
     Ok(out)
 }
 
@@ -165,6 +181,7 @@ impl<'a> Module<'a> {
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
                 (Payload::NoOverlap(law), _) => module.overlaps.push(law),
                 (Payload::View(view), _) => module.views.push(view),
+                (Payload::Lexicon(lexicon), _) => module.lexicons.push(lexicon),
                 (Payload::Rule(rule), _) => module
                     .carried
                     .push((namespace_of(&rule.rule_id), json!({ "rule": rule }))),
@@ -289,6 +306,15 @@ impl<'a> Module<'a> {
         if !links.is_empty() {
             object_type.insert("links".to_owned(), Value::Array(links));
         }
+        let invariants = object
+            .invariants
+            .iter()
+            .filter(|rule| !BTreeSet::contains(&object.inherited.invariants, &rule.rule_id))
+            .map(classify_invariant)
+            .collect::<Vec<_>>();
+        if !invariants.is_empty() {
+            object_type.insert("invariants".to_owned(), json!(invariants));
+        }
         let owned = ext::owned_collections(object);
         if !owned.is_empty() {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
@@ -344,6 +370,9 @@ impl<'a> Module<'a> {
             .filter(|ledger| ledger.object_type == object.name)
             .collect();
         let mut obj_json = json!(object);
+        if let Some(object_json) = obj_json.as_object_mut() {
+            object_json.remove("invariants");
+        }
         if let Some(tz) = self.timezone(namespace_of(&object.name.0)) {
             set(&mut obj_json, "timezone", json!(tz));
         }
@@ -392,7 +421,7 @@ impl<'a> Module<'a> {
                 let born = BTreeSet::contains(&produced, write.binding.as_str());
                 let Some(to) =
                     (!born && write.object_type == object.name && write.property.0 == STATUS)
-                        .then(|| write.rule.program.as_ref().and_then(constant_enum))
+                        .then(|| constant_enum(&write.rule.program))
                         .flatten()
                 else {
                     continue;
@@ -400,13 +429,7 @@ impl<'a> Module<'a> {
                 let from = action
                     .preconditions
                     .iter()
-                    .find_map(|guard| {
-                        guard
-                            .rule
-                            .program
-                            .as_ref()
-                            .and_then(|core| required_state(core, &write.binding))
-                    })
+                    .find_map(|guard| required_state(&guard.rule.program, &write.binding))
                     .map_or_else(
                         || {
                             lifecycle

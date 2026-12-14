@@ -26,7 +26,442 @@
     },
     "rationale": "Compute usage events meter an admitted compute or storage UCUM unit rather than a currency.",
     "response": {
-      "expression": "(self.currency == null) and (self.unit in ['{token}', '{input_token}', '{output_token}', '{request}', '{vCPU}.s', '{vCPU}.h', '{GPU}.s', '{GPU}.h', 'GiBy'])",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "currency"
+                }
+              },
+              "ty": {
+                "inner": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                },
+                "kind": "option"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "is-some",
+                "kind": "un"
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "arg": 1,
+                "fun": "not",
+                "kind": "un"
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 32,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 31,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 31
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "unit"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "count": 15,
+                        "kind": "take",
+                        "text": 3
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 60
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{token}"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 7
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 5
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{input_token}"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 13
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 7
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 8
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{output_token}"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 14
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 10
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 9,
+                        "rhs": 11
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{request}"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 9
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 13
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 12,
+                        "rhs": 14
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{vCPU}.s"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 8
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 16
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 18,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 15,
+                        "rhs": 17
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 19,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{vCPU}.h"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 8
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 19
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 21,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 18,
+                        "rhs": 20
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 22,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{GPU}.s"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 7
+                      }
+                    },
+                    {
+                      "id": 23,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 22
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 24,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 21,
+                        "rhs": 23
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "{GPU}.h"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 7
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 25
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 24,
+                        "rhs": 26
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "GiBy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 4
+                      }
+                    },
+                    {
+                      "id": 29,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 28
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 30,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 27,
+                        "rhs": 29
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 30
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 32
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

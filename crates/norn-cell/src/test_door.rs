@@ -1,6 +1,6 @@
 //! Raw, unchecked store commits for tests only (fix 5).
 //!
-//! `CellStore::commit_probed_unchecked` and `commit_guarded_unchecked` run no
+//! `HostStore::commit_probed_unchecked` and `commit_guarded_unchecked` run no
 //! law check, so they exist only in this crate's `#[cfg(test)]` build: an
 //! authored write reaches storage only through the kernel path,
 //! whose `Checked` stage (`norn_kernel::cell_host::Checked`) proves the
@@ -18,8 +18,8 @@
 
 use crate::engine::{SqlEngine, SqlValue};
 use crate::error::CellError;
-use crate::read::StoreReader;
-use crate::store::{CellStore, CommitBatch, CommitOutcome, CommitPoint, GuardedError};
+use crate::read::HostReader;
+use crate::store::{CommitBatch, CommitOutcome, CommitPoint, GuardedError, HostStore};
 
 /// Raw, unchecked commits for test fixtures. See the [module](self).
 pub(crate) trait TestCommit<E: SqlEngine> {
@@ -30,7 +30,7 @@ pub(crate) trait TestCommit<E: SqlEngine> {
     /// Any [`CellError`]; on error nothing was written.
     fn commit(&mut self, batch: &CommitBatch) -> Result<CommitOutcome, CellError>;
 
-    /// `CellStore::commit_probed_unchecked`: [`Self::commit`] with a fault probe at
+    /// `HostStore::commit_probed_unchecked`: [`Self::commit`] with a fault probe at
     /// every [`CommitPoint`].
     ///
     /// # Errors
@@ -42,7 +42,7 @@ pub(crate) trait TestCommit<E: SqlEngine> {
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError>;
 
-    /// `CellStore::commit_guarded_unchecked`: commit `batch` after `guard` admits it,
+    /// `HostStore::commit_guarded_unchecked`: commit `batch` after `guard` admits it,
     /// inside the same transaction.
     ///
     /// # Errors
@@ -52,14 +52,14 @@ pub(crate) trait TestCommit<E: SqlEngine> {
     fn commit_guarded<T: Default, X>(
         &mut self,
         batch: &CommitBatch,
-        guard: impl FnOnce(&StoreReader<'_, E>) -> Result<T, X>,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<T, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>>;
 }
 
-impl<E: SqlEngine> TestCommit<E> for CellStore<E> {
+impl<E: SqlEngine> TestCommit<E> for HostStore<E> {
     fn commit(&mut self, batch: &CommitBatch) -> Result<CommitOutcome, CellError> {
-        CellStore::commit_probed_unchecked(self, batch, &mut |_point| Ok(()))
+        HostStore::commit_probed_unchecked(self, batch, &mut |_point| Ok(()))
     }
 
     fn commit_probed(
@@ -67,16 +67,16 @@ impl<E: SqlEngine> TestCommit<E> for CellStore<E> {
         batch: &CommitBatch,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<CommitOutcome, CellError> {
-        CellStore::commit_probed_unchecked(self, batch, probe)
+        HostStore::commit_probed_unchecked(self, batch, probe)
     }
 
     fn commit_guarded<T: Default, X>(
         &mut self,
         batch: &CommitBatch,
-        guard: impl FnOnce(&StoreReader<'_, E>) -> Result<T, X>,
+        guard: impl FnOnce(&HostReader<'_, E>) -> Result<T, X>,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        CellStore::commit_guarded_unchecked(self, batch, guard, probe)
+        HostStore::commit_guarded_unchecked(self, batch, guard, probe)
     }
 }
 

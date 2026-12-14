@@ -18,10 +18,10 @@ export const consumeTill = Norn.action(shop, {
   decide: (ctx) => ({ write: { till: { state: "shut" } } }),
 })
 
-export const asyncDecide = Norn.action(shop, {
-  id: "async_decide",
+export const restDecide = Norn.action(shop, {
+  id: "rest_decide",
   pins: { till: Till },
-  decide: async (ctx) => ({ write: { till: { state: "shut" } } }),
+  decide: (...ctx) => ({ write: { till: { state: "shut" } } }),
 })
 
 export const badWrite = Norn.action(shop, {

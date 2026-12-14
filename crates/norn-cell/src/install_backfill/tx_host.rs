@@ -23,7 +23,7 @@ use crate::host::{GuardView, link_state, sort_link_read_targets, to_runtime, ver
 use crate::model::Model;
 use crate::predicate_scan::predicate_objects;
 use crate::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::{
     CandidateValidator, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD, Receipt, ReceiptBody,
 };
@@ -45,8 +45,8 @@ pub(super) struct BackfillTxHost<'a, S: SqlEngine> {
 }
 
 impl<S: SqlEngine> BackfillTxHost<'_, S> {
-    fn reader(&self) -> StoreReader<'_, S> {
-        StoreReader::new(self.conn, self.model).with_mapping_plans(self.mapping_plans)
+    fn reader(&self) -> HostReader<'_, S> {
+        HostReader::new(self.conn, self.model).with_mapping_plans(self.mapping_plans)
     }
 
     fn commit_in_tx(
@@ -83,7 +83,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             .with_governing_laws(self.step_laws);
         let commit_model = CommitModel::new(&catalog);
         let transaction_disputes = RefCell::default();
-        let reader = StoreReader::new(self.conn, self.model)
+        let reader = HostReader::new(self.conn, self.model)
             .with_mapping_plans(self.mapping_plans)
             .with_transaction_source_disputes(&transaction_disputes);
         materialize_effective_values(commit_model, &catalog, &reader, &mut commit)?;
@@ -278,7 +278,7 @@ struct BackfillReceiptSpec<'a> {
 fn materialize_effective_values<S: SqlEngine>(
     commit_model: CommitModel<'_, '_>,
     catalog: &norn_kernel::TypeCatalog<'_>,
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &mut CellCommit<FactEvent, JsonObject, JsonObject>,
 ) -> Result<(), CommitError<CellError>> {
     for write in &mut commit.writes {
@@ -312,7 +312,7 @@ fn materialize_effective_values<S: SqlEngine>(
 }
 
 fn refuse_disputed_inputs<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<FactEvent, JsonObject, JsonObject>,
     references: &[norn_kernel::FactExpectation],
     property_reads: &[(norn_kernel::FactExpectation, Vec<String>)],

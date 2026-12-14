@@ -81,6 +81,8 @@ pub mod inbox;
 pub mod jcs;
 /// Admission of a cell's full kernel artifact set.
 pub mod kernel_set;
+/// Resolved layered label catalog read route (`GET /v1/labels?locale=<bcp47>`, `LEXICON-1`).
+pub mod label_routes;
 /// Governed Lake & Apache Iceberg v2 federation routes.
 pub mod lake_routes;
 /// UI-LIVE-1: the typed frames of the live-read protocol (`norn.live.v1`).
@@ -164,6 +166,16 @@ extern crate self as norn_api;
 mod action_cell;
 #[cfg(test)]
 mod test_disclosure;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
+}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn ints<T: hegel::generators::Integer>(lo: T, hi: T) -> hegel::generators::IntegerGenerator<T> {
+    hegel::generators::integers().min_value(lo).max_value(hi)
+}
 
 #[cfg(feature = "native")]
 pub use norn_cell::{

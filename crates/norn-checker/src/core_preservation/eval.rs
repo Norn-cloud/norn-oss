@@ -5,11 +5,13 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{EvaluationBudget, ExprError, Expression, Value};
+use norn_core::AdmittedCore;
+use norn_expr::Value;
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{ActionRoot, ArtifactEnvelope, FactChangeOp, JsonValue, RuntimeValue};
 
 use super::closure::{Decided, InForce, Outcome};
-use super::{GoverningCoreRule, codes, finding};
+use super::{GoverningCoreRule, PredicateLaw, RuleBody, SnapshotInvariant, codes, finding};
 use crate::lifecycle_writes::{LiteralFactWrite, extract_literal_fact_writes};
 use crate::{Diagnostic, DiagnosticWitness, EffectiveCatalog, EffectiveObjectType};
 
@@ -66,7 +68,7 @@ pub(super) fn serde_value_to_expr(value: serde_json::Value) -> Option<Value> {
 }
 
 pub(super) fn eval_bool(
-    expr: &Expression,
+    expr: &AdmittedCore,
     context: &Value,
     work: &mut u64,
 ) -> Result<bool, EvalStop> {
@@ -80,17 +82,22 @@ pub(super) fn eval_bool(
 }
 
 pub(super) fn eval_value(
-    expr: &Expression,
+    expr: &AdmittedCore,
     context: &Value,
     work: &mut u64,
 ) -> Result<Value, EvalStop> {
     *work = work.checked_sub(1).ok_or(EvalStop::Budget)?;
-    let attempt = expr.evaluate_metered(context, EvaluationBudget::new(*work));
-    *work = work.saturating_sub(attempt.units_used);
-    match attempt.result {
-        Ok(evaluated) => Ok(evaluated.value().clone()),
-        Err(error) => {
-            if matches!(error, ExprError::BudgetExhausted { .. }) {
+    match crate::core_expr::eval_core_with_expr_context(expr, context) {
+        Ok((value, fuel_used)) => {
+            if fuel_used > *work {
+                *work = 0;
+                return Err(EvalStop::Budget);
+            }
+            *work = work.saturating_sub(fuel_used);
+            Ok(value)
+        }
+        Err(message) => {
+            if message.contains("budget") {
                 Err(EvalStop::Budget)
             } else {
                 Err(EvalStop::Other)
@@ -110,25 +117,28 @@ pub(super) fn rule_single_hop_fields(rule: &GoverningCoreRule) -> Option<BTreeSe
 
 fn collect_rule_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
     let mut fields = BTreeSet::new();
-    let mut sources = vec![rule.expression.as_str()];
-    if let Some(cond) = &rule.condition {
-        sources.push(cond.as_str());
-    }
-    for source in sources {
-        let self_reads = norn_expr::expression_read_paths(source, "self").ok()?;
-        for path in self_reads {
-            if path.len() != 1 {
+    let collect = |program: &norn_ir::v2::core::CoreProgram, out: &mut BTreeSet<String>| {
+        for path in program.read_paths() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                return false;
+            }
+            out.insert(path.property.0);
+        }
+        true
+    };
+    match &rule.body {
+        RuleBody::Invariant(invariant) => {
+            if !collect(&invariant.program, &mut fields) {
                 return None;
             }
-            if let Some(head) = path.first() {
-                fields.insert(head.clone());
-            }
         }
-        for root in ["input", "actor", "event", "slice", "aggregates", "clock"] {
-            if !norn_expr::expression_read_paths(source, root)
-                .ok()?
-                .is_empty()
+        RuleBody::Law(law) => {
+            if let Some(cond) = &law.condition
+                && !collect(cond, &mut fields)
             {
+                return None;
+            }
+            if !collect(&law.expression, &mut fields) {
                 return None;
             }
         }
@@ -136,28 +146,161 @@ fn collect_rule_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
     Some(fields)
 }
 
+impl SnapshotInvariant {
+    fn core(&self) -> Result<&norn_core::AdmittedCore, EvalStop> {
+        self.admitted
+            .get_or_init(|| {
+                crate::lifecycle_guard::admit(&self.program)
+                    .ok()
+                    .map(Box::new)
+            })
+            .as_deref()
+            .ok_or(EvalStop::Other)
+    }
+}
+
+impl PredicateLaw {
+    fn admit_slot<'slot>(
+        slot: &'slot std::cell::OnceCell<Option<Box<norn_core::AdmittedCore>>>,
+        program: &norn_ir::v2::core::CoreProgram,
+    ) -> Result<&'slot norn_core::AdmittedCore, EvalStop> {
+        slot.get_or_init(|| {
+            let env = norn_core::CoreEnv {
+                aliases: [("self".to_owned(), norn_ir::v2::core::ReadSource::Snapshot)].into(),
+                budget: crate::law_core::LAW_CORE_BUDGET,
+            };
+            norn_core::admit_core(program.clone(), &env)
+                .ok()
+                .map(Box::new)
+        })
+        .as_deref()
+        .ok_or(EvalStop::Other)
+    }
+
+    fn condition_core(&self) -> Result<Option<&norn_core::AdmittedCore>, EvalStop> {
+        self.condition
+            .as_ref()
+            .map(|cond| Self::admit_slot(&self.admitted_condition, cond))
+            .transpose()
+    }
+
+    fn response_core(&self) -> Result<&norn_core::AdmittedCore, EvalStop> {
+        Self::admit_slot(&self.admitted_response, &self.expression)
+    }
+}
+
+fn evaluate_invariant(
+    core: &norn_core::AdmittedCore,
+    row: &norn_ir::RuntimeObject,
+    work: &mut u64,
+) -> Result<bool, EvalStop> {
+    crate::lifecycle_guard::evaluate_admitted_runtime_row(core, row, work).map_err(|error| {
+        if error.contains("budget exhausted") {
+            EvalStop::Budget
+        } else {
+            EvalStop::Other
+        }
+    })
+}
+
+fn evaluate_admitted_law(
+    core: &norn_core::AdmittedCore,
+    row: &norn_ir::RuntimeObject,
+    work: &mut u64,
+) -> Result<bool, EvalStop> {
+    crate::law_core::evaluate_admitted_law_runtime(core, row, work).map_err(|error| {
+        if error.contains("budget exhausted") {
+            EvalStop::Budget
+        } else {
+            EvalStop::Other
+        }
+    })
+}
+
+fn project_expr_row(
+    paths: impl Iterator<Item = String>,
+    self_state: &BTreeMap<String, Value>,
+) -> Result<norn_ir::RuntimeObject, EvalStop> {
+    let mut row = norn_ir::RuntimeObject::new();
+    for key in paths {
+        let Some(raw) = self_state.get(&key) else {
+            continue;
+        };
+        let value = match raw {
+            Value::Null => RuntimeValue::Null,
+            Value::Bool(flag) => RuntimeValue::Bool(*flag),
+            Value::String(text) => RuntimeValue::String(text.clone()),
+            Value::Number(number) => RuntimeValue::from_json_text(number.as_str())
+                .ok()
+                .ok_or(EvalStop::Other)?,
+            Value::Object(_) | Value::Array(_) => return Err(EvalStop::Other),
+        };
+        row.insert(key, value);
+    }
+    Ok(row)
+}
+
+pub(super) fn evaluate_lifecycle_rule(
+    rule: &GoverningCoreRule,
+    row: &norn_ir::RuntimeObject,
+    work: &mut u64,
+) -> Result<bool, EvalStop> {
+    match &rule.body {
+        RuleBody::Invariant(invariant) => evaluate_invariant(invariant.core()?, row, work),
+        RuleBody::Law(law) => evaluate_law_runtime(law, row, work),
+    }
+}
+
+/// Project only the scalar reads requested by a typed invariant or law. Unrelated
+/// compound values in a writer's post-state do not affect its verdict.
 pub(super) fn evaluate_core_rule(
     rule: &GoverningCoreRule,
     self_state: &BTreeMap<String, Value>,
     work: &mut u64,
 ) -> Result<bool, EvalStop> {
-    let context = Value::object([("self", Value::Object(self_state.clone()))]);
-    if let Some(cond_src) = &rule.condition {
-        let cond = rule
-            .compiled_condition
-            .get_or_init(|| Expression::compile(cond_src).ok())
-            .as_ref()
-            .ok_or(EvalStop::Other)?;
-        if !eval_bool(cond, &context, work)? {
-            return Ok(true);
+    match &rule.body {
+        RuleBody::Law(law) => {
+            let mut keys = BTreeSet::new();
+            if let Some(cond) = &law.condition {
+                for path in cond.read_paths() {
+                    if path.alias != "self" || !path.hops.is_empty() {
+                        return Err(EvalStop::Other);
+                    }
+                    keys.insert(path.property.0);
+                }
+            }
+            for path in law.expression.read_paths() {
+                if path.alias != "self" || !path.hops.is_empty() {
+                    return Err(EvalStop::Other);
+                }
+                keys.insert(path.property.0);
+            }
+            let row = project_expr_row(keys.into_iter(), self_state)?;
+            evaluate_law_runtime(law, &row, work)
+        }
+        RuleBody::Invariant(invariant) => {
+            let core = invariant.core()?;
+            let row = project_expr_row(
+                core.read_types().keys().map(|path| path.property.0.clone()),
+                self_state,
+            )?;
+            evaluate_invariant(core, &row, work)
         }
     }
-    let response = rule
-        .compiled_response
-        .get_or_init(|| Expression::compile(&rule.expression).ok())
-        .as_ref()
-        .ok_or(EvalStop::Other)?;
-    let actual = eval_bool(response, &context, work)?;
+}
+
+fn evaluate_law_runtime(
+    rule: &PredicateLaw,
+    row: &norn_ir::RuntimeObject,
+    work: &mut u64,
+) -> Result<bool, EvalStop> {
+    if let Some(cond) = rule.condition_core()?
+        && !evaluate_admitted_law(cond, row, work)?
+    {
+        return Ok(true);
+    }
+    let response = rule.response_core()?;
+    let actual = evaluate_admitted_law(response, row, work)?;
     Ok(actual == rule.expected)
 }
 
@@ -208,15 +351,11 @@ pub(super) fn extract_finite_schema_domain(schema: &JsonValue) -> Option<Vec<Val
 pub(super) fn slice_constrained_input_fields(root: &ActionRoot) -> BTreeSet<String> {
     let mut constrained = BTreeSet::new();
     for pre in &root.preconditions {
-        let src = pre.as_str();
-        let reads_external = ["slice", "aggregates", "actor", "clock", "event"]
+        let reads_external = ["slice", "aggregates", "actor", "clock", "event", "self"]
             .iter()
-            .any(|root_name| {
-                norn_expr::expression_read_paths(src, root_name)
-                    .map_or(true, |paths| !paths.is_empty())
-            });
-        if reads_external && let Ok(inputs) = norn_expr::expression_read_paths(src, "input") {
-            for path in inputs {
+            .any(|root_name| crate::core_expr::program_uses_alias(pre, root_name));
+        if reads_external {
+            for path in crate::core_expr::program_read_paths(pre, "input") {
                 if let Some(head) = path.first() {
                     constrained.insert(head.clone());
                 }
@@ -235,40 +374,45 @@ pub(super) struct ActionExpressions<'a> {
 
 enum InputReads {
     External,
-    Unanalyzable,
     Paths(BTreeSet<Vec<String>>),
 }
 
 struct InputExpression<'a> {
-    source: &'a str,
+    program: &'a CoreProgram,
     reads: InputReads,
-    compiled: OnceCell<Option<Expression>>,
+    compiled: OnceCell<Option<AdmittedCore>>,
 }
 
 impl<'a> InputExpression<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(program: &'a CoreProgram) -> Self {
         let external = ["slice", "aggregates", "actor", "clock", "event", "self"]
             .iter()
-            .any(|root| {
-                norn_expr::expression_read_paths(source, root)
-                    .map_or(true, |paths| !paths.is_empty())
-            });
+            .any(|root| crate::core_expr::program_uses_alias(program, root));
         let reads = if external {
             InputReads::External
         } else {
-            norn_expr::expression_read_paths(source, "input")
-                .map_or(InputReads::Unanalyzable, InputReads::Paths)
+            let paths: BTreeSet<Vec<String>> =
+                crate::core_expr::program_read_paths(program, "input")
+                    .into_iter()
+                    .collect();
+            InputReads::Paths(paths)
         };
         Self {
-            source,
+            program,
             reads,
             compiled: OnceCell::new(),
         }
     }
 
-    fn compiled(&self) -> Option<&Expression> {
+    fn compiled(&self) -> Option<&AdmittedCore> {
         self.compiled
-            .get_or_init(|| Expression::compile(self.source).ok())
+            .get_or_init(|| {
+                crate::core_expr::admit_program_standalone(
+                    self.program,
+                    crate::core_expr::DEFAULT_CORE_BUDGET,
+                )
+                .ok()
+            })
             .as_ref()
     }
 }
@@ -279,17 +423,12 @@ impl<'a> ActionExpressions<'a> {
             derivations: action
                 .derive
                 .iter()
-                .map(|step| {
-                    (
-                        step.field.as_str(),
-                        InputExpression::new(step.expression.as_str()),
-                    )
-                })
+                .map(|step| (step.field.as_str(), InputExpression::new(&step.expression)))
                 .collect(),
             preconditions: action
                 .preconditions
                 .iter()
-                .map(|pre| InputExpression::new(pre.as_str()))
+                .map(InputExpression::new)
                 .collect(),
         }
     }
@@ -360,24 +499,20 @@ impl<'a> ActionExpressions<'a> {
     ) -> Result<PreconditionVerdict, EvalStop> {
         let mut unknown_reason: Option<String> = None;
         for (index, pre) in self.preconditions.iter().enumerate() {
-            let src = pre.source;
             let failure = match &pre.reads {
                 InputReads::External => Some("reads external state outside action input"),
-                InputReads::Unanalyzable => Some("input reads could not be analyzed"),
                 InputReads::Paths(paths) if !inputs_assigned(paths, input_map) => {
                     Some("references unassigned or nested input fields")
                 }
                 InputReads::Paths(_) => None,
             };
             if let Some(reason) = failure {
-                unknown_reason
-                    .get_or_insert_with(|| format!("precondition #{index} ({src:?}) {reason}"));
+                unknown_reason.get_or_insert_with(|| format!("precondition #{index} {reason}"));
                 continue;
             }
             let Some(expr) = pre.compiled() else {
-                unknown_reason.get_or_insert_with(|| {
-                    format!("precondition #{index} ({src:?}) failed to compile")
-                });
+                unknown_reason
+                    .get_or_insert_with(|| format!("precondition #{index} failed to compile"));
                 continue;
             };
             let context = Value::object([("input", Value::Object(input_map.clone()))]);
@@ -387,7 +522,7 @@ impl<'a> ActionExpressions<'a> {
                 Err(EvalStop::Budget) => return Err(EvalStop::Budget),
                 Err(EvalStop::Other) => {
                     unknown_reason.get_or_insert_with(|| {
-                        format!("precondition #{index} ({src:?}) could not be evaluated statically")
+                        format!("precondition #{index} could not be evaluated statically")
                     });
                 }
             }

@@ -53,7 +53,7 @@ pub(crate) const TIMER_KEY_PREFIX: &str = "norn.timer/";
 use std::collections::BTreeSet;
 
 use norn_cell::MAIN_WORLD;
-use norn_cell::due_retry::{approval_item, decision_item, question_item, timer_item};
+use norn_cell::due_retry::{DueRetry, approval_item, decision_item, question_item, timer_item};
 use norn_cell::engine::SqlEngine;
 use norn_cell::read::PendingTimer;
 use norn_ir::RuntimeObject;
@@ -139,7 +139,7 @@ fn fence_state<E: SqlEngine>(host: &DevHost<E>) -> FenceState {
     let Some(cell) = guard.as_ref() else {
         return FenceState::None;
     };
-    let store = cell.store();
+    let store = cell.owner();
     if matches!(store.scrub_status(), norn_cell::ScrubStatus::Fenced { .. }) {
         if store.fence_persist_pending() {
             FenceState::Pending
@@ -184,7 +184,7 @@ fn fenced_due_work(finding: &str, next: Option<u64>) -> DueWork {
 fn retry_pending_fence<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Option<DueWork> {
     let guard = host.cell.lock().ok()?;
     let cell = guard.as_ref()?;
-    let store = cell.store();
+    let store = cell.owner();
     if !matches!(store.scrub_status(), norn_cell::ScrubStatus::Fenced { .. }) {
         return None;
     }
@@ -223,7 +223,7 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
         }
         Err(err) => return Err(err),
     };
-    if cell.store().scrub_pending() {
+    if cell.owner().scrub_pending() {
         return Ok(Some(0));
     }
     next_wake(&cell)
@@ -301,7 +301,7 @@ pub fn run_due_with<E: SqlEngine>(
     let mut work = DueWork::default();
     let mut pending_questions: Vec<PendingQuestionStep> = Vec::new();
     let mut woken_runs: BTreeSet<String> = BTreeSet::new();
-    let Some((at, more, scrubbing, effective_now)) = run_due_in_cell(
+    let Some((more, scrub_at, effective_now)) = run_due_in_cell(
         host,
         now,
         wake.is_some(),
@@ -313,6 +313,7 @@ pub fn run_due_with<E: SqlEngine>(
         return Ok(work);
     };
 
+    let at = effective_now.as_millis();
     if let Some(wake) = wake {
         drive_wake_questions(
             host,
@@ -326,12 +327,20 @@ pub fn run_due_with<E: SqlEngine>(
 
     let _epoch = host.definition_read()?;
     let cell = host.cell()?;
-    work.next = if more { Some(at) } else { next_wake(&cell)? };
-    if scrubbing {
-        let pause = at.saturating_add(SCRUB_PAUSE_MS);
-        work.next = Some(work.next.map_or(pause, |next| next.min(pause)));
-    }
+    work.next = continuation(&cell, at, more, scrub_at)?;
     Ok(work)
+}
+
+fn continuation<E: SqlEngine>(
+    cell: &ActionCell<E>,
+    at: u64,
+    more: bool,
+    scrub: Option<u64>,
+) -> Result<Option<u64>, Refusal> {
+    let pending = if more { None } else { next_wake(cell)? };
+    Ok(norn_kernel::timer_schedule::wake_after_turn(
+        at, more, pending, scrub,
+    ))
 }
 
 fn run_due_in_cell<E: SqlEngine>(
@@ -341,7 +350,7 @@ fn run_due_in_cell<E: SqlEngine>(
     work: &mut DueWork,
     pending_questions: &mut Vec<PendingQuestionStep>,
     woken_runs: &mut BTreeSet<String>,
-) -> Result<Option<(u64, bool, bool, LogicalTime)>, Refusal> {
+) -> Result<Option<(bool, Option<u64>, LogicalTime)>, Refusal> {
     let _epoch = host.definition_read()?;
     let mut cell = match host.cell() {
         Ok(cell) => cell,
@@ -352,10 +361,10 @@ fn run_due_in_cell<E: SqlEngine>(
         }
         Err(err) => return Err(err),
     };
-    let scrub = cell.store().scrub_step();
+    let scrub = cell.owner().scrub_step();
     if let norn_cell::ScrubStatus::Fenced { finding } = &scrub {
         let next = cell
-            .store()
+            .owner()
             .fence_persist_pending()
             .then(|| now.as_millis().saturating_add(FENCE_RETRY_MS));
         *work = fenced_due_work(finding, next);
@@ -364,10 +373,11 @@ fn run_due_in_cell<E: SqlEngine>(
     let scrubbing = matches!(scrub, norn_cell::ScrubStatus::Verifying { .. });
     let now = crate::actions::turn_clock(&mut cell, now)?;
     let at = now.as_millis();
-    cell.store().prune_timer_retries().map_err(Refusal::host)?;
+    let scrub_at = scrubbing.then(|| at.saturating_add(SCRUB_PAUSE_MS));
+    cell.owner().prune_timer_retries().map_err(Refusal::host)?;
     let mut items = eligible(&cell, at, has_wake)?;
-    let more = items.len() > MAX_DUE_STEPS;
-    items.truncate(MAX_DUE_STEPS);
+    let (take, more) = norn_kernel::timer_schedule::dispatch_window(items.len(), MAX_DUE_STEPS);
+    items.truncate(take);
     let step_budget = u64::try_from(MAX_DUE_STEPS).unwrap_or(1);
     let mut meter = TurnEnvelopeMeter::with_limits(
         EnvelopeLimits::V1,
@@ -387,10 +397,10 @@ fn run_due_in_cell<E: SqlEngine>(
         match handled {
             Ok(count) => {
                 *count = count.saturating_add(1);
-                cell.store().clear_due_retry(&key).map_err(Refusal::host)?;
+                cell.owner().clear_due_retry(&key).map_err(Refusal::host)?;
             }
             Err(why) => {
-                cell.store()
+                cell.owner()
                     .record_due_failure(&key, incarnation, at, (STUCK_RETRY_MS, MAX_RETRY_MS))
                     .map_err(Refusal::host)?;
                 work.failed.push(why);
@@ -398,14 +408,10 @@ fn run_due_in_cell<E: SqlEngine>(
         }
     }
     if !has_wake {
-        work.next = if more { Some(at) } else { next_wake(&cell)? };
-        if scrubbing {
-            let pause = at.saturating_add(SCRUB_PAUSE_MS);
-            work.next = Some(work.next.map_or(pause, |next| next.min(pause)));
-        }
+        work.next = continuation(&cell, at, more, scrub_at)?;
         return Ok(None);
     }
-    Ok(Some((at, more, scrubbing, now)))
+    Ok(Some((more, scrub_at, now)))
 }
 
 fn dispatch_due_item<'w, E: SqlEngine>(
@@ -493,11 +499,11 @@ fn drive_wake_questions<E: SqlEngine>(
             Ok(()) => {
                 work.steps = work.steps.saturating_add(1);
                 let cell = host.cell()?;
-                cell.store().clear_due_retry(&key).map_err(Refusal::host)?;
+                cell.owner().clear_due_retry(&key).map_err(Refusal::host)?;
             }
             Err(refusal) => {
                 let cell = host.cell()?;
-                cell.store()
+                cell.owner()
                     .record_due_failure(&key, step.generation, at, (STUCK_RETRY_MS, MAX_RETRY_MS))
                     .map_err(Refusal::host)?;
                 work.failed.push(format!(
@@ -520,7 +526,7 @@ fn eligible<E: SqlEngine>(
     include_questions: bool,
 ) -> Result<Vec<Item>, Refusal> {
     let bound = MAX_DUE_STEPS.saturating_add(1);
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let mut items: Vec<Item> = reader
         .eligible_due_timers(at, bound, true)
         .map_err(Refusal::host)?
@@ -541,11 +547,11 @@ fn eligible<E: SqlEngine>(
         decisions(cell)?
             .into_iter()
             .filter(|decision| {
-                decision.expires_at_ms <= at
-                    && retries
-                        .get(&decision_item(&decision.id))
-                        .filter(|retry| retry.incarnation == decision.generation.0)
-                        .is_none_or(|retry| retry.eligible_at <= at)
+                retry_at(
+                    decision.expires_at_ms,
+                    decision.generation.0,
+                    retries.get(&decision_item(&decision.id)),
+                ) <= at
             })
             .map(|decision| Item::Decision(Box::new(decision))),
     );
@@ -556,10 +562,11 @@ fn eligible<E: SqlEngine>(
         crate::flow_driver::recorded_steps(cell)?
             .into_iter()
             .filter(|step| {
-                step.approved_at_ms <= at
-                    && step_retries
-                        .get(&approval_item(&step.decision_id))
-                        .is_none_or(|retry| retry.eligible_at <= at)
+                retry_at(
+                    step.approved_at_ms,
+                    1,
+                    step_retries.get(&approval_item(&step.decision_id)),
+                ) <= at
             })
             .map(|step| Item::Step(Box::new(step))),
     );
@@ -571,11 +578,11 @@ fn eligible<E: SqlEngine>(
             crate::flow_question::pending_question_steps(cell)?
                 .into_iter()
                 .filter(|step| {
-                    step.due_at_ms <= at
-                        && q_retries
-                            .get(&question_item(&step.command_id))
-                            .filter(|retry| retry.incarnation == step.generation)
-                            .is_none_or(|retry| retry.eligible_at <= at)
+                    retry_at(
+                        step.due_at_ms,
+                        step.generation,
+                        q_retries.get(&question_item(&step.command_id)),
+                    ) <= at
                 })
                 .map(|step| Item::Question(Box::new(step))),
         );
@@ -588,8 +595,8 @@ fn eligible<E: SqlEngine>(
 /// Every decision a wake may resolve: the open ones, and the expiries
 /// recorded whose resolving commit never landed.
 fn decisions<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Vec<OpenDecision>, Refusal> {
-    let mut all = crate::decisions::open_decisions(cell.store())?;
-    all.extend(crate::decisions::stalled_expiries(cell.store())?);
+    let mut all = crate::decisions::open_decisions(cell.owner())?;
+    all.extend(crate::decisions::stalled_expiries(cell.owner())?);
     Ok(all)
 }
 
@@ -601,7 +608,7 @@ fn expire_decision<E: SqlEngine>(
 ) -> Result<(), String> {
     crate::decisions::expire(cell, decision, now).map_err(|refusal| why(&refusal).to_owned())?;
     let resolved = cell
-        .store()
+        .owner()
         .read()
         .decision_resolution(MAIN_WORLD, &decision.id)
         .map_err(|error| error.to_string())?
@@ -613,11 +620,20 @@ fn expire_decision<E: SqlEngine>(
     }
 }
 
+/// Use the same eligibility for scheduling an alarm and selecting work on wake.
+fn retry_at(due: u64, incarnation: u64, retry: Option<&DueRetry>) -> u64 {
+    norn_kernel::timer_schedule::retry_deadline(
+        due,
+        incarnation,
+        retry.map(|r| (r.incarnation, r.eligible_at)),
+    )
+}
+
 /// When the cell next has work to try: the earliest timer or decision
 /// deadline, or approved step outcome to deliver, each no earlier than its
 /// retry eligibility (TIMER-RETRY-1).
 fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal> {
-    let reader = cell.store().read();
+    let reader = cell.owner().read();
     let timer = reader.next_eligible_timer().map_err(Refusal::host)?;
     let retries = reader
         .due_retries(&decision_item(""))
@@ -625,11 +641,11 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let decision = decisions(cell)?
         .into_iter()
         .map(|decision| {
-            let eligible = retries
-                .get(&decision_item(&decision.id))
-                .filter(|retry| retry.incarnation == decision.generation.0)
-                .map_or(0, |retry| retry.eligible_at);
-            decision.expires_at_ms.max(eligible)
+            retry_at(
+                decision.expires_at_ms,
+                decision.generation.0,
+                retries.get(&decision_item(&decision.id)),
+            )
         })
         .min();
     let step_retries = reader
@@ -638,10 +654,11 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let step = crate::flow_driver::recorded_steps(cell)?
         .into_iter()
         .map(|step| {
-            let eligible = step_retries
-                .get(&approval_item(&step.decision_id))
-                .map_or(0, |retry| retry.eligible_at);
-            step.approved_at_ms.max(eligible)
+            retry_at(
+                step.approved_at_ms,
+                1,
+                step_retries.get(&approval_item(&step.decision_id)),
+            )
         })
         .min();
     let q_retries = reader
@@ -650,17 +667,16 @@ fn next_wake<E: SqlEngine>(cell: &ActionCell<E>) -> Result<Option<u64>, Refusal>
     let question = crate::flow_question::pending_question_steps(cell)?
         .into_iter()
         .map(|step| {
-            let eligible = q_retries
-                .get(&question_item(&step.command_id))
-                .filter(|retry| retry.incarnation == step.generation)
-                .map_or(0, |retry| retry.eligible_at);
-            step.due_at_ms.max(eligible)
+            retry_at(
+                step.due_at_ms,
+                step.generation,
+                q_retries.get(&question_item(&step.command_id)),
+            )
         })
         .min();
     Ok([timer, decision, step, question]
         .into_iter()
-        .flatten()
-        .min())
+        .fold(None, norn_kernel::timer_schedule::earliest))
 }
 
 /// What an item's refusal says for the operator: its host cause, else its code.
@@ -700,7 +716,7 @@ fn fire_timer<E: SqlEngine>(
     };
     let row = match &run_id {
         Some(run_id) => cell
-            .store()
+            .owner()
             .read()
             .flow_run(MAIN_WORLD, run_id)
             .map_err(Refusal::host)?,
@@ -708,7 +724,7 @@ fn fire_timer<E: SqlEngine>(
     };
     let (commit, woken_run) = match (run_id, row) {
         (Some(run_id), Some(row)) => {
-            let flow = crate::run_routes::pinned_flow(cell.store(), &row)?;
+            let flow = crate::run_routes::pinned_flow(cell.owner(), &row)?;
             let key = FactKey::new(flow.object_type.clone(), run_id.clone());
             let slice = norn_kernel::load_slice(&*cell, [key.clone()]).map_err(Refusal::host)?;
             match slice.get(&key).and_then(|state| state.values.clone()) {
@@ -720,7 +736,7 @@ fn fire_timer<E: SqlEngine>(
                         record.clone(),
                     )
                     .map_err(|error| Refusal::host(error.to_string()))?;
-                    let model = cell.store().model().clone();
+                    let model = cell.owner().model().clone();
                     let catalog = model
                         .type_catalog()
                         .with_governing_laws(model.law_artifacts());

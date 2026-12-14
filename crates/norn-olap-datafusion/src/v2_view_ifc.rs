@@ -160,18 +160,70 @@ impl ProgramIfc<'_> {
             Op::ReadSetting { as_of, .. } => {
                 as_of.map_or_else(|| Ok(DualLabel::default()), |id| self.label_of(id))
             }
-            Op::Un { arg, .. } => self.label_of(*arg),
-            Op::Unwrap { value } | Op::Endorse { value, .. } => self.label_of(*value),
-            Op::Field { record, .. } => self.label_of(*record),
+            Op::Un { arg: value, .. }
+            | Op::Unwrap { value }
+            | Op::Endorse { value, .. }
+            | Op::Field { record: value, .. }
+            | Op::Take { text: value, .. }
+            | Op::Tokens { text: value, .. } => self.label_of(*value),
+            Op::Record { fields } => fields.values().try_fold(DualLabel::default(), |label, id| {
+                Ok(label.join(&self.label_of(*id)?))
+            }),
+            Op::List { items } => items.iter().try_fold(DualLabel::default(), |label, id| {
+                Ok(label.join(&self.label_of(*id)?))
+            }),
             Op::Read { path } | Op::Exists { path } => self
                 .col_labels
                 .get(&path.property)
                 .cloned()
                 .map(DualLabel::from_same)
                 .ok_or_else(|| ViewError::Withheld(path.property.clone())),
-            Op::Bin { lhs, rhs, .. } => self.join2(*lhs, *rhs),
-            Op::Div { num, den, .. } => self.join2(*num, *den),
-            Op::DateAddMonths { date, months, .. } => self.join2(*date, *months),
+            Op::Bin { lhs, rhs, .. }
+            | Op::Div {
+                num: lhs, den: rhs, ..
+            }
+            | Op::DateAddMonths {
+                date: lhs,
+                months: rhs,
+                ..
+            }
+            | Op::StartsWith {
+                text: lhs,
+                prefix: rhs,
+            }
+            | Op::DaysBetween { from: lhs, to: rhs }
+            | Op::SecondsBetween { from: lhs, to: rhs }
+            | Op::AddDays {
+                date: lhs,
+                days: rhs,
+            }
+            | Op::AddSeconds {
+                instant: lhs,
+                seconds: rhs,
+            }
+            | Op::ListConcat { lhs, rhs }
+            | Op::ScaledBinary { lhs, rhs, .. } => self.join2(*lhs, *rhs),
+            Op::IntervalsOverlap {
+                a_start,
+                a_end,
+                b_start,
+                b_end,
+            } => Ok(self
+                .join2(*a_start, *a_end)?
+                .join(&self.join2(*b_start, *b_end)?)),
+            Op::ResolveLocalTimestamp {
+                local,
+                zone,
+                policy,
+            } => Ok(self.join2(*local, *zone)?.join(&self.label_of(*policy)?)),
+            Op::Tally { list, filter, .. } => {
+                let label = self.label_of(*list)?;
+                if let Some(filter) = filter {
+                    Ok(label.join(&self.label_of(filter.rhs)?))
+                } else {
+                    Ok(label)
+                }
+            }
             Op::If {
                 cond,
                 then,

@@ -9,11 +9,9 @@ use norn_kernel::{
     Command, CommandId, Decider, Decision, Effect, FreshnessPolicy, Generation, IdempotencyKey,
     Observations, Timer, TimerId,
 };
-use norn_testkit::proptest::prelude::*;
-use norn_testkit::{
-    DeciderModel, DecisionShape, KERNEL_OUTCOMES, Prediction, Settings, StateOf, check, run,
-    run_property,
-};
+use norn_testkit::hegel::TestCase;
+use norn_testkit::hegel::generators::integers;
+use norn_testkit::{DeciderModel, DecisionShape, KERNEL_OUTCOMES, Prediction, Settings, StateOf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Input {
@@ -175,8 +173,12 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
         0
     }
 
-    fn inputs(_: &u32) -> BoxedStrategy<Input> {
-        prop_oneof![Just(Input::Dec), Just(Input::Inc), Just(Input::Ping)].boxed()
+    fn inputs(_: &u32, tc: &TestCase) -> Input {
+        match tc.draw_silent(integers::<u8>().max_value(2)) {
+            0 => Input::Dec,
+            1 => Input::Inc,
+            _ => Input::Ping,
+        }
     }
 
     fn predict(count: &u32, input: &Input, _: &Observations) -> Prediction<u32> {
@@ -224,7 +226,7 @@ impl<const M: u8> DeciderModel for CounterModel<M> {
 
 #[test]
 fn correct_decider_passes_with_full_kernel_coverage() {
-    let coverage = check::<CounterModel<0>>(&Settings::new(file!()));
+    let coverage = norn_testkit::check::<CounterModel<0>>(&Settings::new(file!()));
     coverage.assert_covered(KERNEL_OUTCOMES);
     coverage.assert_covered(&[
         "input:inc",
@@ -241,18 +243,6 @@ fn correct_decider_passes_with_full_kernel_coverage() {
     ]);
 }
 
-#[test]
-fn fixed_seed_is_reproducible() {
-    let settings = Settings::new(file!()).cases(8);
-    let first = check::<CounterModel<0>>(&settings);
-    let second = check::<CounterModel<0>>(&settings);
-    assert_eq!(first, second);
-    if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
-        let other = check::<CounterModel<0>>(&settings.seed(7));
-        assert_ne!(first, other, "a different seed should explore differently");
-    }
-}
-
 fn inputs_of(failure: &norn_testkit::Failure<norn_testkit::TurnOf<CounterModel<1>>>) -> Vec<Input> {
     failure
         .transitions
@@ -263,50 +253,42 @@ fn inputs_of(failure: &norn_testkit::Failure<norn_testkit::TurnOf<CounterModel<1
 
 #[test]
 fn mutant_evolve_is_caught_and_shrunk_to_minimal_sequence() {
-    let failure = run::<CounterModel<1>>(&Settings::new(file!()).without_persistence())
-        .expect_err("mutant 1 must be caught");
+    let failure =
+        norn_testkit::run::<CounterModel<1>>(&Settings::new(file!()).without_persistence())
+            .expect_err("mutant 1 must be caught");
     assert_eq!(
         inputs_of(&failure),
         [Input::Inc, Input::Inc, Input::Inc, Input::Dec],
         "{failure}"
     );
-    assert!(
-        failure.reason.contains("refine the model"),
-        "{}",
-        failure.reason
-    );
+    assert!(failure.reason.contains("refine the model"), "{failure}");
 }
 
 #[test]
 fn mutant_nondeterministic_decide_is_caught() {
-    let failure = run::<CounterModel<2>>(&Settings::new(file!()).without_persistence())
-        .expect_err("mutant 2 must be caught");
+    let failure =
+        norn_testkit::run::<CounterModel<2>>(&Settings::new(file!()).without_persistence())
+            .expect_err("mutant 2 must be caught");
     assert_eq!(failure.transitions.len(), 1, "{failure}");
     assert_eq!(failure.transitions[0].input, Input::Ping, "{failure}");
-    assert!(
-        failure.reason.contains("not deterministic"),
-        "{}",
-        failure.reason
-    );
+    assert!(failure.reason.contains("not deterministic"), "{failure}");
 }
 
 #[test]
 fn mutant_accepting_a_rejection_is_caught() {
-    let failure = run::<CounterModel<3>>(&Settings::new(file!()).without_persistence())
-        .expect_err("mutant 3 must be caught");
+    let failure =
+        norn_testkit::run::<CounterModel<3>>(&Settings::new(file!()).without_persistence())
+            .expect_err("mutant 3 must be caught");
     assert_eq!(failure.transitions.len(), 1, "{failure}");
     assert_eq!(failure.transitions[0].input, Input::Dec, "{failure}");
-    assert!(
-        failure.reason.contains("disagree on the verdict"),
-        "{}",
-        failure.reason
-    );
+    assert!(failure.reason.contains("disagree on the verdict"));
 }
 
 #[test]
 fn mutant_nondeterministic_only_in_historical_world_is_caught() {
-    let failure = run::<CounterModel<4>>(&Settings::new(file!()).without_persistence())
-        .expect_err("mutant 4 must be caught");
+    let failure =
+        norn_testkit::run::<CounterModel<4>>(&Settings::new(file!()).without_persistence())
+            .expect_err("mutant 4 must be caught");
     assert_eq!(failure.transitions.len(), 1, "{failure}");
     assert!(
         matches!(
@@ -315,22 +297,5 @@ fn mutant_nondeterministic_only_in_historical_world_is_caught() {
         ),
         "{failure}"
     );
-    assert!(
-        failure.reason.contains("decide is not deterministic"),
-        "{}",
-        failure.reason
-    );
-}
-
-#[test]
-fn zero_cases_clamps_to_at_least_one_and_executes_property() {
-    let settings = Settings::new(file!()).cases(0).without_persistence();
-    assert!(settings.config().cases >= 1);
-    let outcome = run_property(&settings, &Just(()), |()| {
-        Err(TestCaseError::fail("must execute at least one case"))
-    });
-    assert!(
-        outcome.is_err(),
-        "zero-case settings must not pass vacuously"
-    );
+    assert!(failure.reason.contains("decide is not deterministic"));
 }

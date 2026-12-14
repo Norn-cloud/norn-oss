@@ -18,7 +18,7 @@ use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::flow_run::RunStarter;
-use norn_cell::{CellStore, ObjectRecord};
+use norn_cell::{HostStore, ObjectRecord};
 use norn_cell_do::policy::CallerSlot;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server;
@@ -81,7 +81,7 @@ pub(crate) fn key() -> ScopeKey {
 }
 
 pub(crate) fn melt_pdp<E: SqlEngine>(
-    store: &CellStore<E>,
+    store: &HostStore<E>,
     policy_id: &str,
     subjects: &[&str],
 ) -> Pdp {
@@ -141,7 +141,7 @@ struct StepPolicy {
 }
 
 impl StepPolicy {
-    fn compile<E: SqlEngine>(store: &CellStore<E>, caller: Arc<CallerSlot>) -> Self {
+    fn compile<E: SqlEngine>(store: &HostStore<E>, caller: Arc<CallerSlot>) -> Self {
         Self {
             deny_approver_definition_reads: false,
             pdp: melt_pdp(store, "test.melt.steps", &CONVERTERS),
@@ -306,7 +306,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Handles {
     }
     fn snapshot(
         &self,
-        _store: &CellStore<E>,
+        _store: &HostStore<E>,
         _plan: &QuestionPlan,
         _actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
@@ -364,15 +364,7 @@ pub(crate) struct Cell<E: SqlEngine = NativeEngine> {
 }
 
 pub(crate) fn cell() -> Cell {
-    let cell = serve(
-        melt_store(
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-        ),
-        false,
-    );
-    install(&cell);
-    cell
+    cell_on(crate::storage::engine().unwrap(), true)
 }
 
 /// The melt cell on `engine`, the flow installed when `fresh`: a file
@@ -392,17 +384,7 @@ pub(crate) fn cell_on<E: SqlEngine>(engine: E, fresh: bool) -> Cell<E> {
     cell
 }
 
-pub(crate) fn cell_with_definition_blind_approver() -> Cell {
-    serve(
-        melt_store(
-            DERIVES_LOSS,
-            norn_api::action_admission::prepare_action_model,
-        ),
-        true,
-    )
-}
-
-fn serve<E: SqlEngine>(store: CellStore<E>, deny_approver_definition_reads: bool) -> Cell<E> {
+fn serve<E: SqlEngine>(store: HostStore<E>, deny_approver_definition_reads: bool) -> Cell<E> {
     let caller = Arc::new(CallerSlot::default());
     let mut policy = StepPolicy::compile(&store, Arc::clone(&caller));
     policy.deny_approver_definition_reads = deny_approver_definition_reads;
@@ -453,13 +435,8 @@ pub(crate) fn call_melt<E: SqlEngine>(
     auth: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        "/v1/actions/constitution.melt.convert",
-        auth,
-        body,
-    )
+    let path = "/v1/actions/constitution.melt.convert";
+    call(cell, "POST", path, auth, body)
 }
 
 /// [`call_with`] at `now` (Unix seconds).
@@ -481,13 +458,8 @@ pub(crate) fn call_at<E: SqlEngine>(
 }
 
 pub(crate) fn read_melt<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>) -> (u16, Value) {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        auth,
-        "",
-    )
+    let path = "/v1/objects/constitution.Melt/melt-7";
+    call(cell, "GET", path, auth, "")
 }
 
 pub(crate) fn start_melt<E: SqlEngine>(
@@ -507,13 +479,8 @@ pub(crate) fn decide_melt<E: SqlEngine>(
     key: &str,
 ) -> (u16, Value) {
     let body = json!({ "choice": choice, "idempotencyKey": key });
-    call(
-        cell,
-        "POST",
-        &format!("/v1/decisions/{id}:decide"),
-        auth,
-        &body.to_string(),
-    )
+    let path = format!("/v1/decisions/{id}:decide");
+    call(cell, "POST", &path, auth, &body.to_string())
 }
 
 /// The answer's `call` while the approved call waits for its requester.
@@ -529,39 +496,27 @@ pub(crate) fn admit_and_install<E: SqlEngine>(
     mut body: Value,
     expected_version: Option<u64>,
 ) {
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
+    let post = |path: &str, v: &Value| call(cell, "POST", path, OPERATOR, &v.to_string());
+    let (status, admitted) = post("/v1/definitions:admit", &body);
+    assert!(status == 200 && admitted["admitted"] == true, "{admitted}");
     body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
     if let Some(version) = expected_version {
         body["expectedVersion"] = json!(version);
     }
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
+    let (status, installed) = post("/v1/definitions:install", &body);
     assert_eq!(status, 200, "{installed}");
 }
 
 pub(crate) fn install<E: SqlEngine>(cell: &Cell<E>) {
-    let artifacts: Vec<Value> = serde_json::from_str::<Vec<Value>>(LOWERED)
-        .unwrap()
-        .into_iter()
-        .map(|mut artifact| {
-            artifact["scope"] = json!({ "orgId": "org_demo", "environmentId": "dev" });
-            artifact
-        })
-        .collect();
-    let body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
+    let mut artifacts: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
+    for artifact in &mut artifacts {
+        artifact["scope"] = json!({"orgId":"org_demo","environmentId":"dev"});
+    }
+    let mut body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
         "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Approve a melt" },
         "artifacts": artifacts } });
+    let packed =
+        norn_api::flow_definitions::pack_flow_payload(&body["payload"].to_string()).unwrap();
+    body["payload"] = serde_json::from_str(&packed).unwrap();
     admit_and_install(cell, body, None);
 }

@@ -25,7 +25,7 @@ use norn_kernel::{
 use crate::engine::SqlEngine;
 use crate::error::CellError;
 use crate::mapping_bundle::MappingBundle;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 /// Runtime derivation number for `kind == "delete"` bundles (#1028/#1931).
 pub(crate) const DELETE_DERIVATION: u32 = 3;
@@ -70,7 +70,7 @@ pub(crate) fn derive_delete_bundle(
 /// source version for the same source record has already landed
 /// (`OBS-LINK-CONTRIBUTION-1` source-version ordering).
 pub(crate) fn prepare_mapping_deletes<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     catalog: &TypeCatalog<'_>,
     turn: &DecisionTurn,
@@ -127,7 +127,7 @@ pub(crate) fn prepare_mapping_deletes<E: SqlEngine>(
 /// Verify `row`'s frontier metadata and receipt claim-write binding against
 /// `_norn_export_journal` + `_norn_receipt`.
 pub(crate) fn verify_frontier_row_meta<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     row: &crate::link_claim_frontier::FrontierRow,
 ) -> Result<(), CellError> {
     let meta = crate::link_claim_frontier::claim_source_meta(
@@ -153,7 +153,7 @@ pub(crate) fn verify_frontier_row_meta<E: SqlEngine>(
 /// Verify `row` against `_norn_export_journal` + `_norn_receipt` and parse its
 /// source version.
 pub(crate) fn parse_verified_frontier_version<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     row: &crate::link_claim_frontier::FrontierRow,
 ) -> Result<Option<norn_ir::SourceVersion>, CellError> {
     verify_frontier_row_meta(reader, row)?;
@@ -173,7 +173,7 @@ pub(crate) fn bundle_is_delete(bundle: &crate::mapping_bundle::MappingBundle) ->
 /// has a strictly newer `source_version` than `bundle`, or when source ordering
 /// cannot be established (`IncompatibleKinds` / `UnorderableOpaque`, failing closed).
 pub(crate) fn has_newer_or_incomparable_landed_source_version<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
 ) -> Result<bool, CellError> {
     has_newer_or_incomparable_landed(reader, bundle, false)
@@ -184,14 +184,14 @@ pub(crate) fn has_newer_or_incomparable_landed_source_version<E: SqlEngine>(
 /// (including absent-subject no-op deletes, preventing delete-before-create
 /// resurrection by stale upserts).
 pub(crate) fn has_newer_or_incomparable_landed_delete<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
 ) -> Result<bool, CellError> {
     has_newer_or_incomparable_landed(reader, bundle, true)
 }
 
 fn has_newer_or_incomparable_landed<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     deletes_only: bool,
 ) -> Result<bool, CellError> {
@@ -310,7 +310,7 @@ fn map_corrupt_err(err: CellError, corrupt: &dyn Fn(&str) -> CellError) -> CellE
 /// delete, every candidate commit is authenticated directly from `_norn_receipt`
 /// and `_norn_export_journal`.
 fn collect_delete_history_commits<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
 ) -> Result<std::collections::BTreeSet<i64>, CellError> {
     let mut commits = std::collections::BTreeSet::new();
@@ -356,7 +356,7 @@ fn collect_delete_history_commits<E: SqlEngine>(
 }
 
 fn collect_full_history_commits<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
 ) -> Result<std::collections::BTreeSet<i64>, CellError> {
     let mut commits = std::collections::BTreeSet::new();
@@ -418,7 +418,7 @@ fn collect_full_history_commits<E: SqlEngine>(
 }
 
 fn has_newer_subject_history_bundle<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     source: &str,
     source_id: &str,
@@ -457,7 +457,7 @@ fn has_newer_subject_history_bundle<E: SqlEngine>(
 /// `_norn_fact_values` directly from `_norn_receipt` and `_norn_export_journal`
 /// (never relying on mutable `_norn_inbox` fields to discover it).
 fn subject_commit_has_newer_bundle<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     commit_seq: u64,
     incoming: &crate::mapping_bundle::MappingBundle,
     source: &str,
@@ -575,7 +575,7 @@ fn decode_verified_journal_bundle(
 }
 
 fn decode_and_recheck_bundle<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     obs_id: &str,
     auth_observed: &RuntimeValue,
     corrupt: &dyn Fn(&str) -> CellError,
@@ -592,7 +592,7 @@ fn decode_and_recheck_bundle<E: SqlEngine>(
 /// directly consumed or consumed as a member of a page/reprocess commit), and
 /// cryptographically recheck the bundle against retained definitions.
 fn authenticated_landed_bundle<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     obs_id: &str,
     consumed_seq: u64,
     inbox_encoded: &str,
@@ -678,7 +678,7 @@ fn authenticated_landed_bundle<E: SqlEngine>(
 /// `VersionKind` against `incoming_version`; fails closed (`Ok(true)`) when
 /// source ordering cannot be established (`IncompatibleKinds` / `UnorderableOpaque`).
 pub(crate) fn landed_bundle_is_newer<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     landed: &crate::mapping_bundle::MappingBundle,
     incoming_version: &norn_ir::SourceVersion,
 ) -> Result<bool, CellError> {
@@ -711,7 +711,7 @@ fn is_delete_withdrawal_claim(
 /// a strictly newer (or incomparable) landed delete, suppressing stale
 /// delete-before-create resurrection.
 pub(crate) fn record_suppressed_by_newer_delete<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     key: &FactKey,
     cached: &mut Option<bool>,
@@ -734,7 +734,7 @@ pub(crate) fn record_suppressed_by_newer_delete<E: SqlEngine>(
 /// inside the commit write transaction so a concurrent newer linkless commit
 /// cannot race past pre-transaction preparation.
 pub(crate) fn verify_delete_and_tombstone_eligibility<E: 'static, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     bundle: &crate::mapping_bundle::MappingBundle,
     commit: &CellCommit<E, C, I>,
 ) -> Result<(), norn_kernel::CommitError<CellError>> {
@@ -810,7 +810,7 @@ pub(crate) fn verify_delete_and_tombstone_eligibility<E: 'static, C, I, S: SqlEn
 }
 
 fn delete_slice<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     key: &FactKey,
 ) -> Result<FactSlice, CellError> {
     let mut slice = reader.mapping_observation_slice(key)?;
@@ -839,7 +839,7 @@ fn delete_slice<E: SqlEngine>(
 /// tombstones (`ObservedRecreated`, #3013) without letting a late upsert
 /// resurrect a newer deletion.
 pub(crate) fn upsert_slice<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     bundle: &crate::mapping_bundle::MappingBundle,
     key: &FactKey,
 ) -> Result<FactSlice, CellError> {
@@ -912,7 +912,7 @@ pub(crate) fn explained(refusal: &norn_checker::mapping::RowRefusal) -> serde_js
     value
 }
 
-impl<S: SqlEngine> StoreReader<'_, S> {
+impl<S: SqlEngine> HostReader<'_, S> {
     /// Emit `target: None` withdrawal claims under `obs_id` for every active
     /// contribution owned by `bundle`'s source scope on deleted subjects.
     pub(crate) fn delete_withdrawal_claims_for_obs(

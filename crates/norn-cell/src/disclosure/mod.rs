@@ -11,10 +11,10 @@ use serde::Serialize;
 
 use crate::classification::ClassificationLabel;
 use crate::engine::SqlEngine;
-use crate::{CellError, CellStore, StoreReader};
+use crate::{CellError, HostReader, HostStore};
 
 pub use authority::{AuthorityGrants, CallerAuthority, DeclassificationGrant, DisclosureRole};
-pub use view::GovernedReadView;
+pub use view::{CellStore, GovernedReadView};
 
 /// A stable refusal that carries no store details or hidden record identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize)]
@@ -110,8 +110,8 @@ pub(crate) struct CachedCatalog {
 }
 
 fn catalog<E: SqlEngine>(
-    store: &CellStore<E>,
-    reader: &StoreReader<'_, E>,
+    store: &HostStore<E>,
+    reader: &HostReader<'_, E>,
 ) -> Result<Arc<MarkingCatalog>, CellError> {
     let external = store.conn.external_data_version()?;
     let identity = reader.active_definitions_identity()?;

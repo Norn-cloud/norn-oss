@@ -21,6 +21,13 @@
 //!   tables evaluated through `norn_expr::decision`.
 //! - [`codes`]: the reader diagnostic code registry.
 
+#[cfg(test)]
+fn hegel_cases(cases: u64) -> hegel::Settings {
+    use hegel::{Database::Disabled, HealthCheck::TooSlow};
+    let settings = hegel::Settings::new().test_cases(cases).database(Disabled);
+    settings.suppress_health_check([TooSlow])
+}
+
 pub mod codes;
 pub mod contract;
 pub mod manifest;

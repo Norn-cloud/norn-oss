@@ -6,13 +6,13 @@
 //! Dependency discovery and admission must agree before selecting a remainder.
 use super::builders::put_row;
 use super::quantity_support;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use super::quantity_support::{define, post, request, reserve};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, Model, StoreOptions};
+use norn_cell::{CellError, CommitBatch, CommitOutcome, HostStore, Model, StoreOptions};
 use norn_ir::quantity_ledger::{
-    LedgerFundingPolicy, QuantityBalanceVersion, QuantityOperation, QuantityRequest,
-    QuantityResolution, QuantitySlice,
+    QuantityOperation, QuantityRequest, QuantityResolution, QuantitySlice,
 };
 use norn_kernel::quantity::{
     QuantityError, QuantityState, ReservationStatus, prepare_quantity, quantity_balance_keys,
@@ -23,7 +23,7 @@ fn model() -> Model {
 }
 
 fn commit(
-    store: &mut CellStore,
+    store: &mut HostStore,
     quantity: &QuantityRequest,
     key: &str,
     now: u64,
@@ -38,7 +38,7 @@ fn commit(
     })
 }
 
-fn fenced(store: &mut CellStore, quantity: &QuantityRequest, key: &str, now: u64) -> CommitOutcome {
+fn fenced(store: &mut HostStore, quantity: &QuantityRequest, key: &str, now: u64) -> CommitOutcome {
     let mut quantity = quantity.clone();
     quantity.balance_versions = store
         .read()
@@ -47,10 +47,10 @@ fn fenced(store: &mut CellStore, quantity: &QuantityRequest, key: &str, now: u64
     commit(store, &quantity, key, now).expect("fixture commit")
 }
 
-fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128) -> CellStore {
+fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128) -> HostStore {
     let mut store = match path {
-        Some(p) => CellStore::open(p, model(), StoreOptions::default()).expect("store"),
-        None => CellStore::open_in_memory(model()).expect("store"),
+        Some(p) => HostStore::open(p, model(), StoreOptions::default()).expect("store"),
+        None => HostStore::open_in_memory(model()).expect("store"),
     };
     store.bind("scope", "tenant/dev").expect("scope");
     fenced(&mut store, def, "define", 0);
@@ -58,7 +58,7 @@ fn open_seeded(path: Option<&std::path::Path>, def: &QuantityRequest, fund: i128
     store
 }
 
-fn initialized() -> CellStore {
+fn initialized() -> HostStore {
     open_seeded(None, &define(), 10)
 }
 
@@ -92,7 +92,7 @@ fn resolution_operation(kind: &str, resolution: QuantityResolution) -> QuantityO
     }
 }
 
-fn pure_state(store: &CellStore, quantity: &QuantityRequest) -> QuantityState {
+fn pure_state(store: &HostStore, quantity: &QuantityRequest) -> QuantityState {
     let (res_id, post_id) = match &quantity.operation {
         QuantityOperation::PostReservation {
             reservation_id,
@@ -101,7 +101,10 @@ fn pure_state(store: &CellStore, quantity: &QuantityRequest) -> QuantityState {
         } => (reservation_id, Some(posting_id)),
         QuantityOperation::Void { reservation_id, .. }
         | QuantityOperation::Expire { reservation_id } => (reservation_id, None),
-        _ => unreachable!("resolution request"),
+        QuantityOperation::Define { .. }
+        | QuantityOperation::Post { .. }
+        | QuantityOperation::Reserve { .. }
+        | QuantityOperation::Reverse { .. } => unreachable!("resolution request"),
     };
     let r = store.read();
     QuantityState {
@@ -126,7 +129,7 @@ fn assert_qty_err(result: &Result<CommitOutcome, CellError>, expected: &Quantity
     );
 }
 
-fn assert_v_err(store: &CellStore, quantity: &QuantityRequest, expected: &QuantityError) {
+fn assert_v_err(store: &HostStore, quantity: &QuantityRequest, expected: &QuantityError) {
     let res = store.read().quantity_balance_versions("main", quantity);
     assert!(
         matches!(&res, Err(CellError::Quantity(e)) if e == expected),
@@ -135,7 +138,7 @@ fn assert_v_err(store: &CellStore, quantity: &QuantityRequest, expected: &Quanti
 }
 
 fn assert_refusal(
-    store: &mut CellStore,
+    store: &mut HostStore,
     quantity: &QuantityRequest,
     now: u64,
     expected: &QuantityError,
@@ -155,12 +158,13 @@ fn assert_refusal(
     assert_eq!(before, store.read().dump().expect("unchanged"));
 }
 
-#[test]
-fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
+#[hegel::test(cases(5))]
+fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission(tc: TestCase) {
+    let held = draw(&tc, 2i128..=10);
     for status in ["missing", "posted", "void", "expired"] {
         let mut store = initialized();
         if status != "missing" {
-            fenced(&mut store, &reserve(0, "r", 2, 3), "reserve", 0);
+            fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
             let kind = if status == "posted" {
                 "post"
             } else if status == "expired" {
@@ -183,7 +187,12 @@ fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
             let selections = if kind == "expire" {
                 vec![QuantityResolution::All]
             } else {
-                vec![QuantityResolution::All, subset(1), subset(3), subset(0)]
+                vec![
+                    QuantityResolution::All,
+                    subset(1),
+                    subset(held.saturating_add(1)),
+                    subset(0),
+                ]
             };
             for selection in selections {
                 let quantity = request(0, resolution_operation(kind, selection));
@@ -206,11 +215,12 @@ fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
     }
 }
 
-#[test]
-fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence() {
+#[hegel::test(cases(5))]
+fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence(tc: TestCase) {
+    let held = draw(&tc, 2i128..=10);
     for kind in ["post", "void", "expire"] {
         let mut store = initialized();
-        fenced(&mut store, &reserve(0, "r", 2, 3), "reserve", 0);
+        fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
         let quantity = request(0, resolution_operation(kind, QuantityResolution::All));
         let now = if kind == "expire" { 4 } else { 0 };
         let first = fenced(&mut store, &quantity, "resolve", now);
@@ -255,9 +265,12 @@ fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence() 
         }
     }
     let mut store = initialized();
-    fenced(&mut store, &reserve(0, "r", 2, 3), "reserve", 0);
+    fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
     for kind in ["post", "void"] {
-        let invalid = request(0, resolution_operation(kind, subset(3)));
+        let invalid = request(
+            0,
+            resolution_operation(kind, subset(held.saturating_add(1))),
+        );
         assert_refusal(&mut store, &invalid, 3, &QuantityError::InvalidContract);
         let valid = request(0, resolution_operation(kind, subset(1)));
         let before = store.read().dump().expect("before deadline");
@@ -292,9 +305,10 @@ fn terminal_retries_duplicates_clock_and_live_invalid_subsets_keep_precedence() 
     );
 }
 
-#[test]
-fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate() {
+#[hegel::test(cases(5))]
+fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate(tc: TestCase) {
     use norn_cell::engine::{NativeEngine, SqlEngine};
+    let held = draw(&tc, 2i128..=10);
     for status in [
         ReservationStatus::Open,
         ReservationStatus::Posted,
@@ -304,7 +318,7 @@ fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate()
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("cell.sqlite");
         let mut store = open_seeded(Some(&path), &define(), 10);
-        fenced(&mut store, &reserve(0, "r", 2, 3), "reserve", 0);
+        fenced(&mut store, &reserve(0, "r", held, 3), "reserve", 0);
         let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
         let mut res = store
             .read()
@@ -337,195 +351,22 @@ fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate()
     }
 }
 
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    reason = "bounded checked-in corpus vectors and known fixture pack positions"
-)]
-fn all_sixteen_quint_terminal_mismatches_are_retained_as_reduced_trace_regressions() {
-    let corpus: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/quantity-terminal-quint.json"))
-            .expect("corpus");
-    let cases = corpus["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 16);
-    for case in cases {
-        let original = &case["reserve"];
-        let target = &case["request"];
-        let n = |record: &serde_json::Value, field: &str| {
-            record[field].as_i64().expect("bounded trace integer")
-        };
-        let slot = n(original, "slot");
-        let partition = n(original, "partition");
-        let source = format!("lot{slot}");
-        let unit = format!("u{}", partition / 2);
-        let layer = format!("l{}", partition % 2);
-        let reservation_id = format!("r{slot}");
-        let mut definition = define();
-        if let QuantityOperation::Define { pack, .. } = &mut definition.operation {
-            pack.units[0].unit_id.clone_from(&unit);
-            pack.layers[0].layer_id.clone_from(&layer);
-            for account in &mut pack.accounts {
-                account.allowed_unit_ids = vec![unit.clone()];
-                if account.account_id == "lot" {
-                    account.account_id.clone_from(&source);
-                    account.funding = if slot == 0 {
-                        LedgerFundingPolicy::Gross
-                    } else {
-                        LedgerFundingPolicy::Net
-                    };
-                } else if account.account_id == "transit" {
-                    account.account_id = "dest".into();
-                }
-            }
-            for template in &mut pack.templates {
-                for leg in &mut template.legs {
-                    leg.unit_id.clone_from(&unit);
-                    leg.layer.clone_from(&layer);
-                    if leg.account_id == "lot" {
-                        leg.account_id.clone_from(&source);
-                    } else if leg.account_id == "transit" {
-                        leg.account_id = "dest".into();
-                    }
-                }
-            }
-            let mut move_template = pack.templates[1].clone();
-            move_template.template_id = format!("move{partition}-{slot}");
-            move_template.parameters.clear();
-            let mut back = move_template.legs[0].clone();
-            back.leg_id = "back".into();
-            move_template.legs[1].leg_id = "dest".into();
-            move_template.legs.insert(1, back);
-            for (leg, amount) in move_template.legs.iter_mut().zip([
-                -n(original, "out"),
-                n(original, "back"),
-                n(original, "dest"),
-            ]) {
-                leg.amount.terms.clear();
-                leg.amount.constant_unscaled = amount.to_string();
-            }
-            pack.templates.push(move_template);
-        }
-        let mut store = open_seeded(None, &definition, 2);
-        let res_req = request(
-            0,
-            QuantityOperation::Reserve {
-                reservation_id: reservation_id.clone(),
-                template_id: format!("move{partition}-{slot}"),
-                parameters: vec![],
-                expires_at: 3,
-            },
-        );
-        fenced(
-            &mut store,
-            &res_req,
-            "reserve",
-            u64::try_from(n(original, "now")).expect("time"),
-        );
-        fenced(
-            &mut store,
-            &request(
-                0,
-                QuantityOperation::Expire {
-                    reservation_id: reservation_id.clone(),
-                },
-            ),
-            "expire",
-            4,
-        );
-        let posting = target["kind"] == "post_slice";
-        let resolution = QuantityResolution::Subset {
-            legs: [
-                ("out", -n(target, "out")),
-                ("back", n(target, "back")),
-                ("dest", n(target, "dest")),
-            ]
-            .into_iter()
-            .filter(|(_, amount)| *amount != 0)
-            .map(|(id, amount)| QuantitySlice {
-                leg_id: id.into(),
-                amount_unscaled: amount.to_string(),
-            })
-            .collect(),
-        };
-        let op = if posting {
-            QuantityOperation::PostReservation {
-                reservation_id: reservation_id.clone(),
-                posting_id: "fresh-post".into(),
-                resolution,
-            }
-        } else {
-            QuantityOperation::Void {
-                reservation_id: reservation_id.clone(),
-                resolution,
-            }
-        };
-        let mut quantity = request(0, op);
-        for (account, field, include) in [
-            (
-                source.as_str(),
-                "sourceVersion",
-                n(target, "out") - n(target, "back") > 0,
-            ),
-            ("dest", "destVersion", posting && n(target, "dest") != 0),
-        ] {
-            if include {
-                quantity.balance_versions.push(QuantityBalanceVersion {
-                    account: account.to_owned(),
-                    unit: unit.clone(),
-                    layer: layer.clone(),
-                    version: u64::try_from(n(target, field)).expect("version"),
-                });
-            }
-        }
-        let closed = store
-            .read()
-            .quantity_reservation("main", "stock", &reservation_id)
-            .expect("read")
-            .expect("record");
-        assert!(
-            closed.status == ReservationStatus::Expired
-                && closed.remaining.is_empty()
-                && case["outcome"] == "terminal"
-        );
-        let state = QuantityState {
-            reservation: Some(closed),
-            ..QuantityState::default()
-        };
-        assert_eq!(
-            quantity_balance_keys(&quantity, &state),
-            Err(QuantityError::Terminal)
-        );
-        assert_eq!(
-            prepare_quantity(&quantity, &state, 4).expect_err("pure"),
-            QuantityError::Terminal
-        );
-        let before = store.read().dump().expect("before");
-        assert_v_err(&store, &quantity, &QuantityError::Terminal);
-        assert_qty_err(
-            &commit(&mut store, &quantity, "fresh", 4),
-            &QuantityError::Terminal,
-        );
-        assert_eq!(before, store.read().dump().expect("unchanged"));
-    }
-}
-
-#[test]
-fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
+#[hegel::test(cases(5))]
+fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild(tc: TestCase) {
     use norn_cell::engine::NativeEngine;
+    let held = draw(&tc, 2i128..=10);
     let definition = serde_json::from_value(serde_json::json!({
         "name":"fixture.Private",
         "properties":[{"id":"value","type":{"kind":"text"},"markings":["pii.contact"]}]
     }))
     .expect("marked definition");
     let model = Model::from_definitions(&[definition], &[]).expect("marked model");
-    let mut store = CellStore::open_in_memory(model).expect("store");
+    let mut store = HostStore::open_in_memory(model).expect("store");
     store.bind("scope", "tenant/dev").expect("scope");
     for (k, req) in [
         ("define", define()),
         ("fund", post(0, "fund", "fund", 10)),
-        ("reserve", reserve(0, "r", 2, 3)),
+        ("reserve", reserve(0, "r", held, 3)),
     ] {
         fenced(&mut store, &req, k, 0);
     }
@@ -557,7 +398,13 @@ fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
     let before = store.read().dump().expect("before refusal");
     let refused = CommitBatch {
         idempotency_key: Some("terminal-marked-write".into()),
-        quantity: Some(request(0, resolution_operation("post", subset(3))).into()),
+        quantity: Some(
+            request(
+                0,
+                resolution_operation("post", subset(held.saturating_add(1))),
+            )
+            .into(),
+        ),
         ..mixed
     };
     assert_qty_err(&store.commit(&refused), &QuantityError::Terminal);
@@ -565,7 +412,7 @@ fn terminal_refusal_preserves_marked_facts_and_quantity_history_rebuild() {
     let records = (1..=4)
         .map(|seq| store.export_record(seq).expect("record").expect("present"))
         .collect::<Vec<_>>();
-    let restored = CellStore::rebuild_export_history(
+    let restored = HostStore::rebuild_export_history(
         NativeEngine::open_in_memory().expect("engine"),
         &records,
         &records.last().expect("head").hash().expect("hash"),

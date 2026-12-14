@@ -169,9 +169,11 @@ impl Query<'_> {
 
     fn rule(&self, key: &Key, raw: &Json, fuel: &mut u64) -> Result<Value> {
         let read = |p: &Path| self.read(key, p);
+        let peek = |p: &Path| self.read(key, p).ok().flatten();
         let ctx = Context {
             input: &Json::Null,
             read: &read,
+            peek_read: &peek,
             settings: &self.clearance.catalog.settings,
             today: self.today,
         };
@@ -234,7 +236,7 @@ impl Query<'_> {
             if p.is_some() {
                 return Err(Fault::Code("count-path"));
             }
-            let count = i64::try_from(members.len()).map_err(|_| Fault::Code("overflow"))?;
+            let count = i64::try_from(members.len()).map_err(Fault::number("overflow"))?;
             return Ok(Value::Int(count));
         }
         let p = p.ok_or(Fault::Code("aggregate-path"))?.path();
@@ -261,7 +263,7 @@ impl Query<'_> {
         match fun {
             Aggregate::Sum if decimal => Ok(Value::Dec(sum)),
             Aggregate::Sum => Ok(Value::Int(
-                i64::try_from(sum.mantissa).map_err(|_| Fault::Code("overflow"))?,
+                i64::try_from(sum.mantissa).map_err(Fault::number("overflow"))?,
             )),
             Aggregate::Min | Aggregate::Max => Ok(total.unwrap_or(Value::Option(None))),
             Aggregate::Count => Err(Fault::Code("count-path")),

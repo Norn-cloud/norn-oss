@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use norn_cell::export::EXPORT_FORMAT;
 use norn_cell::restore::HistoryDiagnosis;
 use norn_cell::transparency::{Checkpoint, ConsistencyProof, InclusionProof};
-use norn_cell::{CellStore, StoreOptions};
+use norn_cell::{HostStore, StoreOptions};
 use serde_json::{Value, json};
 
 fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
@@ -31,7 +31,7 @@ fn diagnosis_json(found: &HistoryDiagnosis) -> Value {
 /// # Errors
 /// Returns an error string if the cell file cannot be read or fails admission.
 pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
-    CellStore::diagnose_history(source)
+    HostStore::diagnose_history(source)
         .map(|found| {
             json!({
                 "format": "norn.cell.diagnosis/1",
@@ -50,7 +50,7 @@ pub fn diagnose_cell(source: &Path) -> Result<Value, String> {
 /// verification fails.
 pub fn backup_cell(source: &Path, out_dir: &Path) -> Result<Value, String> {
     let (diagnosis, manifest) =
-        CellStore::backup_proven_prefix_sync(source, out_dir).map_err(|error| error.to_string())?;
+        HostStore::backup_proven_prefix_sync(source, out_dir).map_err(|error| error.to_string())?;
     let cell_id = match (
         manifest
             .bindings
@@ -102,7 +102,7 @@ pub fn restore_cell(
     staging: &Path,
     through: Option<u64>,
 ) -> Result<Value, String> {
-    let restored = CellStore::restore_proven_prefix_sync(
+    let restored = HostStore::restore_proven_prefix_sync(
         source,
         target,
         staging,

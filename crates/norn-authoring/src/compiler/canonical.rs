@@ -545,6 +545,8 @@ pub fn norn_canonical_hash(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use norn_testkit::hegel::generators::{self as gs, Generator as _};
+    use norn_testkit::hegel::{Database, Hegel, Settings};
     use serde_json::json;
 
     use super::{
@@ -553,67 +555,55 @@ mod tests {
     };
 
     #[test]
-    fn canonical_json_sorts_keys_and_normalizes_negative_zero()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = json!({ "b": 1, "a": -0.0, "c": [true, null] });
-        let formatted = canonical_json(&input)?;
-        assert_eq!(
-            formatted,
-            "{\n  \"a\": 0,\n  \"b\": 1,\n  \"c\": [\n    true,\n    null\n  ]\n}\n"
-        );
-        let text = "a\0\u{001f}\n\r\t\"\\é";
-        let rendered = compact_canonical_json(&json!(text))?;
-        assert_eq!(escaped_json_string_len(text), rendered.len());
-        Ok(())
-    }
-
-    #[test]
-    fn canonical_json_matches_js_number_formatting_and_own_key_order()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = json!({ "10": 1e-7, "2": 1.5e-7, "01": 1e-6, "4294967295": 1e20, "a": 1e21, "0": -0.0 });
-        let compact = compact_canonical_json(&input)?;
-        assert_eq!(
-            compact,
-            r#"{"0":0,"2":1.5e-7,"10":1e-7,"01":0.000001,"4294967295":100000000000000000000,"a":1e+21}"#
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_integers_outside_safe_ieee754_range() -> Result<(), Box<dyn std::error::Error>> {
-        let max_safe = json!(9_007_199_254_740_991_i64);
-        let max_safe_u = json!(9_007_199_254_740_991_u64);
-        let min_safe = json!(-9_007_199_254_740_991_i64);
-        assert_eq!(compact_canonical_json(&max_safe)?, "9007199254740991");
-        assert_eq!(compact_canonical_json(&max_safe_u)?, "9007199254740991");
-        assert_eq!(compact_canonical_json(&min_safe)?, "-9007199254740991");
-        assert_eq!(canonical_json(&max_safe)?, "9007199254740991\n");
-        assert_eq!(canonical_json(&min_safe)?, "-9007199254740991\n");
-
-        for unsafe_val in [
-            json!(9_007_199_254_740_993_u64),
-            json!(-9_007_199_254_740_993_i64),
-            json!(u64::MAX),
-            json!(i64::MIN),
-        ] {
-            assert!(to_canonical_json(&unsafe_val).is_err());
-            assert!(canonical_json(&unsafe_val).is_err());
-            assert!(compact_canonical_json(&unsafe_val).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn norn1_sha256_matches_norn_canonical() {
-        let doc = json!({ "artifactId": "demo.source", "version": "1.0.0", "count": 42 });
-        assert_eq!(norn1_sha256(&doc), norn_canonical_hash(&doc));
-
-        let neg_zero = json!({ "z": 1, "a": [true, null, -0.0] });
-        assert!(norn1_sha256(&neg_zero).is_some());
-        assert_eq!(norn1_sha256(&neg_zero), norn_canonical_hash(&neg_zero));
-
-        assert!(norn1_sha256(&json!({ "frac": 1.5 })).is_none());
-        assert!(norn1_sha256(&json!({ "__proto__": 1 })).is_none());
-        assert!(to_canonical_json(&json!({ "__proto__": 1 })).is_err());
+    fn canonical_forms_agree_and_integers_admit_the_js_safe_range() {
+        Hegel::new(|tc| {
+            let text = tc.draw(gs::from_regex(".{0,128}").fullmatch(true));
+            let number = tc.draw(gs::integers::<i32>());
+            let small = tc.draw(gs::integers::<u32>().min_value(1).max_value(9));
+            let large = tc.draw(gs::integers::<u32>().min_value(11).max_value(999));
+            let doc =
+                json!({ "z": [text, -0.0], large.to_string():number, small.to_string():true });
+            let quoted = json!(text);
+            let expected = format!(r#"{{"{small}":true,"{large}":{number},"z":[{quoted},0]}}"#);
+            assert_eq!(compact_canonical_json(&doc).ok(), Some(expected.clone()));
+            assert_eq!(escaped_json_string_len(&text), quoted.to_string().len());
+            let pretty: Option<serde_json::Value> = canonical_json(&doc)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+            assert_eq!(pretty, serde_json::from_str(&expected).ok());
+            let hash = norn1_sha256(&doc);
+            if text.bytes().any(|byte| byte < 32) {
+                assert!(hash.is_none());
+            } else {
+                assert_eq!(hash, norn_canonical_hash(&doc));
+            }
+            assert!(to_canonical_json(&json!({"__proto__":text})).is_err());
+            assert!(norn1_sha256(&json!({"frac":f64::from(number)+0.5})).is_none());
+            let n = tc.draw(gs::one_of(vec![
+                gs::integers::<i64>()
+                    .min_value(-9_007_199_254_741_000)
+                    .max_value(9_007_199_254_741_000)
+                    .boxed(),
+                gs::integers::<i64>().boxed(),
+                gs::integers::<i64>()
+                    .min_value(9_007_199_254_740_989)
+                    .max_value(9_007_199_254_740_994)
+                    .boxed(),
+            ]));
+            for value in [json!(n), json!(n.unsigned_abs())] {
+                let safe = n.unsigned_abs() < (1 << 53);
+                assert_eq!(to_canonical_json(&value).is_ok(), safe);
+                assert_eq!(
+                    compact_canonical_json(&value).ok(),
+                    safe.then(|| value.to_string())
+                );
+                assert_eq!(
+                    canonical_json(&value).ok(),
+                    safe.then(|| format!("{value}\n"))
+                );
+            }
+        })
+        .settings(Settings::new().test_cases(256).database(Database::Disabled))
+        .run();
     }
 }

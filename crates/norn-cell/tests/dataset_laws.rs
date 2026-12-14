@@ -11,6 +11,7 @@
 )]
 
 use super::dataset_cell as support;
+use crate::hegel_support::{TestCase, cases, draw, gs};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -27,7 +28,6 @@ use norn_cell::dataset_law_rule_key as rule_key;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, generators as gs};
-use norn_testkit::insta;
 use serde_json::json;
 
 const TYPE: &str = "bench.RetailLine";
@@ -45,37 +45,45 @@ type Law = (&'static str, &'static str, &'static str);
 const FUNCTION: Law = (
     "retail_sign",
     "warning",
-    "self.quantity > 0 or startsWith(self.invoice, 'C')",
+    r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":0,"lo":"-79228162514264337593543950335","hi":"79228162514264337593543950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":1,"ty":{"kind":"decimal","scale":0,"lo":"0","hi":"0"},"op":{"kind":"const","value":{"kind":"decimal","value":"0"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":4,"ty":{"kind":"int","lo":0,"hi":65536},"op":{"kind":"un","fun":"len","arg":3}},{"id":5,"ty":{"kind":"int","lo":2,"hi":2},"op":{"kind":"const","value":{"kind":"int","value":2}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":4,"rhs":5}},{"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":2,"rhs":6}}],"result":7}}"#,
 );
-const COUNTRY: Law = ("country_known", "error", "not (self.country == 'XX')");
-const PRICE: Law = ("price_nonnegative", "error", "self.price >= 0");
+const COUNTRY: Law = (
+    "country_known",
+    "error",
+    r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"country"}}},{"id":1,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"XX"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":2}}],"result":3}}"#,
+);
+const PRICE: Law = (
+    "price_nonnegative",
+    "error",
+    r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"read","path":{"alias":"self","property":"price"}}},{"id":1,"ty":{"kind":"decimal","scale":3,"lo":"0.000","hi":"0.000"},"op":{"kind":"const","value":{"kind":"decimal","value":"0.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}"#,
+);
 const LAWS: [Law; 7] = [
     PRICE,
     COUNTRY,
     (
         "customer_named",
         "warning",
-        "(self.customer ?? 'nobody') != 'void'",
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":6},"op":{"kind":"const","value":{"kind":"text","value":"nobody"}}}],"result":3}}},{"id":5,"ty":{"kind":"text","maxBytes":4},"op":{"kind":"const","value":{"kind":"text","value":"void"}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":4,"rhs":5}}],"result":6}}"#,
     ),
     (
         "line_total_bounded",
         "error",
-        "self.price * self.quantity <= 12 or self.invoice == 'C1'",
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"read","path":{"alias":"self","property":"price"}}},{"id":1,"ty":{"kind":"decimal","scale":0,"lo":"-79228162514264337593543950335","hi":"79228162514264337593543950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":2,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"bin","fun":"mul","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"decimal","scale":3,"lo":"12.000","hi":"12.000"},"op":{"kind":"const","value":{"kind":"decimal","value":"12.000"}}},{"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":2,"rhs":3}},{"id":5,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":6,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"C1"}}},{"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":5,"rhs":6}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":4,"rhs":7}}],"result":8}}"#,
     ),
     (
         "nested_connectives",
         "error",
-        "not (self.country == 'XX' and (self.invoice == 'C1' or not (self.quantity > 2)))",
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"country"}}},{"id":1,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"XX"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}},{"id":3,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":4,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"C1"}}},{"id":5,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":3,"rhs":4}},{"id":6,"ty":{"kind":"decimal","scale":0,"lo":"-79228162514264337593543950335","hi":"79228162514264337593543950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":7,"ty":{"kind":"decimal","scale":0,"lo":"2","hi":"2"},"op":{"kind":"const","value":{"kind":"decimal","value":"2"}}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":6,"rhs":7}},{"id":9,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":8}},{"id":10,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":5,"rhs":9}},{"id":11,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"and","lhs":2,"rhs":10}},{"id":12,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":11}}],"result":12}}"#,
     ),
     (
         "customer_null_or_named",
         "warning",
-        "self.customer == null or (self.customer ?? '') != 'void'",
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"not","arg":1}},{"id":5,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}}],"result":3},"otherwise":{"lets":[{"id":4,"ty":{"kind":"text","maxBytes":0},"op":{"kind":"const","value":{"kind":"text","value":""}}}],"result":4}}},{"id":6,"ty":{"kind":"text","maxBytes":4},"op":{"kind":"const","value":{"kind":"text","value":"void"}}},{"id":7,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":5,"rhs":6}},{"id":8,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"or","lhs":2,"rhs":7}}],"result":8}}"#,
     ),
     (
         "customer_not_composed",
         "warning",
-        "(self.customer ?? '') != '\u{e9}'",
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":0},"op":{"kind":"const","value":{"kind":"text","value":""}}}],"result":3}}},{"id":5,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"\u00e9"}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":4,"rhs":5}}],"result":6}}"#,
     ),
 ];
 
@@ -192,12 +200,12 @@ fn per_row(
             .inject_mapping_bundle(&observed, &input)
             .expect("captured");
         let _processed = cell.process_mapping_bundle(&bundle);
-        let model = cell.store().model().clone();
+        let model = cell.owner().model().clone();
         let catalog = norn_kernel::TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types())
             .with_governing_laws(model.law_artifacts());
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let Some(record) = reader.object("main", TYPE, &id).expect("read") else {
             held.insert(row);
             continue;
@@ -286,7 +294,7 @@ fn files(root: &Path, attempt: &str) -> (PathBuf, PathBuf) {
 }
 
 fn land_request(cell: &Cell, bytes: &[u8], format: FileFormat) -> LandRequest {
-    let store = cell.store();
+    let store = cell.owner();
     let table = store.analytics_table(TYPE).expect("table");
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
     LandRequest {
@@ -318,7 +326,7 @@ fn settle_all(
     request: &LandRequest,
     mut landed: LandResponse,
 ) -> (LandResponse, u64, Vec<ResidueRow>) {
-    let store = cell.store();
+    let store = cell.owner();
     let mut residue_rows = 0;
     let mut seen = Vec::new();
     while landed.residue_total > 0 {
@@ -567,7 +575,7 @@ fn lowered_and_residual_laws_match_per_row_evaluation() {
                 .count();
             assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
             if !extra.is_empty() {
-                let store = cell.store();
+                let store = cell.owner();
                 let table = store.analytics_table(TYPE).expect("table");
                 let rule = store
                     .dataset_checks(TYPE, &table)
@@ -593,21 +601,29 @@ fn lowered_and_residual_laws_match_per_row_evaluation() {
     }
 }
 
-#[test]
-fn parquet_text_and_out_of_range_decimals_match_per_row() {
+#[hegel::test(cases(5))]
+fn parquet_text_and_out_of_range_decimals_match_per_row(tc: TestCase) {
+    let customer = draw(&tc, "[a-z]{3,12}");
     let (_dir, mut cell_with_blanks) = cell(&laws(&[
         (
             "customer_not_empty",
             "error",
-            "(self.customer ?? 'guest') != ''",
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":5},"op":{"kind":"const","value":{"kind":"text","value":"guest"}}}],"result":3}}},{"id":5,"ty":{"kind":"text","maxBytes":0},"op":{"kind":"const","value":{"kind":"text","value":""}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":4,"rhs":5}}],"result":6}}"#,
         ),
         (
             "customer_not_blank",
             "warning",
-            "(self.customer ?? 'guest') != ' '",
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":65536}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":5},"op":{"kind":"const","value":{"kind":"text","value":"guest"}}}],"result":3}}},{"id":5,"ty":{"kind":"text","maxBytes":1},"op":{"kind":"const","value":{"kind":"text","value":" "}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":4,"rhs":5}}],"result":6}}"#,
         ),
     ]));
-    let lines = [Some(""), Some(" "), Some("  "), None, Some("ann")].map(plain);
+    let lines = [
+        Some(""),
+        Some(" "),
+        Some("  "),
+        None,
+        Some(customer.as_str()),
+    ]
+    .map(plain);
     let set = parity(&mut cell_with_blanks, &lines, FileFormat::Parquet);
     assert!(set.held.contains(&1));
     assert!(set.findings.iter().any(|(row, _, _)| *row == 2));
@@ -621,7 +637,7 @@ fn parquet_text_and_out_of_range_decimals_match_per_row() {
     ]
     .map(|price| Line {
         price: price.into(),
-        ..plain(Some("ann"))
+        ..plain(Some(customer.as_str()))
     });
     let (_dir, engine) = engine();
     let (_, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv, 7);
@@ -660,8 +676,9 @@ fn through(landed: &LandResponse) -> u64 {
     landed.residue.last().expect("residue page").row
 }
 
-#[test]
-fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
+#[hegel::test(cases(5))]
+fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store(tc: TestCase) {
+    let other = draw(&tc, "other-[a-z]{1,14}");
     use norn_cell::analytics::{ProfileRequest, RowFinding, Source};
     let (_dir, cell) = cell(&laws(&[FUNCTION]));
     let (root, engine) = engine();
@@ -717,11 +734,11 @@ fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
     let mut load = request.clone();
     load.load.load = "land-2".into();
     let mut pins = request.clone();
-    pins.pins.laws = "other-laws".into();
+    pins.pins.laws = other.into();
     let mut file = request.clone();
     file.load.file.uri = "s3://synthetic/uploads/other".into();
     let findings = cell
-        .store()
+        .owner()
         .residue_findings(TYPE, &request.load.table, &pending.residue)
         .expect("findings");
     for (forged, end, findings) in [
@@ -780,7 +797,7 @@ fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
         let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
         let pending = pending.expect("stage");
         let mut findings = cell
-            .store()
+            .owner()
             .residue_findings(TYPE, &request.load.table, &pending.residue)
             .expect("findings");
         assert_eq!(findings.len(), 1);
@@ -800,8 +817,9 @@ fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
     }
 }
 
-#[test]
-fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
+#[hegel::test(cases(5))]
+fn parquet_instants_import_with_every_nanosecond_and_their_instant(tc: TestCase) {
+    let fraction = draw(&tc, 0u32..1_000_000_000);
     let (_dir, cell) = cell(&[]);
     let (root, engine) = engine();
     let mut actual = Vec::new();
@@ -810,9 +828,10 @@ fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
         "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
         "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
     ] {
+        let instants = instants.replace("123456789", &format!("{fraction:09}"));
         let bytes = parquet_query(&format!("SELECT 'line-' || CAST(i AS VARCHAR) AS id, 'A1' AS invoice,
-             'c' AS code, 1 AS quantity, CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer,
-             'GB' AS country, [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)"));
+                'c' AS code, 1 AS quantity, CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer,
+                'GB' AS country, [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)"));
         let (_, landed) = land(&engine, &cell, &bytes, FileFormat::Parquet, 7);
         let landed = landed.expect("land");
         assert_eq!(landed.residue_total, 0);
@@ -823,17 +842,20 @@ fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
                 .map(|(_, text, _)| text.expect("instant")),
         );
     }
-    insta::assert_snapshot!(actual.join("\n"), @r"
-        2026-10-01T09:30:00.123456789Z
-        1969-12-31T23:59:59.999999999Z
-        2026-10-01T09:30:00.500000Z
-        2026-10-01T09:30:00.000000Z
-        1677-09-21T00:12:43.900000000Z
-        1677-09-21T00:12:43.500000000Z");
+    let expected = [
+        format!("2026-10-01T09:30:00.{fraction:09}Z"),
+        "1969-12-31T23:59:59.999999999Z".to_owned(),
+        "2026-10-01T09:30:00.500000Z".to_owned(),
+        "2026-10-01T09:30:00.000000Z".to_owned(),
+        "1677-09-21T00:12:43.900000000Z".to_owned(),
+        "1677-09-21T00:12:43.500000000Z".to_owned(),
+    ];
+    assert_eq!(actual, expected);
 }
 
-#[test]
-fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
+#[hegel::test(cases(5))]
+fn residue_page_count_and_byte_ceiling_refuse_cleanly(tc: TestCase) {
+    let sample = draw(&tc, 256usize..4096);
     use norn_cell::analytics::{
         MAX_ENGINE_STEPS, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED, RESIDUE_PAGE_BYTES,
     };
@@ -879,7 +901,7 @@ fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
         let bytes = parquet(&[plain(Some(&customer))]);
         land(&engine, &cell, &bytes, FileFormat::Parquet, 7).1
     };
-    let sample = 1 << 10;
+
     let base = page_bytes(sample).expect("small residual row");
     let overhead = serde_json::to_string(&base.residue).expect("page").len() - sample;
     let fits = RESIDUE_PAGE_BYTES - overhead;
@@ -896,8 +918,9 @@ fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
     );
 }
 
-#[test]
-fn wide_residue_rows_page_early_and_settle_once() {
+#[hegel::test(cases(5))]
+fn wide_residue_rows_page_early_and_settle_once(tc: TestCase) {
+    let excess = draw(&tc, 1usize..512);
     let (_dir, cell) = cell(&[FUNCTION]);
     let (_root, engine) = engine();
     let width = usize::try_from(norn_ir::limit_profile::DEFAULT_STRING_MAX_CHARS).expect("width");
@@ -912,10 +935,10 @@ fn wide_residue_rows_page_early_and_settle_once() {
     let mut invalid = landed.residue[0].clone();
     invalid.values.insert(
         "customer".into(),
-        norn_cell::analytics::Value::Text(wide + "w"),
+        norn_cell::analytics::Value::Text(wide + &"w".repeat(excess)),
     );
     let refusal = cell
-        .store()
+        .owner()
         .residue_findings(TYPE, &request.load.table, &[invalid])
         .expect_err("over maxLength");
     assert!(
@@ -926,22 +949,23 @@ fn wide_residue_rows_page_early_and_settle_once() {
     assert!(rows.iter().map(|row| row.row).eq(1..=u64::from(page)));
 }
 
-#[test]
-fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
+#[hegel::test(cases(5))]
+fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path(tc: TestCase) {
+    let size = draw(&tc, 560_000usize..=600_000);
     let (artifacts, base) = support::artifacts_with(
         TYPE,
         &fields(),
         &[(
             "customer_is_invoice",
             "warning",
-            "(self.customer ?? '') == self.invoice",
+            r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"option","inner":{"kind":"text","maxBytes":1048576}},"op":{"kind":"read","path":{"alias":"self","property":"customer"}}},{"id":1,"ty":{"kind":"bool"},"op":{"kind":"un","fun":"is-some","arg":0}},{"id":4,"ty":{"kind":"text","maxBytes":1048576},"op":{"kind":"if","cond":1,"then":{"lets":[{"id":2,"ty":{"kind":"text","maxBytes":1048576},"op":{"kind":"unwrap","value":0}}],"result":2},"otherwise":{"lets":[{"id":3,"ty":{"kind":"text","maxBytes":0},"op":{"kind":"const","value":{"kind":"text","value":""}}}],"result":3}}},{"id":5,"ty":{"kind":"text","maxBytes":1048576},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":6,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":4,"rhs":5}}],"result":6}}"#,
         )],
         &[],
         &[("customer", 600_000), ("invoice", 600_000)],
     );
     let (_dir, cell) = support::cell_from_artifacts(&artifacts, &base);
     let (_root, engine) = engine_with("256MB");
-    let wide = "a".repeat(600_000);
+    let wide = "a".repeat(size);
     let lines = [
         Line {
             invoice: &wide,
@@ -958,14 +982,15 @@ fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
 
 fn assert_fuel_refusal(cell: &Cell, request: &LandRequest, landed: &LandResponse) {
     let refusal = cell
-        .store()
+        .owner()
         .residue_findings(TYPE, &request.load.table, &landed.residue)
         .expect_err("fuel exhausted");
     assert!(refusal.to_string().contains("budget"), "{refusal}");
 }
 
-#[test]
-fn the_fuel_bound_pays_the_typed_property_charge() {
+#[hegel::test(cases(5))]
+fn the_fuel_bound_pays_the_typed_property_charge(tc: TestCase) {
+    let over = draw(&tc, 499_944usize..=500_000);
     const TYPED: usize = 120;
     let mut fields = vec![text("id"), text("a"), text("b")];
     fields.extend(
@@ -979,13 +1004,13 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
         &[("a", 500_000), ("b", 500_000)],
     );
     let (_dir, typed_cell) = support::cell_from_artifacts(&artifacts, &base);
-    let store = typed_cell.store();
+    let store = typed_cell.owner();
     let table = store.analytics_table(TYPE).expect("table");
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
     assert_eq!(checks.len(), 1);
     let at =
         usize::try_from((norn_cell::analytics::row_fuel() - checks[0].fuel) / 2).expect("width");
-    let over = 499_944;
+
     assert!(over > at + 1);
     let csv = |widths: &[usize]| {
         let columns = fields
@@ -1031,8 +1056,9 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     }
 }
 
-#[test]
-fn an_integer_is_typed_in_the_signed_64_bit_range() {
+#[hegel::test(cases(5))]
+fn an_integer_is_typed_in_the_signed_64_bit_range(tc: TestCase) {
+    let distance = draw(&tc, 1i128..100_000);
     let (_dir, cell) = support::cell(
         TYPE,
         &[
@@ -1047,7 +1073,10 @@ fn an_integer_is_typed_in_the_signed_64_bit_range() {
     let min = i128::from(i64::MIN);
     let max = i128::from(i64::MAX);
     let mut bytes = "id,count\n".to_owned();
-    for (index, value) in [min, max, min - 1, max + 1].into_iter().enumerate() {
+    for (index, value) in [min, max, min - distance, max + distance]
+        .into_iter()
+        .enumerate()
+    {
         writeln!(bytes, "line-{},{value}", index + 1).expect("row");
         let number = Value::from_json_text(value.to_string()).expect("JSON number");
         assert_eq!(
@@ -1071,71 +1100,60 @@ fn an_integer_is_typed_in_the_signed_64_bit_range() {
     );
 }
 
-#[test]
-fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
-    let (mut artifacts, base) = support::artifacts(
-        TYPE,
-        &fields(),
-        &[
-            PRICE,
-            ("price_capped", "error", "self.price <= 10"),
-            ("no_blocked_invoice", "warning", "self.invoice == 'BLOCK'"),
-        ],
+#[hegel::test(cases(5))]
+fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides(tc: TestCase) {
+    let wholesale = draw(&tc, 10i64..500);
+    let (cap_p, blk_p, not_xx, whl_p, aud_p, uk_p) = (
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":3,"lo":"-79228162514264337593543950.335","hi":"79228162514264337593543950.335"},"op":{"kind":"read","path":{"alias":"self","property":"price"}}},{"id":1,"ty":{"kind":"decimal","scale":3,"lo":"10.000","hi":"10.000"},"op":{"kind":"const","value":{"kind":"decimal","value":"10.000"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"le","lhs":0,"rhs":1}}],"result":2}}"#,
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":1,"ty":{"kind":"text","maxBytes":5},"op":{"kind":"const","value":{"kind":"text","value":"BLOCK"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}"#,
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"country"}}},{"id":1,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"XX"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ne","lhs":0,"rhs":1}}],"result":2}}"#,
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"decimal","scale":0,"lo":"-79228162514264337593543950335","hi":"79228162514264337593543950335"},"op":{"kind":"read","path":{"alias":"self","property":"quantity"}}},{"id":1,"ty":{"kind":"decimal","scale":0,"lo":"10","hi":"10"},"op":{"kind":"const","value":{"kind":"decimal","value":"10"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"ge","lhs":0,"rhs":1}}],"result":2}}"#,
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"invoice"}}},{"id":1,"ty":{"kind":"text","maxBytes":5},"op":{"kind":"const","value":{"kind":"text","value":"AUDIT"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}"#,
+        r#"{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"text","maxBytes":65536},"op":{"kind":"read","path":{"alias":"self","property":"country"}}},{"id":1,"ty":{"kind":"text","maxBytes":2},"op":{"kind":"const","value":{"kind":"text","value":"UK"}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":1}}],"result":2}}"#,
     );
-    for (law, condition, exceptions) in [
-        (
-            "price_capped",
-            Some("self.country != 'XX'"),
-            &[
-                ("wholesale", "price_capped", "self.quantity >= 10"),
-                ("audit_block", "wholesale", "self.invoice == 'AUDIT'"),
-            ][..],
-        ),
-        (
-            "no_blocked_invoice",
-            None,
-            &[("allow_uk", "no_blocked_invoice", "self.country == 'UK'")][..],
-        ),
+    let defs = [
+        PRICE,
+        ("price_capped", "error", cap_p),
+        ("no_blocked_invoice", "warning", blk_p),
+    ];
+    let (mut artifacts, base) = support::artifacts(TYPE, &fields(), &defs);
+    let ex1 = [
+        ("wholesale", "price_capped", whl_p),
+        ("audit_block", "wholesale", aud_p),
+    ];
+    let ex2 = [("allow_uk", "no_blocked_invoice", uk_p)];
+    for (law, cond, exs) in [
+        ("price_capped", Some(not_xx), &ex1[..]),
+        ("no_blocked_invoice", None, &ex2[..]),
     ] {
-        let id = format!("bench.{law}.law");
-        let artifact = artifacts
+        let aid = format!("bench.{law}.law");
+        let art = artifacts
             .iter_mut()
-            .find(|artifact| artifact.artifact_id.as_str() == id)
+            .find(|a| a.artifact_id.as_str() == aid)
             .expect("law");
-        let mut wire = serde_json::to_value(&*artifact).expect("law JSON");
-        let payload = &mut wire["payload"];
-        if let Some(condition) = condition {
-            payload["condition"] = json!(condition);
+        let mut wire = serde_json::to_value(&*art).expect("law JSON");
+        if let Some(c) = cond {
+            wire["payload"]["condition"] = serde_json::from_str(c).expect("c");
         } else {
-            payload["modality"] = json!({"kind":"never"});
+            wire["payload"]["modality"] = json!({"kind":"never"});
         }
-        payload["exceptions"] = json!(exceptions.iter().enumerate().map(|(index, (id, parent, condition))| json!({
-            "id":id,"overrides":parent,"condition":condition,"rationale":id,
-            "source":{"artifactId":format!("bench.{law}.law"),"pointer":format!("/payload/exceptions/{index}")}
-        })).collect::<Vec<_>>());
-        *artifact = serde_json::from_value(wire).expect("law");
+        wire["payload"]["exceptions"] = json!(exs.iter().enumerate().map(|(i, (id, par, c))| json!({"id":id,"overrides":par,"condition":serde_json::from_str::<serde_json::Value>(c).expect("e"),"rationale":id,"source":{"artifactId":&aid,"pointer":format!("/payload/exceptions/{i}")}})).collect::<Vec<_>>());
+        *art = serde_json::from_value(wire).expect("law");
     }
     let (_dir, mut cell) = support::cell_from_artifacts(&artifacts, &base);
-    let store = cell.store();
-    let checks = store
-        .dataset_checks(TYPE, &store.analytics_table(TYPE).expect("table"))
-        .expect("checks");
-    let check = |label| {
-        checks
-            .iter()
-            .find(|check| check.label == label)
-            .expect("check")
-    };
-    assert!(check("law:price_nonnegative").predicate.is_some());
+    let table = cell.owner().analytics_table(TYPE).expect("table");
+    let checks = cell.owner().dataset_checks(TYPE, &table).expect("checks");
+    let check = |label| checks.iter().find(|c| c.label == label).expect("check");
     let cap = check("law:price_capped");
+    assert!(check("law:price_nonnegative").predicate.is_some());
     assert!(cap.condition.is_none() && cap.predicate.is_none());
     assert!(cap.fuel >= norn_cell::analytics::rule_fuel(0) + 2 * norn_cell::analytics::RULE_FUEL);
     let lines = [
         ("IN1", 1, "50", "ann", "XX"),
         ("BLOCK", 1, "5", "bob", "UK"),
         ("IN3", 1, "50", "cat", "FR"),
-        ("OK1", 12, "50", "dan", "FR"),
-        ("AUDIT", 12, "50", "eve", "FR"),
+        ("OK1", wholesale, "50", "dan", "FR"),
+        ("AUDIT", wholesale, "50", "eve", "FR"),
         ("BLOCK", 1, "5", "fay", "FR"),
         ("NEG1", 1, "-1", "gus", "FR"),
     ]

@@ -20,7 +20,7 @@ use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::link_claim_frontier::fresh_claim_writes_match;
 use crate::reactive::{DecodeBudget, ReactiveLimits};
-use crate::read::{LinkRecord, StoreReader, decode_row, query_projected};
+use crate::read::{HostReader, LinkRecord, decode_row, query_projected};
 use crate::store::LinkChange;
 use crate::system::{LINK_CREATION, LINK_VERSIONS};
 
@@ -58,7 +58,7 @@ pub(crate) enum LinkGuardMode {
     /// static mapping links from `check_link_read_markings`, still enforce
     /// physical-slot target-identity guards.
     VerifiedMapping(VerifiedMappingProof),
-    /// Direct low-level `CellStore` commit (non-`CellHost`): enforces IFC
+    /// Direct low-level `HostStore` commit (non-`CellHost`): enforces IFC
     /// read-marking checks while permitting interface target-type replacement
     /// on the physical slot.
     UncheckedStore,
@@ -73,7 +73,7 @@ pub(crate) enum CommitGuardOrigin {
     Retained,
     /// Governed `CellHost` commit.
     Host,
-    /// Direct low-level `CellStore` commit.
+    /// Direct low-level `HostStore` commit.
     DirectStore,
 }
 
@@ -112,7 +112,7 @@ impl LinkGuardMode {
 /// `mapping_link_plan` (both link writes and fresh claim writes) inside the
 /// commit transaction. This is the ONLY constructor of [`VerifiedMappingProof`].
 pub(crate) fn verify_links<E: 'static, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
     batch: &crate::store::CommitBatch,
     mapped: &[crate::mapping_bundle::MappingBundle],
@@ -203,7 +203,7 @@ pub(crate) fn verify_links<E: 'static, C, I, S: SqlEngine>(
 }
 
 fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
     dispute_events: &[&norn_ir::RuntimeValue],
     proof: crate::mapping_dispute_resolve::DisputeResolveProof<'_>,
@@ -257,7 +257,7 @@ fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(
 
 /// The committed state of link `key` as the kernel sees it (O(1) point lookup).
 pub(crate) fn link_state<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     key: &LinkKey,
 ) -> Result<LinkState, CellError> {
     reader.check_live()?;
@@ -319,7 +319,7 @@ pub(crate) fn record_link_creation<E: SqlEngine>(
 }
 
 fn live_link_row_exists<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     table_name: &str,
     source: &str,
@@ -349,7 +349,7 @@ fn live_link_row_exists<E: SqlEngine>(
 /// and fails closed (`false`) if zero or multiple unrelated roots exist or the
 /// sole live root differs from `expected_target_type`.
 fn legacy_row_matches_target_type<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     declared_target: &str,
     target: &str,
@@ -382,7 +382,7 @@ fn legacy_row_matches_target_type<E: SqlEngine>(
 /// (or unambiguous concrete target type for legacy rows without version
 /// metadata) matches `canonical_type(target_type)` before returning any row.
 pub(crate) fn point_link<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     object_type: &str,
     link: &str,
@@ -475,7 +475,7 @@ pub(crate) fn point_link<E: SqlEngine>(
 /// slot and replay version 1), plus O(1) table-existence probes for added
 /// endpoints.
 pub(crate) fn check_commit_link_slots<E, C, I, S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     commit: &CellCommit<E, C, I>,
 ) -> Result<(), CommitError<CellError>> {
     if commit.links.is_empty() {
@@ -564,7 +564,7 @@ pub(crate) fn check_commit_link_slots<E, C, I, S: SqlEngine>(
 /// Uses two separate covering-index seeks (`source`, `target`) instead of `OR`
 /// and probes each discovered table via O(1) `SELECT 1 FROM <table> LIMIT 1`.
 fn verify_link_endpoint_tables<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     endpoints: &BTreeSet<&str>,
 ) -> Result<(), CellError> {
     if endpoints.is_empty() {
@@ -602,7 +602,7 @@ fn verify_link_endpoint_tables<S: SqlEngine>(
 /// slot (live or tombstoned) or live legacy row belonging to a different or
 /// ambiguous canonical target root.
 pub(crate) fn check_slot_target_match<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     table_name: &str,
     declared_target: &str,
@@ -632,7 +632,7 @@ pub(crate) fn check_slot_target_match<E: SqlEngine>(
 
 /// Bounded outgoing `has_link_target` existence proof (`LIMIT (excluded + 1)`).
 pub(crate) fn has_link_target<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     source: &FactKey,
     link: &str,
     excluded: &BTreeSet<FactKey>,
@@ -674,7 +674,7 @@ pub(crate) fn has_link_target<S: SqlEngine>(
 /// Scoped strictly to the declaring relation `(source_type, link)` so unrelated
 /// source hierarchies sharing a bare link name never collide.
 pub(crate) fn has_link_source<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     source_type: &ObjectTypeName,
     target: &FactKey,
     link: &str,
@@ -819,7 +819,7 @@ pub(crate) fn predicate_marking_specs(
 ///   failing closed with `norn.unknown-lineage` if bounds or snapshots fail.
 /// - Never taints from unrelated classified properties on non-matching rows.
 pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     predicate_reads: &[(ObjectTypeName, Vec<String>)],
 ) -> Result<BTreeSet<String>, CellError> {
@@ -884,7 +884,7 @@ pub(crate) fn predicate_filter_lineage_markings<E: SqlEngine>(
 }
 
 fn collect_candidate_row_markings<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     world: &str,
     records: &[crate::read::ObjectRecord],
     inspected_properties: &[String],
@@ -954,13 +954,13 @@ pub(crate) fn check_link_read_markings(
 /// scan passes `authorize` BEFORE host-side source-identity dispute checks or
 /// `max_members + 1` truncation can surface.
 pub(crate) fn read_predicate_for_action<S: SqlEngine>(
-    reader: &StoreReader<'_, S>,
+    reader: &HostReader<'_, S>,
     predicate: &PredicateQuery,
     max_members: usize,
     max_bytes: u64,
     authorize: &mut dyn FnMut(&PredicateObject) -> bool,
     load: impl FnOnce(
-        &StoreReader<'_, S>,
+        &HostReader<'_, S>,
         &PredicateQuery,
         usize,
         u64,

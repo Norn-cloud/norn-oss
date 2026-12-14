@@ -586,7 +586,7 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
             retained = host
                 .cell()
                 .map_err(|e| fail("source.ingest", e.message))?
-                .store()
+                .owner()
                 .read()
                 .latest_source_record(
                     &config.instance,

@@ -7,9 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::{Expression, Value};
+use norn_core::AdmittedCore;
+use norn_expr::Value;
 use norn_ir::mapping::{GapReason, ObjectMap};
 use norn_ir::source_schema::{Origin, SourceSchemaIr};
+use norn_ir::v2::core::CoreProgram;
 use norn_ir::{ArtifactEnvelope, ArtifactPayload};
 
 use super::closure::{Decided, InForce, Outcome, mapping_payload};
@@ -26,21 +28,21 @@ enum Slot {
     /// A value fixed by the mapping (a constant, a gap or a null link).
     Fixed(Value),
     /// A value computed from source fields that all have declared code sets.
-    Coded(Expression),
+    Coded(Box<AdmittedCore>),
 }
 
 struct MapState {
     slots: BTreeMap<String, Slot>,
-    guard: Option<Expression>,
+    guard: Option<AdmittedCore>,
 }
 
-fn input_fields(source: &str) -> Option<BTreeSet<String>> {
+fn input_fields(program: &CoreProgram) -> Option<BTreeSet<String>> {
     let mut fields = BTreeSet::new();
-    for path in norn_expr::expression_read_paths(source, "input").ok()? {
-        let [field] = path.as_slice() else {
+    for path in program.read_paths() {
+        if path.alias != "input" || !path.hops.is_empty() {
             return None;
-        };
-        fields.insert(field.clone());
+        }
+        fields.insert(path.property.0);
     }
     Some(fields)
 }
@@ -74,18 +76,24 @@ fn coded_domains(schema: &SourceSchemaIr, dataset: &str) -> BTreeMap<String, Vec
     domains
 }
 
-fn slot_for(source: &str, coded: &BTreeMap<String, Vec<Value>>, work: &mut u64) -> Option<Slot> {
-    let expression = Expression::compile(source).ok()?;
-    let fields = input_fields(source)?;
+fn slot_for(
+    program: &CoreProgram,
+    coded: &BTreeMap<String, Vec<Value>>,
+    work: &mut u64,
+) -> Option<Slot> {
+    let admitted =
+        crate::core_expr::admit_program_standalone(program, crate::core_expr::DEFAULT_CORE_BUDGET)
+            .ok()?;
+    let fields = input_fields(program)?;
     if fields.is_empty() {
-        return super::eval::eval_value(&expression, &empty_input(), work)
+        return super::eval::eval_value(&admitted, &empty_input(), work)
             .ok()
             .map(Slot::Fixed);
     }
     fields
         .iter()
         .all(|field| coded.contains_key(field))
-        .then_some(Slot::Coded(expression))
+        .then_some(Slot::Coded(Box::new(admitted)))
 }
 
 fn map_state(
@@ -96,13 +104,13 @@ fn map_state(
 ) -> MapState {
     let mut slots = BTreeMap::new();
     for property in map.properties.iter().filter(|p| p.nested.is_none()) {
-        if let Some(slot) = slot_for(property.value.as_str(), coded, work) {
+        if let Some(slot) = slot_for(&property.value, coded, work) {
             slots.insert(property.property.as_str().to_owned(), slot);
         }
     }
     for lifecycle in &map.lifecycles {
         if let Some(state) = &lifecycle.state
-            && let Some(slot) = slot_for(state.as_str(), coded, work)
+            && let Some(slot) = slot_for(state, coded, work)
         {
             slots.insert(lifecycle.property.as_str().to_owned(), slot);
         }
@@ -115,7 +123,7 @@ fn map_state(
             .take(2)
             .count();
         if chunks == 1
-            && let Some(Slot::Fixed(Value::Null)) = slot_for(link.key.as_str(), coded, work)
+            && let Some(Slot::Fixed(Value::Null)) = slot_for(&link.key, coded, work)
         {
             slots.insert(link.link.as_str().to_owned(), Slot::Fixed(Value::Null));
         }
@@ -133,11 +141,17 @@ fn map_state(
         }
     }
     let guard = map.when.as_ref().and_then(|when| {
-        let fields = input_fields(when.as_str())?;
+        let fields = input_fields(when)?;
         fields
             .iter()
             .all(|field| coded.contains_key(field))
-            .then(|| Expression::compile(when.as_str()).ok())
+            .then(|| {
+                crate::core_expr::admit_program_standalone(
+                    when,
+                    crate::core_expr::DEFAULT_CORE_BUDGET,
+                )
+                .ok()
+            })
             .flatten()
     });
     MapState { slots, guard }
@@ -261,11 +275,11 @@ fn check_one_map(
         let mut inputs: BTreeSet<String> = BTreeSet::new();
         for field in &needed {
             if let Some(Slot::Coded(expression)) = state.slots.get(field) {
-                inputs.extend(input_fields(expression.source()).unwrap_or_default());
+                inputs.extend(input_fields(expression.program()).unwrap_or_default());
             }
         }
         if let Some(when) = map.when.as_ref().filter(|_| state.guard.is_some()) {
-            inputs.extend(input_fields(when.as_str()).unwrap_or_default());
+            inputs.extend(input_fields(when).unwrap_or_default());
         }
         let ordered: Vec<String> = inputs.into_iter().collect();
         let Some(assignments) = expand_assignments(&ordered, coded) else {

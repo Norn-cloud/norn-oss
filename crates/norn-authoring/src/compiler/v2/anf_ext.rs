@@ -7,7 +7,9 @@
 //! projects a record element with [`Op::Field`]. A fold has no ZEN form, so
 //! its rule carries only the structured program.
 
-use norn_ir::v2::core::{BinOp, CoreProgram, Op};
+use std::collections::BTreeMap;
+
+use norn_ir::v2::core::{BinOp, CoreProgram, Op, ScaledOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 use tsrs_ast::Node;
@@ -18,10 +20,74 @@ use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::lambda::step;
 use crate::compiler::v2::syntax::Scope;
+use crate::compiler::v2::types::rounding;
 
 const MAX_WIDENINGS: usize = 4;
 
 impl<'a> Core<'a> {
+    /// Lower in source order. The record's canonical key order must not
+    /// rearrange the evaluation of its members.
+    pub(super) fn construct(
+        &mut self,
+        name: &str,
+        spec: P<Node>,
+        values: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let ty = crate::compiler::v2::types::core_type(self.scope, spec)?;
+        let op = match (name, &ty) {
+            ("record", CoreType::Record { members }) => {
+                let mut fields = BTreeMap::new();
+                for (key, node, prop) in self.scope.entries(values)? {
+                    let hint = members
+                        .get(key)
+                        .ok_or_else(|| ill_typed(prop, "unknown record field"))?;
+                    let id = self.construct_operand(node, hint, depth)?;
+                    fields.insert(key.to_owned(), id);
+                }
+                if fields.len() != members.len() {
+                    return Err(CompileError::new(
+                        "NORN-V2-TYPE",
+                        "E.record requires every declared member",
+                        values,
+                    ));
+                }
+                Op::Record { fields }
+            }
+            ("list", CoreType::List { elem, max_len }) => {
+                let nodes = self.scope.list(values)?;
+                let cap =
+                    norn_ir::ValueLimits::DEFAULT.effective_collection_max_items(Some(*max_len));
+                if !u32::try_from(nodes.len()).is_ok_and(|len| len <= cap) {
+                    return Err(unbounded(
+                        values,
+                        "E.list exceeds its declared or hard item limit",
+                    ));
+                }
+                let mut items = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    items.push(self.construct_operand(node, elem, depth)?);
+                }
+                Op::List { items }
+            }
+            _ => return Err(ill_typed(spec, name)),
+        };
+        self.bind(ty, op, at)
+    }
+
+    fn construct_operand(
+        &mut self,
+        node: P<Node>,
+        hint: &CoreType,
+        depth: usize,
+    ) -> Result<ValueId, CompileError> {
+        let value = self.lower(node, depth)?;
+        let (id, ty) = self.retype(value, hint);
+        crate::compiler::v2::dx_action::fit(&ty, Some(hint.clone()), node)?;
+        Ok(id)
+    }
+
     /// The value and type of the innermost fold parameter named `name`.
     pub(super) fn fold_param(&self, name: &str) -> Option<Lowered> {
         self.folds
@@ -124,6 +190,113 @@ impl<'a> Core<'a> {
             .checked_add(1)
             .ok_or_else(|| unbounded(at, "the program exceeds the value id space"))?;
         Ok(id)
+    }
+
+    /// `E.listConcat(lhs, rhs)` lowered to [`Op::ListConcat`].
+    pub(super) fn list_concat(
+        &mut self,
+        lhs: P<Node>,
+        rhs: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let (lhs_id, lhs_ty) = self.lower(lhs, depth)?;
+        let (rhs_id, rhs_ty) = self.lower(rhs, depth)?;
+        let (
+            CoreType::List {
+                elem: lhs_elem,
+                max_len: lhs_max,
+            },
+            CoreType::List {
+                elem: rhs_elem,
+                max_len: rhs_max,
+            },
+        ) = (lhs_ty, rhs_ty)
+        else {
+            return Err(ill_typed(at, "E.listConcat"));
+        };
+        let elem =
+            core_ty::join(&lhs_elem, &rhs_elem).ok_or_else(|| ill_typed(at, "E.listConcat"))?;
+        let hard = norn_ir::ValueLimits::DEFAULT.hard_collection_max_items;
+        let max_len = lhs_max
+            .checked_add(rhs_max)
+            .filter(|len| *len <= hard)
+            .ok_or_else(|| unbounded(at, "E.listConcat exceeds the hard collection item limit"))?;
+        self.bind(
+            CoreType::List {
+                elem: Box::new(elem),
+                max_len,
+            },
+            Op::ListConcat {
+                lhs: lhs_id,
+                rhs: rhs_id,
+            },
+            at,
+        )
+    }
+
+    /// `E.scaledBinary(fun, lhs, rhs, { scale, rounding })` lowered to [`Op::ScaledBinary`].
+    pub(super) fn scaled_binary(
+        &mut self,
+        fun_node: P<Node>,
+        lhs: P<Node>,
+        rhs: P<Node>,
+        spec: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let fun = match self.scope.string(fun_node)? {
+            "add" => ScaledOp::Add,
+            "subtract" => ScaledOp::Subtract,
+            "multiply" => ScaledOp::Multiply,
+            "divide" => ScaledOp::Divide,
+            other => {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    format!(
+                        "unknown scaledBinary op {other:?}; use add, subtract, multiply or divide"
+                    ),
+                    fun_node,
+                ));
+            }
+        };
+        let record = self
+            .scope
+            .record(spec, &["scale", "rounding"], &["scale", "rounding"])?;
+        let scale: u8 = self.scope.unsigned(record.require("scale")?)?;
+        let rounding = rounding(self.scope, record.require("rounding")?)?;
+        let (lhs_id, lhs_ty) = self.lower(lhs, depth)?;
+        let (rhs_id, rhs_ty) = self.lower(rhs, depth)?;
+        let ty = match (core_ty::numeric(&lhs_ty), core_ty::numeric(&rhs_ty)) {
+            (Some((_, None)), Some((_, None))) => core_ty::wide(scale, None),
+            (Some((_, lu)), Some((_, ru)))
+                if lu == ru && matches!(fun, ScaledOp::Add | ScaledOp::Subtract) =>
+            {
+                core_ty::wide(scale, lu)
+            }
+            (Some((_, unit)), Some((_, None)))
+                if matches!(fun, ScaledOp::Multiply | ScaledOp::Divide) =>
+            {
+                core_ty::wide(scale, unit)
+            }
+            (Some((_, None)), Some((_, unit))) if matches!(fun, ScaledOp::Multiply) => {
+                core_ty::wide(scale, unit)
+            }
+            (Some(_), Some(_)) if matches!(fun, ScaledOp::Divide) => core_ty::wide(scale, None),
+            _ => None,
+        };
+        let ty = ty.ok_or_else(|| ill_typed(at, "E.scaledBinary"))?;
+        self.bind(
+            ty,
+            Op::ScaledBinary {
+                fun,
+                lhs: lhs_id,
+                rhs: rhs_id,
+                scale,
+                rounding,
+            },
+            at,
+        )
     }
 
     /// `<alias>.<property> <fun> amount`: one side of a ledger transfer.

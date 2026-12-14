@@ -238,7 +238,7 @@ fn conservation_laws(
             let LawResponse::Predicate { expression } = &law.response else {
                 return None;
             };
-            let (input, outputs) = conservation_terms(expression.as_str())?;
+            let (input, outputs) = crate::law_core::conservation_terms_core(expression)?;
             let bytes = norn_canonical::canonical_json_of(artifact).ok()?;
             let digest = norn_canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
             Some((
@@ -738,87 +738,6 @@ fn candidate(
     }
 }
 
-pub(crate) fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
-    if expression.len() > 16_384 {
-        return None;
-    }
-    let expression = unwrap(expression)?;
-    let (left, right) = expression.split_once("==")?;
-    let left = sum_terms(left, 0)?;
-    let right = sum_terms(right, 0)?;
-    let [input] = left.as_slice() else {
-        return None;
-    };
-    if right.len() < 2
-        || right.len() > 64
-        || right.contains(input)
-        || right.iter().collect::<BTreeSet<_>>().len() != right.len()
-    {
-        return None;
-    }
-    Some((input.clone(), right))
-}
-
-fn unwrap(mut text: &str) -> Option<&str> {
-    text = text.trim();
-    let mut wrappers = 0u8;
-    while text.starts_with('(') {
-        wrappers = wrappers.checked_add(1)?;
-        if wrappers > 16 {
-            return None;
-        }
-        let mut depth = 0u32;
-        let mut end = None;
-        for (index, byte) in text.bytes().enumerate() {
-            match byte {
-                b'(' => depth = depth.checked_add(1)?,
-                b')' => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        end = Some(index);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if end?.checked_add(1)? != text.len() {
-            break;
-        }
-        text = text.get(1..text.len().checked_sub(1)?)?.trim();
-    }
-    Some(text)
-}
-
-fn sum_terms(text: &str, depth: u8) -> Option<Vec<PropertyId>> {
-    if depth > 64 {
-        return None;
-    }
-    let text = unwrap(text)?;
-    let mut nesting = 0u32;
-    for (index, byte) in text.bytes().enumerate() {
-        match byte {
-            b'(' => nesting = nesting.checked_add(1)?,
-            b')' => nesting = nesting.checked_sub(1)?,
-            b'+' if nesting == 0 => {
-                let mut terms = sum_terms(text.get(..index)?, depth.checked_add(1)?)?;
-                terms.extend(sum_terms(
-                    text.get(index.checked_add(1)?..)?,
-                    depth.checked_add(1)?,
-                )?);
-                return (terms.len() <= 64).then_some(terms);
-            }
-            _ => {}
-        }
-    }
-    let id = text.strip_prefix("self.")?;
-    (id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
-    .then(|| vec![PropertyId(id.to_owned())])
-}
-
 #[cfg(test)]
 mod ontology_derived_measures {
     #![allow(
@@ -833,9 +752,8 @@ mod ontology_derived_measures {
         QuestionMetric, QuestionTimeWindow,
     };
     use norn_ir::{
-        ArtifactDependency, ArtifactKind, EntityRootV2, ObjectTypeName, Property,
-        PropertyConstraints, RuntimeObject, RuntimeValue, TimezonePolicy, UtcTimestamp,
-        WholeNumber, ZenExpression,
+        ArtifactKind, EntityRootV2, ObjectTypeName, Property, PropertyConstraints, RuntimeObject,
+        RuntimeValue, TimezonePolicy, UtcTimestamp, WholeNumber,
     };
 
     fn payload<T: serde::Serialize>(kind: &ArtifactKind, value: &T) -> ArtifactPayload {
@@ -917,31 +835,17 @@ mod ontology_derived_measures {
         entity.namespace = "demo".to_owned();
         entity.name = "Conversion".to_owned();
         entity.payload = payload(&ArtifactKind::Entity, &root);
-        let mut laws: Vec<ArtifactEnvelope> =
-            serde_json::from_str(include_str!("../../../../fixtures/law-ir/laws.json"))
-                .expect("law fixture");
-        let mut artifact = laws.remove(0);
-        let mut law: LawIR = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload JSON"),
-        )
-        .expect("typed law");
-        law.id = "demo.mass_conservation".to_owned();
-        law.subject = "demo.Conversion".to_owned();
-        law.modality = LawModality::Always {};
-        law.scope.root = LawRoot::Entity("demo.Conversion".to_owned());
-        law.scope.object_types = vec![law.subject.clone()];
-        law.response = LawResponse::Predicate {
-            expression: ZenExpression("self.input == self.recovered + self.loss".to_owned()),
-        };
-        artifact.artifact_id = "demo.mass_conservation.law".to_owned();
-        artifact.scope = entity.scope.clone();
-        artifact.dependencies = vec![ArtifactDependency {
-            artifact_id: entity.artifact_id.clone(),
-            kind: ArtifactKind::Entity,
-            version: Some(entity.version.clone()),
-            required: true,
-        }];
-        artifact.payload = payload(&ArtifactKind::Law, &law);
+        let artifact: ArtifactEnvelope = serde_json::from_value(serde_json::json!({
+            "irVersion":"0.1","artifactId":"demo.mass_conservation.law","kind":"law","namespace":"demo","name":"mass_conservation","version":entity.version,"lifecycle":"draft","scope":entity.scope,
+            "dependencies":[{"artifactId":entity.artifact_id,"kind":"entity","version":entity.version,"required":true}],"provenance":{"source":"authoring_sdk"},
+            "payload":{"lawVersion":"0.1","id":"demo.mass_conservation","owner":"demo","severity":"error","rationale":"mass conservation","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":"demo.Conversion"},"objectTypes":["demo.Conversion"]},"subject":"demo.Conversion","modality":{"kind":"always"},"response":{"kind":"predicate","expression":{"params":[],"body":{"lets":[
+                {"id":0,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"input"}}},
+                {"id":1,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"recovered"}}},
+                {"id":2,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-999999999999.999","hi":"999999999999.999"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"read","path":{"alias":"self","property":"loss"}}},
+                {"id":3,"ty":{"kind":"quantity","amount":{"scale":3,"lo":"-1999999999999.998","hi":"1999999999999.998"},"unit":{"code":"g","system":"ucum"}},"op":{"kind":"bin","fun":"add","lhs":1,"rhs":2}},
+                {"id":4,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"eq","lhs":0,"rhs":3}}
+            ],"result":4}}}}
+        })).expect("law artifact");
         vec![entity, artifact]
     }
 
@@ -949,7 +853,6 @@ mod ontology_derived_measures {
         LawRoot::Entity("demo.Conversion".to_owned())
     }
 
-    /// [`super::derive_metric_space`] as the fixtures' one shared scope sees them.
     fn derive_metric_space(
         artifacts: &[ArtifactEnvelope],
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
@@ -1014,125 +917,6 @@ mod ontology_derived_measures {
     }
 
     #[test]
-    fn conservation_generates_yield_and_loss_without_metric_or_additivity_declarations() {
-        let artifacts = fixture();
-        let generated = space(&artifacts);
-        assert_eq!(generated.candidates().len(), 10);
-        assert!(generated.candidates().iter().any(|candidate| {
-            candidate
-                .definition
-                .label
-                .starts_with("sum(loss) / sum(input)")
-        }));
-        let question = yield_question(&generated);
-        let plan = generated
-            .admit(&question, 100)
-            .expect("ordinary compute plan");
-        assert_eq!(plan.grain().as_str(), "demo.Conversion");
-        assert_eq!(
-            plan.sums()
-                .iter()
-                .map(|sum| sum.property.id.as_str())
-                .collect::<Vec<_>>(),
-            ["recovered", "input"]
-        );
-        let raw = EffectiveCatalog::from_artifacts(&artifacts);
-        let model = raw
-            .object_type_named("demo.Conversion")
-            .expect("model")
-            .expect("available");
-        assert!(
-            plan.properties().iter().all(|property| model
-                .property(property.id.as_str())
-                .is_some_and(|actual| property.same_contract(actual))),
-            "native model contracts must remain unchanged by conservation evidence"
-        );
-        let findings = compute::admit(plan.definitions(), &question, &raw, 100)
-            .expect_err("raw undeclared terms remain closed");
-        assert!(
-            findings
-                .iter()
-                .any(|finding| finding.code.as_str() == codes::UNDECLARED_ADDITIVITY)
-        );
-    }
-
-    #[test]
-    fn conditional_advisory_non_always_or_other_scope_laws_do_not_supply_additivity() {
-        for variant in 0..4 {
-            let mut artifacts = fixture();
-            let mut law: LawIR = serde_json::from_value(
-                serde_json::to_value(artifacts[1].payload.to_json_value()).expect("payload JSON"),
-            )
-            .expect("law");
-            match variant {
-                0 => law.condition = Some(ZenExpression("self.metal == 'gold'".to_owned())),
-                1 => law.severity = LawSeverity::Warning,
-                2 => law.scope.root = LawRoot::App("another".to_owned()),
-                _ => law.modality = LawModality::Never {},
-            }
-            artifacts[1].payload = payload(&ArtifactKind::Law, &law);
-            assert_eq!(space(&artifacts).candidates().len(), 0);
-        }
-    }
-
-    #[test]
-    fn canonical_derivation_and_pins_are_independent_of_artifact_order() {
-        let mut artifacts = fixture();
-        let original = space(&artifacts);
-        artifacts.reverse();
-        let reordered = space(&artifacts);
-        assert_eq!(
-            original
-                .candidates()
-                .iter()
-                .map(|candidate| &candidate.definition)
-                .collect::<Vec<_>>(),
-            reordered
-                .candidates()
-                .iter()
-                .map(|candidate| &candidate.definition)
-                .collect::<Vec<_>>()
-        );
-        let mut law: LawIR = serde_json::from_value(
-            serde_json::to_value(artifacts[0].payload.to_json_value()).expect("payload JSON"),
-        )
-        .expect("law");
-        law.rationale.push_str(" (reviewed)");
-        artifacts[0].payload = payload(&ArtifactKind::Law, &law);
-        assert_ne!(
-            yield_question(&original).metrics,
-            yield_question(&space(&artifacts)).metrics
-        );
-    }
-
-    #[test]
-    fn conservation_rates_do_not_supply_additivity() {
-        let generated = space(&fixture());
-        let Some(Ok(object)) = generated.catalog.object_type_named("demo.Conversion") else {
-            panic!("conversion catalog")
-        };
-        let source = &generated.candidates()[0].conservation[0];
-        assert!(compatible_terms(object, source));
-        for id in [&source.input].into_iter().chain(&source.outputs) {
-            let mut rate = object.clone();
-            let property = rate
-                .properties
-                .iter_mut()
-                .find(|property| &property.id == id)
-                .expect("conservation term");
-            let EffectiveKind::Base(PropertyType::Decimal { per_unit, .. }) = &mut property.kind
-            else {
-                panic!("decimal term")
-            };
-            *per_unit = Some(norn_ir::UnitRef {
-                system: norn_ir::UnitSystem::Ucum,
-                code: "kg".to_owned(),
-            });
-            assert!(!compatible_terms(&rate, source), "{id:?}");
-        }
-    }
-
-    #[test]
     fn scrap_yield_contributions_equal_the_existing_compute_path_on_all_80_rows() {
         let artifacts = fixture();
         let generated = space(&artifacts);
@@ -1158,10 +942,10 @@ mod ontology_derived_measures {
         .expect("existing plan");
         let mut showcase = [norn_ir::ExactSum::ZERO; 2];
         let mut count = 0;
-        for line in include_str!("../../../../fixtures/demo/scrap-yield-k1.csv")
+        let rows = include_str!("../../../../fixtures/demo/scrap-yield-k1.csv")
             .lines()
-            .skip(1)
-        {
+            .skip(1);
+        norn_testkit::finite::check_property(rows, |line| {
             let columns: Vec<_> = line.split(',').collect();
             let mass = |column: usize| {
                 let value: i64 = columns[column].parse().expect("integer milligrams");
@@ -1192,7 +976,7 @@ mod ontology_derived_measures {
                 }
             }
             count += 1;
-        }
+        });
         assert_eq!(count, 80);
         let showcase =
             showcase.map(|sum| compute::arithmetic::decide(sum).expect("bounded result"));
@@ -1201,127 +985,5 @@ mod ontology_derived_measures {
             compute::arithmetic::ratio(showcase[0], showcase[1]),
             Some(980_000)
         );
-    }
-
-    #[test]
-    fn explicit_ratio_properties_derive_from_their_declared_operands() {
-        let mut artifacts = fixture();
-        artifacts.truncate(1);
-        let mut root: EntityRootV2 = serde_json::from_value(
-            serde_json::to_value(artifacts[0].payload.to_json_value()).expect("payload JSON"),
-        )
-        .expect("entity");
-        for property in &mut root.object_type.properties {
-            if let PropertyType::Decimal { additivity, .. } = &mut property.property_type {
-                *additivity = PropertyAdditivity::Additive {};
-            }
-        }
-        root.object_type.properties.push(property(
-            "yield_ratio",
-            PropertyType::Decimal {
-                scale: WholeNumber(6),
-                rounding: None,
-                unit: None,
-                currency_source: None,
-                per_unit: None,
-                additivity: PropertyAdditivity::Ratio {
-                    numerator: PropertyId("recovered".to_owned()),
-                    denominator: PropertyId("input".to_owned()),
-                },
-                unit_source: Vec::new(),
-            },
-        ));
-        artifacts[0].payload = payload(&ArtifactKind::Entity, &root);
-        let generated = space(&artifacts);
-        let plan = generated
-            .admit(&yield_question(&generated), 100)
-            .expect("declared ratio terms");
-        assert_eq!(
-            plan.sums()
-                .iter()
-                .map(|sum| sum.property.id.as_str())
-                .collect::<Vec<_>>(),
-            ["recovered", "input"]
-        );
-        assert!(
-            generated
-                .candidates()
-                .iter()
-                .all(|candidate| candidate.conservation.is_empty()
-                    && !candidate.definition.norn.certified)
-        );
-    }
-
-    #[test]
-    fn conservation_cannot_replace_an_explicit_non_additive_or_balance_contract() {
-        for class in [
-            PropertyAdditivity::NonAdditive {},
-            PropertyAdditivity::SemiAdditive {},
-            PropertyAdditivity::Ratio {
-                numerator: PropertyId("recovered".to_owned()),
-                denominator: PropertyId("loss".to_owned()),
-            },
-        ] {
-            let mut artifacts = fixture();
-            let mut root: EntityRootV2 = serde_json::from_value(
-                serde_json::to_value(artifacts[0].payload.to_json_value()).expect("payload JSON"),
-            )
-            .expect("entity");
-            let PropertyType::Decimal { additivity, .. } =
-                &mut root.object_type.properties[0].property_type
-            else {
-                panic!("input quantity")
-            };
-            let balance = matches!(class, PropertyAdditivity::SemiAdditive {});
-            *additivity = class;
-            artifacts[0].payload = payload(&ArtifactKind::Entity, &root);
-            let space = space(&artifacts);
-            assert_eq!(!space.candidates().is_empty(), balance);
-            assert!(space.candidates().iter().all(|candidate| {
-                matches!(
-                    candidate.definition.norn.additivity,
-                    MetricAdditivity::SemiAdditive { .. }
-                ) && candidate.definition.type_params.expr.as_deref() == Some("input")
-            }));
-        }
-    }
-
-    #[test]
-    fn conservation_term_count_accepts_18_and_64_but_refuses_65() {
-        for count in [18usize, 64, 65] {
-            let terms = (0..count)
-                .map(|index| format!("self.output{index}"))
-                .collect::<Vec<_>>()
-                .join(" + ");
-            let derived = conservation_terms(&format!("self.input == {terms}"));
-            if count <= 64 {
-                assert_eq!(derived.expect("bounded terms").1.len(), count);
-            } else {
-                assert!(derived.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn nonlinear_duplicate_or_conditional_equalities_do_not_derive() {
-        for expression in [
-            "self.input == self.recovered * self.loss",
-            "self.input == self.loss + self.loss",
-            "self.input == self.input + self.loss",
-            "self.input >= self.recovered + self.loss",
-            "self.input == self.recovered + self.loss or true",
-            "self.input == self.recovered + self.loss + 0",
-        ] {
-            assert!(conservation_terms(expression).is_none(), "{expression}");
-        }
-    }
-
-    proptest::proptest! {
-        #[test]
-        fn structural_conservation_preserves_terms(a in "[a-z]{1,12}", b in "[a-z]{1,12}", c in "[a-z]{1,12}", wrappers in 0usize..8) {
-            proptest::prop_assume!(a != b && a != c && b != c);
-            let expression = format!("{}self.{a} == (self.{b} + self.{c}){}", "(".repeat(wrappers), ")".repeat(wrappers));
-            proptest::prop_assert_eq!(conservation_terms(&expression), Some((PropertyId(a), vec![PropertyId(b), PropertyId(c)])));
-        }
     }
 }

@@ -34,6 +34,23 @@ pub(crate) enum NullableMode {
     Any,
 }
 
+/// How [`SchemaProjection::closed`] projects `Norn.timestamp` and `Norn.date`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TemporalWire {
+    /// Refuse temporal value types.
+    Refuse,
+    /// Project temporal value types to typed temporal strings (`CoreType::Instant` / `CoreType::Date`).
+    Typed,
+}
+
+impl TemporalWire {
+    /// [`Self::Typed`] when `wire` holds, else [`Self::Refuse`].
+    #[must_use]
+    pub(crate) const fn typed_if(wire: bool) -> Self {
+        if wire { Self::Typed } else { Self::Refuse }
+    }
+}
+
 /// Structural reading of an Effect Schema AST expression.
 #[derive(Debug)]
 pub(crate) enum SchemaNodeKind {

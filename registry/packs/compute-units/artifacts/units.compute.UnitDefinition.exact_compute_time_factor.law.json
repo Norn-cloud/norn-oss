@@ -14,7 +14,61 @@
   "name": "UNITS-SCALE-1: compound compute-time units carry exact rational factors (3600/1 from hours to seconds).",
   "namespace": "units",
   "payload": {
-    "condition": "self.dimension == 'compute_time'",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "read",
+              "path": {
+                "alias": "self",
+                "property": "dimension"
+              }
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "compute_count",
+                "compute_time",
+                "information",
+                "time"
+              ]
+            }
+          },
+          {
+            "id": 1,
+            "op": {
+              "kind": "const",
+              "value": {
+                "kind": "enum",
+                "value": "compute_time"
+              }
+            },
+            "ty": {
+              "kind": "enum",
+              "values": [
+                "compute_time"
+              ]
+            }
+          },
+          {
+            "id": 2,
+            "op": {
+              "fun": "eq",
+              "kind": "bin",
+              "lhs": 0,
+              "rhs": 1
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 2
+      },
+      "params": []
+    },
     "id": "units.compute.UnitDefinition.exact_compute_time_factor",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +81,1088 @@
     },
     "rationale": "UNITS-SCALE-1: compound compute-time units carry exact rational factors (3600/1 from hours to seconds).",
     "response": {
-      "expression": "(self.denominator == 1) and ((((((self.code == '{vCPU}.s') and (self.base_code == '{vCPU}.s')) and (self.numerator == 1)) or (((self.code == '{vCPU}.h') and (self.base_code == '{vCPU}.s')) and (self.numerator == 3600))) or (((self.code == '{GPU}.s') and (self.base_code == '{GPU}.s')) and (self.numerator == 1))) or (((self.code == '{GPU}.h') and (self.base_code == '{GPU}.s')) and (self.numerator == 3600)))",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "denominator"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 1
+                }
+              },
+              "ty": {
+                "hi": 1,
+                "kind": "int",
+                "lo": 1
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 62,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 61,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 61
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "self",
+                          "property": "code"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "By",
+                          "GBy",
+                          "GiBy",
+                          "KiBy",
+                          "MBy",
+                          "MiBy",
+                          "TBy",
+                          "TiBy",
+                          "bit",
+                          "kBy",
+                          "ms",
+                          "ns",
+                          "us",
+                          "{GPU}.h",
+                          "{GPU}.s",
+                          "{input_token}",
+                          "{output_token}",
+                          "{request}",
+                          "{seat}",
+                          "{token}",
+                          "{vCPU}.h",
+                          "{vCPU}.s"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "{vCPU}.s"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "{vCPU}.s"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "cond": 5,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 9
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 6,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "base_code"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "By",
+                                  "s",
+                                  "{GPU}.s",
+                                  "{input_token}",
+                                  "{output_token}",
+                                  "{request}",
+                                  "{seat}",
+                                  "{token}",
+                                  "{vCPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 7,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "{vCPU}.s"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "{vCPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 8,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 6,
+                                "rhs": 7
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 8
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "cond": 10,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 14,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": false
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 14
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "numerator"
+                                }
+                              },
+                              "ty": {
+                                "hi": "9223372036854775807",
+                                "kind": "int",
+                                "lo": "-9223372036854775808"
+                              }
+                            },
+                            {
+                              "id": 12,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 1
+                                }
+                              },
+                              "ty": {
+                                "hi": 1,
+                                "kind": "int",
+                                "lo": 1
+                              }
+                            },
+                            {
+                              "id": 13,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 11,
+                                "rhs": 12
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 13
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 30,
+                      "op": {
+                        "cond": 15,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 17,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "code"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "By",
+                                  "GBy",
+                                  "GiBy",
+                                  "KiBy",
+                                  "MBy",
+                                  "MiBy",
+                                  "TBy",
+                                  "TiBy",
+                                  "bit",
+                                  "kBy",
+                                  "ms",
+                                  "ns",
+                                  "us",
+                                  "{GPU}.h",
+                                  "{GPU}.s",
+                                  "{input_token}",
+                                  "{output_token}",
+                                  "{request}",
+                                  "{seat}",
+                                  "{token}",
+                                  "{vCPU}.h",
+                                  "{vCPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 18,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "{vCPU}.h"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "{vCPU}.h"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 19,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 17,
+                                "rhs": 18
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 24,
+                              "op": {
+                                "cond": 19,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 23,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 23
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 20,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "base_code"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "By",
+                                          "s",
+                                          "{GPU}.s",
+                                          "{input_token}",
+                                          "{output_token}",
+                                          "{request}",
+                                          "{seat}",
+                                          "{token}",
+                                          "{vCPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 21,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "{vCPU}.s"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "{vCPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 22,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 20,
+                                        "rhs": 21
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 22
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 29,
+                              "op": {
+                                "cond": 24,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 28,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 28
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 25,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "numerator"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "9223372036854775807",
+                                        "kind": "int",
+                                        "lo": "-9223372036854775808"
+                                      }
+                                    },
+                                    {
+                                      "id": 26,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "int",
+                                          "value": 3600
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 3600,
+                                        "kind": "int",
+                                        "lo": 3600
+                                      }
+                                    },
+                                    {
+                                      "id": 27,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 25,
+                                        "rhs": 26
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 27
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 29
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 16,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 16
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 45,
+                      "op": {
+                        "cond": 30,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 32,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "code"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "By",
+                                  "GBy",
+                                  "GiBy",
+                                  "KiBy",
+                                  "MBy",
+                                  "MiBy",
+                                  "TBy",
+                                  "TiBy",
+                                  "bit",
+                                  "kBy",
+                                  "ms",
+                                  "ns",
+                                  "us",
+                                  "{GPU}.h",
+                                  "{GPU}.s",
+                                  "{input_token}",
+                                  "{output_token}",
+                                  "{request}",
+                                  "{seat}",
+                                  "{token}",
+                                  "{vCPU}.h",
+                                  "{vCPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 33,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "{GPU}.s"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "{GPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 34,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 32,
+                                "rhs": 33
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 39,
+                              "op": {
+                                "cond": 34,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 38,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 38
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 35,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "base_code"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "By",
+                                          "s",
+                                          "{GPU}.s",
+                                          "{input_token}",
+                                          "{output_token}",
+                                          "{request}",
+                                          "{seat}",
+                                          "{token}",
+                                          "{vCPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 36,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "{GPU}.s"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "{GPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 37,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 35,
+                                        "rhs": 36
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 37
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 44,
+                              "op": {
+                                "cond": 39,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 43,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 43
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 40,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "numerator"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "9223372036854775807",
+                                        "kind": "int",
+                                        "lo": "-9223372036854775808"
+                                      }
+                                    },
+                                    {
+                                      "id": 41,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "int",
+                                          "value": 1
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 1,
+                                        "kind": "int",
+                                        "lo": 1
+                                      }
+                                    },
+                                    {
+                                      "id": 42,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 40,
+                                        "rhs": 41
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 42
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 44
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 31,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 31
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 60,
+                      "op": {
+                        "cond": 45,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 47,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "self",
+                                  "property": "code"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "By",
+                                  "GBy",
+                                  "GiBy",
+                                  "KiBy",
+                                  "MBy",
+                                  "MiBy",
+                                  "TBy",
+                                  "TiBy",
+                                  "bit",
+                                  "kBy",
+                                  "ms",
+                                  "ns",
+                                  "us",
+                                  "{GPU}.h",
+                                  "{GPU}.s",
+                                  "{input_token}",
+                                  "{output_token}",
+                                  "{request}",
+                                  "{seat}",
+                                  "{token}",
+                                  "{vCPU}.h",
+                                  "{vCPU}.s"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 48,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "{GPU}.h"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "{GPU}.h"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 49,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 47,
+                                "rhs": 48
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 54,
+                              "op": {
+                                "cond": 49,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 53,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 53
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 50,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "base_code"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "By",
+                                          "s",
+                                          "{GPU}.s",
+                                          "{input_token}",
+                                          "{output_token}",
+                                          "{request}",
+                                          "{seat}",
+                                          "{token}",
+                                          "{vCPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 51,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "{GPU}.s"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "{GPU}.s"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 52,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 50,
+                                        "rhs": 51
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 52
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 59,
+                              "op": {
+                                "cond": 54,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 58,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": false
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 58
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 55,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "self",
+                                          "property": "numerator"
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": "9223372036854775807",
+                                        "kind": "int",
+                                        "lo": "-9223372036854775808"
+                                      }
+                                    },
+                                    {
+                                      "id": 56,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "int",
+                                          "value": 3600
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 3600,
+                                        "kind": "int",
+                                        "lo": 3600
+                                      }
+                                    },
+                                    {
+                                      "id": 57,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 55,
+                                        "rhs": 56
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 57
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 59
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 46,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "bool",
+                                  "value": true
+                                }
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            }
+                          ],
+                          "result": 46
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 60
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 62
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -1,21 +1,11 @@
 #![cfg(feature = "native")]
 
-//! GRAPH-STATE-1 for objects that already exist, through the
-//! production `SqliteCell` host: a direct `Put` changes a lifecycle state
-//! only through the transitions the same commit records, replayed in order
-//! from the stored row, and changes nothing else in an immutable state. A
-//! refused update leaves no effect: no row, no version, no ledger entry.
-//!
-//! The same per-write boundary governs a sealed observation: its
-//! authorization exempts exactly the writes it prepared, in every admission
-//! stage, so an unsealed write riding an observed commit can neither move a
-//! lifecycle nor carry a protected value.
-
 use super::builders::install_input;
 use super::common;
+use crate::hegel_support::{TestCase, cases, draw};
 
 use norn_cell::export::Exporter;
-use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, Model, SqliteCell, StoreOptions};
 use norn_ir::mapping::ObservedLifecycleSnapshot;
 use norn_ir::{
     DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId,
@@ -36,10 +26,6 @@ type ObservedCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
 const SCOPE: &str = "org_demo/dev";
 const UNDECLARED: &str = "lifecycle.validation.undeclared_write";
 
-/// A domain-neutral model. A document's `submitted` and `published` states
-/// are immutable, `published` is terminal, `submit` is guarded, and `reopen`
-/// leaves an immutable state. A memo inherits a record's lifecycle. A badge
-/// has no lifecycle and one rules-only property.
 fn definitions(extra: &[serde_json::Value]) -> Vec<serde_json::Value> {
     let mut document = vec![
         json!({ "id": "status", "default": "draft", "type": { "kind": "enum", "values": [
@@ -59,7 +45,7 @@ fn definitions(extra: &[serde_json::Value]) -> Vec<serde_json::Value> {
                 "immutable": ["submitted", "published"],
                 "transitions": [
                     { "id": "submit", "from": ["draft"], "to": "submitted",
-                      "guards": ["self.pages > 0"] },
+                      "guards":[{"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"read","path":{"alias":"self","property":"pages"}}},{"id":1,"ty":{"kind":"int","lo":i64::MIN.to_string(),"hi":i64::MAX.to_string()},"op":{"kind":"const","value":{"kind":"int","value":0}}},{"id":2,"ty":{"kind":"bool"},"op":{"kind":"bin","fun":"gt","lhs":0,"rhs":1}}],"result":2}}] },
                     { "id": "publish", "from": ["submitted"], "to": "published" },
                     { "id": "reopen", "from": ["submitted"], "to": "draft" }
                 ]
@@ -133,7 +119,6 @@ fn document(key: &str) -> FactKey {
     FactKey::new("test.Document", key)
 }
 
-/// One `Put` of `key` over version `expected`.
 fn write(key: &FactKey, expected: FactVersion, written: serde_json::Value) -> FactWrite {
     FactWrite {
         key: key.clone(),
@@ -144,7 +129,6 @@ fn write(key: &FactKey, expected: FactVersion, written: serde_json::Value) -> Fa
     }
 }
 
-/// A commit of one `Put` recording `events`.
 fn put<E>(
     key: &FactKey,
     expected: FactVersion,
@@ -217,7 +201,6 @@ fn set(key: &FactKey, property: &str, value: serde_json::Value) -> FactEvent {
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// Create `key` in its initial state by a direct first `Put`.
 fn create<E: serde::Serialize + 'static>(
     cell: &mut SqliteCell<E, JsonObject, JsonObject>,
     key: &FactKey,
@@ -232,7 +215,6 @@ fn create<E: serde::Serialize + 'static>(
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// A document moved to `submitted` by recorded transitions.
 fn submitted(cell: &mut Cell, key: &FactKey, pages: u64) -> FactVersion {
     let created = create(cell, key, doc("draft", pages));
     cell.commit(transition_put(key, created, "submitted", pages, "submit"))
@@ -244,15 +226,13 @@ fn submitted(cell: &mut Cell, key: &FactKey, pages: u64) -> FactVersion {
     clippy::expect_used,
     reason = "test fixture: a failed setup step fails the test"
 )]
-/// Everything a refusal must leave untouched: the verified ledger head and
-/// every stored row with its version.
 fn frozen<E: serde::Serialize + 'static>(
     cell: &SqliteCell<E, JsonObject, JsonObject>,
 ) -> (
     norn_cell::LedgerHead,
     std::collections::BTreeMap<String, Vec<String>>,
 ) {
-    let store = cell.store();
+    let store = cell.owner();
     (
         store.verified_head().expect("verified head"),
         store.read().dump().expect("dump"),
@@ -313,7 +293,6 @@ fn turn(id: &str) -> DecisionTurn {
     }
 }
 
-/// Submit and publish `key`, as one decision over an existing document.
 fn submit_and_publish(key: &FactKey) -> DecisionOutput {
     let transition = |id: &str| FactChange::Transition {
         object_type: ObjectTypeName(key.object_type.as_str().into()),
@@ -329,10 +308,168 @@ fn submit_and_publish(key: &FactKey) -> DecisionOutput {
     }
 }
 
-#[test]
-fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: a failed setup step fails the test"
+)]
+fn source_provenance() -> norn_ir::provenance::InstanceProvenance {
+    serde_json::from_value(json!({
+        "source": { "system": "synthetic", "record": "document/D-1" },
+        "mappingVersion": "fixture.document@1",
+        "recordedAt": "2026-11-01T00:00:00Z",
+        "sourceFields": ["pages", "status"]
+    }))
+    .expect("source provenance")
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: a failed setup step fails the test"
+)]
+fn observe(
+    cell: &ObservedCell,
+    key: &FactKey,
+    pages: u64,
+    state: Option<&str>,
+) -> (
+    CellCommit<ObservationEvent, JsonObject, JsonObject>,
+    ObservationAuthorization,
+) {
+    let model = cell.owner().model().clone();
+    let catalog = model.type_catalog();
+    let slice = load_slice(cell, [key.clone()]).expect("slice");
+    let provenance = source_provenance();
+    let lifecycles: Vec<ObservedLifecycleSnapshot> = state
+        .into_iter()
+        .map(|state| ObservedLifecycleSnapshot {
+            property: PropertyId("status".into()),
+            state: state.to_owned(),
+            provenance: provenance.clone(),
+        })
+        .collect();
+    prepare_observed_snapshot(
+        &catalog,
+        &slice,
+        &turn("observe"),
+        ObservedSnapshot {
+            key,
+            values: &values(json!({ "pages": pages })),
+            lifecycles: &lifecycles,
+            provenance: &provenance,
+        },
+    )
+    .expect("sealed observed write")
+    .into_parts()
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: a failed setup step fails the test"
+)]
+fn installable(definitions: &[serde_json::Value]) -> (Model, String) {
+    let typed: Vec<ObjectTypeDef> = definitions
+        .iter()
+        .map(|value| serde_json::from_value(value.clone()).expect("typed"))
+        .collect();
+    let model = Model::from_definitions(&typed, &[]).expect("model");
+    let artifacts: Vec<serde_json::Value> = definitions
+        .iter()
+        .map(|definition| {
+            let name = definition["name"].as_str().expect("name");
+            let (namespace, local) = name.split_once('.').expect("qualified name");
+            json!({
+                "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
+                "namespace": namespace, "name": local, "version": "0.1.0", "lifecycle": "draft",
+                "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+                "provenance": { "source": "authoring_sdk", "sourcePath": "test" },
+                "payload": { "entityVersion": "2.0", "objectType": definition }
+            })
+        })
+        .collect();
+    let canonical = norn_ir::RuntimeValue::from_json(json!(artifacts))
+        .expect("exact")
+        .canonical_json()
+        .expect("canonical");
+    (model, String::from_utf8(canonical).expect("utf8"))
+}
+
+fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
+    install_input(
+        canonical_set.to_owned(),
+        "a".repeat(64),
+        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
+        at,
+    )
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: a failed setup step fails the test"
+)]
+fn open_at(path: &std::path::Path, model: Model) -> Cell {
+    Cell::open(
+        path,
+        model,
+        StoreOptions::default(),
+        SCOPE,
+        |command: &norn_kernel::Command<JsonObject>| command.payload.clone(),
+    )
+    .expect("opens")
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: a failed setup step fails the test"
+)]
+fn open_dual() -> Cell {
+    let dual_def: ObjectTypeDef = serde_json::from_value(json!({
+        "name": "test.Dual",
+        "properties": [
+            { "id": "workflow", "default": "draft", "type": { "kind": "enum", "values": [
+                { "value": "draft" }, { "value": "active" }, { "value": "archived" }
+            ] } },
+            { "id": "audit", "default": "pending", "type": { "kind": "enum", "values": [
+                { "value": "pending" }, { "value": "locked" }
+            ] } },
+            { "id": "title", "type": { "kind": "text" } }
+        ],
+        "lifecycles": [
+            {
+                "property": "workflow",
+                "initial": ["draft"],
+                "terminal": ["archived"],
+                "immutable": ["archived"],
+                "transitions": [
+                    { "id": "activate", "from": ["draft"], "to": "active" },
+                    { "id": "archive", "from": ["active"], "to": "archived" }
+                ]
+            },
+            {
+                "property": "audit",
+                "initial": ["pending"],
+                "terminal": ["locked"],
+                "immutable": ["locked"],
+                "transitions": [
+                    { "id": "lock", "from": ["pending"], "to": "locked" }
+                ]
+            }
+        ]
+    }))
+    .expect("dual definition decodes");
+    SqliteCell::open_in_memory(
+        common::model_of(&[dual_def]),
+        SCOPE,
+        |command: &norn_kernel::Command<JsonObject>| command.payload.clone(),
+    )
+    .expect("opens")
+}
+
+#[hegel::test(cases(4))]
+fn a_forged_skipped_or_guard_failing_transition_record_is_refused(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let empty = document("D-2");
     let version = create(&mut cell, &key, doc("draft", 3));
     let unguarded = create(&mut cell, &empty, doc("draft", 0));
@@ -380,16 +517,18 @@ fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
     );
     assert!(
         matches!(&direct, LifecycleInitRefusal::UnrecordedChange { reason }
-            if reason.contains("changes only through a declared transition")),
+                if reason.contains("changes only through a declared transition")),
         "{direct:?}"
     );
     assert_eq!(frozen(&cell), before);
 }
 
-#[test]
-fn a_legal_transition_with_its_recorded_event_is_admitted() {
+#[hegel::test(cases(4))]
+fn a_legal_transition_with_its_recorded_event_is_admitted(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     assert_status(&cell, &key, "submitted");
     cell.commit(transition_put(&key, version, "published", 3, "publish"))
@@ -411,7 +550,7 @@ fn a_legal_transition_with_its_recorded_event_is_admitted() {
     .expect("both recorded transitions");
     assert_status(&cell, &both, "published");
 
-    let model = cell.store().model().clone();
+    let model = cell.owner().model().clone();
     let catalog = model.type_catalog();
     for (id, decision, prepare) in [("D-3", "decide", false), ("D-4", "prepare", true)] {
         let key = document(id);
@@ -446,10 +585,12 @@ fn a_legal_transition_with_its_recorded_event_is_admitted() {
     }
 }
 
-#[test]
-fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
+#[hegel::test(cases(4))]
+fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: Cell = open();
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     let before = frozen(&cell);
     let immutable = |property: &str, state: &str| LifecycleInitRefusal::ImmutableState {
@@ -478,7 +619,7 @@ fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
     );
     assert!(
         matches!(&recorded, LifecycleInitRefusal::UnrecordedChange { reason }
-            if reason.contains("immutable status state submitted")),
+                if reason.contains("immutable status state submitted")),
         "{recorded:?}"
     );
     let (_, defaulted) = refusal(
@@ -509,7 +650,7 @@ fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
     );
     assert!(
         matches!(&forged, LifecycleInitRefusal::IllegalTransition { transition, .. }
-            if transition == "reopen"),
+                if transition == "reopen"),
         "{forged:?}"
     );
     let (_, changed) = refusal(
@@ -523,10 +664,12 @@ fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
         .expect("an identical row is not a change");
 }
 
-#[test]
-fn an_inherited_lifecycle_is_governed_on_update() {
+#[hegel::test(cases(4))]
+fn an_inherited_lifecycle_is_governed_on_update(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: Cell = open();
-    let key = FactKey::new("test.Memo", "M-1");
+    let key = FactKey::new("test.Memo", object_id);
     let version = create(&mut cell, &key, json!({ "body": "first" }));
     let before = frozen(&cell);
     let (refused, inherited) = refusal(
@@ -547,7 +690,7 @@ fn an_inherited_lifecycle_is_governed_on_update() {
             written: Some("closed".into()),
         }
     );
-    let record = FactKey::new("test.Record", "M-1");
+    let record = FactKey::new("test.Record", object_id);
     let (_, sibling) = refusal(
         cell.commit(put(
             &key,
@@ -559,7 +702,7 @@ fn an_inherited_lifecycle_is_governed_on_update() {
     );
     assert!(
         matches!(&sibling, LifecycleInitRefusal::UnrecordedChange { reason }
-            if reason.contains("names another type")),
+                if reason.contains("names another type")),
         "{sibling:?}"
     );
     assert_eq!(frozen(&cell), before);
@@ -573,65 +716,14 @@ fn an_inherited_lifecycle_is_governed_on_update() {
     assert_eq!(property(&cell, &key, "phase"), Some(json!("closed")));
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "test fixture: a failed setup step fails the test"
-)]
-fn source_provenance() -> norn_ir::provenance::InstanceProvenance {
-    serde_json::from_value(json!({
-        "source": { "system": "synthetic", "record": "document/D-1" },
-        "mappingVersion": "fixture.document@1",
-        "recordedAt": "2026-11-01T00:00:00Z",
-        "sourceFields": ["pages", "status"]
-    }))
-    .expect("source provenance")
-}
-
-#[allow(
-    clippy::expect_used,
-    reason = "test fixture: a failed setup step fails the test"
-)]
-/// A sealed observation of `key` with `pages`, observed in lifecycle `state`.
-fn observe(
-    cell: &ObservedCell,
-    key: &FactKey,
-    pages: u64,
-    state: Option<&str>,
-) -> (
-    CellCommit<ObservationEvent, JsonObject, JsonObject>,
-    ObservationAuthorization,
+#[hegel::test(cases(4))]
+fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes(
+    tc: TestCase,
 ) {
-    let model = cell.store().model().clone();
-    let catalog = model.type_catalog();
-    let slice = load_slice(cell, [key.clone()]).expect("slice");
-    let provenance = source_provenance();
-    let lifecycles: Vec<ObservedLifecycleSnapshot> = state
-        .into_iter()
-        .map(|state| ObservedLifecycleSnapshot {
-            property: PropertyId("status".into()),
-            state: state.to_owned(),
-            provenance: provenance.clone(),
-        })
-        .collect();
-    prepare_observed_snapshot(
-        &catalog,
-        &slice,
-        &turn("observe"),
-        ObservedSnapshot {
-            key,
-            values: &values(json!({ "pages": pages })),
-            lifecycles: &lifecycles,
-            provenance: &provenance,
-        },
-    )
-    .expect("sealed observed write")
-    .into_parts()
-}
-
-#[test]
-fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_own_writes() {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: ObservedCell = open();
-    let observed = document("D-1");
+    let observed = document(object_id);
     let other = document("D-2");
     create(&mut cell, &observed, doc("draft", 2));
     let version = create(&mut cell, &other, doc("draft", 2));
@@ -669,13 +761,12 @@ fn a_sealed_observation_reconciles_an_existing_lifecycle_and_exempts_only_its_ow
     assert_status(&cell, &other, "draft");
 }
 
-/// `check_protected` exempts a sealed observation per write, as the
-/// lifecycle, version, invariant and law stages do. A type with no lifecycle
-/// reaches no other stage that would refuse the protected value.
-#[test]
-fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value() {
+#[hegel::test(cases(4))]
+fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell: ObservedCell = open();
-    let observed = document("D-1");
+    let observed = document(object_id);
     let forged = FactKey::new("test.Badge", "B-1");
     let existing = FactKey::new("test.Badge", "B-2");
     let version = create(&mut cell, &existing, json!({ "label": "plain" }));
@@ -733,67 +824,10 @@ fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value() {
     assert!(cell.load(&forged).expect("loads").values.is_none());
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "test fixture: a failed setup step fails the test"
-)]
-/// The model of `definitions` and its canonical definition set.
-fn installable(definitions: &[serde_json::Value]) -> (Model, String) {
-    let typed: Vec<ObjectTypeDef> = definitions
-        .iter()
-        .map(|value| serde_json::from_value(value.clone()).expect("typed"))
-        .collect();
-    let model = Model::from_definitions(&typed, &[]).expect("model");
-    let artifacts: Vec<serde_json::Value> = definitions
-        .iter()
-        .map(|definition| {
-            let name = definition["name"].as_str().expect("name");
-            let (namespace, local) = name.split_once('.').expect("qualified name");
-            json!({
-                "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
-                "namespace": namespace, "name": local, "version": "0.1.0", "lifecycle": "draft",
-                "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
-                "provenance": { "source": "authoring_sdk", "sourcePath": "test" },
-                "payload": { "entityVersion": "2.0", "objectType": definition }
-            })
-        })
-        .collect();
-    let canonical = norn_ir::RuntimeValue::from_json(json!(artifacts))
-        .expect("exact")
-        .canonical_json()
-        .expect("canonical");
-    (model, String::from_utf8(canonical).expect("utf8"))
-}
-
-fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
-    install_input(
-        canonical_set.to_owned(),
-        "a".repeat(64),
-        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        at,
-    )
-}
-
-#[allow(
-    clippy::expect_used,
-    reason = "test fixture: a failed setup step fails the test"
-)]
-fn open_at(path: &std::path::Path, model: Model) -> Cell {
-    Cell::open(
-        path,
-        model,
-        StoreOptions::default(),
-        SCOPE,
-        |command: &norn_kernel::Command<JsonObject>| command.payload.clone(),
-    )
-    .expect("opens")
-}
-
-/// A pinned definition migration writes existing rows outside commit
-/// admission: a published document gains a defaulted member and keeps its
-/// state. Afterwards the same rule governs it under the new model.
-#[test]
-fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them() {
+#[hegel::test(cases(4))]
+fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (first, first_set) = installable(&definitions(&[]));
@@ -803,7 +837,7 @@ fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them
     let mut cell = open_at(&path, first.clone());
     cell.install_definitions(first, input(&first_set, 10), Some(0))
         .expect("first definitions");
-    let key = document("D-1");
+    let key = document(object_id);
     let version = submitted(&mut cell, &key, 3);
     cell.commit(transition_put(&key, version, "published", 3, "publish"))
         .expect("published");
@@ -839,7 +873,7 @@ fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them
     );
     assert!(
         matches!(&changed, LifecycleInitRefusal::ImmutableState { property, .. }
-            if property == "edition"),
+                if property == "edition"),
         "{changed:?}"
     );
     assert_eq!(frozen(&cell), before);
@@ -855,113 +889,71 @@ fn a_definition_migration_keeps_lifecycle_states_and_the_rule_still_governs_them
     .expect("a recorded transition after the migration");
 }
 
-/// An authenticated history restore replays committed history outside commit
-/// admission: objects in non-initial states are rebuilt as they were, and
-/// the restored cell enforces the same rule.
-#[tokio::test]
-async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them() {
-    let directory = tempfile::tempdir().expect("directory");
-    let source = directory.path().join("cell.sqlite");
-    let target = directory.path().join("restored.sqlite");
-    let model = common::model_of(&types(&[]));
-    let mut cell = open_at(&source, model.clone());
-    let key = document("D-1");
-    let version = submitted(&mut cell, &key, 3);
-    cell.commit(transition_put(&key, version, "published", 3, "publish"))
-        .expect("published");
-    let held = document("D-2");
-    submitted(&mut cell, &held, 2);
+#[hegel::test(cases(4))]
+fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_them(tc: TestCase) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let directory = tempfile::tempdir().expect("directory");
+            let source = directory.path().join("cell.sqlite");
+            let target = directory.path().join("restored.sqlite");
+            let model = common::model_of(&types(&[]));
+            let mut cell = open_at(&source, model.clone());
+            let key = document(object_id);
+            let version = submitted(&mut cell, &key, 3);
+            cell.commit(transition_put(&key, version, "published", 3, "publish"))
+                .expect("published");
+            let held = document("D-2");
+            submitted(&mut cell, &held, 2);
 
-    let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
-    let store = cell.store();
-    common::export_all(store, &mut exporter).await;
-    let manifest = exporter.verify().await.expect("verified export");
-    CellStore::restore_from(
-        &mut exporter,
-        &target,
-        model.clone(),
-        SCOPE,
-        &manifest.bindings,
-        StoreOptions::default(),
-    )
-    .await
-    .expect("the history restores");
-    let dump = store.read().dump().expect("dump");
-    drop(cell);
+            let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
+            let store = cell.owner();
+            common::export_all(store, &mut exporter).await;
+            let manifest = exporter.verify().await.expect("verified export");
+            HostStore::restore_from(
+                &mut exporter,
+                &target,
+                model.clone(),
+                SCOPE,
+                &manifest.bindings,
+                StoreOptions::default(),
+            )
+            .await
+            .expect("the history restores");
+            let dump = store.read().dump().expect("dump");
+            drop(cell);
 
-    let mut restored = open_at(&target, model);
-    assert_eq!(restored.store().read().dump().expect("dump"), dump);
-    assert_status(&restored, &key, "published");
-    assert_status(&restored, &held, "submitted");
-    let version = restored.load(&held).expect("loads").version;
-    let before = frozen(&restored);
-    let (_, jumped) = refusal(
-        restored
-            .commit(document_put(&held, version, "draft", 2, Vec::new()))
-            .expect_err("a restored object's state does not move without a record"),
-    );
-    assert_eq!(jumped, unrecorded_transition("submitted", "draft"));
-    assert_eq!(frozen(&restored), before);
-    restored
-        .commit(transition_put(&held, version, "published", 2, "publish"))
-        .expect("a recorded transition on the restored cell");
+            let mut restored = open_at(&target, model);
+            assert_eq!(restored.owner().read().dump().expect("dump"), dump);
+            assert_status(&restored, &key, "published");
+            assert_status(&restored, &held, "submitted");
+            let version = restored.load(&held).expect("loads").version;
+            let before = frozen(&restored);
+            let (_, jumped) = refusal(
+                restored
+                    .commit(document_put(&held, version, "draft", 2, Vec::new()))
+                    .expect_err("a restored object's state does not move without a record"),
+            );
+            assert_eq!(jumped, unrecorded_transition("submitted", "draft"));
+            assert_eq!(frozen(&restored), before);
+            restored
+                .commit(transition_put(&held, version, "published", 2, "publish"))
+                .expect("a recorded transition on the restored cell");
+        });
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "test fixture: a failed setup step fails the test"
-)]
-fn open_dual() -> Cell {
-    let dual_def: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "test.Dual",
-        "properties": [
-            { "id": "workflow", "default": "draft", "type": { "kind": "enum", "values": [
-                { "value": "draft" }, { "value": "active" }, { "value": "archived" }
-            ] } },
-            { "id": "audit", "default": "pending", "type": { "kind": "enum", "values": [
-                { "value": "pending" }, { "value": "locked" }
-            ] } },
-            { "id": "title", "type": { "kind": "text" } }
-        ],
-        "lifecycles": [
-            {
-                "property": "workflow",
-                "initial": ["draft"],
-                "terminal": ["archived"],
-                "immutable": ["archived"],
-                "transitions": [
-                    { "id": "activate", "from": ["draft"], "to": "active" },
-                    { "id": "archive", "from": ["active"], "to": "archived" }
-                ]
-            },
-            {
-                "property": "audit",
-                "initial": ["pending"],
-                "terminal": ["locked"],
-                "immutable": ["locked"],
-                "transitions": [
-                    { "id": "lock", "from": ["pending"], "to": "locked" }
-                ]
-            }
-        ]
-    }))
-    .expect("dual definition decodes");
-    SqliteCell::open_in_memory(
-        common::model_of(&[dual_def]),
-        SCOPE,
-        |command: &norn_kernel::Command<JsonObject>| command.payload.clone(),
-    )
-    .expect("opens")
-}
-
-/// N1: an object with two lifecycles can transition lifecycle A while
-/// lifecycle B stays fixed, and once lifecycle B enters an immutable state,
-/// unrecorded non-lifecycle writes are refused even while lifecycle A remains
-/// in a mutable state.
-#[test]
-fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection() {
+#[hegel::test(cases(4))]
+fn a_two_lifecycle_object_governs_both_lifecycles_and_enforces_immutable_intersection(
+    tc: TestCase,
+) {
+    let object_id = draw(&tc, "subject-[a-z0-9]{1,30}");
+    let object_id = object_id.as_str();
     let mut cell = open_dual();
-    let key = FactKey::new("test.Dual", "DUAL-1");
+    let key = FactKey::new("test.Dual", object_id);
     let v1 = create(
         &mut cell,
         &key,

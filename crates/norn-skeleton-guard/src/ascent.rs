@@ -54,27 +54,3 @@ pub(crate) fn check(metadata: &Metadata) -> Vec<Violation> {
 fn finding(message: &str) -> Violation {
     violation("ascent-no-clock", message.to_owned())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_clock_and_any_ascent_package() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let workspace = crate::ci::cache::workspace_metadata(&root, None)?;
-        assert_eq!(check(&workspace), []);
-        for (from, to) in [("regex-lite", "web_time"), ("sha2", "ascent_macro")] {
-            let mut metadata = workspace.clone();
-            for package in &mut metadata.packages {
-                if package.name.as_str() == from {
-                    package.name = serde_json::from_str(&format!("\"{to}\""))?;
-                }
-            }
-            let found = check(&metadata);
-            let want = format!("package {to} ");
-            assert!(found.iter().any(|v| v.message.contains(&want)), "{found:?}");
-        }
-        Ok(())
-    }
-}

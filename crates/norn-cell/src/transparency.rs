@@ -16,7 +16,7 @@ use transparency_sha2::{Digest as _, Sha256};
 pub(crate) use self::frontier::{drop_frontier, init_tables, persist_frontier};
 use self::frontier::{load_authentic_frontier, load_merkle_node};
 use crate::{
-    CellError, CellStore,
+    CellError, HostStore,
     engine::{SqlEngine, SqlRow, params},
     read::{to_i64, to_u64},
 };
@@ -307,29 +307,6 @@ impl ReceiptLog {
         let left = self.subtree_hash_in_memory(start, mid)?;
         let right = self.subtree_hash_in_memory(mid, end)?;
         Some(parent_hash(&left, &right))
-    }
-
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
-    pub(crate) fn prove_inclusion(&self, index: usize) -> InclusionProof {
-        let mut b = Vec::new();
-        let idx = u64::try_from(index).unwrap_or(u64::MAX);
-        let mut h = |s, e| Ok(self.subtree_hash_in_memory(s, e).unwrap_or_default());
-        let _infallible = rfc6962_inclusion_path(idx, 0, self.len, &mut h, &mut b);
-        InclusionProof::try_from_bytes(b)
-            .unwrap_or_else(|_| InclusionProof(ct_merkle::InclusionProof::from_digests(Vec::new())))
-    }
-
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
-    pub(crate) fn prove_consistency(&self, additions: usize) -> ConsistencyProof {
-        let mut b = Vec::new();
-        let old = self
-            .len
-            .saturating_sub(u64::try_from(additions).unwrap_or(u64::MAX));
-        let mut h = |s, e| Ok(self.subtree_hash_in_memory(s, e).unwrap_or_default());
-        let _infallible = rfc6962_consistency_path(old, 0, self.len, true, &mut h, &mut b);
-        ConsistencyProof::try_from_bytes(b).unwrap_or_else(|_| {
-            ConsistencyProof(ct_merkle::ConsistencyProof::from_digests(Vec::new()))
-        })
     }
 
     fn leaf_value_from_store<E: SqlEngine>(
@@ -649,7 +626,7 @@ pub fn checkpoint_json(checkpoint: &Checkpoint) -> Result<String, serde_json::Er
     })
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     pub(crate) fn refresh_transparency(&self) -> Result<(), CellError> {
         let mut log = self.transparency.borrow_mut();
         let from = to_i64(log.len(), "transparency size")?;
@@ -717,5 +694,7 @@ impl<E: SqlEngine> CellStore<E> {
     }
 }
 
+#[cfg(test)]
+mod rfc6962_spec;
 #[cfg(test)]
 mod rfc6962_vectors;

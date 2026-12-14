@@ -1,6 +1,21 @@
 use std::path::{Path, PathBuf};
 
 use norn_authoring::{BoundedVfs, Profile};
+use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings, TestCase};
+
+#[allow(clippy::expect_used, reason = "test property panic on error")]
+pub(crate) fn assert_hegel(
+    cases: u64,
+    mut property: impl FnMut(&TestCase) -> Result<(), Box<dyn std::error::Error>>,
+) {
+    let settings = Settings::new()
+        .test_cases(cases)
+        .database(Database::Disabled)
+        .suppress_health_check([HealthCheck::TooSlow]);
+    Hegel::new(move |tc| property(&tc).expect("boundary law"))
+        .settings(settings)
+        .run();
+}
 
 pub(crate) fn tool_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts")
@@ -12,23 +27,25 @@ pub(crate) fn mount_ts_dir(
     virtual_prefix: &str,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut entries = Vec::new();
-    for entry_res in std::fs::read_dir(disk_dir)? {
-        let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.as_bytes().ends_with(b".ts") {
-            entries.push((name, entry.path()));
+    for entry in std::fs::read_dir(disk_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_file()
+            && let Some(name) = name.to_str()
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
+        {
+            entries.push((name.to_owned(), entry.path()));
         }
     }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_by(|l, r| l.0.cmp(&r.0));
     let mut names = Vec::with_capacity(entries.len());
     for (name, full_path) in entries {
-        let content = std::fs::read_to_string(&full_path)?;
-        vfs.add_file(&format!("{virtual_prefix}/{name}"), content)?;
+        vfs.add_file(
+            &format!("{virtual_prefix}/{name}"),
+            std::fs::read_to_string(&full_path)?,
+        )?;
         names.push(name);
     }
     Ok(names)
@@ -41,11 +58,10 @@ pub(crate) fn mount_pinned_packages(
     let effect_dir = root.join("node_modules/effect");
     assert!(
         effect_dir.join("package.json").is_file(),
-        "pinned effect package must be installed at {}",
+        "{}",
         effect_dir.display()
     );
     let mut vfs = BoundedVfs::default();
-    let effect_count = vfs.mount_pinned_effect_dir(&effect_dir, profile)?;
-    assert!(effect_count > 0, "expected pinned effect declarations");
+    assert!(vfs.mount_pinned_effect_dir(&effect_dir, profile)? > 0);
     Ok((root, vfs))
 }

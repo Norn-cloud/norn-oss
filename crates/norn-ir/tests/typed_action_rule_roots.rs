@@ -6,54 +6,74 @@
     reason = "integration-test crate"
 )]
 
-//! Typed Action and Rule roots.
-//!
-//! Every Action/Rule fixture decodes through the lenient envelope root *and*
-//! through the strict typed root (`ActionRoot` / `RuleRoot`), and both
-//! re-encode to the same canonical JSON. The two new envelope fixtures pin
-//! their Norn1 canonical hashes.
-
 use super::support::{assert_typed_roundtrip, payload_json};
 use norn_ir::{ActionRoot, ActionUiEffect, WriteChange};
 
 const ACTION_FIXTURE: &str = include_str!("../../../fixtures/ir/retail-reorder.action.json");
 
 #[test]
-#[rustfmt::skip]
 fn action_ui_effects_are_versioned_and_effects_are_derived_from_commands() {
-    let mut payload = payload_json(ACTION_FIXTURE);
-    payload["commands"] = serde_json::json!([{"connector": "erpnext", "operation": "create", "doctype": "Purchase Request"}]);
-    payload["uiEffects"] = serde_json::json!({"effectsVersion": "0.1", "irreversible": true, "destructive": true, "money": ["currency.USD"], "errorCodes": ["payment.declined"], "resultCodes": ["payment.posted"]});
-    let action: ActionRoot = assert_typed_roundtrip("action UI effects", &payload);
-    assert_eq!(action.effective_ui_effects(), std::collections::BTreeSet::from([
-        ActionUiEffect::External, ActionUiEffect::Async, ActionUiEffect::Idempotent,
-        ActionUiEffect::Irreversible, ActionUiEffect::Destructive,
-        ActionUiEffect::Money { currency_ref: "currency.USD".to_owned() },
-        ActionUiEffect::Error { code: "OutcomeUnknown".to_owned() },
-        ActionUiEffect::Error { code: "payment.declined".to_owned() },
-        ActionUiEffect::Result { code: "payment.posted".to_owned() },
-    ]));
-    let mut deleted_action = action;
-    deleted_action.writes.push(norn_ir::ActionWrite { entity_kind: "retail.PurchaseRequest".to_owned(), change: WriteChange::Deleted });
-    assert!(deleted_action.effective_ui_effects().contains(&ActionUiEffect::Destructive));
+    use ActionUiEffect as Effect;
+    use ActionUiEffect::{Async, Destructive, External, Idempotent, Irreversible};
+    crate::assert_hegel(32, |tc| {
+        let currency_ref = tc.draw(hegel::generators::from_regex(r"currency\.[A-Z]{3}"));
+        let mut payload = payload_json(ACTION_FIXTURE);
+        payload["commands"] = serde_json::json!([
+            {"connector": "erpnext", "operation": "create", "doctype": "Purchase Request"}
+        ]);
+        payload["uiEffects"] = serde_json::json!({
+            "effectsVersion": "0.1", "irreversible": true, "destructive": true,
+            "money": [currency_ref], "errorCodes": ["payment.declined"],
+            "resultCodes": ["payment.posted"]
+        });
+        let action: ActionRoot = assert_typed_roundtrip("action UI effects", &payload);
+        let error = |code: &str| Effect::Error { code: code.into() };
+        let fixed = [External, Async, Idempotent, Irreversible, Destructive];
+        let codes = [error("OutcomeUnknown"), error("payment.declined")];
+        let mut expected: std::collections::BTreeSet<_> = fixed.into_iter().chain(codes).collect();
+        let result = Effect::Result {
+            code: "payment.posted".into(),
+        };
+        expected.extend([Effect::Money { currency_ref }, result]);
+        assert_eq!(action.effective_ui_effects(), expected);
+        let mut deleted_action = action;
+        let change = WriteChange::Deleted;
+        let entity_kind = "retail.PurchaseRequest".to_owned();
+        deleted_action.writes.push(norn_ir::ActionWrite {
+            entity_kind,
+            change,
+        });
+        assert!(deleted_action.effective_ui_effects().contains(&Destructive));
+    });
 }
 
 #[test]
-#[rustfmt::skip]
 fn trace_context_rejects_bidi_controls_line_separators_c1_and_nul() {
-    let valid = norn_ir::TraceContext { trace_id: "trace-ok-1".to_owned(), intent_ref: Some("goal:approve-so-1".to_owned()), session_digest: Some(norn_ir::function::Digest(format!("sha256:{}", "a".repeat(64)))) };
-    assert_eq!(valid.validate(), Ok(()));
-    assert!(serde_json::from_value::<norn_ir::TraceContext>(serde_json::json!(["tr-1"])).is_err());
-    for (label, sample) in [
-        ("bidi RLO U+202E", "tr\u{202e}1"), ("bidi LRI U+2066", "tr\u{2066}1"),
-        ("bidi ALM U+061C", "tr\u{061c}1"), ("bidi LRM U+200E", "tr\u{200e}1"),
-        ("bidi RLM U+200F", "tr\u{200f}1"), ("bidi PDI U+2069", "tr\u{2069}1"),
-        ("interior line separator U+2028", "tr\u{2028}1"), ("interior paragraph separator U+2029", "tr\u{2029}1"),
-        ("C1 control NEL U+0085", "tr\u{0085}1"), ("NUL U+0000", "tr\u{0000}1"),
-    ] {
-        let bad_id = norn_ir::TraceContext { trace_id: sample.to_owned(), intent_ref: None, session_digest: None };
-        assert_eq!(bad_id.validate(), Err(norn_ir::TraceContextError::InvalidTraceId), "trace_id must reject {label}");
-        let bad_ref = norn_ir::TraceContext { trace_id: "trace-ok".to_owned(), intent_ref: Some(sample.to_owned()), session_digest: None };
-        assert_eq!(bad_ref.validate(), Err(norn_ir::TraceContextError::InvalidIntentRef), "intent_ref must reject {label}");
-    }
+    use hegel::generators as gs;
+    use norn_ir::{TraceContext, TraceContextError as Error};
+    let forbidden =
+        "[\\x00-\\x1f\\x7f-\\x9f\u{061C}\u{200E}\u{200F}\u{2028}-\u{202E}\u{2066}-\u{2069}]";
+    assert!(serde_json::from_value::<TraceContext>(serde_json::json!(["tr-1"])).is_err());
+    crate::assert_hegel(128, |tc| {
+        let head = tc.draw(gs::from_regex("[a-z0-9:.-]{1,20}"));
+        let tail = tc.draw(gs::from_regex("[a-z0-9:.-]{1,20}"));
+        let bad = format!("{head}{}{tail}", tc.draw(gs::from_regex(forbidden)));
+        let digest = tc.draw(gs::from_regex("sha256:[0-9a-f]{64}"));
+        let valid = TraceContext {
+            trace_id: format!("{head}{tail}"),
+            intent_ref: Some(format!("{tail}{head}")),
+            session_digest: Some(norn_ir::function::Digest(digest)),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        let bad_id = TraceContext {
+            trace_id: bad.clone(),
+            ..valid.clone()
+        };
+        assert_eq!(bad_id.validate(), Err(Error::InvalidTraceId), "{bad:?}");
+        let bad_ref = TraceContext {
+            intent_ref: Some(bad.clone()),
+            ..valid
+        };
+        assert_eq!(bad_ref.validate(), Err(Error::InvalidIntentRef), "{bad:?}");
+    });
 }

@@ -1,5 +1,3 @@
-//! Scope isolation for entity dependencies and extension fields read or written by actions.
-
 use crate::checker_fixture::check_set;
 use crate::ir_fixture as ir;
 use norn_checker::{
@@ -7,9 +5,12 @@ use norn_checker::{
     check_artifact_set_entity_model,
 };
 use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::core::{BinOp, Literal, Op};
+use norn_ir::v2::ty::{CoreType, widest_decimal};
+use norn_testkit::core_program::Program;
+use norn_testkit::hegel::generators as gs;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-
 const DIMENSIONS: [&str; 5] = [
     "orgId",
     "tenantId",
@@ -17,9 +18,7 @@ const DIMENSIONS: [&str; 5] = [
     "environmentId",
     "businessUnitId",
 ];
-
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 fn envelope(
     id: &str,
     kind: &str,
@@ -34,7 +33,6 @@ fn envelope(
             .payload(payload),
     )?)
 }
-
 fn sku() -> Value {
     ir::entity(json!({
         "name": "retail.Sku",
@@ -42,7 +40,6 @@ fn sku() -> Value {
         "identity": [ir::object_type("primary", json!(["sku_code"]))]
     }))
 }
-
 fn extension() -> Value {
     ir::entity_extension(json!({
         "namespace": "acme", "target": "retail.Sku", "properties": [
@@ -52,7 +49,6 @@ fn extension() -> Value {
         "links": [ir::link("acme__secret_partner", "retail.Partner", "one", "many")]
     }))
 }
-
 fn partner() -> Value {
     ir::entity(json!({
         "name": "retail.Partner",
@@ -60,7 +56,6 @@ fn partner() -> Value {
         "identity": [ir::object_type("primary", json!(["code"]))]
     }))
 }
-
 fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
     findings
         .iter()
@@ -68,53 +63,6 @@ fn findings_for(findings: &[Diagnostic], artifact_id: &str) -> Vec<String> {
         .map(|d| d.code.as_str().to_owned())
         .collect()
 }
-
-#[rustfmt::skip]
-#[test]
-fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers() -> TestResult {
-    let prop = ir::primitive_property("code", "text");
-    let cases = [
-        ("retail.Sku.entity", sku(), "retail.Sub.entity", ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"}))),
-        ("retail.Auditable.interface", ir::interface(ir::object_type("retail.Auditable", json!([prop]))), "retail.Impl.entity", ir::entity(json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}))),
-        ("retail.Sku.entity", sku(), "acme.SkuExt.entity", extension()),
-        ("retail.Shared.types", json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}), "retail.Ref.entity", ir::entity(ir::object_type("retail.Ref", json!([ir::property("code", json!({"kind": "ref", "name": "retail.secret_code"}))])))),
-    ];
-    let global = json!({});
-    let partner = envelope("retail.Partner.entity", "entity", &global, partner())?;
-    for (provider_id, provider, consumer_id, consumer) in cases {
-        for dim in DIMENSIONS {
-            let alpha = json!({(dim): "alpha"});
-            let beta = json!({(dim): "beta"});
-            let provider = envelope(provider_id, "entity", &alpha, provider.clone())?;
-            for (scope, admitted) in [(&global, false), (&beta, false), (&alpha, true)] {
-                let consumer = envelope(consumer_id, "entity", scope, consumer.clone())?;
-                for (candidates, base) in [
-                    (vec![provider.clone(), consumer.clone()], vec![partner.clone()]),
-                    (vec![consumer.clone()], vec![partner.clone(), provider.clone()]),
-                    (vec![provider.clone()], vec![partner.clone(), consumer]),
-                ] {
-                    let findings = check_artifact_set_entity_model(
-                        &candidates,
-                        &EntityArtifactSetContext {
-                            registry: &BTreeSet::new(),
-                            base: &base,
-                            tenant: None,
-                        },
-                    );
-                    let scope_error = findings_for(&findings, consumer_id)
-                        .iter()
-                        .any(|code| code == INCOMPATIBLE_SCOPE);
-                    assert_eq!(
-                        scope_error, !admitted,
-                        "{consumer_id}: {dim} {scope}: {findings:#?}"
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 #[allow(
     clippy::indexing_slicing,
     reason = "the action fixture and its effect program are JSON objects"
@@ -156,8 +104,20 @@ fn action(
         payload["createLinks"] = json!([{
             "link": "acme__secret_partner", "targetType": "retail.Partner", "targetIdField": "partner_id"
         }]);
-        payload["preconditions"] =
-            json!(["slice.sku.acme__secret_amount >= 0 and aggregates.secret_total >= 0"]);
+        let mut p = Program::default();
+        let amount = CoreType::Decimal(Box::new(widest_decimal(2)));
+        let sku = p.read(amount.clone(), "slice", &["sku"], "acme__secret_amount");
+        let agg = p.read(amount.clone(), "aggregates", &[], "secret_total");
+        let zero = p.bind(
+            amount,
+            Op::Const {
+                value: Literal::Decimal(norn_ir::DecimalLiteral("0.00".into())),
+            },
+        );
+        let a = p.binary(CoreType::Bool, BinOp::Ge, sku, zero);
+        let b = p.binary(CoreType::Bool, BinOp::Ge, agg, zero);
+        let result = p.binary(CoreType::Bool, BinOp::And, a, b);
+        payload["preconditions"] = json!([p.finish(result)]);
     } else {
         payload["inputSchema"] = ir::closed_schema(
             json!({
@@ -172,20 +132,105 @@ fn action(
     }
     envelope(id, "action", scope, payload)
 }
-
-#[test]
-fn actions_can_only_use_extension_members_in_their_scope() -> TestResult {
+fn entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(
+    provider_scope: &str,
+    consumer_scope: Option<&str>,
+) -> TestResult {
+    let prop = ir::primitive_property("code", "text");
+    let cases = [
+        (
+            "retail.Sku.entity",
+            sku(),
+            "retail.Sub.entity",
+            ir::entity(json!({"name": "retail.Sub", "extends": "retail.Sku"})),
+        ),
+        (
+            "retail.Auditable.interface",
+            ir::interface(ir::object_type("retail.Auditable", json!([prop]))),
+            "retail.Impl.entity",
+            ir::entity(
+                json!({"name": "retail.Impl", "implements": ["retail.Auditable"], "properties": [prop]}),
+            ),
+        ),
+        (
+            "retail.Sku.entity",
+            sku(),
+            "acme.SkuExt.entity",
+            extension(),
+        ),
+        (
+            "retail.Shared.types",
+            json!({"entityVersion": "2.0", "propertyTypes": [{"name": "retail.secret_code", "type": {"kind": "text"}}]}),
+            "retail.Ref.entity",
+            ir::entity(ir::object_type(
+                "retail.Ref",
+                json!([ir::property(
+                    "code",
+                    json!({"kind": "ref", "name": "retail.secret_code"})
+                )]),
+            )),
+        ),
+    ];
+    let global = json!({});
+    let partner = envelope("retail.Partner.entity", "entity", &global, partner())?;
+    for (provider_id, provider, consumer_id, consumer) in cases {
+        for dim in DIMENSIONS {
+            let alpha = json!({(dim): provider_scope});
+            let reader = consumer_scope.map_or_else(|| global.clone(), |v| json!({(dim):v}));
+            let provider = envelope(provider_id, "entity", &alpha, provider.clone())?;
+            {
+                let scope = &reader;
+                let admitted = consumer_scope == Some(provider_scope);
+                let consumer = envelope(consumer_id, "entity", scope, consumer.clone())?;
+                for (candidates, base) in [
+                    (
+                        vec![provider.clone(), consumer.clone()],
+                        vec![partner.clone()],
+                    ),
+                    (
+                        vec![consumer.clone()],
+                        vec![partner.clone(), provider.clone()],
+                    ),
+                    (vec![provider], vec![partner.clone(), consumer]),
+                ] {
+                    let findings = check_artifact_set_entity_model(
+                        &candidates,
+                        &EntityArtifactSetContext {
+                            registry: &BTreeSet::new(),
+                            base: &base,
+                            tenant: None,
+                        },
+                    );
+                    let scope_error = findings_for(&findings, consumer_id)
+                        .iter()
+                        .any(|code| code == INCOMPATIBLE_SCOPE);
+                    assert_eq!(
+                        scope_error, !admitted,
+                        "{consumer_id}: {dim} {scope}: {findings:#?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn actions_can_only_use_extension_members_in_their_scope(
+    provider_scope: &str,
+    consumer_scope: Option<&str>,
+) -> TestResult {
     let global = json!({});
     let base = [
         envelope("retail.Sku.entity", "entity", &global, sku())?,
         envelope("retail.Partner.entity", "entity", &global, partner())?,
     ];
     for dim in DIMENSIONS {
-        let alpha = json!({(dim): "alpha"});
-        let beta = json!({(dim): "beta"});
+        let alpha = json!({(dim): provider_scope});
+        let reader = consumer_scope.map_or_else(|| global.clone(), |v| json!({(dim):v}));
         let extension = envelope("acme.SkuExt.entity", "entity", &alpha, extension())?;
         let installed = [base.as_slice(), std::slice::from_ref(&extension)].concat();
-        for (scope, admitted) in [(&global, false), (&beta, false), (&alpha, true)] {
+        {
+            let scope = &reader;
+            let admitted = consumer_scope == Some(provider_scope);
             for (id, read) in [("retail.read", true), ("retail.write", false)] {
                 let action = action(id, scope, read)?;
                 for findings in [
@@ -209,4 +254,21 @@ fn actions_can_only_use_extension_members_in_their_scope() -> TestResult {
         }
     }
     Ok(())
+}
+#[test]
+fn scope_visibility_matches_dimension_inclusion() {
+    crate::checker_fixture::hegel(256, |tc| {
+        let owner = tc.draw(gs::from_regex("[a-z]{1,10}"));
+        let other = tc.draw(gs::optional(gs::from_regex("[a-z]{1,10}")));
+        let same = tc.draw(gs::booleans());
+        let reader = if same {
+            Some(owner.as_str())
+        } else {
+            other.as_deref()
+        };
+        entity_dependencies_follow_scope_in_both_candidate_and_installed_layers(&owner, reader)
+            .expect("property fixture");
+        actions_can_only_use_extension_members_in_their_scope(&owner, reader)
+            .expect("property fixture");
+    });
 }

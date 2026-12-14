@@ -1,0 +1,442 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Probe",
+  "type": "object",
+  "properties": {
+    "assertions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Assertion"
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Binding"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Batch"
+      }
+    },
+    "firstCommit": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "pins": {
+      "$ref": "#/$defs/Pins"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "pins",
+    "firstCommit",
+    "assertions",
+    "bindings",
+    "evidence"
+  ],
+  "$defs": {
+    "Analysis": {
+      "type": "string",
+      "enum": [
+        "transaction_effect",
+        "compensation",
+        "decision",
+        "attribution",
+        "measurement",
+        "interval",
+        "capability_gap"
+      ]
+    },
+    "Applicability": {
+      "type": "string",
+      "enum": [
+        "applicable",
+        "excluded",
+        "unknown"
+      ]
+    },
+    "Assertion": {
+      "type": "object",
+      "properties": {
+        "analysis": {
+          "$ref": "#/$defs/Analysis"
+        },
+        "applicability": {
+          "$ref": "#/$defs/Applicability"
+        },
+        "assertionId": {
+          "type": "string"
+        },
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
+        },
+        "deadlineCommit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "effect": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "remediation": {
+          "type": "string"
+        },
+        "requirementId": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "trigger": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirementId",
+        "assertionId",
+        "source",
+        "applicability",
+        "rationale",
+        "analysis",
+        "trigger",
+        "effect",
+        "keys",
+        "cardinality",
+        "sources",
+        "deadlineCommit",
+        "remediation"
+      ]
+    },
+    "Batch": {
+      "type": "object",
+      "properties": {
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Observation"
+          }
+        },
+        "pins": {
+          "$ref": "#/$defs/Pins"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Window"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pins",
+        "observations"
+      ]
+    },
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "assertionId": {
+          "type": "string"
+        },
+        "closedTransitionRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "guardRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "implementationIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "missingBindings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "opaqueEdges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "pathRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "policyRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "requirementId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirementId",
+        "assertionId",
+        "implementationIds",
+        "missingBindings",
+        "pathRefs",
+        "guardRefs",
+        "policyRefs",
+        "opaqueEdges"
+      ]
+    },
+    "Cardinality": {
+      "type": "string",
+      "enum": [
+        "exactly_one",
+        "at_least_one"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "assertionId": {
+          "type": "string"
+        },
+        "causalLinksComplete": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "requirementId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requirementId",
+        "assertionId",
+        "kind",
+        "causalLinksComplete"
+      ]
+    },
+    "Grade": {
+      "type": "string",
+      "enum": [
+        "checked-proof",
+        "exhaustive-finite",
+        "bounded",
+        "structural",
+        "runtime-enforced",
+        "sampled",
+        "unknown"
+      ]
+    },
+    "Kind": {
+      "type": "string",
+      "enum": [
+        "original",
+        "decision",
+        "point",
+        "collector",
+        "outstanding"
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "commitRef": {
+          "type": "string"
+        },
+        "commitSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "grade": {
+          "$ref": "#/$defs/Grade"
+        },
+        "instanceRef": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "triggerRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versionRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "instanceRef",
+        "kind",
+        "commitRef",
+        "commitSeq",
+        "versionRefs",
+        "keys",
+        "grade"
+      ]
+    },
+    "Origin": {
+      "type": "string",
+      "enum": [
+        "synthetic",
+        "live"
+      ]
+    },
+    "Pins": {
+      "type": "object",
+      "properties": {
+        "bindingRevision": {
+          "type": "string"
+        },
+        "definitionRevision": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "profileRevision": {
+          "type": "string"
+        },
+        "runRef": {
+          "type": "string"
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "windowRef": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profileRevision",
+        "bindingRevision",
+        "definitionRevision",
+        "scopeRef",
+        "runRef",
+        "windowRef",
+        "origin"
+      ]
+    },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "license": {
+          "type": "string"
+        },
+        "locator": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "locator",
+        "revision",
+        "license"
+      ]
+    },
+    "Window": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Coverage"
+          }
+        },
+        "firstCommit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "gapFree": {
+          "type": "boolean"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "throughCommit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "coverage",
+        "firstCommit",
+        "throughCommit",
+        "sources",
+        "gapFree"
+      ]
+    }
+  }
+}

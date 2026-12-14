@@ -6,8 +6,7 @@
 //! signed ([`restatement_sha256`]). One implementation serves both sides:
 //! Studio calls it through `norn-checker-wasm`, the cell natively.
 //!
-//! The wording is a contract fixed by golden fixtures
-//! (`fixtures/restatement/cases.json`): a change to it changes every hash.
+//! The wording is part of the signed contract. Changing it changes the hash.
 //!
 //! Every field that changes what a question means is restated, so two
 //! questions that mean different things never share a hash (the property

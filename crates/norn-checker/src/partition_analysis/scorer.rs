@@ -5,7 +5,11 @@ use norn_ir::ObjectTypeName;
 use norn_ir::cell_id::CellId;
 use norn_ir::verification::{LawModality, LawResponse};
 
-use super::{AuthorityBoundary, LawFootprint, PartitionGraph, PartitionTopology};
+use super::{
+    AuthorityBoundary, LawFootprint, PartitionGraph, PartitionTopology, TopologyApproval,
+    TopologyApprovalError,
+};
+use norn_ir::ScopeRef;
 
 /// The coordination needed to enforce a law on one candidate placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +20,21 @@ pub enum LawClass {
     Escrowable,
     /// A cut invariant needs one owning coordinator or a verified terminal obligation.
     RequiresCoordinatorOrCommitment,
+}
+
+/// Safety of a law on this candidate, independently of other laws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LawVerdict {
+    /// The complete footprint is co-located.
+    CoLocated,
+    /// An admitted, timed terminal commitment covers the cut.
+    Coordinated,
+    /// The writer set, allocation and law pin match an admitted witness.
+    WitnessedEscrow,
+    /// Known cut without sufficient enforcement or flow approval.
+    Unsafe,
+    /// Unresolved dependencies or missing authority bindings.
+    Unknown,
 }
 
 /// Reviewed lowering of a pinned law to `sum(nonnegative local usage) <= cap`.
@@ -59,6 +78,8 @@ pub struct PartitionConstraints {
 pub enum PlacementViolation {
     /// A type has an absent or incomplete placement.
     MissingSubject(ObjectTypeName),
+    /// A placement review cannot retire an installed offline pin or local-only rule.
+    WeakenedBoundary(AuthorityBoundary),
     /// An action's complete execution footprint could not be established.
     IncompleteAction(String),
     /// A cut action lacks an admitted commitment or crosses a local/offline boundary.
@@ -96,8 +117,59 @@ pub struct PartitionScore {
     pub escrowed_law_count: usize,
     /// Class of every law, including laws on an invalid candidate.
     pub laws: BTreeMap<String, LawClass>,
+    /// Enforcement verdicts. A coordination requirement alone does not satisfy a law.
+    pub verdicts: BTreeMap<String, LawVerdict>,
     /// Hard-constraint failures. Only empty lists are admitted to the frontier.
     pub violations: Vec<PlacementViolation>,
+}
+
+impl PartitionConstraints {
+    /// Stable content digest of the assumptions and enforcement evidence used
+    /// to classify a topology. Any changed flow, escrow or scope declaration
+    /// invalidates an earlier topology approval.
+    pub fn digest(&self) -> Result<String, String> {
+        let subjects: Vec<_> = self
+            .subjects
+            .iter()
+            .map(|(subject, boundaries)| {
+                (
+                    subject,
+                    boundaries
+                        .iter()
+                        .map(AuthorityBoundary::digest_key)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let escrow: Vec<_> = self
+            .escrow
+            .iter()
+            .map(|(id, witness)| {
+                (
+                    id,
+                    &witness.law_digest,
+                    &witness.metered_actions,
+                    witness.cap,
+                    witness
+                        .allocations
+                        .iter()
+                        .map(|(boundary, amount)| (boundary.digest_key(), amount))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let reviewed = (
+            subjects,
+            &self.action_weights,
+            &self.law_weights,
+            escrow,
+            &self.commitment_actions,
+            &self.commitment_laws,
+            &self.approved_information_flows,
+        );
+        norn_ir::canonical::domain_hash_hex(b"norn.cell.partition-constraints.v1\0", &reviewed)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Evaluate a candidate against law, offline and information-flow constraints.
@@ -115,6 +187,7 @@ pub fn evaluate(
         cell_count: topology.cells().len(),
         escrowed_law_count: 0,
         laws: BTreeMap::new(),
+        verdicts: BTreeMap::new(),
         violations: Vec::new(),
     };
     for subject in graph.objects().keys() {
@@ -127,6 +200,104 @@ pub fn evaluate(
     score_actions(graph, constraints, &mut score);
     score_laws(graph, constraints, &mut score);
     score
+}
+
+/// Evaluate a topology transition for promotion after checking the review that
+/// binds the admitted dependency graph, source topology, proposed topology and
+/// exact organization/tenant/environment scope.
+///
+/// The approval must come from the caller's authenticated review store. This
+/// function refuses incomplete footprints and every other hard placement
+/// violation before considering that approval.
+pub fn evaluate_reviewed(
+    graph: &PartitionGraph,
+    from: &PartitionTopology,
+    proposed: &PartitionTopology,
+    scope: &ScopeRef,
+    constraints: &PartitionConstraints,
+    approval: Option<&TopologyApproval>,
+) -> Result<PartitionScore, TopologyApprovalError> {
+    let assessment = evaluate(graph, proposed, constraints);
+    if !assessment.violations.is_empty() {
+        return Err(TopologyApprovalError::UnsafeProposal(assessment.violations));
+    }
+    validate_topology_approval(graph, from, proposed, scope, constraints, approval)?;
+    Ok(assessment)
+}
+
+/// Check the freshness and scope of a review record before a proposed topology
+/// can be promoted. Missing, foreign or stale approvals fail closed.
+pub fn validate_topology_approval(
+    graph: &PartitionGraph,
+    from: &PartitionTopology,
+    proposed: &PartitionTopology,
+    scope: &ScopeRef,
+    constraints: &PartitionConstraints,
+    approval: Option<&TopologyApproval>,
+) -> Result<(), TopologyApprovalError> {
+    let approval = approval.ok_or(TopologyApprovalError::Missing)?;
+    if !valid_cell_scope(scope) || !valid_cell_scope(&approval.scope) {
+        return Err(TopologyApprovalError::IncompleteScope);
+    }
+    if scope != &approval.scope || !graph.admits_scope(scope) {
+        return Err(TopologyApprovalError::ScopeMismatch);
+    }
+    for (boundary, installed) in from.placements() {
+        if installed.offline_pinned.is_none() && !installed.local_only {
+            continue;
+        }
+        let retained = proposed.placements().get(boundary).is_some_and(|next| {
+            (!installed.local_only || next.local_only)
+                && (installed.offline_pinned.is_none()
+                    || installed.offline_pinned == next.offline_pinned)
+        });
+        if !retained {
+            return Err(TopologyApprovalError::UnsafeProposal(vec![
+                PlacementViolation::WeakenedBoundary(boundary.clone()),
+            ]));
+        }
+    }
+    if approval.approval_id.trim().is_empty() {
+        return Err(TopologyApprovalError::InvalidApprovalId);
+    }
+    if approval.graph_digest != graph.digest().map_err(TopologyApprovalError::Digest)? {
+        return Err(TopologyApprovalError::StaleGraph);
+    }
+    if approval.constraints_digest
+        != constraints
+            .digest()
+            .map_err(TopologyApprovalError::Digest)?
+    {
+        return Err(TopologyApprovalError::StaleConstraints);
+    }
+    if approval.from_topology_digest != from.digest().map_err(TopologyApprovalError::Digest)? {
+        return Err(TopologyApprovalError::StaleSourceTopology);
+    }
+    if approval.proposed_topology_digest
+        != proposed.digest().map_err(TopologyApprovalError::Digest)?
+    {
+        return Err(TopologyApprovalError::StaleProposal);
+    }
+    Ok(())
+}
+
+pub(super) fn valid_cell_scope(scope: &ScopeRef) -> bool {
+    scope
+        .org_id
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        && scope
+            .environment_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && [
+            scope.tenant_id.as_deref(),
+            scope.workspace_id.as_deref(),
+            scope.business_unit_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|value| !value.trim().is_empty())
 }
 
 fn subject_bound(
@@ -208,10 +379,18 @@ fn score_laws(
 ) {
     for (id, law) in graph.laws() {
         let footprint = Projected::new(graph, &score.topology, constraints, &law.subjects);
-        let class = if law.complete && footprint.complete && footprint.cells.len() == 1 {
-            LawClass::SingleCellLocal
-        } else if law.complete
+        let before = score.violations.len();
+        let complete = law.complete
             && footprint.complete
+            && law.writers.iter().all(|writer| {
+                graph
+                    .actions()
+                    .get(writer)
+                    .is_some_and(|edge| edge.complete)
+            });
+        let class = if complete && footprint.cells.len() == 1 {
+            LawClass::SingleCellLocal
+        } else if complete
             && constraints
                 .escrow
                 .get(id)
@@ -220,8 +399,7 @@ fn score_laws(
             score.escrowed_law_count = score.escrowed_law_count.saturating_add(1);
             LawClass::Escrowable
         } else {
-            if !law.complete
-                || !footprint.complete
+            if !complete
                 || !law.timed_obligation()
                 || !allows_commitment(&constraints.commitment_laws, id)
                 || footprint.is_restricted(&score.topology)
@@ -237,6 +415,14 @@ fn score_laws(
             }
             LawClass::RequiresCoordinatorOrCommitment
         };
+        let verdict = match class {
+            _ if !complete => LawVerdict::Unknown,
+            _ if score.violations.len() != before => LawVerdict::Unsafe,
+            LawClass::SingleCellLocal => LawVerdict::CoLocated,
+            LawClass::Escrowable => LawVerdict::WitnessedEscrow,
+            LawClass::RequiresCoordinatorOrCommitment => LawVerdict::Coordinated,
+        };
+        score.verdicts.insert(id.clone(), verdict);
         score.laws.insert(id.clone(), class);
     }
 }
@@ -278,10 +464,9 @@ impl<'a> Projected<'a> {
 
     fn is_restricted(&self, topology: &PartitionTopology) -> bool {
         self.boundaries.iter().any(|scope| {
-            topology
-                .placements()
-                .get(*scope)
-                .is_some_and(|placement| placement.local_only || placement.offline_pinned.is_some())
+            topology.placements().get(*scope).is_some_and(|placement| {
+                placement.offline_pinned.is_some() || !topology.permits_endpoint(&placement.cell)
+            })
         })
     }
 
@@ -412,7 +597,7 @@ pub fn natural_cuts(
     cuts
 }
 
-fn cut_weight(
+pub(super) fn cut_weight(
     graph: &PartitionGraph,
     constraints: &PartitionConstraints,
     topology: &PartitionTopology,

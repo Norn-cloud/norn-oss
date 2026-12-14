@@ -571,7 +571,7 @@ fn load_receipt(engine: &impl SqlEngine, commit_seq: u64) -> Result<Receipt, Cel
 /// Failing closed here guarantees `_norn_inbox/source_delete` is complete for
 /// absent-subject deletes without scanning zero-write receipts on every upsert.
 pub(crate) fn verify_zero_write_delete_inbox<E: SqlEngine>(
-    reader: &crate::read::StoreReader<'_, E>,
+    reader: &crate::read::HostReader<'_, E>,
     journal: &mut crate::link_claim_frontier_verify::JournalPass,
 ) -> Result<(), CellError> {
     if !journal.has_table() {

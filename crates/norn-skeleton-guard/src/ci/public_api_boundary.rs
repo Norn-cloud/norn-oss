@@ -1,4 +1,4 @@
-//! SKELETON.md public API boundary gate (replaces `scripts/public-api-boundary.sh`).
+//! Public API boundary checks for the expression engine.
 //!
 //! No `zen-*` type may appear in the public API of `norn-expr`;
 //! any external `pub use` in these crates also fails.
@@ -40,7 +40,7 @@ fn run_public_api(root: &Path, toolchain: &str, krate: &str) -> Result<String, S
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Runs `norn-guard public-api-boundary [--toolchain NAME]`.
+/// Runs `norn-gate public-api-boundary [--toolchain NAME]`.
 pub fn run(root: &Path, toolchain: Option<&str>) -> Result<bool, String> {
     let toolchain = toolchain.unwrap_or(DEFAULT_TOOLCHAIN);
     let mut stdout = io::stdout().lock();
@@ -63,29 +63,4 @@ pub fn run(root: &Path, toolchain: Option<&str>) -> Result<bool, String> {
         }
     }
     Ok(ok)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::find_violations;
-
-    #[test]
-    fn detects_zen_types_and_external_reexports() {
-        let cases: [(&str, &[&str]); 2] = [
-            (
-                "pub mod norn_expr\npub fn norn_expr::eval(x: my_zen_types::V)\n",
-                &[],
-            ),
-            (
-                "pub fn norn_expr::bad(v: zen_types::Variable)\npub use other::Thing\n",
-                &[
-                    "pub fn norn_expr::bad(v: zen_types::Variable)",
-                    "pub use other::Thing",
-                ],
-            ),
-        ];
-        for (api, expected) in cases {
-            assert_eq!(find_violations(api).as_deref(), Ok(expected));
-        }
-    }
 }

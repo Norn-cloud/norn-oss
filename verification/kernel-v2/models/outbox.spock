@@ -1,0 +1,112 @@
+const BYPASS: Bool;
+type Generation = 0..3;
+type Compensation = | NoneDue | Pending | Retrying | Compensated
+type Command = | Dispatch | Crash | Restore | Authorize | Confirm | Outcome | Consume | RequireCompensation | Compensate
+struct Record { payload: Int, dedup: Bool, proof: Int, result: Int, consumed: Int, crashed: Bool }
+struct Ledger { a: Record, b: Record, c: Record, head: Int, fence: Int, authorized: Int, reconciled: Bool, compensation: Compensation }
+struct State { data: Ledger, applied: Bool }
+fn entry(d: Ledger, g: Int) -> Record { if g == 0 { d.a } else if g == 1 { d.b } else { d.c } }
+fn put(d: Ledger, g: Int, r: Record) -> Ledger {
+    if g == 0 { Ledger { ..d, a: r } } else if g == 1 { Ledger { ..d, b: r } } else { Ledger { ..d, c: r } }
+}
+fn ambiguous(r: Record) -> Bool { r.proof != 0 && r.result == 0 }
+fn immutable(a: Record, b: Record) -> Bool {
+    a.payload != 0 ==> (a.payload == b.payload && a.dedup == b.dedup &&
+        (a.proof == 0 || a.proof == b.proof) && (a.result == 0 || a.result == b.result) &&
+        (a.consumed == 0 || a.consumed == b.consumed))
+}
+fn fresh(payload: Int, dedup: Bool) -> Record {
+    Record { payload, dedup, proof: 0, result: 0, consumed: 0, crashed: false }
+}
+impl State {
+    action init() -> State {
+        let empty = fresh(0, false);
+        State { data: Ledger { a: fresh(1, false), b: empty, c: empty, head: 0, fence: -1,
+            authorized: -1, reconciled: false, compensation: NoneDue }, applied: true }
+    }
+    action request(self, g: Generation, payload: 1..3, dedup: Bool) -> State {
+        let d = self.data;
+        let old = entry(d, d.head);
+        let same = old.dedup && dedup && old.payload == payload;
+        let allowed = if d.head <= d.fence { d.authorized == g && g > d.fence }
+            else if ambiguous(old) { d.authorized == g || same } else { old.result != 1 };
+        let ok = d.compensation == NoneDue && g > d.head && entry(d, g).payload == 0 && allowed;
+        let updated = put(d, g, fresh(payload, dedup));
+        State { data: if ok { Ledger { ..updated, head: g, authorized: -1, reconciled: false } } else { d }, applied: ok }
+    }
+    action apply(self, cmd: Command, g: Generation, result: 1..3) -> State {
+        let d = self.data;
+        let r = entry(d, g);
+        let active = g == d.head;
+        let fenced = g <= d.fence;
+        let reconcile = active && (fenced || ambiguous(r));
+        let ok = if cmd == Compensate { d.compensation == Pending || (d.compensation == Retrying && result == 1) }
+            else if d.compensation != NoneDue || r.payload == 0 { false }
+            else if cmd == Dispatch { active && (BYPASS || !fenced) && r.proof == 0 && r.result == 0 }
+            else if cmd == Restore { active }
+            else if cmd == Crash { ambiguous(r) && !r.crashed }
+            else if cmd == Outcome { ambiguous(r) && !fenced }
+            else if cmd == Confirm { reconcile && (r.result == 0 || r.result == result) }
+            else if cmd == Consume { active && (!fenced || d.reconciled) && r.result != 0 && r.consumed == 0 }
+            else { reconcile };
+        let updated = if cmd == Dispatch { put(d, g, Record { ..r, proof: g + 100 }) }
+            else if cmd == Crash { put(d, g, Record { ..r, crashed: true }) }
+            else if cmd == Restore { Ledger { ..d, fence: g, authorized: -1, reconciled: false } }
+            else if cmd == Authorize { Ledger { ..d, authorized: g + 1 } }
+            else if cmd == Outcome { put(d, g, Record { ..r, result }) }
+            else if cmd == Confirm { put(Ledger { ..d, reconciled: true }, g, Record { ..r, result }) }
+            else if cmd == Consume { put(d, g, Record { ..r, consumed: 50 }) }
+            else if cmd == RequireCompensation { Ledger { ..d, compensation: Pending } }
+            else { Ledger { ..d, compensation: if result == 1 { Compensated } else { Retrying } } };
+        State { data: if ok { updated } else { d }, applied: ok }
+    }
+    action next(self) -> State {
+        any g: Generation { any {
+            any p: 1..3 { any dedup: Bool { self.request(g, p, dedup) } },
+            any cmd: Command { any result: 1..3 { self.apply(cmd, g, result) } }
+        } }
+    }
+    fn clean_slots(self) -> Bool {
+        all g: Generation { let r = entry(self.data, g); r.payload != 0 || r.proof == 0 }
+    }
+    action examples(self) -> State {
+        any {
+            self.apply(Dispatch, 0, 1), self.apply(Crash, 0, 1), self.apply(Authorize, 0, 1),
+            self.request(1, 1, false), self.apply(Outcome, 0, 1), self.apply(Consume, 0, 1),
+            self.apply(RequireCompensation, 0, 1), self.apply(Compensate, 0, 1)
+        }
+    }
+    fn stable(self, n: State) -> Bool {
+        let a = self.data;
+        let b = n.data;
+        b.head >= a.head && (n.applied || a == b) &&
+            immutable(a.a, b.a) && immutable(a.b, b.b) && immutable(a.c, b.c)
+    }
+    fn dispatch(self, n: State) -> Bool {
+        all g: Generation {
+            let r = entry(self.data, g);
+            (entry(n.data, g).proof != r.proof) ==>
+                (g > self.data.fence && r.payload != 0 && r.proof == 0 && g == self.data.head)
+        }
+    }
+    fn reissue(self, n: State) -> Bool {
+        let d = self.data;
+        let r = entry(d, d.head);
+        (n.data.head > d.head && ambiguous(r) && !r.dedup) ==> d.authorized == n.data.head
+    }
+    fn reissued() -> Temporal { possibly(fn(s: State) { s.data.head > 0 }) }
+    fn late() -> Temporal { possibly(fn(s: State) { s.data.head > 0 && s.data.a.result != 0 }) }
+    fn compensated() -> Temporal { possibly(fn(s: State) { s.data.compensation == Compensated }) }
+    fn consumed() -> Temporal { possibly(fn(s: State) { entry(s.data, s.data.head).consumed != 0 }) }
+}
+model outbox {
+    const BYPASS = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::clean_slots];
+    inductive = [State::clean_slots];
+    step_properties = [State::stable, State::dispatch, State::reissue];
+    deadlock = false;
+}
+model fence_bypass { ..outbox; const BYPASS = true; expect = step_property(State::dispatch); }
+model outbox_paths { ..outbox; next = State::examples; properties = [State::reissued, State::late, State::compensated, State::consumed]; }

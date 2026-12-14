@@ -157,7 +157,7 @@ impl Fixture<'_> {
             answers,
         } = self;
         let now = crate::actions::turn_clock(cell, now)?;
-        if let Some(head) = cell.store().read().head_command().map_err(Refusal::host)? {
+        if let Some(head) = cell.owner().read().head_command().map_err(Refusal::host)? {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
                 OUTBOX_BUSY,
@@ -257,7 +257,7 @@ fn dispatched(
         });
     }
     let provenance_commit = cell
-        .store()
+        .owner()
         .read()
         .head_commit_seq()
         .map_err(Refusal::host)?;
@@ -746,7 +746,7 @@ pub(super) fn run_connector_chaos(
     spec: &ConnectorFaultSpec,
 ) -> Result<ConnectorChaosReport, Refusal> {
     let _clock = crate::actions::turn_clock(cell, now)?;
-    if let Some(head) = cell.store().read().head_command().map_err(Refusal::host)? {
+    if let Some(head) = cell.owner().read().head_command().map_err(Refusal::host)? {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             OUTBOX_BUSY,

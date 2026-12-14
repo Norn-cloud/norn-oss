@@ -9,9 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_expr::Value;
 use norn_expr::schema::Schema;
-use norn_expr::{EvaluationBudget, UnaryTest, Value};
 use norn_ir::jdm::{JdmDecisionTableContent, JdmExecutionMode, JdmHitPolicy};
+use norn_ir::v2::core::CoreProgram;
 use serde_json::Value as Json;
 
 /// Maximum finite input combinations explored by one table analysis.
@@ -20,7 +21,7 @@ pub const MAX_CONTEXTS: usize = 256;
 pub const MAX_EVALUATIONS: usize = 8_192;
 /// Maximum aggregate encoded bytes in an enumerated domain.
 pub const MAX_DOMAIN_BYTES: usize = 65_536;
-use crate::finite::{EXPRESSION_FUEL, domain, expression};
+use crate::finite::{EXPRESSION_FUEL, domain, expression, path_lookup};
 
 /// Why an exhaustive verdict could not be established.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,33 +70,55 @@ pub struct Analysis {
     pub overlaps: Vec<Overlap>,
 }
 
+fn expr_value_to_json(value: &Value) -> Result<Json, Unknown> {
+    match value {
+        Value::Null => Ok(Json::Null),
+        Value::Bool(flag) => Ok(Json::Bool(*flag)),
+        Value::String(text) => Ok(Json::String(text.clone())),
+        Value::Number(num) => serde_json::from_str::<Json>(num.as_str())
+            .map_err(|error| Unknown::Expression(error.to_string())),
+        Value::Array(items) => items
+            .iter()
+            .map(expr_value_to_json)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Json::Array),
+        Value::Object(entries) => entries
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), expr_value_to_json(v)?)))
+            .collect::<Result<serde_json::Map<_, _>, _>>()
+            .map(Json::Object),
+    }
+}
+
 fn matches(
     table: &JdmDecisionTableContent,
-    cells: &BTreeMap<String, norn_ir::ZenExpression>,
+    cells: &BTreeMap<String, CoreProgram>,
     context: &Value,
 ) -> Result<bool, Unknown> {
+    let context_json = expr_value_to_json(context)?;
     for column in &table.inputs {
-        let source = cells
-            .get(&column.id)
-            .map_or("", norn_ir::ZenExpression::as_str)
-            .trim();
-        if source.is_empty() {
+        let Some(cell) = cells.get(&column.id) else {
             continue;
-        }
+        };
         let matched = if let Some(field) = column
             .field
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let subject = expression(field, context)?;
-            UnaryTest::compile(source)
-                .and_then(|test| {
-                    test.evaluate(context, &subject, EvaluationBudget::new(EXPRESSION_FUEL))
-                })
-                .map_err(|error| Unknown::Expression(error.to_string()))?
+            let subject = path_lookup(field, context)?;
+            let subject_json = expr_value_to_json(&subject)?;
+            let admitted = crate::core_expr::admit_unary_cell_program(cell, EXPRESSION_FUEL)
+                .map_err(|error| Unknown::Expression(error.to_string()))?;
+            let (flag, _) = crate::core_expr::eval_unary_cell_with_json(
+                &admitted,
+                &subject_json,
+                &context_json,
+            )
+            .map_err(Unknown::Expression)?;
+            flag
         } else {
-            match expression(source, context)? {
+            match expression(cell, context)? {
                 Value::Bool(value) => value,
                 Value::Null
                 | Value::Number(_)
@@ -131,25 +154,9 @@ fn supported_mode(table: &JdmDecisionTableContent) -> Result<(), Unknown> {
         || table
             .inputs
             .iter()
-            .any(|column| column.field.as_deref().is_some_and(|s| s.contains('$')))
-        || table.rules.iter().any(|row| {
-            table.inputs.iter().any(|column| {
-                row.cells
-                    .get(&column.id)
-                    .is_some_and(|cell| cell.as_str().contains('$'))
-            })
-        });
+            .any(|column| column.field.as_deref().is_some_and(|s| s.contains('$')));
     if shared_subject {
         return Err(Unknown::SharedSubject);
-    }
-    let temporal = |source: &str| source.contains("date") || source.contains("timestamp");
-    if table.input_field.as_deref().is_some_and(temporal)
-        || table
-            .inputs
-            .iter()
-            .any(|column| column.field.as_deref().is_some_and(temporal))
-    {
-        return Err(Unknown::TemporalIntermediate);
     }
     Ok(())
 }
@@ -212,7 +219,7 @@ pub fn analyze_table(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            context = expression(field, &context)?;
+            context = path_lookup(field, &context)?;
         }
         let mut matching = Vec::new();
         for (index, row) in table.rules.iter().enumerate() {

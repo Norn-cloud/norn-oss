@@ -4,7 +4,7 @@
 
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::{GridIndex, GridIndexPage, GridKey, GridSeek};
-use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader};
+use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord};
 use norn_ir::RuntimeValue;
 
 use super::{
@@ -32,7 +32,7 @@ fn key(kind: &Kind, value: &Scalar) -> Option<GridKey> {
 }
 
 fn equality<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
     filter: &[object_query::Clause],
     sort: Option<&str>,
@@ -51,7 +51,7 @@ fn equality<E: SqlEngine>(
 
 fn raw_comparisons_permitted<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
 ) -> Result<bool, Refusal> {
     Ok(host.marking_catalog(reader)?.values().all(|marking| {
         matches!(
@@ -110,7 +110,7 @@ pub(super) fn quarantine_count<E: SqlEngine>(
 
 pub(super) fn residual_filter_index<E: SqlEngine>(
     host: &DevHost<E>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
     filter: &[object_query::Clause],
 ) -> Result<Option<(GridIndex, GridKey)>, Refusal> {
@@ -122,7 +122,7 @@ pub(super) fn residual_filter_index<E: SqlEngine>(
 }
 
 fn plan<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     object_type: &str,
     query: &ObjectQuery,
 ) -> Option<Plan> {
@@ -161,7 +161,7 @@ enum Position {
 impl Position {
     fn read<E: SqlEngine>(
         &self,
-        reader: &StoreReader<'_, E>,
+        reader: &HostReader<'_, E>,
         object_type: &str,
         plan: &Plan,
         limit: usize,

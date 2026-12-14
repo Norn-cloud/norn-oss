@@ -7,7 +7,7 @@
 //! concurrent worktree processes never observe partial entries.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -20,18 +20,18 @@ pub(crate) use crate::ci::modules::{
     extract_mod_tree, extract_mod_tree_items, resolve_mod_tree, resolve_module_declarations,
 };
 use crate::ci::source::{SourceMetrics, scan_rust_comments};
+use crate::json_kinds::raw_bytes::raw_json_byte_calls_parsed;
 use crate::lint_pin::{InnerLevels, Level, file_inner_levels};
 use crate::loc_cap::{
     ModDecl, ScannedFile, is_crate_integration_test, is_crate_root, measure_file_loc,
     non_test_counts, normalize,
 };
-use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_file};
-use crate::raw_json::raw_json_byte_calls_parsed;
+use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_both};
 use crate::test_loc::count_rust_test_loc;
-use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
+use crate::{ScanError, Violation};
 
 /// Current on-disk schema version for [`FileScanSummary`].
-pub const CACHE_SCHEMA_VERSION: u32 = 11;
+pub const CACHE_SCHEMA_VERSION: u32 = 21;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -251,7 +251,7 @@ fn load_metadata<T: DeserializeOwned>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-struct FileStat {
+pub(crate) struct FileStat {
     mtime_secs: u64,
     mtime_nanos: u32,
     len: u64,
@@ -260,7 +260,7 @@ struct FileStat {
 }
 
 impl FileStat {
-    fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::metadata(path).ok()?;
@@ -309,10 +309,8 @@ fn scan_source_summary(path: &Path, text: &str) -> Result<FileScanSummary, ScanE
         })
         .collect();
     let raw_json_calls = raw_json_byte_calls_parsed(&syntax);
-    let (non_test_counts_map, non_test_inner) =
-        count_file(&syntax, false).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
-    let (as_test_counts_map, as_test_inner) =
-        count_file(&syntax, true).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
+    let ((non_test_counts_map, non_test_inner), (as_test_counts_map, as_test_inner)) =
+        count_both(&syntax).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
     let inner_levels =
         file_inner_levels(&syntax).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
     let mod_tree =
@@ -338,17 +336,17 @@ fn cache_entry_path(cache_dir: &Path, hash_hex: &str) -> PathBuf {
     cache_dir.join(prefix).join(format!("{hash_hex}.json"))
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write_json(path: &Path, value: &impl Serialize) {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) {
     if let Ok(json) = serde_json::to_string(value) {
         write_atomic(path, json.as_bytes());
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) {
     let Some(parent) = path.parent() else {
         return;
     };
@@ -606,20 +604,6 @@ pub(crate) fn cargo_test_target_files(
     Ok(out)
 }
 
-fn is_non_owner_src_file(rel: &Path) -> bool {
-    let parts: Vec<&str> = rel
-        .components()
-        .filter_map(|part| match part {
-            Component::Normal(segment) => segment.to_str(),
-            Component::Prefix(_)
-            | Component::RootDir
-            | Component::CurDir
-            | Component::ParentDir => None,
-        })
-        .collect();
-    matches!(parts.as_slice(), ["crates", krate, "src", ..] if *krate != RAW_JSON_BYTES_OWNER)
-}
-
 pub(crate) fn aggregate_metrics(
     root: &Path,
     summaries: &BTreeMap<PathBuf, FileScanSummary>,
@@ -678,12 +662,11 @@ pub(crate) fn aggregate_metrics(
                 .insert(format!("{key}: {lint}"), *count);
         }
 
-        if is_non_owner_src_file(rel) && !summary.raw_json_calls.is_empty() {
-            let abs = root.join(rel);
-            for call in &summary.raw_json_calls {
-                raw_json_set.insert(format!("{}: {call}", abs.display()));
-            }
-        }
+        raw_json_set.extend(crate::json_kinds::raw_bytes::findings(
+            root,
+            rel,
+            &summary.raw_json_calls,
+        ));
 
         for hit in &summary.non_doc_comments {
             rust_comments.push(Violation {
@@ -768,7 +751,7 @@ pub(crate) fn lint_summaries(
     load_files(
         root,
         &paths,
-        cache,
+        cache.map(|dir| (dir, "")),
         &scan_source_summary,
         &|summary| summary.schema == CACHE_SCHEMA_VERSION,
         &crate::ci::facts::namespace,
@@ -792,6 +775,28 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
         None,
         None,
     )
+}
+
+pub(crate) fn scan_listed_files<T: DeserializeOwned + Serialize + Send>(
+    root: &Path,
+    files: &[&str],
+    cache_dir: Option<&Path>,
+    summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
+    valid: impl Fn(&T) -> bool + Sync,
+    namespace: &str,
+    jobs: Option<usize>,
+) -> Result<BTreeMap<PathBuf, T>, ScanError> {
+    let paths: Vec<_> = files.iter().map(|path| root.join(path)).collect();
+    load_files(
+        root,
+        &paths,
+        cache_dir.map(|dir| (dir, "")),
+        &summarize,
+        &valid,
+        &|_| namespace.to_owned(),
+        jobs,
+    )
+    .map(|(files, _)| files)
 }
 
 fn scan_files<T: DeserializeOwned + Serialize + Send>(
@@ -819,7 +824,15 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
         }
     }
 
-    load_files(root, &files, cache_dir, &summarize, &valid, namespace, jobs)
+    load_files(
+        root,
+        &files,
+        cache_dir.map(|dir| (dir, "")),
+        &summarize,
+        &valid,
+        namespace,
+        jobs,
+    )
 }
 
 fn configured_jobs(jobs: Option<usize>) -> Option<usize> {
@@ -834,20 +847,21 @@ pub(crate) fn available_jobs(jobs: Option<usize>) -> usize {
 }
 
 /// A cold scan holds one parser heap by default. Warm scans parallelize cache reads.
-fn load_files<T: DeserializeOwned + Serialize + Send>(
+pub(crate) fn load_files<T: DeserializeOwned + Serialize + Send>(
     root: &Path,
     files: &[PathBuf],
-    cache_dir: Option<&Path>,
+    cache: Option<(&Path, &str)>,
     summarize: &(impl Fn(&Path, &str) -> Result<T, ScanError> + Sync),
     valid: &(impl Fn(&T) -> bool + Sync),
     namespace: &(impl Fn(&Path) -> String + Sync),
     jobs: Option<usize>,
 ) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
+    let (cache_dir, stat) = cache.map_or((None, ""), |(dir, stat)| (Some(dir), stat));
     let total_files = files.len();
     let next_index = AtomicUsize::new(0);
     let stat_path = cache_dir.map(|dir| {
         let hash = hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes()));
-        dir.join(format!("stat-{hash}.json"))
+        dir.join(format!("stat-{stat}{hash}.json"))
     });
     let mut entries: BTreeMap<PathBuf, StatEntry> =
         stat_path.as_deref().and_then(read_json).unwrap_or_default();
@@ -938,61 +952,83 @@ fn load_files<T: DeserializeOwned + Serialize + Send>(
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
     use super::*;
 
     #[test]
-    fn metadata_cache_hits_and_invalidates() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let cache = root.join("cache");
-        let inputs = [
-            "Cargo.lock",
-            "Cargo.toml",
-            "crates/a/Cargo.toml",
-            "vendor/a/b/Cargo.toml",
-        ];
-        std::fs::create_dir_all(root.join("crates/a"))?;
-        std::fs::create_dir_all(root.join("vendor/a/b"))?;
-        for input in inputs {
-            std::fs::write(root.join(input), "original")?;
-        }
-        let load = |fetch| load_metadata::<usize>(root, Some(&cache), || fetch);
-        let miss = || Err(cargo_metadata::Error::NoJson);
-        for (index, input) in inputs.into_iter().enumerate() {
-            assert_eq!(load(Ok(index.to_string()))?, index);
-            assert_eq!(load(miss())?, index);
-            std::fs::write(root.join(input), "changed")?;
-        }
-        assert_eq!(load_metadata::<usize>(root, None, || Ok("10".into()))?, 10);
-        assert!(load(miss()).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn matching_stat_only_skips_source_with_valid_summary() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let temp = tempfile::tempdir()?;
-        let source = temp.path().join("source.rs");
-        std::fs::write(&source, "original")?;
-        let cache = ScanCache {
-            dir: Some(temp.path()),
-            stat_enabled: true,
-            hits: AtomicUsize::new(0),
-            misses: AtomicUsize::new(0),
-        };
-        let summarize = |_: &Path, text: &str| Ok(text.to_owned());
-        let valid = |_: &String| true;
-        let namespace = |_: &Path| String::new();
-        let load = |entry| cache.load(&source, &source, entry, &summarize, &valid, &namespace);
-        let entry = load(None)?.1.ok_or("missing stat entry")?;
-        let path = cache_entry_path(temp.path(), &entry.hash);
-        write_json(&path, &"cached");
-        let read = || load(Some(&entry)).map(|result| result.0);
-        assert_eq!(read()?, "cached");
-        std::fs::remove_file(path)?;
-        assert_eq!(read()?, "original");
-        std::fs::write(&source, "larger content")?;
-        assert_eq!(read()?, "larger content");
-        Ok(())
+    fn metadata_and_stat_cache_hit_and_invalidate() {
+        Hegel::new(|tc| {
+            let (mutated, v0, v1) = tc.draw(hegel::tuples!(
+                gs::integers::<usize>().max_value(3),
+                gs::integers::<usize>().max_value(50),
+                gs::integers::<usize>().min_value(51).max_value(99)
+            ));
+            let (src0, extra, drop_sum, edit) = tc.draw(hegel::tuples!(
+                gs::text().alphabet("abcd").min_size(1).max_size(4),
+                gs::text().alphabet("efgh").min_size(1).max_size(4),
+                gs::booleans(),
+                gs::booleans()
+            ));
+            let temp = tempfile::tempdir().unwrap();
+            let (root, cache) = (temp.path(), temp.path().join("cache"));
+            let cdir = Some(cache.as_path());
+            let inputs = [
+                "Cargo.lock",
+                "Cargo.toml",
+                "crates/a/Cargo.toml",
+                "vendor/a/b/Cargo.toml",
+            ];
+            std::fs::create_dir_all(root.join("crates/a")).unwrap();
+            std::fs::create_dir_all(root.join("vendor/a/b")).unwrap();
+            for p in inputs {
+                std::fs::write(root.join(p), "v0").unwrap();
+            }
+            let meta = |d, res| load_metadata::<usize>(root, d, || res);
+            let miss = || Err(cargo_metadata::Error::NoJson);
+            assert_eq!(meta(cdir, Ok(v0.to_string())).unwrap(), v0);
+            assert_eq!(meta(cdir, miss()).unwrap(), v0);
+            std::fs::write(root.join(inputs[mutated]), "v1").unwrap();
+            assert!(meta(cdir, miss()).is_err());
+            assert_eq!(meta(cdir, Ok(v1.to_string())).unwrap(), v1);
+            assert_eq!(meta(None, Ok(v1.to_string())).unwrap(), v1);
+            let file = root.join("source.rs");
+            std::fs::write(&file, &src0).unwrap();
+            let scan = ScanCache {
+                dir: cdir,
+                stat_enabled: true,
+                hits: AtomicUsize::new(0),
+                misses: AtomicUsize::new(0),
+            };
+            let sum = |_: &Path, t: &str| Ok(t.to_owned());
+            let ok = |_: &String| true;
+            let ns = |_: &Path| String::new();
+            let load = |e| scan.load(&file, &file, e, &sum, &ok, &ns);
+            let entry = load(None).unwrap().1.unwrap();
+            let path = cache_entry_path(&cache, &entry.hash);
+            write_json(&path, &"cached");
+            if drop_sum {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let grown = format!("{src0}{extra}");
+            if edit {
+                std::fs::write(&file, &grown).unwrap();
+            }
+            let want = if edit {
+                grown.as_str()
+            } else if drop_sum {
+                src0.as_str()
+            } else {
+                "cached"
+            };
+            assert_eq!(load(Some(&entry)).unwrap().0, want);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

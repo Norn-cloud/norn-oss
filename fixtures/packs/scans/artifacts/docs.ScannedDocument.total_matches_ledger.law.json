@@ -14,7 +14,27 @@
   "name": "A booked document's total equals its journal entry",
   "namespace": "docs",
   "payload": {
-    "condition": "self.ledger_entry != null",
+    "condition": {
+      "body": {
+        "lets": [
+          {
+            "id": 0,
+            "op": {
+              "kind": "exists",
+              "path": {
+                "alias": "self",
+                "property": "ledger_entry"
+              }
+            },
+            "ty": {
+              "kind": "bool"
+            }
+          }
+        ],
+        "result": 0
+      },
+      "params": []
+    },
     "id": "docs.ScannedDocument.total_matches_ledger",
     "lawVersion": "0.1",
     "modality": {
@@ -27,7 +47,61 @@
     },
     "rationale": "A document booked to a journal entry must carry that entry's amount; a document that disagrees with its own booking was misread or mis-booked.",
     "response": {
-      "expression": "self.total == self.ledger_entry.amount",
+      "expression": {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "property": "total"
+                }
+              },
+              "ty": {
+                "hi": "792281625142643375935439503.35",
+                "kind": "decimal",
+                "lo": "-792281625142643375935439503.35",
+                "scale": 2
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "self",
+                  "hops": [
+                    "ledger_entry"
+                  ],
+                  "property": "amount"
+                }
+              },
+              "ty": {
+                "hi": "792281625142643375935439503.35",
+                "kind": "decimal",
+                "lo": "-792281625142643375935439503.35",
+                "scale": 2
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 2
+        },
+        "params": []
+      },
       "kind": "predicate"
     },
     "scope": {

@@ -1,8 +1,7 @@
 //! U3 (-C): the trusted decision core of declared norm precedence.
 //!
 //! This file is self-contained (no crate, collection, iterator or closure) so
-//! Charon and Aeneas extract it on its own. `scripts/verify-norm-precedence-aeneas.sh`
-//! proves it against `verification/semantics-v1/NornSem/Norm.lean`.
+//! Charon and Aeneas can extract it independently.
 //!
 //! The core only checks. The parent module's untrusted search computes the
 //! priority closure, the topological order and each context's resolution, and

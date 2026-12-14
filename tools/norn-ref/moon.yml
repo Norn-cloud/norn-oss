@@ -5,12 +5,22 @@ tasks:
       cargo fmt --manifest-path tools/norn-ref/Cargo.toml -- --check
       cargo clippy --locked --manifest-path tools/norn-ref/Cargo.toml --all-targets -- -D warnings
       cargo test --locked --manifest-path tools/norn-ref/Cargo.toml
+      cargo fmt --manifest-path tools/norn-proof-runner/Cargo.toml -- --check
+      cargo clippy --locked --manifest-path tools/norn-proof-runner/Cargo.toml --all-targets -- -D warnings
+      cargo test --locked --manifest-path tools/norn-proof-runner/Cargo.toml
     env:
       CARGO_TARGET_DIR: "target/ci-norn-ref"
-      CARGO_BUILD_JOBS: "8"
+      CARGO_BUILD_JOBS: "${NORN_CI_AUX_JOBS:-8}"
     inputs:
       - "/tools/norn-ref/**/*"
-      - "/fixtures/authoring_v2/treasury/**/*"
+      - "/tools/norn-proof-runner/**/*"
+      - "/crates/norn-cell/tests/fixtures/constitution.json"
+      - "/registry/core/artifacts/core.units.json"
+      - "/registry/packs/rea/artifacts/core.Process.interface.json"
+      - "/registry/packs/rea/artifacts/core.Conversion.interface.json"
+      - "/fixtures/demo/guarantees/constitution.*.guarantees.json"
+      - "/crates/norn-expr/data/tzdb/2025b.tzdb"
+      - "/fixtures/authoring_v2/**/compiled.json"
       - "/rust-toolchain.toml"
     options:
       cache: false

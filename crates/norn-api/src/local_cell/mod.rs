@@ -34,7 +34,7 @@ use std::sync::{Arc, RwLock};
 
 use http::StatusCode;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, InstalledDefinitionInput, StoreOptions};
+use norn_cell::{HostStore, InstalledDefinitionInput, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use norn_kernel::Command;
 use serde_json::value::RawValue;
@@ -45,8 +45,9 @@ use crate::cell_definitions::{
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::definition_routes::{DefinitionKinds, checker_restatement};
-use crate::host::DevHost;
+use crate::host::{DevHost, PackSeal};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
+use crate::label_routes::{LabelsQuery, NornLabelsCatalog, get_labels};
 use crate::object_query::ObjectQueryParams;
 use crate::object_routes::{get_object_query, get_queried_object};
 use crate::privacy::{DisclosedObjectQueryPage, DisclosedQueriedObject};
@@ -149,10 +150,11 @@ fn kernel_refusal_to_refusal(refusal: KernelRefusal) -> Refusal {
 
 fn provision_fresh_store(
     engine: NativeEngine,
+    seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
-) -> Result<CellStore<NativeEngine>, Refusal> {
+) -> Result<HostStore<NativeEngine>, Refusal> {
     for artifact in base {
         if norn_checker::scope_conflict(&scope.as_scope_ref(), &artifact.scope).is_some() {
             return Err(Refusal::invalid(format!(
@@ -163,6 +165,9 @@ fn provision_fresh_store(
     }
     let admitted: AdmittedSet =
         kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+    if let Some(policy) = seal {
+        policy.check_initial(&admitted.canonical_set)?;
+    }
     let model = crate::host::reopen_model(
         &admitted.canonical_set,
         crate::action_admission::Serving::ACTIONS,
@@ -173,27 +178,33 @@ fn provision_fresh_store(
         receipt_sha256: admitted.receipt_sha256,
         admission_receipt: Some(admitted.receipt),
         readmission: None,
-        diff: serde_json::json!({}),
+        diff: match seal {
+            Some(policy) => serde_json::json!({"packSealPolicy":policy.fingerprint()?}),
+            None => serde_json::json!({}),
+        },
         installed_at: clock_ms,
         layout: None,
     };
-    CellStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
+    HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
 }
 
 fn open_or_provision_store(
     engine: NativeEngine,
+    seal: Option<&PackSeal>,
     scope: &CellScope,
     base: &[ArtifactEnvelope],
     clock_ms: u64,
-) -> Result<CellStore<NativeEngine>, Refusal> {
-    if let Some(active) = CellStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+) -> Result<HostStore<NativeEngine>, Refusal> {
+    if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
+        PackSeal::check_reopen(seal, pin.as_deref())?;
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
             .map_err(Refusal::host)?;
-        return CellStore::from_engine(engine, model).map_err(Refusal::host);
+        return HostStore::from_engine(engine, model).map_err(Refusal::host);
     }
-    provision_fresh_store(engine, scope, base, clock_ms)
+    provision_fresh_store(engine, seal, scope, base, clock_ms)
 }
 
 fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
@@ -232,7 +243,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, true)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, true, None)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -243,7 +254,7 @@ impl LocalCell {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, responder, true)
+        Self::open_engine(engine, scope, clock_ms, packs, responder, true, None)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -255,17 +266,19 @@ impl LocalCell {
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let engine = NativeEngine::open_in_memory_from_file(src).map_err(Refusal::host)?;
-        let Some(active) = CellStore::read_active_definitions(&engine).map_err(Refusal::host)?
+        let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)?
         else {
             return Err(Refusal::host(
                 "cached scenario snapshot has no active definitions",
             ));
         };
+        let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
+        PackSeal::check_reopen(None, pin.as_deref())?;
         let retained =
             kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
             .map_err(Refusal::host)?;
-        let store = CellStore::from_engine(engine, model).map_err(Refusal::host)?;
+        let store = HostStore::from_engine(engine, model).map_err(Refusal::host)?;
         let host = DevHost::from_store(store, scope, responder)?;
         Self::from_host(host, clock_ms)
     }
@@ -286,7 +299,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open(db_path, StoreOptions::default()).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false, None)
     }
 
     /// A fresh memory engine stays private through startup, so the policy can
@@ -298,11 +311,16 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
         fresh_in_memory: bool,
+        seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
-        let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
-        let host = DevHost::from_store(store, scope.clone(), responder)?;
+        let store = open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
+        let mut host = DevHost::from_store(store, scope.clone(), responder)?;
+        if let Some(policy) = seal {
+            host = host.with_pack_seal(policy);
+            host.audited_definitions(None)?;
+        }
         let cell = Self::new(host, clock_ms, Arc::default());
         cell.capture_authority(!fresh_in_memory)?;
         if !packs.app_artifacts.is_empty() {
@@ -453,7 +471,7 @@ impl LocalCell {
 
     fn capture_authority(&self, verify_receipt: bool) -> Result<ReadAuthority, Refusal> {
         let cell = self.host.cell()?;
-        let reader = cell.store().read();
+        let reader = cell.owner().read();
         let version = crate::object_routes::version_of(&reader)?;
         let foreign = version.1.map(|(_local, foreign)| foreign);
         let identity = reader
@@ -587,6 +605,38 @@ impl LocalCell {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|caller| caller.user_id.as_str());
         with_actor(actor, || get_defs(&self.host, query, actor_id))
+    }
+
+    /// Read resolved layered localized labels (`GET /v1/labels?locale=<bcp47>`).
+    ///
+    /// # Errors
+    /// Scope, authorization, invalid-locale, version-not-found, or host refusal.
+    pub fn get_labels(
+        &self,
+        query: &LabelsQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<NornLabelsCatalog, Refusal> {
+        self.admit_read(
+            &ScopeQuery {
+                org_id: query.org_id.clone(),
+                environment_id: query.environment_id.clone(),
+            },
+            actor,
+        )?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        if snapshot.identity().is_none() {
+            return Err(crate::authz::read_denied());
+        }
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        let catalog = with_authority(actor, &self.policies, &snapshot, || {
+            get_labels(&self.host, query, actor_id)
+        })?;
+        let cell = self.host.cell()?;
+        if crate::object_routes::version_of(&cell.owner().read())? != version {
+            return Err(crate::object_routes::snapshot_moved());
+        }
+        Ok(catalog)
     }
 
     /// Plan a definitions change (`POST /v1/cell/definitions:plan`).

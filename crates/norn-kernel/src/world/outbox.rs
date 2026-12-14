@@ -585,16 +585,13 @@ impl<'de> Deserialize<'de> for OperationKey {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeSet, VecDeque};
-
     use super::*;
-
-    const GENERATIONS: [u64; 5] = [0, 1, 2, 3, u64::MAX];
-
-    fn states() -> Vec<OutboxState> {
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+    use std::collections::{BTreeSet, VecDeque};
+    fn states(gens: &[u64], attempts: u32) -> Vec<OutboxState> {
         use OutboxState as S;
         let mut states = vec![S::Requested, S::Succeeded, S::Failed, S::Compensated];
-        for g in GENERATIONS {
+        for &g in gens {
             states.extend([
                 S::Dispatched { generation: g },
                 S::OutcomeUnknown { generation: g },
@@ -602,18 +599,18 @@ mod tests {
                 S::Consumed { commit_seq: g },
             ]);
         }
-        states.extend([0, 1, u32::MAX].map(|attempts| S::CompensationPending { attempts }));
+        states
+            .extend([0, 1, u32::MAX, attempts].map(|attempts| S::CompensationPending { attempts }));
         states
     }
-
-    fn events() -> Vec<OutboxEvent> {
+    fn events(gens: &[u64], commit_seq: u64) -> Vec<OutboxEvent> {
         use OutboxEvent as E;
         let mut events = vec![
             E::CrashSeen,
             E::Compensation { ok: false },
             E::Compensation { ok: true },
         ];
-        for g in GENERATIONS {
+        for &g in gens {
             for f in [false, true] {
                 events.extend([
                     E::Reissue {
@@ -636,73 +633,80 @@ mod tests {
                     generation_at_restore: g,
                 },
                 E::Reconciled { generation: g },
-                E::Consume { commit_seq: g },
+                E::Consume {
+                    commit_seq: commit_seq.saturating_add(g),
+                },
             ]);
         }
         events
     }
-
-    /// Exhaustive-finite over every state shape, event shape and boundary
-    /// generation: total, terminal absorbs, generation monotone, fenced rows
-    /// never claimed, claims only from `Requested` at the row's generation,
-    /// and divergence refused.
     #[test]
     fn every_state_event_pair_keeps_the_step_laws() {
-        let mut checked = 0_usize;
-        for state in states() {
-            for generation in GENERATIONS {
-                for event in events() {
-                    let stepped = step(state, generation, event);
-                    checked = checked.saturating_add(1);
-                    if state.is_terminal() {
-                        assert_eq!(stepped, Err(OutboxRefusal::Terminal), "{state:?} {event:?}");
-                        continue;
-                    }
-                    if let Ok((_, next)) = stepped {
-                        assert!(next >= generation, "{state:?}@{generation} {event:?}");
-                    }
-                    if let OutboxState::ReconciliationRequired { fenced_at } = state
-                        && let OutboxEvent::Claim { .. } = event
-                    {
-                        assert_eq!(stepped, Err(OutboxRefusal::Fenced { fenced_at }));
-                    }
-                    if let OutboxEvent::Claim {
-                        generation: claimed,
-                    } = event
-                    {
-                        assert_eq!(
-                            stepped.is_ok(),
-                            state == OutboxState::Requested && claimed == generation,
-                            "{state:?}@{generation} {event:?}"
-                        );
-                    }
-                    if let OutboxEvent::Reissue {
-                        generation: next,
-                        same_payload,
-                    } = event
-                        && next == generation
-                    {
-                        let expected = if same_payload {
-                            Ok((state, generation))
-                        } else {
-                            Err(OutboxRefusal::PayloadDiverged)
-                        };
-                        assert_eq!(stepped, expected, "{state:?}@{generation} {event:?}");
+        Hegel::new(|tc| {
+            let mut gens = vec![0, 1, 2, 3, u64::MAX];
+            gens.push(tc.draw(gs::integers::<u64>()));
+            let attempts = tc.draw(gs::integers::<u32>());
+            let commit_seq = tc.draw(gs::integers::<u64>());
+            let (states, events) = (states(&gens, attempts), events(&gens, commit_seq));
+            let mut checked = 0_usize;
+            for &state in &states {
+                for &generation in &gens {
+                    for &event in &events {
+                        let stepped = step(state, generation, event);
+                        checked = checked.saturating_add(1);
+                        if state.is_terminal() {
+                            assert_eq!(
+                                stepped,
+                                Err(OutboxRefusal::Terminal),
+                                "{state:?} {event:?}"
+                            );
+                            continue;
+                        }
+                        if let Ok((_, next)) = stepped {
+                            assert!(next >= generation, "{state:?}@{generation} {event:?}");
+                        }
+                        if let OutboxState::ReconciliationRequired { fenced_at } = state
+                            && let OutboxEvent::Claim { .. } = event
+                        {
+                            assert_eq!(stepped, Err(OutboxRefusal::Fenced { fenced_at }));
+                        }
+                        if let OutboxEvent::Claim {
+                            generation: claimed,
+                        } = event
+                        {
+                            assert_eq!(
+                                stepped.is_ok(),
+                                state == OutboxState::Requested && claimed == generation,
+                                "{state:?}@{generation} {event:?}"
+                            );
+                        }
+                        if let OutboxEvent::Reissue {
+                            generation: next,
+                            same_payload,
+                        } = event
+                            && next == generation
+                        {
+                            let expected = if same_payload {
+                                Ok((state, generation))
+                            } else {
+                                Err(OutboxRefusal::PayloadDiverged)
+                            };
+                            assert_eq!(stepped, expected, "{state:?}@{generation} {event:?}");
+                        }
                     }
                 }
             }
-        }
-        assert_eq!(
-            Some(checked),
-            states()
-                .len()
-                .checked_mul(GENERATIONS.len())
-                .and_then(|pairs| pairs.checked_mul(events().len()))
-        );
+            assert_eq!(
+                Some(checked),
+                states
+                    .len()
+                    .checked_mul(gens.len())
+                    .and_then(|pairs| pairs.checked_mul(events.len()))
+            );
+        })
+        .settings(Settings::new().test_cases(8).database(None))
+        .run();
     }
-
-    /// What the exploration tracks beside the row: the generations a claim
-    /// succeeded at and the highest generation a restore fenced.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
     struct World {
         state: OutboxState,
@@ -710,14 +714,13 @@ mod tests {
         claimed: BTreeSet<u64>,
         fence: Option<u64>,
     }
-
-    /// Bounded breadth-first exploration of every reachable row from a first
-    /// enqueue, over generations 0..=3: a generation is claimed at most once
-    /// (`ExecOnce` for a deduplicating provider), a fenced generation is
-    /// never claimed, and a claimed generation never returns to `Requested`.
     #[test]
     fn reachable_rows_claim_each_generation_at_most_once_and_never_behind_a_fence() {
-        let bounded: Vec<OutboxEvent> = events()
+        Hegel::new(|tc| {
+        let base = tc.draw(gs::integers::<u64>().max_value(u64::MAX.saturating_sub(8)));
+        let gens: Vec<u64> = (0..=3).map(|g| base.saturating_add(g)).collect();
+        let top = base.saturating_add(3);
+        let bounded: Vec<OutboxEvent> = events(&gens, 0)
             .into_iter()
             .filter(|event| match *event {
                 OutboxEvent::Reissue { generation, .. }
@@ -727,14 +730,14 @@ mod tests {
                 | OutboxEvent::Reconciled { generation }
                 | OutboxEvent::Restored {
                     generation_at_restore: generation,
-                } => generation <= 3,
-                OutboxEvent::Consume { commit_seq } => commit_seq <= 1,
+                } => generation <= top,
+                OutboxEvent::Consume { commit_seq } => commit_seq <= base.saturating_add(1),
                 OutboxEvent::CrashSeen | OutboxEvent::Compensation { .. } => true,
             })
             .collect();
         let start = World {
-            state: enqueued(0).0,
-            generation: enqueued(0).1,
+            state: enqueued(base).0,
+            generation: enqueued(base).1,
             claimed: BTreeSet::new(),
             fence: None,
         };
@@ -778,26 +781,30 @@ mod tests {
             seen.iter()
                 .any(|w| matches!(w.state, OutboxState::Consumed { .. }))
         );
+        })
+        .settings(Settings::new().test_cases(4).database(None))
+        .run();
     }
-
     #[test]
     fn the_operation_key_ignores_generation_and_separates_cells_and_commands() {
-        let cell = CellId::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
-        let other = CellId::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
-        let cmd = CommandId("charge/42".to_owned());
-        let key = OperationKey::derive(&cell, &cmd).unwrap();
-        assert_eq!(key, OperationKey::derive(&cell, &cmd).unwrap());
-        assert_ne!(key, OperationKey::derive(&other, &cmd).unwrap());
-        assert_ne!(
-            key,
-            OperationKey::derive(&cell, &CommandId("charge/43".to_owned())).unwrap()
-        );
-        assert_eq!(
-            (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
-            (Some(key), 64)
-        );
-        for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
-            assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
-        }
+        norn_testkit::finite::check_property(0..=32, |number| {
+            let cell = CellId::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
+            let other = CellId::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
+            let cmd = CommandId(format!("charge/{number}"));
+            let key = OperationKey::derive(&cell, &cmd).unwrap();
+            assert_eq!(key, OperationKey::derive(&cell, &cmd).unwrap());
+            assert_ne!(key, OperationKey::derive(&other, &cmd).unwrap());
+            assert_ne!(
+                key,
+                OperationKey::derive(&cell, &CommandId("charge/43".to_owned())).unwrap()
+            );
+            assert_eq!(
+                (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
+                (Some(key), 64)
+            );
+            for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
+                assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
+            }
+        });
     }
 }

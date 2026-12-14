@@ -102,9 +102,9 @@ fn step_variants_schema() -> Vec<Value> {
             "quarantined": {"type":"boolean"}, "findingCount": {"type":"integer", "minimum":0}}
     }));
     variants.push(json!({
-        "type":"object","additionalProperties":false,"required":["op","expr","holds"],
+        "type":"object","additionalProperties":false,"required":["op","program","holds"],
         "properties":{"op":{"const":"assert_invariant"},"type":{"type":"string"},
-            "expr":{"type":"string"},"holds":{"type":"boolean"}}
+            "program":crate::explore_mcp::predicate_schema(),"holds":{"type":"boolean"}}
     }));
     variants.push(connector_fault_step_schema());
     let question = step_schema(

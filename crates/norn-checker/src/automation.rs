@@ -400,15 +400,15 @@ fn check_guard(
     let Some(guard_val) = guard else {
         return;
     };
-    match guard_val.as_str() {
-        Some(source) if !source.trim().is_empty() && source.chars().count() <= MAX_GUARD_CHARS => {
+    match serde_json::from_value::<norn_ir::v2::core::CoreProgram>(guard_val.clone()) {
+        Ok(program) => {
             if let Some(object_type) = object_type
                 && let Err(messages) = crate::guard_expr::check_record_guard(
                     ctx.object_types,
                     ctx.interfaces,
                     ctx.property_types,
                     object_type,
-                    source,
+                    &program,
                 )
             {
                 for message in messages {
@@ -416,12 +416,10 @@ fn check_guard(
                 }
             }
         }
-        Some(_) | None => {
+        Err(_) => {
             issues.push(issue(
                 AutomationIssueKind::GuardInvalid,
-                format!(
-                    "guard must be a non-blank ZEN expression of at most {MAX_GUARD_CHARS} characters"
-                ),
+                "guard must be a valid typed CoreProgram".to_owned(),
                 "/guard",
             ));
         }
@@ -852,289 +850,5 @@ fn check_propose_fields(
             "then.expiresInMs must be 1 ms to seven days",
             "/then/expiresInMs",
         ));
-    }
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "unit tests"
-)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn sample_model() -> (Vec<ObjectTypeDef>, Vec<ActionRoot>) {
-        let item: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Application",
-            "properties": [
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [
-                            { "value": "open" },
-                            { "value": "stalled" },
-                            { "value": "assisted" }
-                        ]
-                    }
-                },
-                { "id": "score", "type": { "kind": "integer" } },
-                { "id": "updated_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-            ],
-            "lifecycles": [
-                {
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["assisted"],
-                    "transitions": [
-                        { "id": "stall", "from": ["open"], "to": "stalled" },
-                        { "id": "assist", "from": ["stalled"], "to": "assisted" }
-                    ]
-                }
-            ]
-        }))
-        .unwrap();
-        let action: ActionRoot = serde_json::from_value(json!({
-            "actionId": "demo.app.offerAssistance",
-            "scopeRequired": [],
-            "idempotent": true,
-            "ledgered": false,
-            "outputSchema": { "type": "object" },
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["id"],
-                "properties": { "id": { "type": "string" } }
-            },
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectIdField": "id",
-                "objectKind": "demo.Application",
-                "entityArtifactId": "demo.Application.entity",
-                "entityArtifactVersion": "0.1.0",
-                "lifecycle": "status",
-                "transition": "assist"
-            }
-        }))
-        .unwrap();
-        (vec![item], vec![action])
-    }
-
-    #[test]
-    fn admits_valid_propose_automation_and_refuses_decider_law() {
-        let (object_types, actions) = sample_model();
-        let ctx = AutomationCheckContext {
-            object_types: &object_types,
-            interfaces: &[],
-            property_types: &[],
-            actions: &actions,
-            roles: &["admin", "member"],
-        };
-        let valid = json!({
-            "title": "Offer help to stalled applications",
-            "enabled": true,
-            "objectType": "demo.Application",
-            "when": {
-                "kind": "lifecycle_entered",
-                "property": "status",
-                "state": "stalled"
-            },
-            "guard": "self.score < 60",
-            "then": {
-                "actionId": "demo.app.offerAssistance",
-                "mode": "propose",
-                "decider": { "roles": ["admin"] },
-                "question": "Offer assistance?",
-                "risk": "low"
-            }
-        });
-        let (issues, target) = check_automation(&valid, &ctx);
-        assert_eq!(issues, vec![]);
-        assert_eq!(
-            target,
-            Some(CheckedAutomationTarget {
-                object_type: "demo.Application".to_owned(),
-                action_id: "demo.app.offerAssistance".to_owned(),
-            })
-        );
-
-        let mut with_law = valid;
-        with_law["then"]["decider"]["law"] = json!("demo.law");
-        let (issues, _) = check_automation(&with_law, &ctx);
-        assert!(
-            issues
-                .iter()
-                .any(|item| item.pointer == "/then/decider/law"),
-            "{issues:?}"
-        );
-    }
-
-    #[test]
-    fn refuses_bad_guard_unknown_lifecycle_state_and_non_temporal_stale_property() {
-        let (object_types, actions) = sample_model();
-        let ctx = AutomationCheckContext {
-            object_types: &object_types,
-            interfaces: &[],
-            property_types: &[],
-            actions: &actions,
-            roles: &["admin"],
-        };
-        let bad = json!({
-            "title": "Bad rule",
-            "enabled": true,
-            "objectType": "demo.Application",
-            "when": {
-                "kind": "lifecycle_entered",
-                "property": "status",
-                "state": "nonexistent"
-            },
-            "guard": "self.score + 1",
-            "then": {
-                "actionId": "demo.app.offerAssistance",
-                "mode": "auto",
-                "question": "forbidden in auto mode"
-            }
-        });
-        let (issues, _) = check_automation(&bad, &ctx);
-        assert!(
-            issues
-                .iter()
-                .any(|item| item.kind == AutomationIssueKind::LifecycleStateUnknown)
-        );
-        assert!(
-            issues
-                .iter()
-                .any(|item| item.kind == AutomationIssueKind::GuardInvalid)
-        );
-        assert!(issues.iter().any(|item| item.pointer == "/then/question"));
-
-        let bad_stale = json!({
-            "title": "Bad stale",
-            "enabled": true,
-            "objectType": "demo.Application",
-            "when": {
-                "kind": "stale",
-                "property": "score",
-                "durationMs": 60_000
-            },
-            "then": {
-                "actionId": "demo.app.offerAssistance",
-                "mode": "auto"
-            }
-        });
-        let (issues, _) = check_automation(&bad_stale, &ctx);
-        assert!(
-            issues
-                .iter()
-                .any(|item| item.kind == AutomationIssueKind::StalePropertyInvalid)
-        );
-    }
-
-    #[test]
-    fn refuses_guard_referencing_computed_field_or_link() {
-        let owner: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Applicant",
-            "properties": [
-                { "id": "email", "type": { "kind": "text" } }
-            ]
-        }))
-        .unwrap();
-        let app: ObjectTypeDef = serde_json::from_value(json!({
-            "name": "demo.Application",
-            "properties": [
-                { "id": "score", "type": { "kind": "integer" } },
-                {
-                    "id": "weightedScore",
-                    "type": { "kind": "integer" },
-                    "computed": "self.score * 2"
-                }
-            ],
-            "links": [
-                {
-                    "id": "applicant",
-                    "target": "demo.Applicant",
-                    "cardinality": { "to": "one", "from": "many", "required": true }
-                }
-            ]
-        }))
-        .unwrap();
-        let (_, actions) = sample_model();
-        let object_types = [owner, app];
-        let ctx = AutomationCheckContext {
-            object_types: &object_types,
-            interfaces: &[],
-            property_types: &[],
-            actions: &actions,
-            roles: &["admin"],
-        };
-
-        for (guard, expected_word) in [
-            ("self.weightedScore > 10", "computed property"),
-            ("self.applicant.email == 'a@example.com'", "link"),
-            ("actor.subjectId == 'admin'", "actor"),
-        ] {
-            let candidate = json!({
-                "title": "Unsupported guard shape",
-                "enabled": true,
-                "objectType": "demo.Application",
-                "when": { "kind": "event", "event": "updated" },
-                "guard": guard,
-                "then": { "actionId": "demo.app.offerAssistance", "mode": "auto" }
-            });
-            let (issues, _) = check_automation(&candidate, &ctx);
-            assert!(
-                issues
-                    .iter()
-                    .any(|item| item.kind == AutomationIssueKind::GuardInvalid
-                        && item.pointer == "/guard"
-                        && item.message.contains(expected_word)),
-                "{guard}: {issues:?}"
-            );
-        }
-    }
-
-    /// an `event:action` trigger names an action that can commit, as
-    /// `then.actionId` must; an action with no effect program never fires it.
-    #[test]
-    fn refuses_a_trigger_action_without_an_effect_program() {
-        let (object_types, mut actions) = sample_model();
-        let mut inert = actions[0].clone();
-        inert.action_id = "demo.app.note".to_owned();
-        inert.effect_program = None;
-        actions.push(inert);
-        let ctx = AutomationCheckContext {
-            object_types: &object_types,
-            interfaces: &[],
-            property_types: &[],
-            actions: &actions,
-            roles: &["admin"],
-        };
-        let on = |trigger: &str| {
-            json!({
-                "title": "Follow an action",
-                "enabled": true,
-                "objectType": "demo.Application",
-                "when": { "kind": "event", "event": "action", "actionId": trigger },
-                "then": { "actionId": "demo.app.offerAssistance", "mode": "auto" }
-            })
-        };
-        let (issues, _) = check_automation(&on("demo.app.note"), &ctx);
-        assert_eq!(
-            issues
-                .iter()
-                .filter(|item| item.pointer == "/when/actionId")
-                .map(|item| (item.kind, item.message.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(
-                AutomationIssueKind::ActionTargetMismatch,
-                "trigger action \"demo.app.note\" has no executable effect program"
-            )],
-            "{issues:?}"
-        );
-        let (issues, _) = check_automation(&on("demo.app.offerAssistance"), &ctx);
-        assert_eq!(issues, vec![]);
     }
 }

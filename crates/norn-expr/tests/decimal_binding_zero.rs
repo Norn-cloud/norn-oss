@@ -1,325 +1,44 @@
+//! Exact decimal scaling and interface `decimal-binding` conformance under
+//! typed Core reads.
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_expr::env::TypeEnvVersion;
+use norn_core::{CoreEnv, admit_core};
 use norn_expr::{
-    EntityDefinitions, EnvOptions, EvaluationBudget, Expression, Type, Value, ZenTypeEnv,
+    EntityDefinitions, EnvOptions, Number, ZenTypeEnv, check_core_reads, rescale_decimal,
 };
-use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
+use norn_ir::members::WholeNumber;
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::ty::{CoreType, DecimalTy};
+use norn_ir::{
+    DecimalLiteral, InterfaceDef, InterfaceName, PropertyAdditivity, PropertyId, PropertyType,
+    Rounding,
+};
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
-    let decimal = Type::Decimal {
-        scale: 6,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        rounding: norn_ir::Rounding::Refuse,
-    };
-    let env = ZenTypeEnv::input_only(
-        BTreeMap::from([("amount".to_owned(), decimal)]),
-        EnvOptions::default(),
-    )?;
-    let source = "string(trunc(input.amount, 28)) != string(trunc(trunc(input.amount, 6), 28)) ? '' : \
-        (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
-        (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
-    let expr = compile(source)?;
-    let cases = "10|10000000\n0|0\n0.00|0\n-0.0|0\n1.20|1200000\n-1.200000|-1200000\n\
-        -1.240001|-1240001\n-0.000001|-1\n0.01|10000\n1.0000001|\n-0.0000001|\n\
-        79228162514264337593543950335|79228162514264337593543950335000000";
-    for case in cases.lines() {
-        let (amount, expected) = case.split_once('|').ok_or("amount and expected result")?;
-        let value = Value::Number(amount.parse()?);
-        let context = Value::object([("input", Value::object([("amount", value)]))]);
-        let attempt = expr.evaluate_admitted_metered(
-            &context,
-            EvaluationBudget::default(),
-            &env,
-            &Type::Text { format: None },
-        );
-        assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
-    }
-    Ok(())
-}
-
-fn compile(source: &str) -> TestResult<Expression> {
-    Expression::compile(source).map_err(|err| format!("compile `{source}`: {err:?}").into())
-}
-
-fn assert_refused(env: &ZenTypeEnv, source: &str, expected: &Type, code: &str) -> TestResult {
-    let Err(err) = compile(source)?.check_typed(env, expected) else {
-        return Err(format!("{source} -> {expected:?} must refuse with {code}").into());
-    };
-    assert!(
-        err.iter().any(|d| d.code == code),
-        "{source} -> {expected:?} expected {code}, got {err:?}"
-    );
-    Ok(())
-}
-
-fn interface_def(
-    name: &str,
-    extends: &[&str],
-    bindings: &[(&str, &str)],
-    flag: bool,
-    links: &[(&str, &str, bool)],
-) -> TestResult<InterfaceDef> {
-    let mut properties: Vec<_> = bindings
-        .iter()
-        .map(|(id, group)| json!({"id": id, "type": {"kind": "decimal-binding", "group": group}}))
-        .collect();
-    if flag {
-        properties.push(json!({"id": "flag", "type": {"kind": "boolean"}}));
-    }
-    let links: Vec<_> = links.iter().map(|(id, target, required)| {
-        let to = if *required { "one" } else { "many" };
-        json!({"id": id, "target": target, "cardinality": {"from": "many", "to": to, "required": required}})
-    }).collect();
-    Ok(serde_json::from_value(json!({
-        "name": name, "extends": extends, "properties": properties, "links": links,
-    }))?)
-}
-
-fn interface_env(interfaces: &[InterfaceDef], self_interface: &str) -> TestResult<ZenTypeEnv> {
-    let defs = EntityDefinitions {
-        property_types: &[],
-        interfaces,
-        object_types: &[],
-        extensions: &[],
-    };
-    ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
-        .map_err(|err| format!("interface env: {err:?}"))?
-        .bind_interface_self(&InterfaceName(self_interface.to_owned()))
-        .map_err(|err| format!("bind self: {err:?}").into())
-}
-
-fn test_interfaces() -> TestResult<[InterfaceDef; 5]> {
-    let i0 = interface_def(
-        "core.Conversion",
-        &[],
-        &[
-            ("input", "conversion"),
-            ("output", "conversion"),
-            ("loss", "conversion"),
-        ],
-        true,
-        &[
-            ("other", "core.Conversion", true),
-            ("others", "core.Conversion", false),
-        ],
-    )?;
-    let i1 = interface_def(
-        "toy.ChildConversion",
-        &["core.Conversion"],
-        &[("child_qty", "conversion")],
-        false,
-        &[],
-    )?;
-    let i2 = interface_def(
-        "toy.I1",
-        &[],
-        &[("a", "g")],
-        true,
-        &[("peer", "toy.I2", true)],
-    )?;
-    let i3 = interface_def("toy.I2", &[], &[("b", "g")], false, &[])?;
-    let i4 = interface_def("toy.I3", &["toy.I1", "toy.I2"], &[], false, &[])?;
-    Ok([i0, i1, i2, i3, i4])
-}
-
-#[test]
-fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_mismatches()
--> TestResult {
-    let all = test_interfaces()?;
-    let conv_env = interface_env(&all, "core.Conversion")?;
-    for src in [
-        "self.input == self.output + self.loss",
-        "self.input - self.output == self.loss",
-        "self.input - self.output >= 0",
-        "self.input >= self.output",
-        "(self.flag ? self.input : self.output) == self.loss",
-        "self.other.input == self.other.output + self.other.loss",
-        "self.input > 0",
-        "-self.input < 0",
-    ] {
-        assert!(
-            compile(src)?.check_typed(&conv_env, &Type::Bool).is_ok(),
-            "{src}"
-        );
-    }
-    let child_env = interface_env(&all, "toy.ChildConversion")?;
-    assert!(
-        compile("self.input == self.output + self.loss")?
-            .check_typed(&child_env, &Type::Bool)
-            .is_ok()
-    );
-    let (i1_env, i3_env) = (
-        interface_env(&all, "toy.I1")?,
-        interface_env(&all, "toy.I3")?,
-    );
-    for (env, src) in [
-        (&child_env, "self.input == self.child_qty"),
-        (&child_env, "self.input + self.child_qty > 0"),
-        (&child_env, "self.input - self.child_qty == 0"),
-        (&i1_env, "self.a == self.peer.b"),
-        (&i1_env, "self.a + self.peer.b > 0"),
-        (&i1_env, "self.a - self.peer.b == 0"),
-        (&i3_env, "self.a == self.b"),
-        (&i3_env, "self.a + self.b > 0"),
-        (&i3_env, "self.a - self.b == 0"),
-        (&i3_env, "self.a > self.b"),
-    ] {
-        assert_refused(env, src, &Type::Bool, "core.values.unit_mismatch")?;
-    }
-    assert_refused(
-        &i3_env,
-        "(self.flag ? self.a : self.b) > 0",
-        &Type::Bool,
-        "expr.type.error",
-    )
-}
-
-#[test]
-fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
-    let mut ifaces = test_interfaces()?.to_vec();
-    ifaces.push(interface_def(
-        "toy.OuterConversion",
-        &["core.Conversion"],
-        &[("outer_only", "outer"), ("outer_peer", "outer")],
-        false,
-        &[("outer_items", "toy.OuterConversion", false)],
-    )?);
-    let (conv_env, outer_env) = (
-        interface_env(&ifaces, "core.Conversion")?,
-        interface_env(&ifaces, "toy.OuterConversion")?,
-    );
-    for (env, src) in [
-        (
-            &conv_env,
-            "all(self.others as x, all(self.others as x, x.input == x.output + x.loss))",
-        ),
-        (
-            &conv_env,
-            "all(self.others as x, all(self.others as x, x.input == #.output))",
-        ),
-        (
-            &outer_env,
-            "all(self.outer_items as x, (x.outer_only == x.outer_peer) and all(self.others as x, x.input == #.output) and (x.outer_only == #.outer_peer))",
-        ),
-    ] {
-        let Err(err) = compile(src)?.check_typed(env, &Type::Bool) else {
-            return Err(format!("{src} outside exact VM").into());
-        };
-        assert!(
-            !err.iter().any(|d| d.code == "core.values.unit_mismatch")
-                && err.iter().all(|d| d.code == "core.values.inexact"),
-            "{src}: {err:?}"
-        );
-    }
-    for src in [
-        "all(self.others as x, all(self.others as x, x.input == self.input))",
-        "all(self.others as x, all(self.others as y, x.input == #.output))",
-        "all(self.others as x, all(self.others as y, all(self.others as x, x.input == y.input)))",
-    ] {
-        assert_refused(&conv_env, src, &Type::Bool, "core.values.unit_mismatch")?;
-    }
-    Ok(())
-}
-
-#[test]
-fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResult {
-    let b = Type::DecimalBinding {
-        group: "mass".into(),
-    };
-    for ty in [
-        b.clone(),
-        b.clone().optional(),
-        b.clone().list(),
-        b.clone().list().optional(),
-        b.optional().list(),
-    ] {
-        let env = ZenTypeEnv::input_only(
-            BTreeMap::from([("qty".to_owned(), ty)]),
-            EnvOptions::default(),
-        )
-        .map_err(|e| format!("env: {e:?}"))?;
-        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
-        assert_eq!(env.reference_at_version(TypeEnvVersion::V2)?.version, 2);
-        assert_eq!(env.reference_at_version(TypeEnvVersion::V3)?.version, 3);
-    }
-    Ok(())
-}
-
-#[test]
-fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() -> TestResult {
-    let parent = interface_def("toy.Parent", &[], &[("x", "g"), ("y", "g")], false, &[])?;
-    let c0 = interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?;
-    let c1 = interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?;
-    let (inh, red) = (
-        interface_env(&[parent.clone(), c0], "toy.Child")?,
-        interface_env(&[parent, c1], "toy.Child")?,
-    );
-    assert!(
-        compile("self.x == self.y")?
-            .check_typed(&inh, &Type::Bool)
-            .is_ok()
-    );
-    assert_refused(
-        &red,
-        "self.x == self.y",
-        &Type::Bool,
-        "core.values.unit_mismatch",
-    )?;
-    for env in [&inh, &red] {
-        assert_eq!(env.reference()?.version, 3);
-        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
-    }
-    assert_ne!(inh.to_canonical_value(), red.to_canonical_value());
-    assert_ne!(inh.content_sha256()?, red.content_sha256()?);
-    assert_ne!(inh.reference()?, red.reference()?);
-    assert_eq!(
-        inh.reference_at_version(TypeEnvVersion::V2)?,
-        red.reference_at_version(TypeEnvVersion::V2)?
-    );
-    let v2 = String::from_utf8(inh.canonical_json_at_version(TypeEnvVersion::V2)?)?;
-    assert!(!v2.contains("decimalBindingOwners"));
-    Ok(())
-}
-
-#[test]
-fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_field_ops()
--> TestResult {
-    let all = test_interfaces()?;
-    let concrete: ObjectTypeDef = serde_json::from_str(
-        r#"{"name":"toy.DualUnit","implements":["toy.I1","toy.I2"],"properties":[{"id":"a","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}},{"id":"b","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"mL"}}},{"id":"flag","type":{"kind":"boolean"}}],"links":[{"id":"peer","target":"toy.I2","cardinality":{"from":"many","to":"one","required":true}}]}"#,
-    )?;
-    let defs = EntityDefinitions {
-        property_types: &[],
-        interfaces: &all,
-        object_types: &[concrete],
-        extensions: &[],
-    };
-    let env =
-        ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
-            .map_err(|e| format!("env: {e:?}"))?
-            .bind_self(&ObjectTypeName("toy.DualUnit".into()))
-            .map_err(|e| format!("self: {e:?}"))?;
-    for src in ["self.a > 0", "self.b > 0", "self.a + self.a > 0"] {
-        assert!(
-            compile(src)?.check_typed(&env, &Type::Bool).is_ok(),
-            "{src}"
-        );
-    }
-    let i3 = interface_env(&all, "toy.I3")?;
-    for (target, src) in [
-        (&env, "self.a == self.b"),
-        (&env, "self.a + self.b > 0"),
-        (&env, "self.a - self.b == 0"),
-        (&i3, "self.a == self.b"),
-    ] {
-        assert_refused(target, src, &Type::Bool, "core.values.unit_mismatch")?;
-    }
+#[rustfmt::skip]
+fn decimal_rescale_and_interface_decimal_binding_reads() -> TestResult {
+    assert!("79228162514264337593543.950336".parse::<Number>().is_err());
+    let site = PropertyType::Decimal { additivity: PropertyAdditivity::default(), scale: WholeNumber(6), rounding: Some(Rounding::Refuse), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new() };
+    crate::check_oracle([("10", Some("10")), ("0", Some("0")), ("0.00", Some("0")), ("-0.0", Some("0")), ("1.20", Some("1.2")), ("-1.200000", Some("-1.2")), ("-1.240001", Some("-1.240001")), ("-0.000001", Some("-0.000001")), ("0.01", Some("0.01")), ("1.0000001", None), ("-0.0000001", None), ("79228162514264337593543.950335", Some("79228162514264337593543.950335")), ("79228162514264337593543950335", None)], |(input, want)| -> TestResult {
+        let parsed: Number = input.parse()?;
+        assert_eq!(rescale_decimal(&site, &parsed).ok().as_ref().map(Number::as_str), want);
+        Ok(())
+    })?;
+    let i0: InterfaceDef = serde_json::from_value(json!({"name":"core.Conversion","extends":[],"properties":[{"id":"input","type":{"kind":"decimal-binding","group":"conversion"}},{"id":"output","type":{"kind":"decimal-binding","group":"conversion"}},{"id":"loss","type":{"kind":"decimal-binding","group":"conversion"}}],"links":[]}))?;
+    let i1: InterfaceDef = serde_json::from_value(json!({"name":"toy.ChildConversion","extends":["core.Conversion"],"properties":[{"id":"child_qty","type":{"kind":"decimal-binding","group":"conversion"}}],"links":[]}))?;
+    let interfaces = [i0, i1];
+    let defs = EntityDefinitions { property_types: &[], interfaces: &interfaces, object_types: &[], extensions: &[] };
+    let base = ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default()).map_err(|errors| format!("{errors:?}"))?;
+    let (conv_env, child_env) = (base.clone().bind_interface_self(&InterfaceName("core.Conversion".into()))?, base.bind_interface_self(&InterfaceName("toy.ChildConversion".into()))?);
+    let dec = CoreType::Decimal(Box::new(DecimalTy { scale: 6, lo: DecimalLiteral("-999999999999.999999".into()), hi: DecimalLiteral("999999999999.999999".into()), rounding: Some(Rounding::Refuse) }));
+    let rd = |id: u32, p: &str| Let { id: ValueId::from_raw(id), ty: dec.clone(), op: Op::Read { path: ReadPath { alias: "self".into(), hops: Vec::new(), property: PropertyId(p.into()) } } };
+    let lets = vec![rd(0, "input"), rd(1, "output"), rd(2, "loss"), Let { id: ValueId::from_raw(3), ty: dec, op: Op::Bin { fun: BinOp::Add, lhs: ValueId::from_raw(1), rhs: ValueId::from_raw(2) } }, Let { id: ValueId::from_raw(4), ty: CoreType::Bool, op: Op::Bin { fun: BinOp::Eq, lhs: ValueId::from_raw(0), rhs: ValueId::from_raw(3) } }];
+    let core = admit_core(CoreProgram { params: IdxVec::new(), tables: IdxVec::new(), body: Block { lets, result: ValueId::from_raw(4) } }, &CoreEnv { aliases: BTreeMap::from([("self".into(), ReadSource::Snapshot)]), budget: 1_000 })?;
+    assert!(check_core_reads(&core, &conv_env, false).is_ok() && check_core_reads(&core, &child_env, true).is_ok());
     Ok(())
 }

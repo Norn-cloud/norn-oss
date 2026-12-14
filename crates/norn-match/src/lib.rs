@@ -11,7 +11,7 @@
 //! - [`check_exhaustiveness`]: Maranget usefulness of the unguarded arms; a
 //!   guarded arm covers nothing. Missing rows are concrete and replayable.
 //! - [`find_unreachable`]: arms the earlier unguarded arms cover.
-//! - [`find_overlaps`]: arm pairs some value matches both of.
+//! - [`find_overlaps`]: pairs of arms that match at least one common value.
 //! - [`analyze_match`]: all three under one step budget, as a
 //!   [`norn_ir::v2::matching::MatchReport`].
 //!

@@ -1,8 +1,7 @@
 //! `norn-checker`: shared contract/lifecycle diagnostics.
 //!
-//! Ring 0 — pure, portable semantic core; see `AGENTS.md` for the allowed and
-//! forbidden dependencies. `norn-ir` holds the typed IR; every check over it
-//! lives here (SKELETON.md: "`validate_*` functions move to `norn-checker`").
+//! Ring 0 is pure, portable and synchronous. See the boundary registry for dependencies.
+//! `norn-ir` holds the typed IR and this crate owns admission checks.
 //!
 //! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),
@@ -30,11 +29,15 @@ pub mod automation;
 pub mod cardinality;
 pub mod classification;
 pub mod codes;
+pub mod completeness;
 mod concept_roles;
 pub mod connector_path;
 pub mod consistency;
 pub mod consumption;
+pub(crate) mod core_expr;
 pub mod core_preservation;
+/// Data-path lockfile and monotone-widening semantic delta gate (`#409`).
+pub mod data_path_lock;
 pub mod decision_links;
 mod defined_concepts;
 pub mod definition_catalog;
@@ -71,8 +74,11 @@ mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
 pub mod labels;
+pub(crate) mod law_core;
 mod law_settings;
 pub mod layout;
+/// Typed Core admission and facts for lifecycle transition guards.
+pub mod lifecycle_guard;
 pub mod lifecycle_soundness;
 pub mod lifecycle_writes;
 pub mod lifecycles;
@@ -139,6 +145,10 @@ pub use artifact_set::{
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use core_preservation::check_core_preservation_set;
+pub use data_path_lock::{
+    DATA_PATH_LOCK_FORMAT, DATA_PATH_LOCK_REVIEW_REQUIRED, DataPathDelta, DataPathEntry,
+    DataPathLockfile, DeltaVerdict, derive_data_path_lockfile, diff_data_path_lockfiles,
+};
 pub use definitions_diff::{
     AdditivityChange, DefinitionDiff, DefinitionId, Narrowing, diff_definition_sets,
 };
@@ -321,4 +331,22 @@ pub mod execution_profile;
 #[must_use]
 pub fn is_canonical_timestamp(text: &str) -> bool {
     norn_expr::temporal::canonical_timestamp(text).is_ok()
+}
+
+#[cfg(test)]
+pub(crate) fn hegel(cases: u64, test: impl FnMut(norn_testkit::hegel::TestCase)) {
+    use norn_testkit::hegel::{Hegel, Settings};
+    let settings = Settings::new().test_cases(cases).derandomize(true);
+    let settings = settings.database(None);
+    Hegel::new(test).settings(settings).run();
+}
+
+#[cfg(test)]
+pub(crate) fn ints<T: norn_testkit::hegel::generators::Integer>(
+    lo: T,
+    hi: T,
+) -> norn_testkit::hegel::generators::IntegerGenerator<T> {
+    norn_testkit::hegel::generators::integers()
+        .min_value(lo)
+        .max_value(hi)
 }

@@ -85,7 +85,31 @@
         ],
         "links": [
           {
-            "key": "input.ledger_ref",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "ledger_ref"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "ledger_entry",
             "targetMap": "ledger_entry"
           }
@@ -93,74 +117,496 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.name"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "name"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "doc_number",
-            "value": "input.doc_number"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "doc_number"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "kind",
-            "value": "input.kind"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "kind"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "expense_report",
+                        "invoice",
+                        "receipt"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "vendor",
-            "value": "input.vendor"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "vendor"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "issued_on",
-            "value": "input.issued_on"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "issued_on"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "date"
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "input.currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "USD"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "total",
-            "value": "input.total"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "total"
+                      }
+                    },
+                    "ty": {
+                      "hi": "792281625142643375935439503.35",
+                      "kind": "decimal",
+                      "lo": "-792281625142643375935439503.35",
+                      "scale": 2
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "line_count",
-            "value": "input.line_count"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "line_count"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "document_uri",
-            "value": "input.document_uri"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "document_uri"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "document_digest",
-            "value": "input.document_digest"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "document_digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "media_type",
-            "value": "input.media_type"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "media_type"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "extractor",
-            "value": "input.extractor"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "extractor"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "extractor_version",
-            "value": "input.extractor_version"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "extractor_version"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "correction_reason",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "corrected_by",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "correction_evidence",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Scanned Document"
         },
-        "sourceRecord": "'synthetic-scans/demo/' + input.name",
-        "subject": "input.name",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "synthetic-scans/demo/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 21
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65557
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "docs.ScannedDocument.entity",
           "interface": "docs.SourceDocument.interface"
@@ -171,34 +617,232 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.name"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "name"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "entry_number",
-            "value": "input.entry_number"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "entry_number"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "account_code",
-            "value": "input.account_code"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "account_code"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "input.currency"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "currency"
+                      }
+                    },
+                    "ty": {
+                      "kind": "enum",
+                      "values": [
+                        "USD"
+                      ]
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "amount",
-            "value": "input.amount"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "792281625142643375935439503.35",
+                      "kind": "decimal",
+                      "lo": "-792281625142643375935439503.35",
+                      "scale": 2
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "posted_on",
-            "value": "input.posted_on"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "posted_on"
+                      }
+                    },
+                    "ty": {
+                      "kind": "date"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
           "dataset": "Journal Entry"
         },
-        "sourceRecord": "'synthetic-scans/ledger/' + input.entry_number",
-        "subject": "input.name",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "synthetic-scans/ledger/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 23
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "entry_number"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65559
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "docs.LedgerEntry.entity",
           "interface": "docs.BookedEntry.interface"
@@ -209,12 +853,54 @@
         "lifecycles": [
           {
             "property": "review",
-            "state": "'extracted'"
+            "state": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "extracted"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 9
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "links": [
           {
-            "key": "input.parent",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "parent"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "document",
             "targetMap": "document"
           }
@@ -222,39 +908,237 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.name"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "name"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "document_id",
-            "value": "input.parent"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "parent"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "line_no",
-            "value": "input.line_no"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "line_no"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "description",
-            "value": "input.description"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "description"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "currency",
-            "value": "'USD'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "text",
+                        "value": "USD"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 3
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "amount",
-            "value": "input.amount"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "amount"
+                      }
+                    },
+                    "ty": {
+                      "hi": "792281625142643375935439503.35",
+                      "kind": "decimal",
+                      "lo": "-792281625142643375935439503.35",
+                      "scale": 2
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "correction_reason",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "corrected_by",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "correction_evidence",
-            "value": "null"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "const",
+                      "value": {
+                        "kind": "none"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 0
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
@@ -264,8 +1148,77 @@
             "field": "lines"
           }
         },
-        "sourceRecord": "'synthetic-scans/demo/' + input.name",
-        "subject": "input.name",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "synthetic-scans/demo/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 21
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65557
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "docs.DocumentLine.entity",
           "interface": "docs.SourceDocumentLine.interface"
@@ -275,7 +1228,28 @@
         "id": "evidence",
         "links": [
           {
-            "key": "input.parent",
+            "key": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "parent"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            },
             "link": "of",
             "targetMap": "document"
           }
@@ -283,67 +1257,572 @@
         "properties": [
           {
             "property": "id",
-            "value": "input.name"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "name"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "subject_property",
-            "value": "input.row == null ? input.field : 'amount'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "row"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "arg": 1,
+                      "fun": "not",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "cond": 2,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "text",
+                                "value": "amount"
+                              }
+                            },
+                            "ty": {
+                              "kind": "text",
+                              "maxBytes": 6
+                            }
+                          }
+                        ],
+                        "result": 4
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "read",
+                              "path": {
+                                "alias": "input",
+                                "property": "field"
+                              }
+                            },
+                            "ty": {
+                              "kind": "text",
+                              "maxBytes": 65536
+                            }
+                          }
+                        ],
+                        "result": 3
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 5
+              },
+              "params": []
+            }
           },
           {
             "property": "subject_type",
-            "value": "input.row == null ? null : 'docs.DocumentLine'"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "row"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  },
+                  {
+                    "id": 1,
+                    "op": {
+                      "arg": 0,
+                      "fun": "is-some",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 2,
+                    "op": {
+                      "arg": 1,
+                      "fun": "not",
+                      "kind": "un"
+                    },
+                    "ty": {
+                      "kind": "bool"
+                    }
+                  },
+                  {
+                    "id": 5,
+                    "op": {
+                      "cond": 2,
+                      "kind": "if",
+                      "otherwise": {
+                        "lets": [
+                          {
+                            "id": 4,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "text",
+                                "value": "docs.DocumentLine"
+                              }
+                            },
+                            "ty": {
+                              "kind": "text",
+                              "maxBytes": 17
+                            }
+                          }
+                        ],
+                        "result": 4
+                      },
+                      "then": {
+                        "lets": [
+                          {
+                            "id": 3,
+                            "op": {
+                              "kind": "const",
+                              "value": {
+                                "kind": "none"
+                              }
+                            },
+                            "ty": {
+                              "inner": {
+                                "kind": "text",
+                                "maxBytes": 0
+                              },
+                              "kind": "option"
+                            }
+                          }
+                        ],
+                        "result": 3
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 17
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 5
+              },
+              "params": []
+            }
           },
           {
             "property": "subject_key",
-            "value": "input.row"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "row"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "document_uri",
-            "value": "input.document_uri"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "document_uri"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "document_digest",
-            "value": "input.document_digest"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "document_digest"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "media_type",
-            "value": "input.media_type"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "media_type"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "page",
-            "value": "input.page"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "page"
+                      }
+                    },
+                    "ty": {
+                      "hi": "9223372036854775807",
+                      "kind": "int",
+                      "lo": "-9223372036854775808"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "bbox_x",
-            "value": "input.bbox_x"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "bbox_x"
+                      }
+                    },
+                    "ty": {
+                      "hi": "7922816251426433759354395.0335",
+                      "kind": "decimal",
+                      "lo": "-7922816251426433759354395.0335",
+                      "scale": 4
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "bbox_y",
-            "value": "input.bbox_y"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "bbox_y"
+                      }
+                    },
+                    "ty": {
+                      "hi": "7922816251426433759354395.0335",
+                      "kind": "decimal",
+                      "lo": "-7922816251426433759354395.0335",
+                      "scale": 4
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "bbox_w",
-            "value": "input.bbox_w"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "bbox_w"
+                      }
+                    },
+                    "ty": {
+                      "hi": "7922816251426433759354395.0335",
+                      "kind": "decimal",
+                      "lo": "-7922816251426433759354395.0335",
+                      "scale": 4
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "bbox_h",
-            "value": "input.bbox_h"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "bbox_h"
+                      }
+                    },
+                    "ty": {
+                      "hi": "7922816251426433759354395.0335",
+                      "kind": "decimal",
+                      "lo": "-7922816251426433759354395.0335",
+                      "scale": 4
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "text",
-            "value": "input.text"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "text"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "extractor",
-            "value": "input.extractor"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "extractor"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "extractor_version",
-            "value": "input.extractor_version"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "extractor_version"
+                      }
+                    },
+                    "ty": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           },
           {
             "property": "confidence_bp",
-            "value": "input.confidence_bp"
+            "value": {
+              "body": {
+                "lets": [
+                  {
+                    "id": 0,
+                    "op": {
+                      "kind": "read",
+                      "path": {
+                        "alias": "input",
+                        "property": "confidence_bp"
+                      }
+                    },
+                    "ty": {
+                      "inner": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      },
+                      "kind": "option"
+                    }
+                  }
+                ],
+                "result": 0
+              },
+              "params": []
+            }
           }
         ],
         "source": {
@@ -353,8 +1832,77 @@
             "field": "evidence"
           }
         },
-        "sourceRecord": "'synthetic-scans/demo/' + input.name",
-        "subject": "input.name",
+        "sourceRecord": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "const",
+                  "value": {
+                    "kind": "text",
+                    "value": "synthetic-scans/demo/"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 21
+                }
+              },
+              {
+                "id": 1,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              },
+              {
+                "id": 2,
+                "op": {
+                  "fun": "add",
+                  "kind": "bin",
+                  "lhs": 0,
+                  "rhs": 1
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65557
+                }
+              }
+            ],
+            "result": 2
+          },
+          "params": []
+        },
+        "subject": {
+          "body": {
+            "lets": [
+              {
+                "id": 0,
+                "op": {
+                  "kind": "read",
+                  "path": {
+                    "alias": "input",
+                    "property": "name"
+                  }
+                },
+                "ty": {
+                  "kind": "text",
+                  "maxBytes": 65536
+                }
+              }
+            ],
+            "result": 0
+          },
+          "params": []
+        },
         "target": {
           "entity": "docs.FieldEvidence.entity",
           "interface": "norn.SourceEvidence.interface"

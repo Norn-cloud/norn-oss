@@ -772,66 +772,70 @@ fn strip_cross_origin(headers: &mut HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use norn_testkit::hegel::generators::{booleans, integers, sampled_from};
 
     fn url(text: &str) -> url::Url {
         url::Url::parse(text).expect("a test URL")
     }
 
-    /// EGRESS-REDIRECT-1: never from https to http, even to a listed host.
     #[test]
-    fn a_redirect_never_leaves_https() {
-        for status in [301, 302, 303, 307, 308] {
-            assert_eq!(
-                redirect_hop(
-                    &url("https://api.example.com/a"),
-                    &url("http://api.example.com/b"),
-                    status,
-                    &Method::GET,
-                    false,
-                ),
-                Err(EgressError::Redirect("a redirect leaves https")),
-                "{status}"
+    fn redirects_preserve_transport_security_and_body_isolation() {
+        crate::property::assert_hegel(64, |case| {
+            let status = case.draw(sampled_from(vec![301_u16, 302, 303, 307, 308]));
+            let (from_tls, to_tls, same_host, body) = (
+                case.draw(booleans()),
+                case.draw(booleans()),
+                case.draw(booleans()),
+                case.draw(booleans()),
             );
-        }
-        assert!(
-            redirect_hop(
-                &url("http://127.0.0.1:1/a"),
-                &url("https://api.example.com/b"),
-                302,
-                &Method::GET,
-                false
-            )
-            .is_ok()
-        );
+            let scheme = |tls: bool| if tls { "https" } else { "http" };
+            let from = url(&format!("{}://api.example.com/a", scheme(from_tls)));
+            let host = if same_host {
+                "api.example.com"
+            } else {
+                "other.example.com"
+            };
+            let to = url(&format!("{}://{host}/b", scheme(to_tls)));
+            let method = if body { Method::POST } else { Method::GET };
+            let secure = !from_tls || to_tls;
+            let same = from_tls == to_tls && same_host;
+            assert_eq!(
+                redirect_hop(&from, &to, status, &method, body).is_ok(),
+                secure && (same || !body || status <= 303),
+                "{status} {from} -> {to} body={body}"
+            );
+        });
     }
 
     #[test]
-    fn a_proxy_is_refused() {
-        assert!(refuse_proxy(None).is_ok());
-        assert!(refuse_proxy(Some("  ")).is_ok());
-        let refused = refuse_proxy(Some("http://proxy.internal:3128"));
-        assert!(
-            matches!(&refused, Err(EgressError::Config(why)) if why.contains(PROXY_VAR) && why.contains("not supported")),
-            "{refused:?}"
-        );
+    fn proxy_configuration_accepts_only_absence_or_whitespace() {
+        crate::property::assert_hegel(64, |case| {
+            let pad = " ".repeat(usize::from(case.draw(integers::<u8>().max_value(15))));
+            let value = case.draw(sampled_from(vec!["", "http://proxy.internal:3128", "x"]));
+            let raw = format!("{pad}{value}{pad}");
+            let result = refuse_proxy(Some(&raw));
+            assert_eq!(result.is_ok(), value.is_empty(), "{raw:?}");
+            if let Err(EgressError::Config(why)) = result {
+                assert!(why.contains(PROXY_VAR) && why.contains("not supported"));
+            }
+            assert!(refuse_proxy(None).is_ok());
+        });
     }
 
     #[test]
-    fn allowlisted_ipv6_loopback_resolves_and_passes_policy() {
-        let egress = Egress::new(vec!["[::1]".to_owned()], Arc::new(SystemLookup));
-        assert!(
-            egress
-                .resolver
-                .policy
-                .check_url(&url("http://[::1]:8080/token"))
-                .is_ok()
-        );
-        let checked = egress.resolver.checked("::1", 8080, Duration::from_secs(1));
-        assert_eq!(checked, Ok(vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)]));
-        let strict = Egress::new(Vec::new(), Arc::new(SystemLookup));
-        assert!(matches!(
-            strict.resolver.checked("::1", 8080, Duration::from_secs(1)),
-            Err(EgressError::Forbidden(_))
-        ));
+    fn loopback_resolution_agrees_with_the_url_allowlist() {
+        crate::property::assert_hegel(8, |case| {
+            let listed = case.draw(booleans());
+            let hosts = listed.then(|| "[::1]".to_owned()).into_iter().collect();
+            let resolver = Egress::new(hosts, Arc::new(SystemLookup)).resolver;
+            let verdict = resolver.policy.check_url(&url("http://[::1]:8080/token"));
+            assert_eq!(verdict.is_ok(), listed);
+            let answer = resolver.checked("::1", 8080, Duration::from_secs(1));
+            if listed {
+                assert_eq!(answer, Ok(vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)]));
+            } else {
+                assert!(matches!(answer, Err(EgressError::Forbidden(_))));
+            }
+        });
     }
 }

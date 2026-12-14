@@ -125,12 +125,2522 @@
       "type": "object"
     },
     "preconditions": [
-      "slice.calendar.id in map(slice.window_calendar as b0, b0.id)",
-      "((input.timezone == slice.calendar.iana_timezone) and (input.dst_policy == slice.calendar.dst_policy)) and (input.tzdb_version == slice.calendar.tzdb_version)",
-      "input.start_local_at == ((take(input.calendar_date, 10) + 'T') + ((len(slice.working_window.start_local) == 5) ? (take(slice.working_window.start_local, 5) + ':00') : take(slice.working_window.start_local, 8)))",
-      "((slice.working_window.end_day_offset in [0, 1]) and (days_between(date(input.calendar_date), date(take(input.end_local_at, 10))) == slice.working_window.end_day_offset)) and (input.end_local_at == ((take(input.end_local_at, 10) + 'T') + ((len(slice.working_window.end_local) == 5) ? (take(slice.working_window.end_local, 5) + ':00') : take(slice.working_window.end_local, 8))))",
-      "(days_between(date('2024-01-01'), date(input.calendar_date)) - (floor(days_between(date('2024-01-01'), date(input.calendar_date)) / 7) * 7)) == ((slice.working_window.weekday == 'monday') ? 0 : ((slice.working_window.weekday == 'tuesday') ? 1 : ((slice.working_window.weekday == 'wednesday') ? 2 : ((slice.working_window.weekday == 'thursday') ? 3 : ((slice.working_window.weekday == 'friday') ? 4 : ((slice.working_window.weekday == 'saturday') ? 5 : 6))))))",
-      "((timestamp(input.starts_at) == resolve_local_timestamp(input.start_local_at, slice.calendar.iana_timezone, slice.calendar.dst_policy)) and (timestamp(input.ends_at) == resolve_local_timestamp(input.end_local_at, slice.calendar.iana_timezone, slice.calendar.dst_policy))) and (timestamp(input.starts_at) < timestamp(input.ends_at))"
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "calendar"
+                  ],
+                  "property": "id"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "property": "window_calendar"
+                }
+              },
+              "ty": {
+                "elem": {
+                  "kind": "record",
+                  "members": {
+                    "id": {
+                      "kind": "text",
+                      "maxBytes": 65536
+                    }
+                  }
+                },
+                "kind": "list",
+                "maxLen": 1000
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "bool",
+                  "value": false
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 8,
+              "op": {
+                "acc": 3,
+                "elem": 4,
+                "init": 2,
+                "kind": "fold",
+                "list": 1,
+                "step": {
+                  "lets": [
+                    {
+                      "id": 5,
+                      "op": {
+                        "field": "id",
+                        "kind": "field",
+                        "record": 4
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 0,
+                        "rhs": 5
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "fun": "or",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 6
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 7
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 8
+        },
+        "params": []
+      },
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "timezone"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "calendar"
+                  ],
+                  "property": "iana_timezone"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "cond": 2,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 6
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 3,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "dst_policy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "earlier",
+                          "later",
+                          "reject"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "calendar"
+                          ],
+                          "property": "dst_policy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "earlier",
+                          "later",
+                          "reject"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 3,
+                        "rhs": 4
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 5
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 12,
+              "op": {
+                "cond": 7,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 11,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 11
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "tzdb_version"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "calendar"
+                          ],
+                          "property": "tzdb_version"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 8,
+                        "rhs": 9
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 12
+        },
+        "params": []
+      },
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "start_local_at"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "arg": 0,
+                "fun": "len",
+                "kind": "un"
+              },
+              "ty": {
+                "hi": 65536,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 19
+                }
+              },
+              "ty": {
+                "hi": 19,
+                "kind": "int",
+                "lo": 19
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 1,
+                "rhs": 2
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 32,
+              "op": {
+                "cond": 3,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 31,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 31
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 4,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "2024-01-01T"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 11
+                      }
+                    },
+                    {
+                      "id": 5,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "working_window"
+                          ],
+                          "property": "start_local"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 6,
+                      "op": {
+                        "arg": 5,
+                        "fun": "len",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "hi": 65536,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 5
+                        }
+                      },
+                      "ty": {
+                        "hi": 5,
+                        "kind": "int",
+                        "lo": 5
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 7
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "cond": 8,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 13,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "start_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 14,
+                              "op": {
+                                "count": 8,
+                                "kind": "take",
+                                "text": 13
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 32
+                              }
+                            }
+                          ],
+                          "result": 14
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "start_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "count": 5,
+                                "kind": "take",
+                                "text": 9
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 20
+                              }
+                            },
+                            {
+                              "id": 11,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ":00"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 3
+                              }
+                            },
+                            {
+                              "id": 12,
+                              "op": {
+                                "fun": "add",
+                                "kind": "bin",
+                                "lhs": 10,
+                                "rhs": 11
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              }
+                            }
+                          ],
+                          "result": 12
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 32
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "fun": "add",
+                        "kind": "bin",
+                        "lhs": 4,
+                        "rhs": 15
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 43
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 18,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 19,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 16,
+                        "policy": 18,
+                        "zone": 17
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "start_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 21,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 22,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 23,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 20,
+                        "policy": 22,
+                        "zone": 21
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 24,
+                      "op": {
+                        "from": 19,
+                        "kind": "seconds-between",
+                        "to": 23
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593.543950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593.543950335",
+                        "scale": 9
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "date",
+                          "value": "2024-01-01"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "calendar_date"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "from": 25,
+                        "kind": "days-between",
+                        "to": 26
+                      },
+                      "ty": {
+                        "hi": 3652058,
+                        "kind": "int",
+                        "lo": -3652058
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 86400
+                        }
+                      },
+                      "ty": {
+                        "hi": 86400,
+                        "kind": "int",
+                        "lo": 86400
+                      }
+                    },
+                    {
+                      "id": 29,
+                      "op": {
+                        "fun": "mul",
+                        "kind": "bin",
+                        "lhs": 27,
+                        "rhs": 28
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 30,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 24,
+                        "rhs": 29
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 30
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 32
+        },
+        "params": []
+      },
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "working_window"
+                  ],
+                  "property": "end_day_offset"
+                }
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 0
+                }
+              },
+              "ty": {
+                "hi": 0,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 1
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 1
+                }
+              },
+              "ty": {
+                "hi": 1,
+                "kind": "int",
+                "lo": 1
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 3
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 5,
+              "op": {
+                "fun": "or",
+                "kind": "bin",
+                "lhs": 2,
+                "rhs": 4
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 11,
+              "op": {
+                "cond": 5,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 10
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "end_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "arg": 6,
+                        "fun": "len",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "hi": 65536,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 19
+                        }
+                      },
+                      "ty": {
+                        "hi": 19,
+                        "kind": "int",
+                        "lo": 19
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 7,
+                        "rhs": 8
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 9
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 47,
+              "op": {
+                "cond": 11,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 46,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 46
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "2024-01-01T"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 11
+                      }
+                    },
+                    {
+                      "id": 13,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "working_window"
+                          ],
+                          "property": "end_local"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 14,
+                      "op": {
+                        "arg": 13,
+                        "fun": "len",
+                        "kind": "un"
+                      },
+                      "ty": {
+                        "hi": 65536,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 5
+                        }
+                      },
+                      "ty": {
+                        "hi": 5,
+                        "kind": "int",
+                        "lo": 5
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 14,
+                        "rhs": 15
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 23,
+                      "op": {
+                        "cond": 16,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 21,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "end_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 22,
+                              "op": {
+                                "count": 8,
+                                "kind": "take",
+                                "text": 21
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 32
+                              }
+                            }
+                          ],
+                          "result": 22
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 17,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "end_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 18,
+                              "op": {
+                                "count": 5,
+                                "kind": "take",
+                                "text": 17
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 20
+                              }
+                            },
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "text",
+                                  "value": ":00"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 3
+                              }
+                            },
+                            {
+                              "id": 20,
+                              "op": {
+                                "fun": "add",
+                                "kind": "bin",
+                                "lhs": 18,
+                                "rhs": 19
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 23
+                              }
+                            }
+                          ],
+                          "result": 20
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 32
+                      }
+                    },
+                    {
+                      "id": 24,
+                      "op": {
+                        "fun": "add",
+                        "kind": "bin",
+                        "lhs": 12,
+                        "rhs": 23
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 43
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 24,
+                        "policy": 26,
+                        "zone": 25
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "end_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 29,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 30,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 31,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 28,
+                        "policy": 30,
+                        "zone": 29
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 32,
+                      "op": {
+                        "from": 27,
+                        "kind": "seconds-between",
+                        "to": 31
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593.543950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593.543950335",
+                        "scale": 9
+                      }
+                    },
+                    {
+                      "id": 33,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "date",
+                          "value": "2024-01-01"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 34,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "calendar_date"
+                        }
+                      },
+                      "ty": {
+                        "kind": "date"
+                      }
+                    },
+                    {
+                      "id": 35,
+                      "op": {
+                        "from": 33,
+                        "kind": "days-between",
+                        "to": 34
+                      },
+                      "ty": {
+                        "hi": 3652058,
+                        "kind": "int",
+                        "lo": -3652058
+                      }
+                    },
+                    {
+                      "id": 36,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "working_window"
+                          ],
+                          "property": "end_day_offset"
+                        }
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 37,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 1
+                        }
+                      },
+                      "ty": {
+                        "hi": 1,
+                        "kind": "int",
+                        "lo": 1
+                      }
+                    },
+                    {
+                      "id": 38,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 36,
+                        "rhs": 37
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 41,
+                      "op": {
+                        "cond": 38,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 40,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 0
+                                }
+                              },
+                              "ty": {
+                                "hi": 0,
+                                "kind": "int",
+                                "lo": 0
+                              }
+                            }
+                          ],
+                          "result": 40
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 39,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 1
+                                }
+                              },
+                              "ty": {
+                                "hi": 1,
+                                "kind": "int",
+                                "lo": 1
+                              }
+                            }
+                          ],
+                          "result": 39
+                        }
+                      },
+                      "ty": {
+                        "hi": 1,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    },
+                    {
+                      "id": 42,
+                      "op": {
+                        "fun": "add",
+                        "kind": "bin",
+                        "lhs": 35,
+                        "rhs": 41
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 43,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 86400
+                        }
+                      },
+                      "ty": {
+                        "hi": 86400,
+                        "kind": "int",
+                        "lo": 86400
+                      }
+                    },
+                    {
+                      "id": 44,
+                      "op": {
+                        "fun": "mul",
+                        "kind": "bin",
+                        "lhs": 42,
+                        "rhs": 43
+                      },
+                      "ty": {
+                        "hi": "9223372036854775807",
+                        "kind": "int",
+                        "lo": "-9223372036854775808"
+                      }
+                    },
+                    {
+                      "id": 45,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 32,
+                        "rhs": 44
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 45
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 47
+        },
+        "params": []
+      },
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "date",
+                  "value": "2024-01-01"
+                }
+              },
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "calendar_date"
+                }
+              },
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "from": 0,
+                "kind": "days-between",
+                "to": 1
+              },
+              "ty": {
+                "hi": 3652058,
+                "kind": "int",
+                "lo": -3652058
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "date",
+                  "value": "2024-01-01"
+                }
+              },
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "calendar_date"
+                }
+              },
+              "ty": {
+                "kind": "date"
+              }
+            },
+            {
+              "id": 5,
+              "op": {
+                "from": 3,
+                "kind": "days-between",
+                "to": 4
+              },
+              "ty": {
+                "hi": 3652058,
+                "kind": "int",
+                "lo": -3652058
+              }
+            },
+            {
+              "id": 6,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 7
+                }
+              },
+              "ty": {
+                "hi": 7,
+                "kind": "int",
+                "lo": 7
+              }
+            },
+            {
+              "id": 7,
+              "op": {
+                "den": 6,
+                "kind": "div",
+                "num": 5,
+                "rounding": "floor",
+                "scale": 0
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 8,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "int",
+                  "value": 7
+                }
+              },
+              "ty": {
+                "hi": 7,
+                "kind": "int",
+                "lo": 7
+              }
+            },
+            {
+              "id": 9,
+              "op": {
+                "fun": "mul",
+                "kind": "bin",
+                "lhs": 7,
+                "rhs": 8
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 10,
+              "op": {
+                "fun": "sub",
+                "kind": "bin",
+                "lhs": 2,
+                "rhs": 9
+              },
+              "ty": {
+                "hi": "9223372036854775807",
+                "kind": "int",
+                "lo": "-9223372036854775808"
+              }
+            },
+            {
+              "id": 11,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "working_window"
+                  ],
+                  "property": "weekday"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "friday",
+                  "monday",
+                  "saturday",
+                  "sunday",
+                  "thursday",
+                  "tuesday",
+                  "wednesday"
+                ]
+              }
+            },
+            {
+              "id": 12,
+              "op": {
+                "kind": "const",
+                "value": {
+                  "kind": "enum",
+                  "value": "monday"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "monday"
+                ]
+              }
+            },
+            {
+              "id": 13,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 11,
+                "rhs": 12
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 41,
+              "op": {
+                "cond": 13,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "working_window"
+                          ],
+                          "property": "weekday"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "friday",
+                          "monday",
+                          "saturday",
+                          "sunday",
+                          "thursday",
+                          "tuesday",
+                          "wednesday"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "enum",
+                          "value": "tuesday"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "tuesday"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 15,
+                        "rhs": 16
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    },
+                    {
+                      "id": 40,
+                      "op": {
+                        "cond": 17,
+                        "kind": "if",
+                        "otherwise": {
+                          "lets": [
+                            {
+                              "id": 19,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "weekday"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "friday",
+                                  "monday",
+                                  "saturday",
+                                  "sunday",
+                                  "thursday",
+                                  "tuesday",
+                                  "wednesday"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 20,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "enum",
+                                  "value": "wednesday"
+                                }
+                              },
+                              "ty": {
+                                "kind": "enum",
+                                "values": [
+                                  "wednesday"
+                                ]
+                              }
+                            },
+                            {
+                              "id": 21,
+                              "op": {
+                                "fun": "eq",
+                                "kind": "bin",
+                                "lhs": 19,
+                                "rhs": 20
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 39,
+                              "op": {
+                                "cond": 21,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 23,
+                                      "op": {
+                                        "kind": "read",
+                                        "path": {
+                                          "alias": "slice",
+                                          "hops": [
+                                            "working_window"
+                                          ],
+                                          "property": "weekday"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "friday",
+                                          "monday",
+                                          "saturday",
+                                          "sunday",
+                                          "thursday",
+                                          "tuesday",
+                                          "wednesday"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 24,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "enum",
+                                          "value": "thursday"
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "enum",
+                                        "values": [
+                                          "thursday"
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": 25,
+                                      "op": {
+                                        "fun": "eq",
+                                        "kind": "bin",
+                                        "lhs": 23,
+                                        "rhs": 24
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    },
+                                    {
+                                      "id": 38,
+                                      "op": {
+                                        "cond": 25,
+                                        "kind": "if",
+                                        "otherwise": {
+                                          "lets": [
+                                            {
+                                              "id": 27,
+                                              "op": {
+                                                "kind": "read",
+                                                "path": {
+                                                  "alias": "slice",
+                                                  "hops": [
+                                                    "working_window"
+                                                  ],
+                                                  "property": "weekday"
+                                                }
+                                              },
+                                              "ty": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "friday",
+                                                  "monday",
+                                                  "saturday",
+                                                  "sunday",
+                                                  "thursday",
+                                                  "tuesday",
+                                                  "wednesday"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "id": 28,
+                                              "op": {
+                                                "kind": "const",
+                                                "value": {
+                                                  "kind": "enum",
+                                                  "value": "friday"
+                                                }
+                                              },
+                                              "ty": {
+                                                "kind": "enum",
+                                                "values": [
+                                                  "friday"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "id": 29,
+                                              "op": {
+                                                "fun": "eq",
+                                                "kind": "bin",
+                                                "lhs": 27,
+                                                "rhs": 28
+                                              },
+                                              "ty": {
+                                                "kind": "bool"
+                                              }
+                                            },
+                                            {
+                                              "id": 37,
+                                              "op": {
+                                                "cond": 29,
+                                                "kind": "if",
+                                                "otherwise": {
+                                                  "lets": [
+                                                    {
+                                                      "id": 31,
+                                                      "op": {
+                                                        "kind": "read",
+                                                        "path": {
+                                                          "alias": "slice",
+                                                          "hops": [
+                                                            "working_window"
+                                                          ],
+                                                          "property": "weekday"
+                                                        }
+                                                      },
+                                                      "ty": {
+                                                        "kind": "enum",
+                                                        "values": [
+                                                          "friday",
+                                                          "monday",
+                                                          "saturday",
+                                                          "sunday",
+                                                          "thursday",
+                                                          "tuesday",
+                                                          "wednesday"
+                                                        ]
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": 32,
+                                                      "op": {
+                                                        "kind": "const",
+                                                        "value": {
+                                                          "kind": "enum",
+                                                          "value": "saturday"
+                                                        }
+                                                      },
+                                                      "ty": {
+                                                        "kind": "enum",
+                                                        "values": [
+                                                          "saturday"
+                                                        ]
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": 33,
+                                                      "op": {
+                                                        "fun": "eq",
+                                                        "kind": "bin",
+                                                        "lhs": 31,
+                                                        "rhs": 32
+                                                      },
+                                                      "ty": {
+                                                        "kind": "bool"
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": 36,
+                                                      "op": {
+                                                        "cond": 33,
+                                                        "kind": "if",
+                                                        "otherwise": {
+                                                          "lets": [
+                                                            {
+                                                              "id": 35,
+                                                              "op": {
+                                                                "kind": "const",
+                                                                "value": {
+                                                                  "kind": "int",
+                                                                  "value": 6
+                                                                }
+                                                              },
+                                                              "ty": {
+                                                                "hi": 6,
+                                                                "kind": "int",
+                                                                "lo": 6
+                                                              }
+                                                            }
+                                                          ],
+                                                          "result": 35
+                                                        },
+                                                        "then": {
+                                                          "lets": [
+                                                            {
+                                                              "id": 34,
+                                                              "op": {
+                                                                "kind": "const",
+                                                                "value": {
+                                                                  "kind": "int",
+                                                                  "value": 5
+                                                                }
+                                                              },
+                                                              "ty": {
+                                                                "hi": 5,
+                                                                "kind": "int",
+                                                                "lo": 5
+                                                              }
+                                                            }
+                                                          ],
+                                                          "result": 34
+                                                        }
+                                                      },
+                                                      "ty": {
+                                                        "hi": 6,
+                                                        "kind": "int",
+                                                        "lo": 5
+                                                      }
+                                                    }
+                                                  ],
+                                                  "result": 36
+                                                },
+                                                "then": {
+                                                  "lets": [
+                                                    {
+                                                      "id": 30,
+                                                      "op": {
+                                                        "kind": "const",
+                                                        "value": {
+                                                          "kind": "int",
+                                                          "value": 4
+                                                        }
+                                                      },
+                                                      "ty": {
+                                                        "hi": 4,
+                                                        "kind": "int",
+                                                        "lo": 4
+                                                      }
+                                                    }
+                                                  ],
+                                                  "result": 30
+                                                }
+                                              },
+                                              "ty": {
+                                                "hi": 6,
+                                                "kind": "int",
+                                                "lo": 4
+                                              }
+                                            }
+                                          ],
+                                          "result": 37
+                                        },
+                                        "then": {
+                                          "lets": [
+                                            {
+                                              "id": 26,
+                                              "op": {
+                                                "kind": "const",
+                                                "value": {
+                                                  "kind": "int",
+                                                  "value": 3
+                                                }
+                                              },
+                                              "ty": {
+                                                "hi": 3,
+                                                "kind": "int",
+                                                "lo": 3
+                                              }
+                                            }
+                                          ],
+                                          "result": 26
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 6,
+                                        "kind": "int",
+                                        "lo": 3
+                                      }
+                                    }
+                                  ],
+                                  "result": 38
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 22,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "int",
+                                          "value": 2
+                                        }
+                                      },
+                                      "ty": {
+                                        "hi": 2,
+                                        "kind": "int",
+                                        "lo": 2
+                                      }
+                                    }
+                                  ],
+                                  "result": 22
+                                }
+                              },
+                              "ty": {
+                                "hi": 6,
+                                "kind": "int",
+                                "lo": 2
+                              }
+                            }
+                          ],
+                          "result": 39
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 18,
+                              "op": {
+                                "kind": "const",
+                                "value": {
+                                  "kind": "int",
+                                  "value": 1
+                                }
+                              },
+                              "ty": {
+                                "hi": 1,
+                                "kind": "int",
+                                "lo": 1
+                              }
+                            }
+                          ],
+                          "result": 18
+                        }
+                      },
+                      "ty": {
+                        "hi": 6,
+                        "kind": "int",
+                        "lo": 1
+                      }
+                    }
+                  ],
+                  "result": 40
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "int",
+                          "value": 0
+                        }
+                      },
+                      "ty": {
+                        "hi": 0,
+                        "kind": "int",
+                        "lo": 0
+                      }
+                    }
+                  ],
+                  "result": 14
+                }
+              },
+              "ty": {
+                "hi": 6,
+                "kind": "int",
+                "lo": 0
+              }
+            },
+            {
+              "id": 42,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 10,
+                "rhs": 41
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 42
+        },
+        "params": []
+      },
+      {
+        "body": {
+          "lets": [
+            {
+              "id": 0,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "starts_at"
+                }
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 1,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "input",
+                  "property": "start_local_at"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 2,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "calendar"
+                  ],
+                  "property": "iana_timezone"
+                }
+              },
+              "ty": {
+                "kind": "text",
+                "maxBytes": 65536
+              }
+            },
+            {
+              "id": 3,
+              "op": {
+                "kind": "read",
+                "path": {
+                  "alias": "slice",
+                  "hops": [
+                    "calendar"
+                  ],
+                  "property": "dst_policy"
+                }
+              },
+              "ty": {
+                "kind": "enum",
+                "values": [
+                  "earlier",
+                  "later",
+                  "reject"
+                ]
+              }
+            },
+            {
+              "id": 4,
+              "op": {
+                "kind": "resolve-local-timestamp",
+                "local": 1,
+                "policy": 3,
+                "zone": 2
+              },
+              "ty": {
+                "kind": "instant"
+              }
+            },
+            {
+              "id": 5,
+              "op": {
+                "fun": "eq",
+                "kind": "bin",
+                "lhs": 0,
+                "rhs": 4
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 13,
+              "op": {
+                "cond": 5,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 12,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 12
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 6,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "ends_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 7,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "end_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 8,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "calendar"
+                          ],
+                          "property": "iana_timezone"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    },
+                    {
+                      "id": 9,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "slice",
+                          "hops": [
+                            "calendar"
+                          ],
+                          "property": "dst_policy"
+                        }
+                      },
+                      "ty": {
+                        "kind": "enum",
+                        "values": [
+                          "earlier",
+                          "later",
+                          "reject"
+                        ]
+                      }
+                    },
+                    {
+                      "id": 10,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 7,
+                        "policy": 9,
+                        "zone": 8
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "op": {
+                        "fun": "eq",
+                        "kind": "bin",
+                        "lhs": 6,
+                        "rhs": 10
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 11
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            },
+            {
+              "id": 18,
+              "op": {
+                "cond": 13,
+                "kind": "if",
+                "otherwise": {
+                  "lets": [
+                    {
+                      "id": 17,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "bool",
+                          "value": false
+                        }
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 17
+                },
+                "then": {
+                  "lets": [
+                    {
+                      "id": 14,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "starts_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 15,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "ends_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 16,
+                      "op": {
+                        "fun": "lt",
+                        "kind": "bin",
+                        "lhs": 14,
+                        "rhs": 15
+                      },
+                      "ty": {
+                        "kind": "bool"
+                      }
+                    }
+                  ],
+                  "result": 16
+                }
+              },
+              "ty": {
+                "kind": "bool"
+              }
+            }
+          ],
+          "result": 18
+        },
+        "params": []
+      }
     ],
     "scopeRequired": [
       "orgId",

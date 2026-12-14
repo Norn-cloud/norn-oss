@@ -256,16 +256,35 @@ mod tests {
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {
-        for (op, values) in [
-            ("remove", serde_json::json!({})),
-            ("add", serde_json::Value::Null),
-        ] {
-            let change = serde_json::json!({ "op": op, "sourceType": "a.Source", "sourceKey": "s-1",
-                "link": "rel", "targetType": "a.Target", "targetKey": "t-1", "values": values });
-            assert!(
-                serde_json::from_value::<LinkChange>(change).is_err(),
-                "{op}"
-            );
-        }
+        use hegel::generators as gs;
+        use serde_json::{Value, json};
+        crate::assert_hegel(64, |tc| {
+            let op = tc.draw(gs::from_regex("add|remove|[a-z]{1,8}"));
+            let key = tc.draw(gs::from_regex("[a-z]{1,8}"));
+            let n = tc.draw(gs::integers::<i64>());
+            let member = Value::Object([(key.clone(), json!(n))].into_iter().collect());
+            let shapes = [
+                json!(null),
+                json!({}),
+                json!([n]),
+                member,
+                json!(n),
+                json!(key),
+            ];
+            for value in shapes.into_iter().map(Some).chain([None]) {
+                let mut change = json!({"op":op,"sourceType":"a.Source","sourceKey":"s-1","link":"rel","targetType":"a.Target","targetKey":"t-1"});
+                let expected = match op.as_str() {
+                    "add" => value.as_ref().is_none_or(Value::is_object),
+                    "remove" => value.is_none(),
+                    _ => false,
+                };
+                let shown = format!("{op} {value:?}");
+                if let Some(value) = value {
+                    change["values"] = value;
+                }
+                let decoded = serde_json::from_value::<LinkChange>(change);
+                assert_eq!(decoded.is_ok(), expected, "{shown}");
+            }
+        });
     }
 }

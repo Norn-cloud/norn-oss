@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
 
 use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
@@ -11,7 +10,8 @@ use syn::parse::Parser;
 use syn::visit::{self, Visit};
 
 use super::Location;
-use crate::config::{Paradigm, TestMode, Tests};
+use crate::config::{Paradigm, Tests};
+use crate::norn_style::{TEST_MODE, TestMode};
 
 #[derive(Default)]
 struct Markers {
@@ -22,14 +22,12 @@ struct Markers {
 impl Markers {
     fn mark_path(&mut self, path: &syn::Path) {
         let mut has_testkit = false;
-        let mut prev: Option<&syn::Ident> = None;
         for segment in &path.segments {
             let ident = &segment.ident;
             if ident == "norn_testkit" {
                 has_testkit = true;
             }
-            self.mark_segment(ident, prev);
-            prev = Some(ident);
+            self.mark_segment(ident);
         }
         if has_testkit
             && path.segments.last().is_some_and(|segment| {
@@ -40,7 +38,7 @@ impl Markers {
         }
     }
 
-    fn mark_segment(&mut self, ident: &syn::Ident, prev: Option<&syn::Ident>) {
+    fn mark_segment(&mut self, ident: &syn::Ident) {
         match ident.to_string().as_str() {
             "hegel" | "Hegel" | "assert_hegel" => {
                 self.paradigms.insert(Paradigm::Hegel);
@@ -55,16 +53,6 @@ impl Markers {
             }
             "DporExplorer" => {
                 self.paradigms.insert(Paradigm::Dpor);
-            }
-            "stateright" | "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs"
-            | "assert_properties" => {
-                self.paradigms.insert(Paradigm::Stateright);
-            }
-            "always" | "sometimes" if prev.is_some_and(|prior| prior == "Property") => {
-                self.paradigms.insert(Paradigm::Stateright);
-            }
-            "checker" if prev.is_some_and(|prior| prior == "Model") => {
-                self.paradigms.insert(Paradigm::Stateright);
             }
             "verus" | "verus_builtin" => {
                 self.paradigms.insert(Paradigm::Verus);
@@ -153,19 +141,18 @@ impl<'ast> Visit<'ast> for Markers {
         visit::visit_expr_for_loop(self, expr);
     }
 
-    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
-        if matches!(
-            expr.method.to_string().as_str(),
-            "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs" | "assert_properties"
-        ) {
-            self.paradigms.insert(Paradigm::Stateright);
-        }
-        visit::visit_expr_method_call(self, expr);
-    }
-
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.mark_path(path);
         visit::visit_path(self, path);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*call.func
+            && crate::examples::oracle_call(&p.path)
+        {
+            self.paradigms.insert(Paradigm::Oracle);
+        }
+        visit::visit_expr_call(self, call);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -173,7 +160,15 @@ impl<'ast> Visit<'ast> for Markers {
             .path
             .segments
             .last()
-            .is_some_and(|segment| segment.ident == "allow_duplicates")
+            .is_some_and(|s| s.ident == "assert_oracle")
+        {
+            self.paradigms.insert(Paradigm::Oracle);
+        }
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "allow_duplicates")
             && let Ok(stmts) = syn::Block::parse_within.parse2(node.tokens.clone())
         {
             self.visit_block(&syn::Block {
@@ -215,16 +210,23 @@ impl<'ast> Visit<'ast> for Markers {
     fn visit_item_fn(&mut self, _item: &'ast syn::ItemFn) {}
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct TestFunction {
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct TestFunction {
     pub(super) name: String,
     pub(super) line: usize,
     paradigms: BTreeSet<Paradigm>,
 }
 
 impl TestFunction {
-    pub(super) fn measure(signature: &syn::Signature, body: &syn::Block) -> Self {
+    pub(super) fn measure(
+        attrs: &[syn::Attribute],
+        signature: &syn::Signature,
+        body: &syn::Block,
+    ) -> Self {
         let mut markers = Markers::default();
+        if attrs.iter().any(crate::ratchet::is_hegel_test) {
+            markers.paradigms.insert(Paradigm::Hegel);
+        }
         markers.visit_block(body);
         Self {
             name: signature.ident.to_string(),
@@ -343,19 +345,11 @@ struct Finding {
 }
 
 #[derive(Serialize)]
-struct Growth {
-    file: String,
-    base_findings: usize,
-    current_findings: usize,
-}
-
-#[derive(Serialize)]
 pub(super) struct TestAudit {
     total_tests: usize,
     plain_examples: usize,
     by_paradigm: BTreeMap<Paradigm, usize>,
     disallowed_tests: Vec<Finding>,
-    ratchet_growth: Vec<Growth>,
 }
 
 impl TestAudit {
@@ -368,7 +362,6 @@ impl TestAudit {
                 .map(|paradigm| (paradigm, 0))
                 .collect(),
             disallowed_tests: Vec::new(),
-            ratchet_growth: Vec::new(),
         }
     }
 
@@ -392,72 +385,10 @@ impl TestAudit {
         }
     }
 
-    pub(super) fn apply_ratchet(
-        &mut self,
-        root: &Path,
-        base: &str,
-        config: &Tests,
-    ) -> Result<(), String> {
-        let base = git_text(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )?;
-        let base = base.trim();
-        let tracked = git_text(
-            root,
-            &["ls-tree", "-r", "-z", "--name-only", base, "--", "crates"],
-        )?;
-        let tracked: BTreeSet<&str> = tracked.split_terminator('\0').collect();
-        let changed = git_text(
-            root,
-            &[
-                "diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                base,
-                "--",
-                "crates",
-            ],
-        )?;
-        let changed: BTreeSet<&str> = changed.split_terminator('\0').collect();
-        let mut current = BTreeMap::<&str, usize>::new();
-        for finding in &self.disallowed_tests {
-            let count = current.entry(&finding.location.file).or_default();
-            *count = count.saturating_add(1);
+    pub(super) fn fails(&self) -> bool {
+        match TEST_MODE {
+            TestMode::Deny => !self.disallowed_tests.is_empty(),
         }
-        for (file, current_findings) in current {
-            let base_findings = if !tracked.contains(file) {
-                0
-            } else if changed.contains(file) {
-                let text = git_text(root, &["show", &format!("{base}:{file}")])?;
-                super::scan::test_functions(&text)
-                    .map_err(|err| format!("parse {base}:{file}: {err}"))?
-                    .iter()
-                    .filter(|test| !test.is_allowed(config))
-                    .count()
-            } else {
-                current_findings
-            };
-            if current_findings > base_findings {
-                self.ratchet_growth.push(Growth {
-                    file: file.to_owned(),
-                    base_findings,
-                    current_findings,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn fails(&self, strict: bool, mode: TestMode) -> bool {
-        ((strict || mode == TestMode::Deny) && !self.disallowed_tests.is_empty())
-            || !self.ratchet_growth.is_empty()
     }
 
     pub(super) fn render(
@@ -482,116 +413,72 @@ impl TestAudit {
         {
             writeln!(out, "  {}", finding.location)?;
         }
-        for growth in self
-            .ratchet_growth
-            .iter()
-            .take(budget.take(self.ratchet_growth.len()))
-        {
-            writeln!(
-                out,
-                "  {}  findings increased from {} to {}",
-                growth.file, growth.base_findings, growth.current_findings
-            )?;
-        }
         Ok(())
     }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test ratchet reads source from a selected local Git revision"
-)]
-fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .map_err(|err| format!("run git for test ratchet: {err}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "test ratchet Git error: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    String::from_utf8(output.stdout)
-        .map_err(|err| format!("decode Git output for test ratchet: {err}"))
 }
 
 #[cfg(test)]
 mod tests {
+    use hegel::{Database, HealthCheck, Hegel, Settings, generators as gs};
+
+    use super::super::{Sections, scan};
     use super::*;
 
     #[test]
-    fn detects_markers_and_distinguishes_example_loops() -> syn::Result<()> {
-        let syntax = syn::parse_str::<syn::ItemFn>(
-            r#"fn patterns() {
-            hegel::Hegel::new(check).run();
-            proptest::proptest!(|(x in 0..10)| { assert!(x < 10); });
-            insta::allow_duplicates! { insta::assert_snapshot!(output, @"snapshot"); }
-            DporExplorer::default().explore();
-            stateright::Checker::check_bfs(model);
-            verus! { proof fn sample() {} }
-            let cases: [_; 2] = [(1, 2), (3, 4)];
-            for (input, expected) in cases.iter() { assert_eq!(calculate(input), expected); }
-        }"#,
-        )?;
-        let structured = TestFunction::measure(&syntax.sig, &syntax.block);
-        assert_eq!(structured.paradigms, Paradigm::ALL.into_iter().collect());
-        assert!(structured.is_allowed(&Tests {
-            allowed_paradigms: vec![Paradigm::Dpor],
-            ..Tests::default()
-        }));
-        let syntax = syn::parse_str::<syn::ItemFn>(
-            r#"fn example() {
-            let model = Model::retail();
-            let checker = Checker::new(model);
-            let cases = [1];
-            { let cases = 0..5; for n in cases { assert!(n < 5); } }
-            assert_eq!("DporExplorer hegel assert_snapshot! verus proptest stateright", message(checker));
-        }"#,
-        )?;
-        let plain = TestFunction::measure(&syntax.sig, &syntax.block);
-        assert!(plain.paradigms.is_empty());
-        assert!(!plain.is_allowed(&Tests::default()));
-        Ok(())
-    }
-
-    #[test]
-    fn detects_verus_proptest_stateright_insta_and_table_across_file() -> syn::Result<()> {
-        let source = concat!(
-            "verus! { spec fn h(x: int) -> int { x } proof fn a() {} broadcast proof fn b() {} }\n",
-            "verus! { spec fn s() -> bool { true } }\n",
-            "proptest::proptest! { #[test] fn p(x in 0..10u32) { assert!(x < 10); } }\n",
-            "#[test] fn tk() { norn_testkit::check_property(&s, &g, |_| Ok(())); norn_testkit::check(&s, m); norn_testkit::run(&s, m); check_cell_host::<C>(&s); }\n",
-            "#[test] fn sr_bfs() { let _ = (Property::always(\"a\", f), Property::sometimes(\"s\", f)); M.checker().check_bfs(); }\n",
-            "#[test] fn sr_dfs() { M.checker().check_dfs(); }\n",
-            "#[test] fn snap() { insta::assert_snapshot!(render(), @\"ok\"); }\n",
-            "#[test] fn tbl() { for (i, e) in [(1, 2), (2, 3)] { assert_eq!(i + 1, e); } }\n",
-        );
-        let mut audit = TestAudit::new();
-        audit.record(
-            Path::new("crates/demo/src/lib.rs"),
-            super::super::scan::test_functions(source)?,
-            &Tests::default(),
-        );
-        assert_eq!(
-            (
-                audit.total_tests,
-                audit.plain_examples,
-                audit.disallowed_tests.len()
-            ),
-            (9, 0, 0)
-        );
-        for (p, n) in [
-            (Paradigm::Verus, 3),
-            (Paradigm::Proptest, 2),
-            (Paradigm::Stateright, 2),
-            (Paradigm::ExpectTest, 1),
-            (Paradigm::Table, 1),
-        ] {
-            assert_eq!(audit.by_paradigm.get(&p), Some(&n), "{p:?}");
-        }
-        assert!(!audit.fails(false, TestMode::Ratchet));
-        Ok(())
+    fn detects_markers_and_preserves_shared_scan_paradigms() {
+        Hegel::new(|tc| {
+            let flags = tc.draw(gs::vecs(gs::booleans()).min_size(7).max_size(7));
+            let (shadowed, add_verus, add_prop) = tc.draw(hegel::tuples!(gs::booleans(), gs::booleans(), gs::booleans()));
+            let snippets = [
+                "hegel::Hegel::new(f).run();",
+                "norn_testkit::check(&s, m);",
+                "insta::allow_duplicates! { insta::assert_snapshot!(o, @\"s\"); }",
+                "DporExplorer::default().explore();",
+                "verus! { proof fn s() {} }",
+                "let t = [1, 2]; for x in t.iter() { assert!(x > 0); }",
+                "crate::check_oracle(points, compare); support::assert_oracle!(k, actual, model);",
+            ];
+            let mut body: Vec<&str> = flags.iter().copied().zip(snippets).filter_map(|(on, s)| on.then_some(s)).collect();
+            if shadowed {
+                body.push("let c = [1]; { let c = 0..2; for n in c { assert!(n < 2); } } let _ = \"hegel proptest verus DporExplorer\";");
+            }
+            let mut parts = vec![format!("#[test] fn sample() {{ {} }}", body.join(" "))];
+            parts.push("#[hegel::test(crate::cases(6))] fn drawn(tc: Case) { tc.draw(g); }".to_owned());
+            if add_verus {
+                parts.push("verus! { spec fn h(x: int) -> int { x } proof fn a() {} }".to_owned());
+            }
+            if add_prop {
+                parts.push("proptest::proptest! { #[test] fn p(x in 0..2u32) { assert!(x < 2); } }".to_owned());
+            }
+            let src = parts.join("\n");
+            let temp = tempfile::tempdir().unwrap();
+            let (root, cache, path) = (temp.path(), temp.path().join("cache"), Path::new("crates/demo/src/lib.rs"));
+            std::fs::create_dir_all(root.join("crates/demo/src")).unwrap();
+            std::fs::write(root.join(path), &src).unwrap();
+            let sec = Sections { tests: true, ..Sections::default() };
+            let tests = scan::Scan::run(root, Some(&cache), sec).unwrap().files.remove(path).unwrap().tests;
+            assert_eq!(tests, scan::test_functions(&src).unwrap());
+            let (_, stats) = crate::ci::cache::scan_summaries(root, Some(&cache), None, None).unwrap();
+            assert_eq!((stats.cache_hits, stats.cache_misses), (1, 0));
+            let want_set: BTreeSet<Paradigm> = Paradigm::ALL.into_iter().zip(flags.iter().copied()).filter_map(|(k, on)| on.then_some(k)).collect();
+            assert_eq!(tests[0].paradigms, want_set);
+            assert_eq!(tests[1].paradigms, BTreeSet::from([Paradigm::Hegel]));
+            assert_eq!(tests[0].is_allowed(&Tests { allowed_paradigms: vec![Paradigm::Dpor] }), flags[3]);
+            let mut audit = TestAudit::new();
+            audit.record(path, tests, &Tests::default());
+            let plain = usize::from(want_set.is_empty());
+            assert_eq!(audit.total_tests, 2_usize.saturating_add(usize::from(add_verus)).saturating_add(usize::from(add_prop)));
+            assert_eq!((audit.plain_examples, audit.disallowed_tests.len()), (plain, plain));
+            assert_eq!(audit.by_paradigm.get(&Paradigm::Verus).copied(), Some(usize::from(flags[4]).saturating_add(usize::from(add_verus))));
+            assert_eq!(audit.by_paradigm.get(&Paradigm::Proptest).copied(), Some(usize::from(flags[1]).saturating_add(usize::from(add_prop))));
+            assert_eq!(audit.fails(), plain > 0);
+        })
+        .settings(
+            Settings::new()
+                .test_cases(16)
+                .database(Database::Disabled)
+                .suppress_health_check([HealthCheck::TooSlow]),
+        )
+        .run();
     }
 }

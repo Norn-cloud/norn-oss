@@ -9,7 +9,7 @@ issue owns the mapping, and how much it matters.
 - `atlas/<domain>.json`: one file per primary domain. Each entry is one
   standard, ontology, code list, protocol, data model or system.
 - `atlas.schema.json`: the entry contract.
-- [`coverage.toml`](coverage.toml): coverage counts by domain, ranked next
+- `norn-gate registry coverage`: coverage counts by domain, ranked next
   mappings, and concept demand. Update the snapshot when the underlying atlas
   entries change.
 

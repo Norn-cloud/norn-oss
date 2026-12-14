@@ -33,6 +33,24 @@ use crate::error::CellError;
 use crate::identity::IdentityCache;
 use retained::{ReplayDefinitions, canonical_law_artifacts, canonical_setting_artifacts};
 
+fn type_chains(defs: &BTreeMap<String, &ObjectTypeDef>) -> BTreeMap<String, Vec<String>> {
+    let mut chains = BTreeMap::new();
+    for (name, def) in defs {
+        let mut chain = vec![name.clone()];
+        let mut current = *def;
+        while let Some(parent) = &current.extends {
+            chain.push(parent.as_str().to_owned());
+            match defs.get(parent.as_str()) {
+                Some(parent_def) => current = *parent_def,
+                None => break,
+            }
+        }
+        chain.reverse();
+        chains.insert(name.clone(), chain);
+    }
+    chains
+}
+
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
     let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
     for index in indexes {
@@ -303,20 +321,7 @@ impl Model {
             .iter()
             .map(|def| (def.name.as_str().to_owned(), def))
             .collect();
-        let mut chains = BTreeMap::new();
-        for (name, def) in &defs {
-            let mut chain = vec![name.clone()];
-            let mut current = *def;
-            while let Some(parent) = &current.extends {
-                chain.push(parent.as_str().to_owned());
-                match defs.get(parent.as_str()) {
-                    Some(parent_def) => current = *parent_def,
-                    None => break,
-                }
-            }
-            chain.reverse();
-            chains.insert(name.clone(), chain);
-        }
+        let chains = type_chains(&defs);
         let binding_indexes = canonical_binding_indexes(binding_indexes);
         append_binding_indexes(&mut schema, &chains, &binding_indexes)?;
         let mut logical = project_logical_sqlite_ddl(input)?;
@@ -713,13 +718,12 @@ impl Model {
     }
 
     /// Direct property dependencies used to close runtime markings. Computed
-    /// fields use checker-extracted AST reads; naming-series key components
-    /// depend on their declared scope fields. `reads_all` is a conservative
-    /// whole-object fallback for dynamic selectors.
+    /// fields use direct typed snapshot reads, and naming-series key
+    /// components depend on their declared scope fields.
     pub(crate) fn computed_property_inputs(
         &self,
         object_type: &str,
-    ) -> Result<BTreeMap<String, (Vec<String>, bool)>, CellError> {
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
         let object = self
             .inner
             .effective_objects
@@ -729,15 +733,13 @@ impl Model {
             .properties
             .iter()
             .filter_map(|property| {
-                let entry = match property.computed_inputs()? {
-                    ComputedInputs::AllObjectProperties => (BTreeSet::new(), true),
-                    ComputedInputs::Named(fields) => {
-                        (fields.iter().map(|id| id.0.clone()).collect(), false)
-                    }
-                };
-                Some((property.id.0.clone(), entry))
+                let ComputedInputs::Named(fields) = property.computed_inputs()?;
+                Some((
+                    property.id.0.clone(),
+                    fields.iter().map(|id| id.0.clone()).collect(),
+                ))
             })
-            .collect::<BTreeMap<String, (BTreeSet<String>, bool)>>();
+            .collect::<BTreeMap<String, BTreeSet<String>>>();
         for key in &object.keys {
             let Some(series) = &key.naming_series else {
                 continue;
@@ -748,7 +750,6 @@ impl Model {
             dependencies
                 .entry(generated.as_str().to_owned())
                 .or_default()
-                .0
                 .extend(
                     series
                         .scope_fields
@@ -756,12 +757,7 @@ impl Model {
                         .map(|field| field.as_str().to_owned()),
                 );
         }
-        Ok(dependencies
-            .into_iter()
-            .map(|(property, (inputs, reads_all))| {
-                (property, (inputs.into_iter().collect(), reads_all))
-            })
-            .collect())
+        Ok(dependencies)
     }
 
     /// Close a trusted classification snapshot over checker-owned value dependencies.
@@ -776,15 +772,10 @@ impl Model {
         for _ in 0..max_rounds {
             let previous = effective.clone();
             let mut changed = false;
-            for (property, (inputs, reads_all)) in &dependencies {
-                let source_properties = if *reads_all {
-                    previous.keys().cloned().collect::<BTreeSet<_>>()
-                } else {
-                    inputs.iter().cloned().collect()
-                };
+            for (property, inputs) in &dependencies {
                 let mut inherited = BTreeSet::new();
-                for input in source_properties {
-                    if let Some(labels) = previous.get(&input) {
+                for input in inputs {
+                    if let Some(labels) = previous.get(input) {
                         inherited.extend(labels.iter().cloned());
                     } else {
                         inherited.insert("norn.unknown-lineage".to_owned());
@@ -1200,6 +1191,7 @@ pub struct ModelDefinitionSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use crate::hegel_support::{TestCase, cases, draw};
     use std::collections::BTreeSet;
 
     use serde_json::json;
@@ -1207,7 +1199,7 @@ mod tests {
     use super::Model;
     use norn_ir::ObjectTypeDef;
 
-    fn naming_model() -> Model {
+    fn naming_model(label: &str) -> Model {
         let object_types: Vec<ObjectTypeDef> = serde_json::from_value(json!([
             {
                 "name": "marking.Invoice",
@@ -1235,7 +1227,7 @@ mod tests {
                 "properties": [{
                     "id": "tenant",
                     "type": {"kind": "text"},
-                    "markings": ["pii.special_scope"]
+                    "markings": [label]
                 }]
             },
             {
@@ -1261,9 +1253,12 @@ mod tests {
         Model::from_definitions(&object_types, &[]).expect("model projects")
     }
 
-    #[test]
-    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty() {
-        let model = naming_model();
+    #[hegel::test(cases(5))]
+    fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty(
+        tc: TestCase,
+    ) {
+        let label = draw(&tc, "pii[.]special_[a-z]{1,20}");
+        let model = naming_model(&label);
         let invoice = model
             .inner
             .effective_objects
@@ -1286,7 +1281,7 @@ mod tests {
                 "pii.invoice".to_owned(),
                 "pii.invoice_scope".to_owned(),
                 "pii.special_invoice".to_owned(),
-                "pii.special_scope".to_owned(),
+                label,
             ])),
             "base and descendant scope classifications protect the shared counter bucket"
         );

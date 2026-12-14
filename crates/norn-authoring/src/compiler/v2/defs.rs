@@ -7,14 +7,15 @@ use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, Resour
 use norn_ir::v2::core::{DerivationBound, RulePayloadV3, RuleVersionV3};
 use norn_ir::v2::proof::OriginMap;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey, ZenExpression};
+use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::expr::{self, Env};
+use super::anf::{Core, Env};
+use super::dx::Registry;
 use super::syntax::{
-    Builder, Namespace, Record, Scope, is_dotted_id, is_member_id, is_object_type_name,
-    is_zen_identifier,
+    Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
+    is_object_type_name,
 };
 use super::types::core_type;
 use super::{DefinitionKind, Payload};
@@ -32,6 +33,7 @@ const BINDING_MODES: [(&str, BindingMode); 3] = [
 /// Lowers one definition call bound to `binding`.
 pub(super) fn lower(
     scope: &Scope,
+    registry: &Registry,
     builder: Builder,
     binding: &str,
     call: P<Node>,
@@ -49,16 +51,20 @@ pub(super) fn lower(
         .insert(scope.origin_key(binding, ""), scope.span(call));
     match builder {
         Builder::Rule => {
-            let (id, payload) = rule(scope, binding, *spec, false, origins)?;
+            let (id, payload) = rule(scope, registry, binding, *spec, false, origins)?;
             Ok((DefinitionKind::Rule, id, Payload::Rule(payload)))
         }
         Builder::Law => {
-            let (id, payload) = rule(scope, binding, *spec, true, origins)?;
+            let (id, payload) = rule(scope, registry, binding, *spec, true, origins)?;
             Ok((DefinitionKind::Law, id, Payload::Rule(payload)))
         }
         Builder::Affine => {
             let (id, payload) = affine(scope, binding, *spec, origins)?;
             Ok((DefinitionKind::Affine, id, Payload::Action(payload)))
+        }
+        Builder::Lexicon => {
+            let declared = super::dx_lexicon::lexicon(scope, None, binding, *spec, origins)?;
+            Ok((declared.kind, declared.id, declared.payload))
         }
         Builder::Domain
         | Builder::Object
@@ -98,6 +104,7 @@ pub(super) fn unknown_policy(
 
 fn rule(
     scope: &Scope,
+    registry: &Registry,
     binding: &str,
     spec: P<Node>,
     law: bool,
@@ -111,7 +118,7 @@ fn rule(
     let rule_id = qualified_id(scope, &record)?;
     let mut params = BTreeMap::new();
     for (name, ty, prop) in scope.entries(record.require("params")?)? {
-        if !is_zen_identifier(name) {
+        if !is_core_identifier(name) {
             return Err(CompileError::new(
                 "NORN-V2-NAME",
                 format!("parameter {name:?} is not an identifier the rule body can name"),
@@ -128,7 +135,10 @@ fn rule(
         Some(node) => slices(scope, node)?,
         None => Vec::new(),
     };
-    let aliases: BTreeSet<String> = slice.iter().map(|entry| entry.name.clone()).collect();
+    let aliases = slice
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.object_type.clone()))
+        .collect();
     let output = if law {
         CoreType::Bool
     } else {
@@ -140,10 +150,17 @@ fn rule(
         .transpose()?;
     let body_node = record.require(if law { "holds" } else { "body" })?;
     let env = Env {
-        params: &params,
+        ctx: None,
+        members: &BTreeMap::new(),
+        locals: &BTreeMap::new(),
+        inputs: &params,
         aliases: &aliases,
+        objects: &registry.objects,
+        base_objects: &registry.base_objects,
+        settings: &registry.settings,
     };
-    let body = expr::lower(scope, &env, body_node)?;
+    let (program, ty) = Core::program_expect(scope, &env, body_node, Some(&output))?;
+    let output = super::dx_action::fit(&ty, Some(output), body_node)?;
     origins
         .spans
         .insert(scope.origin_key(binding, "body"), scope.span(body_node));
@@ -153,8 +170,7 @@ fn rule(
         params,
         output,
         slice,
-        program: None,
-        body: Some(ZenExpression(body)),
+        program,
         bound,
         on_unknown: unknown_policy(scope, &record)?,
     };

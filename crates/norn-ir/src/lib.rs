@@ -31,6 +31,7 @@ pub mod aggregate_input;
 pub mod business_pack;
 pub mod calendar;
 pub mod cell_id;
+pub mod completeness;
 pub mod connector;
 pub mod customization;
 pub mod data_quality;
@@ -64,6 +65,7 @@ pub mod flow_source_map;
 pub mod function;
 pub mod i18n;
 pub mod identifier_limits;
+mod integer_text;
 pub mod interval;
 pub use interval::{ImproperInterval, Interval, IntervalOrdering};
 pub mod jdm;
@@ -88,7 +90,7 @@ pub mod quantity_ledger;
 pub mod requirement_display;
 pub mod reviewed_locale;
 pub use payload_root::PayloadRootDecodeError;
-mod rounding;
+pub mod rounding;
 pub use rounding::Rounding;
 pub mod rule;
 pub mod runtime;
@@ -114,6 +116,7 @@ pub use action::{
     ActionUiEffect, ActionUiEffects, ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP,
     MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, SliceReadPolicy,
     TraceContext, TraceContextError, V2_EXTENSION_SLOT, V2ActionEnvelope, WriteChange,
+    is_actor_subject_stamp, is_clock_now_iso_stamp, is_clock_now_millis_stamp, is_clock_stamp,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{
@@ -255,7 +258,7 @@ pub use view::{
     JoinNode, JoinOn, KeyJoin, LinkJoin, Measure, OrderKey, PrimitiveBasisClass, ProjectColumn,
     ProjectNode, RefreshPolicy, RelationalPlan, ScanNode, SortDirection, TemporalScope,
     TemporalScopeMode, UnionNode, ViewInputKind, ViewInputRef, ViewIrPayload, ViewMaintenance,
-    ViewNode, ViewRefresh, WindowColumn, WindowFn, WindowNode,
+    ViewNode, ViewRefresh, WindowColumn, WindowFn, WindowNode, direct_input_column,
 };
 pub use widget::{
     WidgetActionBinding, WidgetDataDependency, WidgetPermission, WidgetProjectionHints,
@@ -265,35 +268,32 @@ pub use widget_ux::{
     ArtifactRef as WidgetArtifactRef, PropertyRef, WIDGET_UX_V1_VERSION, WidgetActionConfirmation,
     WidgetActionLocation, WidgetActionPlacement, WidgetActionSeverity, WidgetApp, WidgetBehavior,
     WidgetCallOutcome, WidgetCatalogEntry, WidgetCatalogEvent, WidgetCatalogRef, WidgetComponent,
-    WidgetConfirmationStrength, WidgetConflictBehavior, WidgetContextParam, WidgetContextRead,
-    WidgetControlInput, WidgetDataBinding, WidgetDataQuery, WidgetDensity, WidgetDismissalMethod,
-    WidgetEffectHandler, WidgetExpressionInputs, WidgetFieldControl, WidgetFieldFormat,
-    WidgetFieldPresentation, WidgetFieldTarget, WidgetFilter, WidgetFilterOperator,
-    WidgetFilterValue, WidgetForm, WidgetFormMode, WidgetFormSubmit, WidgetKeyValue,
-    WidgetLifecycleAssumption, WidgetLifecycleSync, WidgetMachine, WidgetMachineCall,
-    WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource, WidgetMachineField,
-    WidgetMachineLifecycle, WidgetMachineState, WidgetMachineTransition, WidgetNativeProjection,
-    WidgetNavigationDestination, WidgetNavigationItem, WidgetNode, WidgetOutcomeState,
-    WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds, WidgetPageRef,
-    WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection, WidgetSectionKind,
-    WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection, WidgetStateRole,
-    WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding, WidgetValueType,
-    WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
+    WidgetCondition, WidgetConfirmationStrength, WidgetConflictBehavior, WidgetContextParam,
+    WidgetContextRead, WidgetControlInput, WidgetDataBinding, WidgetDataQuery, WidgetDensity,
+    WidgetDismissalMethod, WidgetEffectHandler, WidgetExpressionInputs, WidgetFieldControl,
+    WidgetFieldFormat, WidgetFieldPresentation, WidgetFieldTarget, WidgetFilter,
+    WidgetFilterOperator, WidgetFilterValue, WidgetForm, WidgetFormMode, WidgetFormSubmit,
+    WidgetKeyValue, WidgetLifecycleAssumption, WidgetLifecycleSync, WidgetMachine,
+    WidgetMachineCall, WidgetMachineEffect, WidgetMachineEvent, WidgetMachineEventSource,
+    WidgetMachineField, WidgetMachineLifecycle, WidgetMachineState, WidgetMachineTransition,
+    WidgetNativeProjection, WidgetNavigationDestination, WidgetNavigationItem, WidgetNode,
+    WidgetOutcomeState, WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds,
+    WidgetPageRef, WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection,
+    WidgetSectionKind, WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection,
+    WidgetStateRole, WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding,
+    WidgetValueType, WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject,
 };
 
-/// Representation-independent JSON number classification, re-exported for downstream kernel crates.
-pub use norn_canonical::{JsonNumber, JsonNumberKind, json_tree_from_value};
-
-/// Deterministic per-thread work counters, re-exported without a direct `norn-canonical` edge.
-pub use norn_canonical::counters;
+/// Representation-independent JSON numbers and deterministic per-thread work counters.
+pub use norn_canonical::{JsonNumber, JsonNumberKind, counters, json_tree_from_value};
 
 /// Norn1 canonical JSON and hash profiles for ring-0 crates without a direct `norn-canonical` edge.
 pub mod canonical {
     pub use norn_canonical::{
         CanonicalJsonError, HashProfile, JsonValue, canonical_json_byte_len,
-        canonical_json_exact_of, canonical_json_of, canonicalize_json, domain_hash_hex,
-        legacy_hash_value, nfc, parse_json, parse_json_tokens, parse_json_verbatim, serialize,
-        write_canonical_string,
+        canonical_json_exact_of, canonical_json_of, canonical_json_pretty_of, canonicalize_json,
+        domain_hash_hex, legacy_hash_value, nfc, parse_json, parse_json_tokens,
+        parse_json_verbatim, serialize, write_canonical_string,
     };
 }
 
@@ -411,7 +411,11 @@ pub use policy_value::PolicyValue;
 pub enum JsonValue {
     Null,
     Bool(bool),
-    Number(f64),
+    Number(
+        #[serde(serialize_with = "members::serialize_json_number")]
+        #[schemars(with = "f64")]
+        f64,
+    ),
     String(String),
     Array(Vec<JsonValue>),
     Object(BTreeMap<String, JsonValue>),
@@ -559,26 +563,6 @@ impl norn_canonical::JsonTree for JsonValue {
     }
 }
 
-/// Source text of one ZEN Expression (the IR's single expression language):
-/// a decision-table cell, switch condition, expression
-/// assignment, or action precondition.
-///
-/// Stored verbatim; parsing and type checking belong to `norn-expr` and
-/// `norn-checker`.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(transparent)]
-pub struct ZenExpression(pub String);
-
-impl ZenExpression {
-    /// The expression source.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// Closed, declarative authority-bearing operations admitted by ActionIR.
 ///
 /// This is intentionally an enum rather than an open callback or expression
@@ -674,12 +658,12 @@ pub struct ReceiptAcceptance {
 pub struct OwnedCollectionAction {
     /// The collection link declared by the target entity type.
     pub id: LinkId,
-    /// Boolean ZEN expressions evaluated against every touched row.
+    /// Boolean Core programs evaluated against every touched row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preconditions: Vec<ZenExpression>,
-    /// Trusted ZEN expressions used to derive row values.
+    pub preconditions: Vec<v2::core::CoreProgram>,
+    /// Trusted Core programs used to derive row values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub derive: BTreeMap<PropertyId, ZenExpression>,
+    pub derive: BTreeMap<PropertyId, v2::core::CoreProgram>,
 }
 
 /// Write guard for an action's object upsert.
@@ -1181,7 +1165,7 @@ define_payload_root!(ActionPayload {
         title => "title" as String,
         description => "description" as String,
         ledger_category => "ledgerCategory" as String,
-        preconditions => "preconditions" as Vec<ZenExpression>,
+        preconditions => "preconditions" as Vec<v2::core::CoreProgram>,
         slice => "slice" as Vec<SliceDeclaration>,
         aggregates => "aggregates" as Vec<ActionAggregateInput>,
         derive => "derive" as Vec<ActionInputDerivation>,
@@ -1198,12 +1182,14 @@ define_payload_root!(ActionPayload {
 });
 
 define_payload_root!(RulePayload {
-    required { rule_id => "ruleId" as String }
-    optional {
-        rule_version => "ruleVersion" as String,
+    required {
+        rule_id => "ruleId" as String,
+        rule_version => "ruleVersion" as rule::DecisionVersion,
         input_schema => "inputSchema" as JsonObject,
         output_schema => "outputSchema" as JsonObject,
-        scope_required => "scopeRequired" as Vec<String>,
+        scope_required => "scopeRequired" as Vec<String>
+    }
+    optional {
         decision => "decision" as RuleDecisionV1,
         graph => "graph" as JdmGraph,
         contract => "contract" as RuleContractV2,
@@ -1212,9 +1198,6 @@ define_payload_root!(RulePayload {
         source_commands => "sourceCommands" as Vec<RuleSourceCommand>,
         principal_inputs => "principalInputs" as Vec<rule::PrincipalInputDeclaration>,
         defaults => "defaults" as JsonObject,
-        applies_to => "appliesTo" as String,
-        expression => "expression" as String,
-        severity => "severity" as String,
         side_effects => "sideEffects" as JsonFalse,
         required_services => "requiredServices" as EmptyList
     }
@@ -1400,7 +1383,7 @@ define_payload_root!(
             response => "response" as LawResponse
         }
         optional {
-            condition => "condition" as ZenExpression,
+            condition => "condition" as v2::core::CoreProgram,
             timing => "timing" as LawTiming,
             exceptions => "exceptions" as Vec<LawException>,
             settings => "settings" as Vec<LawSettingBinding>
@@ -1416,7 +1399,7 @@ define_payload_root!(
             id => "id" as String,
             version => "version" as String,
             base => "base" as definition_catalog::MemberRef,
-            predicate => "predicate" as ZenExpression,
+            predicate => "predicate" as v2::core::CoreProgram,
             dependencies => "dependencies" as Vec<definition_catalog::MemberRef>,
             bounds => "bounds" as ResourceLimitProfile
         }
@@ -1644,15 +1627,6 @@ impl ArtifactPayload {
             Self::Labels(payload) => payload.has_invalid_extensions(),
             Self::Model(payload) => payload.has_invalid_extensions(),
         }
-    }
-
-    /// Transitional JSON view for callers not yet migrated to their typed root.
-    #[deprecated(
-        note = "migrate callers to ArtifactPayload variants; remove after norn-engine payload access is typed"
-    )]
-    #[must_use]
-    pub fn as_json_value(&self) -> JsonValue {
-        self.to_json_value()
     }
 }
 
@@ -2120,65 +2094,88 @@ pub fn artifact_payload_schema(kind: &ArtifactKind) -> Schema {
 }
 
 #[cfg(test)]
+fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty property domain");
+    cases.for_each(law);
+}
+#[cfg(test)]
+fn assert_hegel(cases: u64, property: impl FnMut(hegel::TestCase)) {
+    let settings = hegel::Settings::new()
+        .test_cases(cases)
+        .derandomize(true)
+        .database(hegel::Database::Disabled)
+        .suppress_health_check([hegel::HealthCheck::TooSlow]);
+    hegel::Hegel::new(property).settings(settings).run();
+}
+#[cfg(test)]
+fn check_oracle<T, E>(
+    domain: impl IntoIterator<Item = T>,
+    law: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cases = domain.into_iter().peekable();
+    assert!(cases.peek().is_some(), "empty oracle domain");
+    cases.try_for_each(law)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    /// generic IR JSON decodes to the same value from bytes, from a
-    /// `serde_json::Value`, and through the flattened envelope, whether or not
-    /// `serde_json/arbitrary_precision` is enabled (CI runs both).
     #[test]
     fn json_value_numbers_decode_independently_of_serde_json_features() {
-        let source = r#"{"a":1.50,"b":1e2,"c":-0,"d":9007199254740993,"e":[0.1,-7],"f":{"g":3}}"#;
-        let expected = JsonValue::Object(BTreeMap::from([
-            ("a".to_owned(), JsonValue::Number(1.5)),
-            ("b".to_owned(), JsonValue::Number(100.0)),
-            ("c".to_owned(), JsonValue::Number(0.0)),
-            ("d".to_owned(), JsonValue::Number(9_007_199_254_740_992.0)),
-            (
-                "e".to_owned(),
-                JsonValue::Array(vec![JsonValue::Number(0.1), JsonValue::Number(-7.0)]),
-            ),
-            (
-                "f".to_owned(),
-                JsonValue::Object(BTreeMap::from([("g".to_owned(), JsonValue::Number(3.0))])),
-            ),
-        ]));
-        let from_bytes: JsonValue = serde_json::from_str(source).expect("bytes decode");
-        let value: serde_json::Value = serde_json::from_str(source).expect("value decode");
-        let from_value: JsonValue = serde_json::from_value(value).expect("from_value decode");
-        let in_memory: JsonValue = json_tree_from_value(json!({
-            "a": 1.5, "b": 100.0, "c": -0.0, "d": 9_007_199_254_740_992_u64,
-            "e": [0.1, -7], "f": { "g": 3 }
-        }))
-        .expect("in-memory decode");
-        assert_eq!(in_memory, expected);
-        assert_eq!(from_bytes, expected);
-        assert_eq!(from_value, expected);
-        let JsonValue::Number(zero) = &from_bytes.as_object().expect("object")["c"] else {
-            panic!("c must be a number");
-        };
-        assert!(zero.is_sign_positive(), "negative zero collapses to 0");
-        assert_eq!(
-            serde_json::to_string(&from_bytes).expect("serialize"),
-            r#"{"a":1.5,"b":100.0,"c":0.0,"d":9007199254740992.0,"e":[0.1,-7.0],"f":{"g":3.0}}"#
-        );
-        assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
+        crate::check_property(1..=8, |zeros| {
+            let source =
+                r#"{"a":1.50,"b":1e2,"c":-0,"d":9007199254740993,"e":[0.1,-7],"f":{"g":3}}"#;
+            let expected = JsonValue::Object(BTreeMap::from([
+                ("a".to_owned(), JsonValue::Number(1.5)),
+                ("b".to_owned(), JsonValue::Number(100.0)),
+                ("c".to_owned(), JsonValue::Number(0.0)),
+                ("d".to_owned(), JsonValue::Number(9_007_199_254_740_992.0)),
+                (
+                    "e".to_owned(),
+                    JsonValue::Array(vec![JsonValue::Number(0.1), JsonValue::Number(-7.0)]),
+                ),
+                (
+                    "f".to_owned(),
+                    JsonValue::Object(BTreeMap::from([("g".to_owned(), JsonValue::Number(3.0))])),
+                ),
+            ]));
+            let spelling = source.replace("1.50", &format!("1.5{}", "0".repeat(zeros)));
+            let from_bytes: JsonValue = serde_json::from_str(&spelling).expect("bytes decode");
+            let value: serde_json::Value = serde_json::from_str(source).expect("value decode");
+            let from_value: JsonValue = serde_json::from_value(value).expect("from_value decode");
+            let in_memory: JsonValue = json_tree_from_value(json!({
+                "a": 1.5, "b": 100.0, "c": -0.0, "d": 9_007_199_254_740_992_u64,
+                "e": [0.1, -7], "f": { "g": 3 }
+            }))
+            .expect("in-memory decode");
+            assert_eq!(in_memory, expected);
+            assert_eq!(from_bytes, expected);
+            assert_eq!(from_value, expected);
+            let JsonValue::Number(zero) = &from_bytes.as_object().expect("object")["c"] else {
+                panic!("c must be a number");
+            };
+            assert!(zero.is_sign_positive(), "negative zero collapses to 0");
+            assert_eq!(
+                serde_json::to_string(&from_bytes).expect("serialize"),
+                r#"{"a":1.5,"b":100,"c":0,"d":9007199254740992,"e":[0.1,-7],"f":{"g":3}}"#
+            );
+            assert!(serde_json::from_str::<JsonValue>("1e400").is_err());
+        });
     }
 
-    /// review: a constructed near-halfway float keeps its bits through
-    /// `to_value` -> `JsonValue` and through `JsonValueDeserializer`, under
-    /// both `serde_json` profiles (CI runs both).
     #[test]
     fn constructed_floats_keep_their_bits_under_both_serde_json_profiles() {
         use serde::de::IntoDeserializer;
-
-        for value in [
-            9.1417e60,
-            7_841_115_271_120_439.0,
-            -3_618_697_969_859_606.0,
-            0.1 + 0.2,
-        ] {
+        crate::assert_hegel(256, |tc| {
+            let value = tc.draw(
+                hegel::generators::floats::<f64>()
+                    .allow_nan(false)
+                    .allow_infinity(false),
+            );
+            tc.assume(value.to_bits() != (-0.0_f64).to_bits());
             let source = JsonValue::Array(vec![JsonValue::Number(value)]);
             let serialized = serde_json::to_value(&source).expect("serialize");
             let via_from_value: JsonValue =
@@ -2192,13 +2189,12 @@ mod tests {
                 panic!("one number expected");
             };
             assert_eq!(number.to_bits(), value.to_bits(), "{value:e}");
-
             let typed: Vec<f64> =
                 serde::Deserialize::deserialize(
                     IntoDeserializer::<serde::de::value::Error>::into_deserializer(source),
                 )
                 .expect("typed decode");
             assert_eq!(typed[0].to_bits(), value.to_bits(), "{value:e}");
-        }
+        });
     }
 }

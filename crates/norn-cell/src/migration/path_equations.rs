@@ -14,7 +14,7 @@ use crate::engine::{SqlEngine, SqlRow};
 use crate::error::{CellError, DefinitionLawFinding};
 use crate::host::GuardView;
 use crate::model::Model;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 
 const PAGE: usize = 500;
 
@@ -43,7 +43,7 @@ pub(crate) fn validate_candidate_path_equations<E: SqlEngine>(
     }
     let catalog = candidate.type_catalog();
     let active = if post_backfill { candidate } else { previous };
-    let reader = StoreReader::new(engine, active);
+    let reader = HostReader::new(engine, active);
     let view = GuardView(&reader);
     let mut checked: u64 = 0;
     let mut findings = Vec::new();

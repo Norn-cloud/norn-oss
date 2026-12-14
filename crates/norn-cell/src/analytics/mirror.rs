@@ -19,7 +19,7 @@ use super::{
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::read::{to_i64, to_u64};
 use crate::system::FACT_VALUES;
-use crate::{CellError, CellStore};
+use crate::{CellError, HostStore};
 
 /// Committed versions after a frontier, in whole commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +128,7 @@ fn root_properties<'c, 'm, 'k>(
     }
 }
 
-impl<E: SqlEngine> CellStore<E> {
+impl<E: SqlEngine> HostStore<E> {
     /// The analytical table of every root type in the active model, with its
     /// stored properties.
     ///

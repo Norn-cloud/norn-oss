@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::expr::{Binding, Scope, render, zen_string};
+use super::expr::{Binding, CompareOp, Expr, ExprError, LogicalOp, Scope};
+use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::flow_source_map::{FLOW_MAX_ROWS, RetryPolicy, SourceLocation, Step, retry_delay};
 use super::lower_flow::{
     AwaitTask, FlowLowering, Frame, LowerBreak, Path, ResumeTask, RetryTask, format_whole_f64,
@@ -16,24 +17,116 @@ use super::value_schema::{ValueSchema, merge_schemas};
 pub(super) struct EmitRow<'a> {
     pub(super) path: &'a Path,
     pub(super) to: &'a str,
-    pub(super) commands: Vec<String>,
-    pub(super) timers: Vec<String>,
+    pub(super) commands: Vec<Expr>,
+    pub(super) timers: Vec<Expr>,
     pub(super) what: &'a str,
     pub(super) at: Option<&'a SourceLocation>,
-    pub(super) explicit_slots: Option<String>,
+    pub(super) explicit_slots: Option<Expr>,
     pub(super) extra_owners: &'a [String],
 }
 
 pub(super) struct ResumePath<'a> {
     pub(super) state: &'a str,
     pub(super) event: &'a str,
-    pub(super) extra_guards: Vec<String>,
+    pub(super) extra_guards: Vec<Expr>,
     pub(super) names: &'a BTreeSet<String>,
     pub(super) source_map_context: Vec<String>,
     pub(super) source_map_owners: Vec<String>,
 }
 
+fn run_key_expr() -> Expr {
+    Expr::input("slice", vec!["run".to_owned(), "run_id".to_owned()])
+}
+
+fn dot_path_expr(dotted: &str) -> Expr {
+    let mut parts = dotted.split('.');
+    let root = parts.next().unwrap_or("").to_owned();
+    let path = parts.map(str::to_owned).collect();
+    Expr::input(root, path)
+}
+
 impl FlowLowering<'_> {
+    pub(super) fn expand_flow_expr(expr: &Expr, scope: &Scope) -> Result<Expr, ExprError> {
+        match expr {
+            Expr::Input { name, path } => {
+                if name == "slice" || name == "event" {
+                    return Ok(expr.clone());
+                }
+                let (resolved, _) = resolve_binding(scope.get(name), name, path)?;
+                match resolved {
+                    ResolvedBinding::Path { segments } => {
+                        let (first, rest) = segments.split_first().ok_or_else(|| {
+                            ExprError::new("NORN-FLOW-EXPRESSION", "empty flow binding path")
+                        })?;
+                        Ok(Expr::input(first.clone(), rest.to_vec()))
+                    }
+                    ResolvedBinding::Inline {
+                        expr: inner,
+                        scope: inner_scope,
+                    } => Self::expand_flow_expr(&inner, &inner_scope),
+                }
+            }
+            Expr::Literal(_) | Expr::Bound { .. } => Ok(expr.clone()),
+            Expr::Not(inner) => Ok(Expr::not(Self::expand_flow_expr(inner, scope)?)),
+            Expr::Binary { op, left, right } => Ok(Expr::binary(
+                *op,
+                Self::expand_flow_expr(left, scope)?,
+                Self::expand_flow_expr(right, scope)?,
+            )),
+            Expr::Compare { op, left, right } => Ok(Expr::compare(
+                *op,
+                Self::expand_flow_expr(left, scope)?,
+                Self::expand_flow_expr(right, scope)?,
+            )),
+            Expr::Logical { op, left, right } => Ok(Expr::Logical {
+                op: *op,
+                left: Box::new(Self::expand_flow_expr(left, scope)?),
+                right: Box::new(Self::expand_flow_expr(right, scope)?),
+            }),
+            Expr::Conditional { condition, yes, no } => Ok(Expr::conditional(
+                Self::expand_flow_expr(condition, scope)?,
+                Self::expand_flow_expr(yes, scope)?,
+                Self::expand_flow_expr(no, scope)?,
+            )),
+            Expr::Coalesce { value, fallback } => Ok(Expr::coalesce(
+                Self::expand_flow_expr(value, scope)?,
+                Self::expand_flow_expr(fallback, scope)?,
+            )),
+            Expr::Call { func, args } => {
+                let mut out = Vec::with_capacity(args.len());
+                for arg in args {
+                    out.push(Self::expand_flow_expr(arg, scope)?);
+                }
+                Ok(Expr::call(*func, out))
+            }
+            Expr::Closure {
+                func,
+                list,
+                binder,
+                body,
+            } => Ok(Expr::Closure {
+                func: *func,
+                list: Box::new(Self::expand_flow_expr(list, scope)?),
+                binder: *binder,
+                body: Box::new(Self::expand_flow_expr(body, scope)?),
+            }),
+            Expr::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(Self::expand_flow_expr(item, scope)?);
+                }
+                Ok(Expr::List(out))
+            }
+            Expr::Record(fields) => {
+                let mut out = Vec::with_capacity(fields.len());
+                for (k, v) in fields {
+                    out.push((k.clone(), Self::expand_flow_expr(v, scope)?));
+                }
+                Ok(Expr::Record(out))
+            }
+        }
+    }
+
     pub(super) fn resume_sleep(
         &mut self,
         step: &str,
@@ -43,15 +136,32 @@ impl FlowLowering<'_> {
         owners: Vec<String>,
         next: Vec<Frame>,
     ) -> Result<(), LowerBreak> {
-        let timer_key = Self::step_key("slice.run.run_id", step);
+        let key = run_key_expr();
+        let timer_key = Self::step_key(&Expr::input("event", vec!["runId".to_owned()]), step);
         let path = self.resumed(ResumePath {
             state,
             event: "timer",
             extra_guards: vec![
-                "event.runId == slice.run.run_id".to_owned(),
-                format!("event.step == '{step}'"),
-                "event.attempt == 0".to_owned(),
-                format!("event.timerId == {timer_key}"),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["runId".to_owned()]),
+                    key,
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["step".to_owned()]),
+                    Expr::lit(Value::String(step.to_owned())),
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["attempt".to_owned()]),
+                    Expr::lit(Value::Number(0.into())),
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["timerId".to_owned()]),
+                    timer_key,
+                ),
             ],
             names,
             source_map_context,
@@ -62,9 +172,21 @@ impl FlowLowering<'_> {
 
     pub(super) fn awaiting(&mut self, task: &AwaitTask) -> Result<(), LowerBreak> {
         let state = Self::awaiting_state(&task.node, task.attempt, task.policy.as_ref());
-        let on_step = format!("event.step == '{}'", task.node.step);
-        let on_run = "event.runId == slice.run.run_id".to_owned();
-        let on_attempt = format!("event.attempt == {}", task.attempt);
+        let on_step = Expr::compare(
+            CompareOp::Eq,
+            Expr::input("event", vec!["step".to_owned()]),
+            Expr::lit(Value::String(task.node.step.clone())),
+        );
+        let on_run = Expr::compare(
+            CompareOp::Eq,
+            Expr::input("event", vec!["runId".to_owned()]),
+            run_key_expr(),
+        );
+        let on_attempt = Expr::compare(
+            CompareOp::Eq,
+            Expr::input("event", vec!["attempt".to_owned()]),
+            Expr::lit(Value::Number(i64::from(task.attempt).into())),
+        );
         let mut ok_path = self.resumed(ResumePath {
             state: &state,
             event: "result",
@@ -77,6 +199,7 @@ impl FlowLowering<'_> {
             ok_path.scope.insert(
                 bind.clone(),
                 Binding::Zen {
+                    limits: None,
                     zen: format!("event.results.{}", task.node.step),
                     schema: task.node.func.output.clone(),
                 },
@@ -102,14 +225,19 @@ impl FlowLowering<'_> {
         task: &AwaitTask,
         state: &str,
         pol: &RetryPolicy,
-        base_guards: &[String],
+        base_guards: &[Expr],
     ) -> Result<(), LowerBreak> {
         let next_attempt = task.attempt.saturating_add(1);
         let retrying = Self::retrying_state(&task.node, next_attempt);
         let delay_str = format_whole_f64(retry_delay(pol, task.attempt));
+        let delay_i64 = delay_str.parse::<i64>().unwrap_or(0);
         for decl in &task.node.func.errors {
             let mut extra_guards = base_guards.to_vec();
-            extra_guards.push(format!("event.failure._tag == '{}'", decl.tag));
+            extra_guards.push(Expr::compare(
+                CompareOp::Eq,
+                Expr::input("event", vec!["failure".to_owned(), "_tag".to_owned()]),
+                Expr::lit(Value::String(decl.tag.clone())),
+            ));
             let fail_path = self.resumed(ResumePath {
                 state,
                 event: "failure",
@@ -118,12 +246,29 @@ impl FlowLowering<'_> {
                 source_map_context: task.source_map_context.clone(),
                 source_map_owners: task.owners.clone(),
             });
-            let timer = format!(
-                "{{kind: 'timer', runId: {}, step: '{}', attempt: {next_attempt}, timerId: {}, afterMillis: {delay_str}}}",
-                fail_path.key,
-                task.node.step,
-                Self::retry_timer_key(&fail_path.key, &task.node.step, next_attempt)
-            );
+            let timer = Expr::Record(vec![
+                (
+                    "kind".to_owned(),
+                    Expr::lit(Value::String("timer".to_owned())),
+                ),
+                ("runId".to_owned(), fail_path.key.clone()),
+                (
+                    "step".to_owned(),
+                    Expr::lit(Value::String(task.node.step.clone())),
+                ),
+                (
+                    "attempt".to_owned(),
+                    Expr::lit(Value::Number(i64::from(next_attempt).into())),
+                ),
+                (
+                    "timerId".to_owned(),
+                    Self::retry_timer_key(&fail_path.key, &task.node.step, next_attempt),
+                ),
+                (
+                    "afterMillis".to_owned(),
+                    Expr::lit(Value::Number(delay_i64.into())),
+                ),
+            ]);
             self.emit(EmitRow {
                 path: &fail_path,
                 to: &retrying,
@@ -156,11 +301,15 @@ impl FlowLowering<'_> {
         &mut self,
         task: &AwaitTask,
         state: &str,
-        base_guards: &[String],
+        base_guards: &[Expr],
     ) -> Result<(), LowerBreak> {
         for decl in &task.node.func.errors {
             let mut extra_guards = base_guards.to_vec();
-            extra_guards.push(format!("event.failure._tag == '{}'", decl.tag));
+            extra_guards.push(Expr::compare(
+                CompareOp::Eq,
+                Expr::input("event", vec!["failure".to_owned(), "_tag".to_owned()]),
+                Expr::lit(Value::String(decl.tag.clone())),
+            ));
             let fail_path = self.resumed(ResumePath {
                 state,
                 event: "failure",
@@ -170,6 +319,7 @@ impl FlowLowering<'_> {
                 source_map_owners: task.owners.clone(),
             });
             let failure = Binding::Zen {
+                limits: None,
                 zen: "event.failure".to_owned(),
                 schema: ValueSchema::object(Self::failure_record(decl)),
             };
@@ -179,35 +329,49 @@ impl FlowLowering<'_> {
     }
 
     pub(super) fn retrying_resume(&mut self, task: &RetryTask) -> Result<(), LowerBreak> {
-        let timer_key =
-            Self::retry_timer_key("slice.run.run_id", &task.node.step, task.next_attempt);
+        let key = run_key_expr();
+        let timer_key = Self::retry_timer_key(
+            &Expr::input("event", vec!["runId".to_owned()]),
+            &task.node.step,
+            task.next_attempt,
+        );
         let path = self.resumed(ResumePath {
             state: &task.retrying,
             event: "timer",
             extra_guards: vec![
-                "event.runId == slice.run.run_id".to_owned(),
-                format!("event.step == '{}'", task.node.step),
-                format!("event.attempt == {}", task.next_attempt),
-                format!("event.timerId == {timer_key}"),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["runId".to_owned()]),
+                    key,
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["step".to_owned()]),
+                    Expr::lit(Value::String(task.node.step.clone())),
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["attempt".to_owned()]),
+                    Expr::lit(Value::Number(i64::from(task.next_attempt).into())),
+                ),
+                Expr::compare(
+                    CompareOp::Eq,
+                    Expr::input("event", vec!["timerId".to_owned()]),
+                    timer_key,
+                ),
             ],
             names: &task.names,
             source_map_context: task.source_map_context.clone(),
             source_map_owners: task.owners.clone(),
         });
-        let stored = match render(&task.node.input, &path.scope) {
+        let stored = match Self::expand_flow_expr(&task.node.input, &path.scope) {
             Ok(s) => s,
             Err(err) => {
                 self.report(&err.code, err.message, task.node.at());
-                "null".to_owned()
+                Expr::lit(Value::Null)
             }
         };
-        let cmd = match Self::perform_command(&path.key, &task.node, task.next_attempt, &stored) {
-            Ok(c) => c,
-            Err(err) => {
-                self.report(&err.code, err.message, task.node.at());
-                return Ok(());
-            }
-        };
+        let cmd = Self::perform_command(&path.key, &task.node, task.next_attempt, stored);
         let next_state = Self::awaiting_state(&task.node, task.next_attempt, Some(&task.policy));
         self.emit(EmitRow {
             path: &path,
@@ -280,8 +444,19 @@ impl FlowLowering<'_> {
         }
         let state = format!("failed_{}", snake_case_tag(tag));
         let value = match &failure {
-            Binding::Zen { zen, .. } => zen.clone(),
-            Binding::Inline { inline, scope, .. } => match render(inline, scope) {
+            Binding::Zen {
+                zen,
+                schema: ValueSchema::Object(record),
+                ..
+            } => Expr::Record(
+                record
+                    .property_order
+                    .iter()
+                    .map(|name| (name.clone(), dot_path_expr(&format!("{zen}.{name}"))))
+                    .collect(),
+            ),
+            Binding::Zen { zen, .. } => dot_path_expr(zen),
+            Binding::Inline { inline, scope, .. } => match Self::expand_flow_expr(inline, scope) {
                 Ok(r) => r,
                 Err(err) => {
                     self.report(&err.code, err.message, at);
@@ -291,7 +466,10 @@ impl FlowLowering<'_> {
         };
         let merged = self.merge_optional_schema(
             self.uncaught.clone(),
-            failure.schema().clone(),
+            match &failure {
+                Binding::Zen { schema, .. } => Self::retained_binding(schema),
+                Binding::Inline { schema, .. } => schema.clone(),
+            },
             at,
             "uncaught failure",
         )?;
@@ -303,7 +481,7 @@ impl FlowLowering<'_> {
             timers: Vec::new(),
             what: &format!("fail {tag}"),
             at,
-            explicit_slots: Some(format!("{{failure: {value}}}")),
+            explicit_slots: Some(Expr::Record(vec![("failure".to_owned(), value)])),
             extra_owners: &[],
         })?;
         self.terminal.insert(state);
@@ -410,6 +588,7 @@ impl FlowLowering<'_> {
                 scope.insert(
                     name.clone(),
                     Binding::Zen {
+                        limits: None,
                         zen: format!("slice.run.slots.bindings.{name}"),
                         schema: schema.clone(),
                     },
@@ -417,8 +596,16 @@ impl FlowLowering<'_> {
             }
         }
         let mut guards = vec![
-            format!("slice.run.status == '{}'", spec.state),
-            format!("event.kind == '{}'", spec.event),
+            Expr::compare(
+                CompareOp::Eq,
+                Expr::input("slice", vec!["run".to_owned(), "status".to_owned()]),
+                Expr::lit(Value::String(spec.state.to_owned())),
+            ),
+            Expr::compare(
+                CompareOp::Eq,
+                Expr::input("event", vec!["kind".to_owned()]),
+                Expr::lit(Value::String(spec.event.to_owned())),
+            ),
         ];
         guards.extend(spec.extra_guards);
         Path {
@@ -427,7 +614,7 @@ impl FlowLowering<'_> {
             guards,
             scope,
             facts: Vec::new(),
-            key: "slice.run.run_id".to_owned(),
+            key: run_key_expr(),
             source_map_context: spec.source_map_context,
             source_map_owners: spec.source_map_owners,
         }
@@ -463,24 +650,45 @@ impl FlowLowering<'_> {
         }
         let mapped_ids = self.link_state_source_map(row.path, row.extra_owners, row.to);
         self.record_transition(&row.path.from, row.to);
-        let Ok(run_type_zen) = zen_string(&self.run_type) else {
-            return Ok(());
-        };
         let mut facts = row.path.facts.clone();
         let stored = match row.explicit_slots {
             Some(s) => Some(s),
             None => self.build_slots(row.path)?,
         };
         if let Some(slot_val) = stored {
-            facts.push(format!(
-                "{{op: 'set', objectType: {run_type_zen}, key: {}, property: 'slots', value: {slot_val}}}",
-                row.path.key
-            ));
+            facts.push(Expr::Record(vec![
+                ("op".to_owned(), Expr::lit(Value::String("set".to_owned()))),
+                (
+                    "objectType".to_owned(),
+                    Expr::lit(Value::String(self.run_type.clone())),
+                ),
+                ("key".to_owned(), row.path.key.clone()),
+                (
+                    "property".to_owned(),
+                    Expr::lit(Value::String("slots".to_owned())),
+                ),
+                ("value".to_owned(), slot_val),
+            ]));
         }
-        facts.push(format!(
-            "{{op: 'transition', objectType: {run_type_zen}, key: {}, lifecycle: 'status', transition: 'to_{}'}}",
-            row.path.key, row.to
-        ));
+        facts.push(Expr::Record(vec![
+            (
+                "op".to_owned(),
+                Expr::lit(Value::String("transition".to_owned())),
+            ),
+            (
+                "objectType".to_owned(),
+                Expr::lit(Value::String(self.run_type.clone())),
+            ),
+            ("key".to_owned(), row.path.key.clone()),
+            (
+                "lifecycle".to_owned(),
+                Expr::lit(Value::String("status".to_owned())),
+            ),
+            (
+                "transition".to_owned(),
+                Expr::lit(Value::String(format!("to_{}", row.to))),
+            ),
+        ]));
         let base = format!("{}/{}", row.path.from, row.path.event);
         let n = self
             .row_counts
@@ -495,12 +703,22 @@ impl FlowLowering<'_> {
                 links.rows.insert(row_id.clone());
             }
         }
-        let guard = row.path.guards.join(" and ");
+        let guard = row
+            .path
+            .guards
+            .iter()
+            .cloned()
+            .reduce(|acc, next| Expr::Logical {
+                op: LogicalOp::And,
+                left: Box::new(acc),
+                right: Box::new(next),
+            })
+            .unwrap_or_else(|| Expr::lit(Value::Bool(true)));
         let description = format!(
             "{} on {}: {} → {}",
             row.path.from, row.path.event, row.what, row.to
         );
-        let row_val = Value::String(format!("{row_id}:{guard}:{description}"));
+        let row_val = Value::String(format!("{row_id}:{description}"));
         self.budget.add_output(&row_val)?;
         self.rows.push(super::lower_flow::Row {
             id: row_id,
@@ -549,7 +767,7 @@ impl FlowLowering<'_> {
         }
     }
 
-    fn build_slots(&mut self, path: &Path) -> Result<Option<String>, LowerBreak> {
+    fn build_slots(&mut self, path: &Path) -> Result<Option<Expr>, LowerBreak> {
         let fresh = path.scope.iter().any(|(name, binding)| match binding {
             Binding::Zen { zen, .. } => *zen != format!("slice.run.slots.bindings.{name}"),
             Binding::Inline { .. } => true,
@@ -576,21 +794,25 @@ impl FlowLowering<'_> {
             let Some(binding) = path.scope.get(name) else {
                 continue;
             };
-            let rendered = match binding {
-                Binding::Zen { zen, .. } => zen.clone(),
-                Binding::Inline { inline, scope, .. } => match render(inline, scope) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        self.report(&err.code, err.message, self.def.at.as_ref());
-                        "null".to_owned()
+            let val = match binding {
+                Binding::Zen { zen, .. } => dot_path_expr(zen),
+                Binding::Inline { inline, scope, .. } => {
+                    match Self::expand_flow_expr(inline, scope) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            self.report(&err.code, err.message, self.def.at.as_ref());
+                            Expr::lit(Value::Null)
+                        }
                     }
-                },
+                }
             };
-            let field = format!("{name}: {rendered}");
-            self.budget.add_output(&Value::String(field.clone()))?;
-            fields.push(field);
+            self.budget.add_output(&Value::String(name.to_owned()))?;
+            fields.push((name.to_owned(), val));
         }
-        Ok(Some(format!("{{bindings: {{{}}}}}", fields.join(", "))))
+        Ok(Some(Expr::Record(vec![(
+            "bindings".to_owned(),
+            Expr::Record(fields),
+        )])))
     }
 
     pub(super) fn with_source_map(current: &[String], id: Option<&str>) -> Vec<String> {

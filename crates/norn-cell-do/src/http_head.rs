@@ -12,6 +12,9 @@ pub(crate) struct RawHead {
     pub(crate) method: String,
     pub(crate) target: String,
     pub(crate) authorization: Option<String>,
+    /// Every `if-none-match` value, joined as one comma-separated list.
+    #[cfg(feature = "native")]
+    pub(crate) if_none_match: Option<String>,
     pub(crate) length: usize,
     /// The client keeps the connection for another request: HTTP/1.1
     /// without `connection: close` (or HTTP/1.0 with `connection: keep-alive`),
@@ -170,6 +173,7 @@ pub(crate) fn read_head<R: BufRead, E>(
     } = parse_with_httparse(&head_buf).map_err(&mut map_invalid)?;
     let (mut asked_close, mut asked_keep_alive) = (false, false);
     let (mut length, mut authorization, mut transfer_encoding) = (None::<usize>, None, false);
+    let mut if_none_match: Option<String> = None;
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
@@ -195,6 +199,11 @@ pub(crate) fn read_head<R: BufRead, E>(
                 return Err(map_invalid("authorization is repeated".to_owned()));
             }
             authorization = Some(value);
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            if_none_match = Some(match if_none_match {
+                Some(listed) => format!("{listed}, {value}"),
+                None => value,
+            });
         } else if name.eq_ignore_ascii_case("connection") {
             for option in value.split(',').map(str::trim) {
                 if option.eq_ignore_ascii_case("close") {
@@ -207,11 +216,13 @@ pub(crate) fn read_head<R: BufRead, E>(
     }
     let keep_alive = !asked_close && (http_1_1 || asked_keep_alive) && !transfer_encoding;
     #[cfg(not(feature = "native"))]
-    let _ = keep_alive;
+    let _ = (keep_alive, if_none_match);
     Ok(RawHead {
         method,
         target,
         authorization,
+        #[cfg(feature = "native")]
+        if_none_match,
         length: length.unwrap_or(0),
         #[cfg(feature = "native")]
         keep_alive,

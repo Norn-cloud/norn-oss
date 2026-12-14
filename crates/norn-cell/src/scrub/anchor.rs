@@ -14,10 +14,10 @@ use crate::history::IndexedReceipt;
 use crate::open_checkpoint::verify::DefinitionWalk;
 use crate::open_checkpoint::{self, OpenCheckpoint};
 use crate::payload_storage::ExportDecodeCursor;
-use crate::read::StoreReader;
+use crate::read::HostReader;
 use crate::store::InstalledDefinitionSet;
 use crate::system::GENESIS_HASH;
-use crate::{CellError, CellStore, LedgerHead};
+use crate::{CellError, HostStore, LedgerHead};
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
@@ -58,8 +58,8 @@ pub(super) struct AnchorContext<'a> {
 pub(super) fn advance_anchor<E: SqlEngine>(
     anchor: &mut AnchorState,
     ctx: &mut AnchorContext<'_>,
-    store: &CellStore<E>,
-    reader: &StoreReader<'_, E>,
+    store: &HostStore<E>,
+    reader: &HostReader<'_, E>,
     start: Option<&OpenCheckpoint>,
     target_commits: u64,
     budget: &mut RowBudget,
@@ -94,7 +94,7 @@ pub(super) fn advance_anchor<E: SqlEngine>(
 fn step_anchor_ledger_and_receipt<E: SqlEngine>(
     anchor: &mut AnchorState,
     ctx: &mut AnchorContext<'_>,
-    reader: &StoreReader<'_, E>,
+    reader: &HostReader<'_, E>,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
     let AnchorState::Ledger { receipt, durable } = anchor else {
@@ -234,8 +234,8 @@ fn step_anchor_export_pin(
 fn step_anchor_definitions<E: SqlEngine>(
     anchor: &mut AnchorState,
     ctx: &mut AnchorContext<'_>,
-    store: &CellStore<E>,
-    reader: &StoreReader<'_, E>,
+    store: &HostStore<E>,
+    reader: &HostReader<'_, E>,
     start_cp: &OpenCheckpoint,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {

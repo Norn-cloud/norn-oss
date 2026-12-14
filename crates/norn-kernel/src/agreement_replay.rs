@@ -321,7 +321,10 @@ fn predict(
         .map(|(name, _)| (name.clone(), Field::integer()))
         .collect();
     for guard in &call.action.preconditions {
-        let model = agreement::model(guard.as_str(), &fields)?;
+        if !crate::action_commit::work::core_reads_only_input(guard) {
+            return Err("the precondition reads outside the modeled input".into());
+        }
+        let model = agreement::model(guard, &fields)?;
         if model.root != "input" && !model.symbols.is_empty() {
             return Err("the precondition reads outside the modeled input".into());
         }
@@ -335,7 +338,9 @@ fn predict(
         match point.as_ref().and_then(|point| model.value(point)) {
             Some(Modelled::Bool(true)) => {}
             Some(Modelled::Bool(false)) => {
-                return Ok(Prediction::GuardRefused(guard.as_str().to_owned()));
+                return Ok(Prediction::GuardRefused(
+                    crate::action_commit::work::core_program_identity(guard),
+                ));
             }
             Some(Modelled::Number(_)) | None => {
                 return Err("the precondition has no exact Boolean prediction".into());

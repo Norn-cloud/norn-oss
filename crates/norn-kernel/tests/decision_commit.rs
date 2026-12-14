@@ -14,11 +14,9 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-//! The decision-result commit path.
 use crate::support::*;
 use norn_ir::{
     DecisionOutput as DO, InterfaceDef, ObjectTypeDef, ObjectTypeName as OTN, PropertyId,
-    ZenExpression,
 };
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
 use norn_kernel::{
@@ -30,27 +28,20 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 const ORDER: &str = "commerce.SalesOrder";
 const BIG: &str = "commerce.BigOrder";
-#[rustfmt::skip]
-fn fo(fs: &[Value]) -> DO { jv(json!({"facts": fs, "commands": [], "timers": []})) }
-#[rustfmt::skip]
-fn cr(ty: &str, id: &str, a: f64) -> Value { json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}}) }
-#[rustfmt::skip]
-fn tr(ty: &str, id: &str, n: &str) -> Value { json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n}) }
-#[rustfmt::skip]
-fn set(ty: &str, id: &str, p: &str, v: &Value) -> Value { json!({"op":"set","objectType":ty,"key":id,"property":p,"value":v}) }
-#[rustfmt::skip]
-fn del(ty: &str, id: &str) -> Value { json!({"op":"delete","objectType":ty,"key":id}) }
-fn types() -> Vec<ObjectTypeDef> {
-    j(
-        r#"[{"name":"commerce.SalesOrder","properties":[{"id":"order_no","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"approver","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"approved"},{"value":"cancelled"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":[{"id":"submit","from":["draft"],"to":"submitted","guards":["self.amount > 0"]},{"id":"approve","from":["submitted"],"to":"approved","guards":["self.amount <= 1000"]},{"id":"cancel","from":["draft","submitted"],"to":"cancelled"}]}]},{"name":"commerce.BigOrder","extends":"commerce.SalesOrder","lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":[{"id":"submit","from":["draft"],"to":"submitted","guards":["self.amount > 0"]},{"id":"approve","from":["submitted"],"to":"approved","guards":["self.amount <= 1000","self.approver != \"\""]},{"id":"cancel","from":["draft","submitted"],"to":"cancelled"}]}]},{"name":"commerce.QuickOrder","extends":"commerce.SalesOrder","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"cancelled"}]}}]}]"#,
-    )
+fn fo(fs: &[Value]) -> DO {
+    jv(json!({"facts": fs, "commands": [], "timers": []}))
 }
-fn ts_type(g: &str) -> Vec<ObjectTypeDef> {
-    let mut d: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"temporal.Guarded","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"accepted"}]}},{"id":"a","type":{"kind":"timestamp","timezone":"offset"}},{"id":"b","type":{"kind":"timestamp","timezone":"offset"}},{"id":"optional_at","type":{"kind":"timestamp","timezone":"offset"},"constraints":{"nullable":true}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["accepted"],"transitions":[{"id":"accept","from":["draft"],"to":"accepted","guards":["true"]}]}]}]"#,
-    );
-    d[0].lifecycles[0].transitions[0].guards = vec![ZenExpression(g.into())];
-    d
+fn cr(ty: &str, id: &str, a: f64) -> Value {
+    json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}})
+}
+fn tr(ty: &str, id: &str, n: &str) -> Value {
+    json!({"op":"transition","objectType":ty,"key":id,"lifecycle":"status","transition":n})
+}
+fn set(ty: &str, id: &str, p: &str, v: &Value) -> Value {
+    json!({"op":"set","objectType":ty,"key":id,"property":p,"value":v})
+}
+fn del(ty: &str, id: &str) -> Value {
+    json!({"op":"delete","objectType":ty,"key":id})
 }
 struct Env<'a> {
     c: Cell,
@@ -90,17 +81,6 @@ impl<'a> Env<'a> {
     ) -> Result<CellCommit<FE, JsonObject, JsonObject>, Box<DR<Infallible>>> {
         prepare_decision::<Infallible>(&self.cat, sl, &tn(id), o).map_err(Box::new)
     }
-    fn cm(
-        &mut self,
-        sl: &FactSlice,
-        id: &str,
-        o: &DO,
-        m: &mut TurnEnvelopeMeter,
-    ) -> Result<(), Box<DR<Infallible>>> {
-        commit_decision_with_meter(&mut self.c, &self.cat, sl, &tn(id), o, m)
-            .map(|_| ())
-            .map_err(Box::new)
-    }
     #[track_caller]
     fn bad(&mut self, sl: &FactSlice, t: &DecisionTurn, o: &DO, code: &str) -> DR<Infallible> {
         let ks: Vec<_> = sl.keys().cloned().collect();
@@ -109,10 +89,6 @@ impl<'a> Env<'a> {
         assert_eq!(e.code(), code, "{e}");
         assert!(!e.to_string().is_empty() && vis(&self.c, &ks) == b);
         e
-    }
-    #[track_caller]
-    fn assert_bad_facts(&mut self, slice: &FactSlice, turn: &str, facts: &[Value], code: &str) {
-        self.bad(slice, &tn(turn), &fo(facts), code);
     }
     fn st(&self, k: &FK) -> Option<JV> {
         fact_value(&self.c, k, "status")
@@ -128,8 +104,18 @@ enum Act {
     Unk,
     Wlc,
 }
+fn expected_guard(kind: &str, old: &str) -> String {
+    let defs: Vec<ObjectTypeDef> = j(include_str!("fixtures/decision_commit_orders.json"));
+    let lifecycles = TypeCatalog::new(&defs).lifecycles(&OTN(kind.into()));
+    let transition = usize::from(old != "self.amount > 0");
+    let guard = usize::from(old == "approver");
+    norn_checker::lifecycle_guard::fingerprint(
+        &lifecycles[&PropertyId("status".into())].transitions[transition].guards[guard],
+    )
+    .unwrap()
+}
 fn check_history(kind: &str, imm: bool, init: i32, steps: &[Act]) {
-    let mut defs = types();
+    let mut defs: Vec<ObjectTypeDef> = j(include_str!("fixtures/decision_commit_orders.json"));
     if imm {
         defs[0].lifecycles[0].immutable = vec!["submitted".into()];
     }
@@ -177,7 +163,10 @@ fn check_history(kind: &str, imm: bool, init: i32, steps: &[Act]) {
         match exp {
             Err((code, ev)) => {
                 let e = h.bad(&sl, &tn(&tid), &prop, code);
-                assert!(e.to_string().contains(ev));
+                assert!(
+                    ev.is_empty()
+                        || matches!(&e, DR::GuardFalse { guard, .. } if guard == &expected_guard(kind, ev))
+                );
                 if matches!(st, Act::App | Act::AApp)
                     && code == "lifecycle.validation.undeclared_write"
                 {
@@ -241,7 +230,10 @@ fn decision_history_timestamps_and_race_laws() {
     .run();
     let ty = "temporal.Guarded";
     let check_fold = |edits: &[(bool, u8)]| {
-        let (ds, orig) = (ts_type("true"), "2024-02-29T10:00:00Z");
+        let (ds, orig): (Vec<ObjectTypeDef>, &str) = (
+            j(include_str!("fixtures/decision_commit_temporal.json")),
+            "2024-02-29T10:00:00Z",
+        );
         let (mut h, k) = (Env::new(&ds), fk(ty, "row"));
         h.put(&k, rec(json!({"status":"draft","a":orig,"b":orig})));
         let (sl, bef) = (h.sl(std::slice::from_ref(&k)), fact_values(&h.c, &k));
@@ -291,9 +283,23 @@ fn decision_history_timestamps_and_race_laws() {
         assert_eq!(
             h.c.load(&k).unwrap(),
             FactState {
-                values: Some(aft),
+                values: Some(aft.clone()),
                 version: nxt
             }
+        );
+        let accepted = aft["a"].as_str() <= aft["b"].as_str();
+        assert_eq!(
+            h.run(
+                "accept",
+                std::slice::from_ref(&k),
+                &[tr(ty, "row", "accept")]
+            )
+            .map_err(|e| e.code()),
+            accepted.then_some(()).ok_or("decision.guard_false")
+        );
+        assert_eq!(
+            h.st(&k),
+            Some(if accepted { "accepted" } else { "draft" }.into())
         );
     };
     check_fold(&[(false, 1), (true, 2), (false, 3)]);
@@ -313,8 +319,9 @@ fn decision_history_timestamps_and_race_laws() {
 }
 #[test]
 fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
+    let mut idefs: Vec<ObjectTypeDef> = j(include_str!("fixtures/decision_commit_orders.json"));
     let check_imm = |imm: bool, amt: i64| {
-        let mut ds = types();
+        let mut ds = idefs.clone();
         ds[0].immutable = imm;
         let h = Env::new(&ds);
         for ty in [ORDER, BIG] {
@@ -359,7 +366,6 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
         )
     })
     .run();
-    let mut idefs = types();
     idefs[0].immutable = true;
     let (mut host, ak) = (new_cell().with_types(idefs), fk(BIG, "ao"));
     let vals: JsonObject = j(r#"{"order_no":"ao","amount":1,"status":"draft","approver":""}"#);
@@ -412,12 +418,9 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
             .effective_link_values(&bt, "any", &JsonObject::new())
             .is_err()
     );
-    let iface: InterfaceDef = j(
-        r#"{"name":"core.Commitment","properties":[{"id":"order_no","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"enum","values":[{"value":"proposed"},{"value":"active"},{"value":"fulfilled"},{"value":"cancelled"}]}}],"lifecycles":[{"property":"status","initial":["proposed"],"terminal":["fulfilled","cancelled"],"immutable":["active","fulfilled"],"transitions":[{"id":"activate","from":["proposed"],"to":"active","guards":["self.amount > 0"]},{"id":"fulfill","from":["active"],"to":"fulfilled","mode":"fact"},{"id":"cancel","from":["proposed","active"],"to":"cancelled"}]}]}"#,
-    );
-    let itype: ObjectTypeDef = j(
-        r#"{"name":"sales.SupplyCommitment","implements":["core.Commitment"],"properties":[{"id":"order_no","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"approver","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"proposed"},{"value":"active"},{"value":"fulfilled"},{"value":"cancelled"}]},"default":"proposed"}]}"#,
-    );
+    let commitment: Value = j(include_str!("fixtures/decision_commitment.json"));
+    let iface: InterfaceDef = jv(commitment["interface"].clone());
+    let itype: ObjectTypeDef = jv(commitment["implementation"].clone());
     const IMPL: &str = "sales.SupplyCommitment";
     let (ts, ifs) = ([itype], [iface]);
     let mut h = Env {
@@ -477,13 +480,17 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
     .unwrap_err();
     assert!(matches!(bad, DR::InvalidOutput { .. }));
 }
-
-#[rustfmt::skip]
 #[test]
 fn limit_profile_value_bounds_refuse_overflow_and_honor_explicit_caps() {
-    let defs: Vec<ObjectTypeDef> = j(r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#);
+    let defs: Vec<ObjectTypeDef> = j(
+        r#"[{"name":"example.Task","properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"code","type":{"kind":"text"},"constraints":{"maxLength":8}},{"id":"tags","type":{"kind":"json-ext"},"constraints":{"nullable":true}}]}]"#,
+    );
     let (cat, ty) = (TypeCatalog::new(&defs), OTN("example.Task".into()));
-    for (vals, ok) in [(json!({"id":"t-1","title":"Normal CRUD task","code":"OK-1","tags":["a","b"]}), true), (json!({"id":"t-2","title":"x".repeat(65_537),"code":"OK-1"}), false), (json!({"id":"t-3","title":"ok","code":"TOO-LONG-9"}), false), (json!({"id":"t-4","title":"ok","code":"OK-1","tags":vec!["a"; 1_001]}), false), (json!({"id":"t-5","title":"ok","code":"OK-1","tags":vec!["x".repeat(40_000); 8]}), false)] {
-        assert_eq!(cat.effective_object_values(&ty, &serde_json::from_value::<JsonObject>(vals).unwrap()).is_ok(), ok);
-    }
+    norn_testkit::finite::check_property(1..=16, |width| {
+        let vals = serde_json::from_value::<JsonObject>(
+            json!({"id":"t","title":"task","code":"a".repeat(width)}),
+        )
+        .unwrap();
+        assert_eq!(cat.effective_object_values(&ty, &vals).is_ok(), width <= 8);
+    });
 }

@@ -18,13 +18,14 @@ use super::def_helpers::{
 };
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::expr::TemporalKind;
+use super::law_core::{SubjectCoreMember, property_type_to_core, resolve_law_property_type};
 use super::schema::ProjectedProperty;
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
     is_string_literal_like, pinned_dependencies, push_pin_if_absent,
 };
-use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
-use super::value_types::{PropertyType, registry_value_type};
+use super::value_schema::{ExpansionBudget, ObjectSchema, TemporalSchema, ValueSchema};
+use super::value_types::PropertyType;
 
 const EXTEND_TYPE_ALLOWED: &[&str] = &[
     "id",
@@ -393,36 +394,28 @@ impl DefinitionCompiler<'_> {
         let (target_arg, members) = self.extend_type_parts(checker, call)?;
         let namespace = self.string(checker, Self::member(&members, "namespace", call)?)?;
         let target_deref = self.deref(checker, target_arg)?;
-        let (mut properties, mut temporal) = if is_string_literal_like(target_deref) {
-            (BTreeMap::new(), BTreeMap::new())
-        } else {
-            let (t_call, t_members) =
-                self.referenced(checker, target_arg, OBJECT_TYPES, "a Norn.type definition")?;
-            let base = self.subject_schema(checker, expansion, t_call, &t_members, false, seen)?;
-            let props = if let ValueSchema::Object(obj) = base.schema {
-                obj.properties
+        let (mut properties, mut temporal, mut core_fields) =
+            if is_string_literal_like(target_deref) {
+                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
             } else {
-                BTreeMap::new()
+                let (t_call, t_members) =
+                    self.referenced(checker, target_arg, OBJECT_TYPES, "a Norn.type definition")?;
+                let base =
+                    self.subject_schema(checker, expansion, t_call, &t_members, false, seen)?;
+                let props = if let ValueSchema::Object(obj) = base.schema {
+                    obj.properties
+                } else {
+                    BTreeMap::new()
+                };
+                (props, base.temporal, base.core_fields)
             };
-            (props, base.temporal)
-        };
         let (projected, _) = self.project_extension_members(checker, expansion, &members, call)?;
         for prop in projected {
             let id = prefix_extension_member(&namespace, &prop.id);
             let declared = prop.projection.prop_type;
-            let resolved = match &declared {
-                PropertyType::Ref { name, .. } => registry_value_type(name).unwrap_or(declared),
-                PropertyType::Text { .. }
-                | PropertyType::Integer { .. }
-                | PropertyType::Decimal(_)
-                | PropertyType::DecimalBinding { .. }
-                | PropertyType::Boolean
-                | PropertyType::Timestamp { .. }
-                | PropertyType::Date
-                | PropertyType::Duration
-                | PropertyType::JsonExt
-                | PropertyType::Enum { .. } => declared,
-            };
+            let core_ty = property_type_to_core(&declared, prop.projection.nullable);
+            core_fields.insert(id.clone(), SubjectCoreMember::Property(core_ty));
+            let resolved = resolve_law_property_type(&declared);
             match &resolved {
                 PropertyType::Date => {
                     temporal.insert(id.clone(), TemporalKind::Date);
@@ -452,11 +445,11 @@ impl DefinitionCompiler<'_> {
                 PropertyType::Enum { values } => {
                     ValueSchema::text_enum(values.into_iter().map(|v| v.value).collect())
                 }
-                PropertyType::Text { .. }
-                | PropertyType::Timestamp { .. }
-                | PropertyType::Date
-                | PropertyType::Duration
-                | PropertyType::Ref { .. } => ValueSchema::text(),
+                PropertyType::Timestamp { .. } => ValueSchema::temporal(TemporalSchema::Timestamp),
+                PropertyType::Date => ValueSchema::temporal(TemporalSchema::Date),
+                PropertyType::Text { .. } | PropertyType::Duration | PropertyType::Ref { .. } => {
+                    ValueSchema::text()
+                }
             };
             properties.insert(
                 id,
@@ -471,6 +464,8 @@ impl DefinitionCompiler<'_> {
             schema: ValueSchema::object(ObjectSchema::record(properties, &[])),
             temporal,
             settings: None,
+            core_fields,
+            core_settings: BTreeMap::new(),
         })
     }
 

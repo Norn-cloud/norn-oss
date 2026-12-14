@@ -31,12 +31,10 @@ pub(super) fn approval_clock_conflict_findings(
         let Some(root) = super::decode_action(artifact) else {
             continue;
         };
-        let reads_clock = root.derive.iter().any(|step| {
-            match norn_expr::expression_reads(step.expression.as_str(), norn_expr::CLOCK_VARIABLE) {
-                Ok(reads) => reads.whole_root || !reads.fields.is_empty(),
-                Err(_) => true,
-            }
-        });
+        let reads_clock = root
+            .derive
+            .iter()
+            .any(|step| crate::core_expr::program_reads_clock(&step.expression));
         if reads_clock {
             clock_actions.insert(root.action_id, (artifact, is_candidate));
         }
@@ -98,7 +96,7 @@ pub(super) fn post_slice_effect_findings(
     root: &ActionRoot,
     model: &Model<'_>,
 ) -> Vec<Diagnostic> {
-    if norn_expr::schema::first_slice_derivation_index(root).is_none() {
+    if crate::core_expr::first_slice_derivation_index(root).is_none() {
         return Vec::new();
     }
     let unsupported_post_slice = match &root.effect_program {
@@ -146,7 +144,7 @@ pub(super) fn subtype_transition_guard_findings(
         .actor_stamped_fields()
         .into_iter()
         .chain(root.clock_stamped_fields())
-        .chain(norn_expr::schema::trusted_server_derived_fields(root))
+        .chain(crate::core_expr::trusted_server_derived_fields(root))
         .collect();
     let mut findings = Vec::new();
     for view in views {
@@ -190,13 +188,11 @@ fn transition_guarded_fields(
                 .find(|tr| tr.id == *transition)
         })
     {
-        for guard in &tr.guards {
-            match norn_expr::expression_reads(guard.as_str(), "self") {
-                Ok(reads) => {
-                    guard_reads_all |= reads.whole_root;
-                    guarded_fields.extend(reads.fields);
-                }
-                Err(_) => guard_reads_all = true,
+        for path in tr.guard_reads() {
+            if path.alias != "self" || !path.hops.is_empty() {
+                guard_reads_all = true;
+            } else {
+                guarded_fields.insert(path.property.as_str().to_owned());
             }
         }
     }
@@ -225,7 +221,7 @@ pub(super) fn fire_transition_set_fields_findings(
         .actor_stamped_fields()
         .into_iter()
         .chain(root.clock_stamped_fields())
-        .chain(norn_expr::schema::trusted_server_derived_fields(root))
+        .chain(crate::core_expr::trusted_server_derived_fields(root))
         .collect();
     let writable = |id: &PropertyId| {
         !id.as_str().starts_with("_norn")

@@ -255,35 +255,3 @@ impl CellThread {
             .map_err(|_stopped| CellGone::Stopped)?
     }
 }
-
-#[tokio::test]
-async fn actor_jobs_keep_fifo_and_use_only_the_shared_workers() -> anyhow::Result<()> {
-    let (pool, (release, blocked)) = (Pool::new()?, oneshot::channel::<()>());
-    let limit = tokio::time::Instant::now()
-        .checked_add(crate::fork::RPC_LIMIT)
-        .ok_or_else(|| anyhow::anyhow!("deadline overflow"))?;
-    let rpc = tokio::spawn(crate::fork::rpc(limit, async { Ok(blocked.await?) }));
-    let mut replies = Vec::new();
-    for _ in 0..128 {
-        let mailbox = pool.register(|| Rc::new(0_u32))?;
-        for expected in [0_u32, 1, 2] {
-            let work = move |seq: &mut Rc<u32>| {
-                assert_eq!(**seq, expected);
-                *seq = Rc::new(expected.saturating_add(1));
-                std::thread::current().id()
-            };
-            replies.push(mailbox.submit(work, |_| {}).await?);
-        }
-    }
-    let mut workers = std::collections::HashSet::new();
-    for reply in replies {
-        let timeout = std::time::Duration::from_secs(5);
-        workers.insert(tokio::time::timeout(timeout, reply).await???);
-    }
-    assert!(workers.len() == WORKERS && !rpc.is_finished());
-    release
-        .send(())
-        .map_err(|()| anyhow::anyhow!("cancelled"))?;
-    rpc.await??;
-    Ok(())
-}

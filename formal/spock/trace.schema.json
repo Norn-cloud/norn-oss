@@ -150,7 +150,7 @@
       }
     },
     {
-      "description": "Action x definitions:apply: catalog and schema cut over as one bundle behind an expected-version CAS; an action commits only under the version it began with; a scoped idempotency key keeps its first receipt and replays it under that receipt's version. Source: verification/protocols-v1/models/action-definitions-apply.qnt and the install and receipt_by_key replay path in crates/norn-cell/src/store.rs.",
+      "description": "In formal/spock/definitions_apply.spock, catalog and schema change atomically at the expected version. An action can commit only at its starting version. A retry must match the original payload to replay its receipt. Other slots retain their receipts.",
       "x-spock": {
         "spec": "definitions_apply.spock",
         "model": "apply",

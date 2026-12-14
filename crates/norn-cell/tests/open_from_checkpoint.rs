@@ -1,21 +1,21 @@
-//! OPEN-CHECKPOINT-1: authenticated fast open, bounded scrub and durable fencing.
 #![cfg(feature = "native")]
 use super::builders::put_row;
 use super::common::delegate_sql_engine;
 use super::engine_fixture::{self, SCOPE};
 use super::quantity_support::{define, post, reserve};
+use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::analytics::TenantId;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, KnowledgeCutoff, MAIN_WORLD as WORLD, ScrubStatus,
+    CellError, CommitBatch, HostStore, KnowledgeCutoff, MAIN_WORLD as WORLD, ScrubStatus,
     StoreOptions,
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
-use norn_testkit::{hegel, insta};
+use norn_testkit::hegel;
 use std::path::{Path, PathBuf};
-use std::{cell::Cell, collections::BTreeMap, fmt::Write as _, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 const EVERY: u64 = 128;
 const ITEM: &str = "fixture.Item";
 const DROP_CHECKPOINT: &str = "DELETE FROM _norn_open_checkpoint";
@@ -29,11 +29,11 @@ fn keyed() -> StoreOptions {
         ..StoreOptions::default()
     }
 }
-fn open(path: &Path) -> Result<CellStore, CellError> {
-    CellStore::open(path, engine_fixture::model(), keyed())
+fn open(path: &Path) -> Result<HostStore, CellError> {
+    HostStore::open(path, engine_fixture::model(), keyed())
 }
-fn genesis(path: &Path) -> Result<CellStore, CellError> {
-    CellStore::open(path, engine_fixture::model(), StoreOptions::default())
+fn genesis(path: &Path) -> Result<HostStore, CellError> {
+    HostStore::open(path, engine_fixture::model(), StoreOptions::default())
 }
 fn raw(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).expect("SQLite")
@@ -76,12 +76,12 @@ fn batch(n: u64, width: u64) -> CommitBatch {
         ..CommitBatch::default()
     }
 }
-fn append(store: &mut CellStore, from: u64, to: u64) {
+fn append(store: &mut HostStore, from: u64, to: u64) {
     for n in from..to {
         store.commit(&batch(n, 1)).expect("append");
     }
 }
-fn quantity<E: SqlEngine>(store: &mut CellStore<E>, n: u64, mut request: QuantityRequest) {
+fn quantity<E: SqlEngine>(store: &mut HostStore<E>, n: u64, mut request: QuantityRequest) {
     request.balance_versions = store
         .read()
         .quantity_balance_versions(WORLD, &request)
@@ -137,7 +137,7 @@ fn status<T>(result: Result<T, CellError>) -> &'static str {
         Err(error) => panic!("unexpected refusal: {error:?}"),
     }
 }
-fn until<E: SqlEngine>(store: &CellStore<E>, ready: impl Fn(&ScrubStatus) -> bool) {
+fn until<E: SqlEngine>(store: &HostStore<E>, ready: impl Fn(&ScrubStatus) -> bool) {
     for _ in 0..128 {
         let phase = store.scrub_step();
         if ready(&phase) {
@@ -211,10 +211,11 @@ fn checkpoint_history_model() {
     .settings(hegel::Settings::new().test_cases(12).derandomize(true).database(None))
     .run();
 }
-#[test]
-fn checkpoint_and_suffix_refusals() {
-    let fixture = Fixture::new(138, false);
-    let mut report = String::new();
+#[hegel::test(cases(3))]
+fn checkpoint_and_suffix_refusals(tc: TestCase) {
+    let total = draw(&tc, 134u64..150);
+    let fixture = Fixture::new(total, false);
+
     #[rustfmt::skip]
     let malformed = [
         ("text", "commits = 'invalid'"),
@@ -232,7 +233,7 @@ fn checkpoint_and_suffix_refusals() {
         let path = fixture.copy(name);
         execute(&path, &format!("UPDATE _norn_open_checkpoint SET {change}"));
         let store = open(&path).expect("genesis fallback");
-        writeln!(report, "{name} {}", status(store.read().ledger(0))).expect("report");
+        assert_eq!(status(store.read().ledger(0)), "served", "{name}");
         drop(store);
         execute(&path, MISSING_VERSION);
         assert!(
@@ -251,34 +252,19 @@ fn checkpoint_and_suffix_refusals() {
     for (name, sql) in damaged {
         let path = fixture.copy(name);
         execute(&path, sql);
-        writeln!(
-            report,
-            "{name} {} {}",
-            status(open(&path)),
-            status(genesis(&path))
-        )
-        .expect("report");
+        let from_genesis = status(genesis(&path));
+        assert_eq!(status(open(&path)), from_genesis, "{name}");
+        let expected = match name {
+            "suffix fact digest" => "unproven",
+            "cell binding" => "binding",
+            _ => "corrupt",
+        };
+        assert_eq!(from_genesis, expected, "{name}");
     }
-    insta::assert_snapshot!(report, @r"
-        text served
-        upper integer served
-        lower integer served
-        float served
-        infinite served
-        invalid UTF-8 served
-        blob served
-        partial export served
-        invalid MAC served
-        unsigned change served
-        tampered frontier corrupt corrupt
-        suffix receipt digest corrupt corrupt
-        suffix ledger digest corrupt corrupt
-        suffix fact digest unproven unproven
-        cell binding binding binding
-    ");
 }
-#[test]
-fn history_and_sibling_reader_gates() {
+#[hegel::test(cases(3))]
+fn history_and_sibling_reader_gates(tc: TestCase) {
+    let branch = draw(&tc, "branch-[a-z]{1,20}");
     let fixture = Fixture::new(138, false);
     let path = fixture.path();
     let mut sibling = open(&path).expect("checkpointed open");
@@ -309,33 +295,33 @@ fn history_and_sibling_reader_gates() {
             assert!(matches!(driver.scrub_to_end(), ScrubStatus::Fenced { .. }));
         }
         macro_rules! reads {
-            ($($read:expr),+ $(,)?) => {
-                for (name, result) in [$( (stringify!($read), status($read)), )+] {
-                    assert_eq!(result, state, "{name}");
-                }
-            };
-        }
+                ($($read:expr),+ $(,)?) => {
+                    for (name, result) in [$( (stringify!($read), status($read)), )+] {
+                        assert_eq!(result, state, "{name}");
+                    }
+                };
+            }
         #[rustfmt::skip]
-        reads![
-            reader.ledger(0),
-            reader.ledger_page(0, 1),
-            sibling.export_commit_count(),
-            sibling.export_record(1),
-            sibling.transparency_checkpoint(),
-            sibling.transparency_inclusion(0),
-            sibling.transparency_consistency(1),
-            reader.historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&limits)),
-            reader.fact_evidence_known_at_with_budget(WORLD, ITEM, "c0", cutoff, &mut DecodeBudget::new(&limits)),
-            reader.version_as_of(WORLD, ITEM, "c0", 10),
-            sibling.analytics_delta(&tenant, WORLD, 0, 100),
-            sibling.dataset_manifest(WORLD, ITEM),
-            sibling.analytics_source(WORLD, SCOPE, ITEM),
-            reader.observation_is_quarantined(WORLD, &record),
-            reader.observation_findings(WORLD, ITEM, "c0"),
-            reader.dump(),
-            reader.dump_filtered(|_| true),
-            sibling.fork("what-if", &head),
-        ];
+            reads![
+                reader.ledger(0),
+                reader.ledger_page(0, 1),
+                sibling.export_commit_count(),
+                sibling.export_record(1),
+                sibling.transparency_checkpoint(),
+                sibling.transparency_inclusion(0),
+                sibling.transparency_consistency(1),
+                reader.historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&limits)),
+                reader.fact_evidence_known_at_with_budget(WORLD, ITEM, "c0", cutoff, &mut DecodeBudget::new(&limits)),
+                reader.version_as_of(WORLD, ITEM, "c0", 10),
+                sibling.analytics_delta(&tenant, WORLD, 0, 100),
+                sibling.dataset_manifest(WORLD, ITEM),
+                sibling.analytics_source(WORLD, SCOPE, ITEM),
+                reader.observation_is_quarantined(WORLD, &record),
+                reader.observation_findings(WORLD, ITEM, "c0"),
+                reader.dump(),
+                reader.dump_filtered(|_| true),
+                sibling.fork(&branch, &head),
+            ];
         let live = if state == "fenced" {
             "fenced"
         } else {
@@ -369,26 +355,29 @@ fn history_and_sibling_reader_gates() {
         ("fenced", "fenced")
     );
 }
-#[test]
-fn receipt_gates_and_dirty_history() {
+#[hegel::test(cases(3))]
+fn receipt_gates_and_dirty_history(tc: TestCase) {
+    let suffix_id = draw(&tc, 128u64..138);
     let fixture = Fixture::new(138, false);
     let store = open(&fixture.path()).expect("checkpointed open");
     let miss = || store.read().receipt_by_idempotency_key(WORLD, "missing");
     assert_eq!(status(miss()), "verifying");
-    let suffix = store.read().receipt_by_idempotency_key(WORLD, "put-133");
+    let suffix = store
+        .read()
+        .receipt_by_idempotency_key(WORLD, &format!("put-{suffix_id}"));
     assert!(suffix.expect("suffix lookup").is_some());
     until(&store, |s| at_phase(s, "history"));
     assert!(miss().expect("miss after receipts").is_none());
     drop(store);
     #[rustfmt::skip]
-    let covered = [
-        ("hidden key", "UPDATE _norn_receipt SET idempotency_key = 'hidden' WHERE commit_seq = 109"),
-        ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
-        ("changed selector", "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7"),
-        ("changed receipt", "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.logicalTime', 1) WHERE commit_seq = 7"),
-        ("changed fact", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 7"),
-        ("changed event", "UPDATE _norn_ledger SET event = replace(event, 'fixture.put', 'fixture.pux') WHERE commit_seq = 7"),
-    ];
+        let covered = [
+            ("hidden key", "UPDATE _norn_receipt SET idempotency_key = 'hidden' WHERE commit_seq = 109"),
+            ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
+            ("changed selector", "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7"),
+            ("changed receipt", "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.logicalTime', 1) WHERE commit_seq = 7"),
+            ("changed fact", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 7"),
+            ("changed event", "UPDATE _norn_ledger SET event = replace(event, 'fixture.put', 'fixture.pux') WHERE commit_seq = 7"),
+        ];
     for (name, sql) in covered {
         let path = fixture.copy(name);
         execute(&path, sql);
@@ -421,9 +410,10 @@ fn receipt_gates_and_dirty_history() {
         );
     }
 }
-#[test]
-fn restore_and_sibling_seed_model() {
-    for (cut, next) in [(100_u64, 128_u64), (200, 256), (328, 384)] {
+#[hegel::test(cases(3))]
+fn restore_and_sibling_seed_model(tc: TestCase) {
+    let gap = draw(&tc, 1u64..56);
+    for (cut, next) in [128_u64, 256, 384].map(|next| (next.saturating_sub(gap), next)) {
         let fixture = Fixture::new(cut, false);
         let restored = fixture.copy("restored");
         let mut writer = open(&fixture.path()).expect("writer");
@@ -504,7 +494,7 @@ impl SqlEngine for ObservedEngine {
         }
     }
 }
-fn observe(path: &Path) -> (CellStore<ObservedEngine>, Rc<Probe>) {
+fn observe(path: &Path) -> (HostStore<ObservedEngine>, Rc<Probe>) {
     let probe = Rc::new(Probe::default());
     let inner = NativeEngine::open(path, keyed()).expect("SQLite");
     let engine = ObservedEngine {
@@ -512,12 +502,13 @@ fn observe(path: &Path) -> (CellStore<ObservedEngine>, Rc<Probe>) {
         path: path.into(),
         probe: Rc::clone(&probe),
     };
-    let store = CellStore::from_engine(engine, engine_fixture::model()).expect("observed open");
+    let store = HostStore::from_engine(engine, engine_fixture::model()).expect("observed open");
     (store, probe)
 }
-#[test]
-fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
-    let fixture = Fixture::new(138, false);
+#[hegel::test(cases(3))]
+fn scrub_transactions_retry_and_bind_rechecks_the_fence(tc: TestCase) {
+    let count = draw(&tc, 137u64..140);
+    let fixture = Fixture::new(count, false);
     let path = fixture.path();
     let (store, probe) = observe(&path);
     assert!(
@@ -548,14 +539,17 @@ fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
         store.transparency_inclusion(0).expect("inc").is_some()
             && store.transparency_consistency(10).expect("cons").is_some()
     );
-    assert_eq!(checkpoint(&path), Some(138));
+    assert_eq!(checkpoint(&path), Some(count));
     drop(store);
     execute(&path, MISSING_VERSION);
     let (store, probe) = observe(&path);
     until(&store, |s| at_phase(s, "history"));
     probe.rollback_after.set(Some(1));
     assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
-    assert_eq!((probe.rolled_back.get(), checkpoint(&path)), (1, Some(138)));
+    assert_eq!(
+        (probe.rolled_back.get(), checkpoint(&path)),
+        (1, Some(count))
+    );
     assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
     assert_eq!((checkpoint(&path), status(open(&path))), (None, "fenced"));
     let early = Fixture::new(10, false);
@@ -568,7 +562,7 @@ fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
         0
     );
 }
-fn bounded_scrub(store: &CellStore<ObservedEngine>, probe: &Probe) {
+fn bounded_scrub(store: &HostStore<ObservedEngine>, probe: &Probe) {
     for _ in 0..128 {
         probe.rows.set(0);
         let phase = store.scrub_step();
@@ -584,9 +578,10 @@ fn bounded_scrub(store: &CellStore<ObservedEngine>, probe: &Probe) {
     }
     panic!("bounded scrub did not finish");
 }
-#[test]
-fn scrub_restart_covers_large_and_corrupted_appends() {
-    for (with_quantity, width, end) in [(false, 1, 728), (true, 1, 398), (false, 300, 130)] {
+#[hegel::test(cases(3))]
+fn scrub_restart_covers_large_and_corrupted_appends(tc: TestCase) {
+    let large = draw(&tc, 300u64..360);
+    for (with_quantity, width, end) in [(false, 1, 728), (true, 1, 398), (false, large, 130)] {
         let fixture = Fixture::new(EVERY, with_quantity);
         let path = fixture.path();
         let (measured, probe) = observe(&path);
@@ -615,11 +610,11 @@ fn scrub_restart_covers_large_and_corrupted_appends() {
         }
     }
     #[rustfmt::skip]
-    let corruptions = [
-        (false, MISSING_VERSION),
-        (false, "DELETE FROM _norn_fact_values WHERE commit_seq = 129"),
-        (true, "UPDATE _norn_quantity_history SET posted = '999999' WHERE commit_seq = 129"),
-    ];
+        let corruptions = [
+            (false, MISSING_VERSION),
+            (false, "DELETE FROM _norn_fact_values WHERE commit_seq = 129"),
+            (true, "UPDATE _norn_quantity_history SET posted = '999999' WHERE commit_seq = 129"),
+        ];
     for (with_quantity, sql) in corruptions {
         let fixture = Fixture::new(EVERY, with_quantity);
         let path = fixture.path();
@@ -638,16 +633,17 @@ fn scrub_restart_covers_large_and_corrupted_appends() {
         assert_eq!(checkpoint(&path), None);
     }
 }
-#[test]
-fn quantity_projection_matches_verified_history() {
+#[hegel::test(cases(3))]
+fn quantity_projection_matches_verified_history(tc: TestCase) {
+    let funding = draw(&tc, 1i128..100);
     let fixture = Fixture::new(EVERY, true);
     #[rustfmt::skip]
-    let cases = [
-        ("balance", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'"),
-        ("balance and history", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'; UPDATE _norn_quantity_history SET posted = '11' WHERE account = 'lot'"),
-        ("hold", "UPDATE _norn_quantity_balance SET held = '0'; UPDATE _norn_quantity_history SET held = '0'"),
-        ("timer", "DELETE FROM _norn_timer WHERE timer_id LIKE 'norn.quantity.expiry/%'"),
-    ];
+        let cases = [
+            ("balance", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'"),
+            ("balance and history", "UPDATE _norn_quantity_balance SET posted = '11' WHERE account = 'lot'; UPDATE _norn_quantity_history SET posted = '11' WHERE account = 'lot'"),
+            ("hold", "UPDATE _norn_quantity_balance SET held = '0'; UPDATE _norn_quantity_history SET held = '0'"),
+            ("timer", "DELETE FROM _norn_timer WHERE timer_id LIKE 'norn.quantity.expiry/%'"),
+        ];
     for (name, sql) in cases {
         let path = fixture.copy(name);
         execute(&path, sql);
@@ -660,7 +656,7 @@ fn quantity_projection_matches_verified_history() {
         |s| matches!(s, ScrubStatus::Verifying { phase: "history", verified, target, .. } if verified == target),
     );
     for (n, id) in [(128, "tail-one"), (129, "tail-two")] {
-        quantity(&mut store, n, post(0, id, "fund", 5));
+        quantity(&mut store, n, post(0, id, "fund", funding));
         assert!(matches!(store.scrub_step(), ScrubStatus::Verifying { .. }));
     }
     assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
