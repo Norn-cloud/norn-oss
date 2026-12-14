@@ -1617,7 +1617,7 @@ mod tests {
             "/srv/tools/bin/quint".to_owned(),
         ];
         let leaks = [
-            "/home/dev/model.qnt",
+            "/home/example/model.qnt",
             "/usr/bin/quint",
             "/tmp/norn-proof-veil-1/report.json",
             "/var/run/solver",

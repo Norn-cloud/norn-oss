@@ -178,6 +178,16 @@ const secretCaseArb = oneOf(
     payload: `${a} ${n}`,
     expected: "residue-ruling" as string | null,
   })),
+  Arbitrary.map(literals(["Code" + "Rabbit", "Gre" + "ptile"]), payload => ({
+    payload, expected: "residue-reviewer" as string | null,
+  })),
+  Arbitrary.map(matching(/^[A-Z][A-Z0-9]{0,5}$/), tag => ({
+    payload: "la" + "ne-" + tag, expected: "residue-lane" as string | null,
+  })),
+  Arbitrary.map(literals(["this", "next", "a later"]), prefix => ({
+    payload: prefix + " slice", expected: "residue-slice" as string | null,
+  })),
+  Arbitrary.map(between(10, 999), n => ({ payload: "D" + n, expected: "residue-decision-id" as string | null })),
   Arbitrary.map(between(1, 99), n => ({ payload: `${"r"}${"ound"} ${n}`, expected: "residue-round" as string | null })),
   Arbitrary.map(Arbitrary.all({ n: between(1, 9), tag: matching(/^[A-Z]{2,4}$/), k: between(1, 9) }), ({ n, tag, k }) => ({
     payload: `${"T"}${n}-${tag}-${k}`,

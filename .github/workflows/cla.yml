@@ -58,7 +58,7 @@ jobs:
             if (login === "?") {
               console.error("::error::a commit has no GitHub account as its author; amend it to use your account email")
             } else if (!signed.has(login)) {
-              console.error(`::error::${login} has not signed the Norn CLA v1; add the signing line from CONTRIBUTING.md to the pull request description`)
+              console.error("::error::" + login + " has not signed the Norn CLA v1; add the signing line from CONTRIBUTING.md to the pull request description")
             } else continue
             process.exitCode = 1
           }
