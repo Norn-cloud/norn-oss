@@ -59,8 +59,24 @@ fn corpus(n: &str) -> AD {
 #[test]
 fn typed_suites_variants_fact_checks_numbers_versions_and_defaults() -> Built {
     let mut failures = Vec::new();
-    let checked = check_typed("/suites", &mut failures) + check_typed("/variants", &mut failures);
-    assert!(failures.is_empty() && checked >= 100, "{failures:#?}");
+    let mut checked =
+        check_typed("/suites", &mut failures) + check_typed("/variants", &mut failures);
+    let average = suite("/suites/average");
+    let mut receipt = typed("/suites/average/cases/2/slice");
+    for amount in [0, 1, 2, 4, 5, 100] {
+        receipt["items"][0]["value"] = json!(amount);
+        let output = ru(&average, value(&receipt), 2_000_000)?;
+        let state = c0(&output, "state");
+        assert_eq!(state.get("quantity"), Some(&rv("5")));
+        for field in ["value", "allocation"] {
+            assert_eq!(state.get(field), Some(&rv(&amount.to_string())));
+        }
+        checked += 1;
+    }
+    assert!(
+        failures.is_empty() && checked >= 100,
+        "{checked} cases, {failures:#?}"
+    );
     let (d, b, mut n) = (suite("/rules/checked_patch"), Eb::default(), 0);
     let (sl, e) = input(&d, Value::object::<&str>([]))?;
     let res = evaluate_explained_with_fact_check(&d, &sl, &e, b, |r| {
