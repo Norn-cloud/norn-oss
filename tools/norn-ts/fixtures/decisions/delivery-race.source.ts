@@ -35,7 +35,7 @@ export const Deliver = Norn.action({
   id: "example.delivery.post", title: "Deliver with original-cost books", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
   input: Input, output: Schema.Struct({ id: Schema.String }), synchronousRule: Writer,
   slice: [{ name: "holding", type: Holding, key: { property: { from: "input", property: "holding" } } }],
-  preconditions: [Norn.expression(Schema.Struct({ slice: Slice, input: Input }), input => input.input.quantity > 0 && input.slice.holding.quantity >= input.input.quantity && input.slice.holding.value >= input.input.quantity * 10)],
+  preconditions: [Norn.expression(Schema.Struct({ slice: Slice, input: Input }), input => input.input.quantity > 0 && input.slice.holding.quantity >= input.input.quantity && input.slice.holding.value * 0.1 >= input.input.quantity)],
   writes: [{ type: Holding, change: "created" }, { type: Holding, change: "modified" }, { type: Delivery, change: "modified" }, { type: Leg, change: "created" }, { type: Leg, change: "modified" }],
   createLinks: [{ link: "holding", targetType: Holding, targetIdField: "holding" }],
   effect: { kind: "fire_transition", type: Delivery, objectIdField: "id", lifecycle: "status", transition: "post" },

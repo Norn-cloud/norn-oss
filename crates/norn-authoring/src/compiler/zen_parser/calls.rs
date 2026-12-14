@@ -845,7 +845,12 @@ pub(super) fn join_blocks(
     else_block: &mut Block,
     no_ty: &CoreType,
 ) -> Result<CoreType, ExprError> {
-    if let Some(joined) = join_core_types(yes_ty, no_ty) {
+    if !matches!(
+        (yes_ty, no_ty),
+        (CoreType::Enum { .. }, CoreType::Text { .. })
+            | (CoreType::Text { .. }, CoreType::Enum { .. })
+    ) && let Some(joined) = join_core_types(yes_ty, no_ty)
+    {
         return Ok(joined);
     }
     if let Some(retyped) = retype_in(&mut else_block.lets, else_block.result, yes_ty)?
