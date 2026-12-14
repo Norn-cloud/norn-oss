@@ -439,7 +439,7 @@
   "crates/norn-kernel/src/quantity.rs:loop-linear-scan": 11,
   "crates/norn-kernel/src/snapshot_observe.rs:loop-linear-scan": 25,
   "crates/norn-kernel/src/snapshot_observe/read_findings.rs:loop-linear-scan": 1,
-  "crates/norn-projections/src/cedar.rs:loop-linear-scan": 8,
+  "crates/norn-projections/src/cedar.rs:loop-linear-scan": 6,
   "crates/norn-projections/src/cedar_actions.rs:loop-linear-scan": 3,
   "crates/norn-projections/src/data_science/checker.rs:loop-linear-scan": 2,
   "crates/norn-projections/src/data_science/conformal.rs:loop-linear-scan": 1,
