@@ -33,16 +33,25 @@ fn check_reads(core: &norn_core::AdmittedCore, properties: &SnapshotDomains) -> 
                 "currency-bound property {name:?} supports only presence tests"
             ));
         }
-        if (properties.scope == SnapshotScope::Complete && domains.is_empty())
-            || !domains.iter().all(|domain| {
-                domain
-                    .as_ref()
-                    .is_some_and(|ty| core_type_covers(actual, ty))
-            })
-        {
-            return Err(format!(
-                "read of {name:?} does not cover its declared type, constraints, nullability and unit"
-            ));
+        if properties.scope == SnapshotScope::Complete && domains.is_empty() {
+            return Err(format!("read of {name:?} has no declared property domain"));
+        }
+        for domain in domains {
+            let Some(declared) = domain else {
+                return Err(format!("read of {name:?} has no supported Core domain"));
+            };
+            if !core_type_covers(actual, declared) {
+                if let (CoreType::Text { max_bytes: read }, CoreType::Text { max_bytes: field }) =
+                    (actual, declared)
+                {
+                    return Err(format!(
+                        "read of {name:?} accepts {read} UTF-8 bytes but the snapshot permits {field}"
+                    ));
+                }
+                return Err(format!(
+                    "read of {name:?} does not cover its declared type, constraints, nullability and unit"
+                ));
+            }
         }
     }
     Ok(())
