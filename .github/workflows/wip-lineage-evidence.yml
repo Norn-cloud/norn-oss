@@ -63,4 +63,5 @@ jobs:
           name: lineage-generated
           path: ${{ runner.temp }}/generated.patch
       - name: Exercise dependent programs
-        run: cargo test --locked --no-fail-fast -p norn-cell --test suites -- query_lineage synchronous_action::
+        run: |
+          cargo test --locked --no-fail-fast -p norn-cell --test suites -- query_lineage synchronous_action::
