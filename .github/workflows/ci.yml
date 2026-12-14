@@ -88,8 +88,8 @@ jobs:
             staging_ci_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha=$head_sha&status=completed&per_page=10" || true)
             staging_ng_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/name-gate.yml/runs?branch=staging&event=push&head_sha=$head_sha&status=completed&per_page=10" || true)
             if [[ -n $staging_ci_json && -n $staging_ng_json ]]; then
-              staging_ci=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ci_json")
-              staging_ng=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ng_json")
+              staging_ci=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging" and .event == "push")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ci_json")
+              staging_ng=$(jq -r --arg sha "$head_sha" '[.workflow_runs[]? | select(.conclusion == "success" and .head_sha == $sha and .head_branch == "staging" and .event == "push")] | sort_by(.run_number) | last | .id // empty' <<< "$staging_ng_json")
               if [[ $staging_ci =~ ^[0-9]+$ && $staging_ng =~ ^[0-9]+$ ]]; then
                 promoted_run_id=$staging_ci
               fi
@@ -163,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   core:
-    name: ${ matrix.part == 'all' && 'core' || format('core (0)', matrix.part) }
+    name: ${{ matrix.part == 'all' && 'core' || format('core ({0})', matrix.part) }}
     needs: [plan, gate]
     if: ${{ needs.plan.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     # Heavy TypeScript analysis and rustfmt can occupy all four cores
@@ -186,6 +186,8 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
+      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
       MOON_CACHE: ${{ needs.plan.outputs.is_writer == 'true' && 'read-write' || 'read' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,6 +423,8 @@ jobs:
       NORN_CI_BASE: ${{ needs.plan.outputs.base_sha }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
       NORN_CI_FEATURES_MODE: pr
+      NORN_TEST_TIER: ${{ github.event_name == 'pull_request' && vars.NORN_PR_SKIP_HEAVY_TESTS == 'true' && 'fast' || 'all' }}
+      NORN_TEST_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'push' && github.ref == 'refs/heads/staging') && 'staging' || 'default' }}
       NORN_CI_TASK: ${{ matrix.task }}
       # Keep the lint key outside the checks- prefix used for runtime restores.
       NORN_CACHE_GROUP: ${{ matrix.task == 'checks-lint' && 'lint' || matrix.task == 'checks-cell' && 'cell' || matrix.task == 'checks-runtime' && 'checks' || (matrix.task == 'native-tests' || matrix.task == 'native-aux') && 'native-2' || matrix.task }}

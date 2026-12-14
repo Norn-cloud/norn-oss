@@ -104,8 +104,11 @@ tasks:
     inputs:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
+      - "/scripts/ci/test-tiers.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
     deps:
       - "~:refresh"
     outputs:
@@ -115,8 +118,11 @@ tasks:
     inputs:
       - "group://rust"
       - "/scripts/ci/rust-nextest.ts"
+      - "/scripts/ci/test-tiers.ts"
       - "/scripts/ci/affected.ts"
       - "$NORN_CI_CRATES"
+      - "$NORN_TEST_TIER"
+      - "$NORN_TEST_PROFILE"
     deps:
       - "~:refresh"
       - "authoring:install"
