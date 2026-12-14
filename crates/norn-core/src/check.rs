@@ -474,7 +474,7 @@ impl<'p> Analyzer<'p> {
             | Op::Div { .. }
             | Op::StartsWith { .. }
             | Op::Take { .. }
-            | Op::ScaledBinary { .. } => Self::scalar_op(binding, env, kinds),
+            | Op::ScaledBinary { .. } => self.scalar_op(binding, env, kinds),
             Op::DateAddMonths { .. }
             | Op::IntervalsOverlap { .. }
             | Op::DaysBetween { .. }
@@ -520,7 +520,12 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn scalar_op(binding: &Let, env: &Env, kinds: &mut Traps) -> Result<Inferred, CheckError> {
+    fn scalar_op(
+        &self,
+        binding: &Let,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
         let at = Some(binding.id);
         let typed = |detail: String| err(at, ErrorCode::Type, detail);
         let get = |id: ValueId| lookup(env, at, id);
@@ -529,7 +534,26 @@ impl<'p> Analyzer<'p> {
         match &binding.op {
             Op::Un { fun, arg } => weighted(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
             Op::Bin { fun, lhs, rhs } => {
-                weighted(ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?)
+                let (left, right) = (get(*lhs)?, get(*rhs)?);
+                if *fun == norn_ir::v2::core::BinOp::Sub
+                    && (lhs == rhs
+                        || self
+                            .read_path_of(*lhs)
+                            .is_some_and(|path| self.read_path_of(*rhs) == Some(path)))
+                {
+                    if let Abs::Int { .. } = left {
+                        return plain(Abs::Int { lo: 0, hi: 0 });
+                    }
+                    if let Abs::Dec { scale, unit, .. } = left {
+                        return plain(Abs::Dec {
+                            scale: *scale,
+                            unit: unit.clone(),
+                            lo: 0,
+                            hi: 0,
+                        });
+                    }
+                }
+                weighted(ops::binary(*fun, left, right, kinds).map_err(typed)?)
             }
             Op::Div {
                 num,

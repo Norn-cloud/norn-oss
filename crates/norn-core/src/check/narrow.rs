@@ -20,7 +20,7 @@ impl<'p> Analyzer<'p> {
             )
     }
 
-    fn read_path_of(&self, id: ValueId) -> Option<&'p ReadPath> {
+    pub(super) fn read_path_of(&self, id: ValueId) -> Option<&'p ReadPath> {
         let Some(Op::Read { path }) = self.defs.get(&id).copied() else {
             return None;
         };
