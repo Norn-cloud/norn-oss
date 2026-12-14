@@ -682,6 +682,7 @@ mod tests {
             let batch = authority
                 .quint(&source, &registry, &bounds)
                 .expect("generated challenge");
+            for goal in &batch.goals { if let Err(reason) = goal { eprintln!("refusal {reason}"); } }
             let path = root.join(format!(
                 "fixtures/demo/guarantees/constitution.{label}.guarantees.json"
             ));
