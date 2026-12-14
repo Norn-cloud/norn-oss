@@ -71,7 +71,7 @@
   "registry/packs/cloud/artifacts/cloud.Organization.closed_org_has_no_active_cells.law.json#/payload": "sha256:5f4da2e645f51e2435348221a2906b897aa24fe047e76eebcf30f1f521270833",
   "registry/packs/compute-units/artifacts/compute.TokenPool.available_non_negative_in_tokens.law.json#/payload": "sha256:eb3f7bbd3ee6fb584b42b236ebff8d072d5bb0ccbcfe2c76f1e568b70e9eaddb",
   "registry/packs/compute-units/artifacts/compute.UsageEvent.metered_in_compute_unit.law.json#/payload": "sha256:d4d9e864522688a1283b9ce6e648915b33b486957613a04a6ec3286cd0b92cff",
-  "registry/packs/compute-units/artifacts/compute.UsageEvent.token_usage_billed_exact.law.json#/payload": "sha256:30defd651f131b19017928725902efc5e2a50d823451fe20336a3f0d552cb6bd",
+  "registry/packs/compute-units/artifacts/compute.UsageEvent.token_usage_billed_exact.law.json#/payload": "sha256:b68d1ea1b47ce6facf8c7e216482d5d479ebef21f361138647e04070b799b632",
   "registry/packs/compute-units/artifacts/units.compute.UnitDefinition.exact_compute_count_factor.law.json#/payload": "sha256:4bb0348493fef332da873584898529b093f6cff0e93deef27c971f002d890117",
   "registry/packs/compute-units/artifacts/units.compute.UnitDefinition.exact_compute_time_factor.law.json#/payload": "sha256:1843d7ed301f16faf9bd609ccea5d0d699e7aebd94f264dda87a84931de16b61",
   "registry/packs/compute-units/artifacts/units.compute.UnitDefinition.exact_information_factor.law.json#/payload": "sha256:43a4ff922c0aa6388f26116f11654cedd4d8a2bad97c6669a93ae1c8986217a7",
