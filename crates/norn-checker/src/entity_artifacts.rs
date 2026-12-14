@@ -116,12 +116,43 @@ pub fn check_artifact_set_entity_model(
 
 type EffectiveResult = Result<EffectiveObjects, EffectiveViewRefused>;
 type CheckingEnvResult = Option<Result<norn_expr::ZenTypeEnv, Vec<norn_expr::EnvError>>>;
+type CachedCatalogModel = (Vec<Diagnostic>, EffectiveResult);
+
+thread_local! {
+    static CACHED_CATALOG_MODEL: std::cell::RefCell<Option<CachedCatalogModel>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct CachedCatalogGuard(Option<CachedCatalogModel>);
+
+impl Drop for CachedCatalogGuard {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        CACHED_CATALOG_MODEL.with(|cell| {
+            *cell.borrow_mut() = previous;
+        });
+    }
+}
+
+pub(crate) fn with_cached_catalog_model<R>(
+    findings: Vec<Diagnostic>,
+    effective: EffectiveResult,
+    run: impl FnOnce() -> R,
+) -> R {
+    let previous =
+        CACHED_CATALOG_MODEL.with(|cell| cell.borrow_mut().replace((findings, effective)));
+    let _guard = CachedCatalogGuard(previous);
+    run()
+}
 
 pub(crate) fn check_catalog_model(
     artifacts: &[&ArtifactEnvelope],
     layer: &Layer,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> (Vec<Diagnostic>, EffectiveResult) {
+    if let Some(cached) = CACHED_CATALOG_MODEL.with(|cell| cell.borrow_mut().take()) {
+        return cached;
+    }
     let (findings, effective, _env) = check_catalog_model_with_env(artifacts, layer, registry);
     (findings, effective)
 }

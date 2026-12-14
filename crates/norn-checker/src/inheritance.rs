@@ -216,9 +216,8 @@ pub(crate) fn classify<'a>(
     })
 }
 
-const UNVISITED: u8 = 0;
-const VISITING: u8 = 1;
-const DONE: u8 = 2;
+const UNVISITED: usize = usize::MAX;
+const DONE: usize = usize::MAX - 1;
 
 fn collect_cycles<'a>(
     catalog: &[(&'a ObjectTypeName, Option<&'a ObjectTypeName>)],
@@ -242,7 +241,7 @@ fn collect_cycles<'a>(
             match state.get(node).copied().unwrap_or(DONE) {
                 UNVISITED => {
                     if let Some(slot) = state.get_mut(node) {
-                        *slot = VISITING;
+                        *slot = path.len();
                     }
                     path.push(node);
                     let next = parents.get(node).copied().flatten();
@@ -251,10 +250,9 @@ fn collect_cycles<'a>(
                     }
                     current = next;
                 }
-                VISITING => {
-                    if let Some(pos) = path.iter().position(|&visited| visited == node)
-                        && let Some(cycle_nodes) = path.get(pos..)
-                    {
+                DONE => break,
+                pos => {
+                    if let Some(cycle_nodes) = path.get(pos..) {
                         for &cycle_node in cycle_nodes {
                             if let Some(&(name, _)) = catalog.get(cycle_node) {
                                 meter.work(lookup_work.saturating_mul(16))?;
@@ -264,7 +262,6 @@ fn collect_cycles<'a>(
                     }
                     break;
                 }
-                _ => break,
             }
         }
         for &visited in &path {

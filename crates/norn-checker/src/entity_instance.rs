@@ -1704,23 +1704,13 @@ impl EffectiveCatalog {
     ) -> Self {
         let (findings, effective) =
             crate::entity_artifacts::check_catalog_model(artifacts, layer, registry);
-        Self::from_checked_model(artifacts, layer, &findings, effective)
-    }
-
-    pub(crate) fn from_checked_model(
-        artifacts: &[&ArtifactEnvelope],
-        layer: &Layer,
-        raw_findings: &[Diagnostic],
-        effective: Result<crate::entity_model::EffectiveObjects, crate::EffectiveViewRefused>,
-    ) -> Self {
-        let mut findings: Vec<_> = raw_findings
-            .iter()
+        let mut findings: Vec<_> = findings
+            .into_iter()
             .filter(|finding| {
                 finding.severity == DiagnosticSeverity::Error
                     && !LAYER_DEPENDENT.contains(&finding.code.as_str())
                     && finding.code.as_str() != crate::codes::IDENTIFIER_TOO_LONG
             })
-            .cloned()
             .collect();
         let mut effective = match effective {
             Ok(effective) => effective,

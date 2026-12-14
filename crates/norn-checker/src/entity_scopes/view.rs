@@ -181,8 +181,11 @@ impl<'a> ScopedView<'a> {
             {
                 drop(self.checking_env.set(expr_env));
             }
-            let catalog =
-                EffectiveCatalog::from_checked_model(&self.pool, layer, &findings, effective);
+            let catalog = crate::entity_artifacts::with_cached_catalog_model(
+                findings.clone(),
+                effective,
+                || EffectiveCatalog::build_single_layer(&self.pool, layer, &self.registry),
+            );
             (findings, catalog)
         })
     }
