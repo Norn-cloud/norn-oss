@@ -2,7 +2,23 @@
   "description": "A draft-only action must name a non-immutable initial state of an effective lifecycle.",
   "base": [],
   "artifacts": [
-    "ir/artifact-set/action-invalid-write-mode.action.json",
+    {
+      "fixture": "ir/commerce-sales-order-submit-invoice.action.json",
+      "patch": {
+        "/payload/effectProgram": {
+          "kind": "upsert_input_object",
+          "objectIdField": "so_number",
+          "objectKind": "commerce.SalesOrder",
+          "entityArtifactId": "commerce.SalesOrder.entity",
+          "entityArtifactVersion": "0.1.0",
+          "writeMode": {
+            "kind": "draft_only",
+            "lifecycle": "status",
+            "state": "approved"
+          }
+        }
+      }
+    },
     "ir/entity-v2/artifact-set/commerce-sales-order.entity.json"
   ],
   "expect": [
