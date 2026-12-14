@@ -5,6 +5,8 @@
 //! strict SSA, exactness/bounds, and expansion budgets including nested
 //! field substitutions.
 
+mod normalize;
+
 use super::{demand, extract_scaled_range, narrow_program_reads, scaled};
 use norn_core::{AdmittedCore, CoreEnv, admit_core};
 use norn_ir::UnitRef;
@@ -262,7 +264,6 @@ pub(super) fn expression_bounded(
         "decimal exceeds exact bounded profile",
     )?;
     let source = resolve_source(bounds.alias)?;
-    validate_shape(program, bounds.fields, bounds.alias)?;
     let admitted = admit_program(program, bounds.alias, source)?;
     demand(
         admitted
@@ -272,6 +273,9 @@ pub(super) fn expression_bounded(
             .all(|site| site.kind == TrapKind::Overflow),
         "Core expression may trap outside exact arithmetic profile",
     )?;
+    let reduced = normalize::reduce(program, bounds)?;
+    let program = &reduced;
+    validate_shape(program, bounds.fields, bounds.alias)?;
     let narrowed = narrow_program_reads(program, bounds.intervals, bounds.scale, bounds.unit)?;
     let bounded_admitted = admit_program(&narrowed, bounds.alias, source)?;
     demand(
