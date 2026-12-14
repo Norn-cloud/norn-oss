@@ -1,0 +1,51 @@
+name: joint-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-joint-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: Replay joint pack reviews
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Replay native pack histories
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/spock"
+          mkdir "$dir"
+          curl -fsSL --retry 3 https://github.com/leostera/spock/releases/download/v0.17.0/spock-x86_64-unknown-linux-musl.tar.gz -o "$dir/spock.tgz"
+          echo "aca0698b14b9d3db33cedf60f9babd191cc1ec5ba91b149e6b2bdf4467de8cdf  $dir/spock.tgz" | sha256sum -c -
+          tar -xzf "$dir/spock.tgz" -C "$dir" spock
+          out="$RUNNER_TEMP/native-protocols"
+          mkdir "$out"
+          cargo build --locked -p norn-checker-wasm --example pack_admission
+          target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
+          for mode in capture replay; do
+            node formal/spock/reconciliation.mjs "$mode" "$out" "$GITHUB_SHA" "$RUNNER_TEMP/spock/spock" "$target/debug/examples/pack_admission"
+          done
+          jq '.cases | map_values(.firstRefusal)' "$out/reconciliation.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: joint-evidence
+          path: ${{ runner.temp }}/native-protocols
