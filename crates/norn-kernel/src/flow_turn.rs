@@ -185,7 +185,7 @@ fn turn(
     };
     let decision = AdmittedDecision::admit(rule, &BTreeMap::new(), binding)
         .map_err(|error| FlowTurnError::Inadmissible(error.to_string()))?;
-    let refused = |error: norn_expr::decision::DecisionError| refusal(error.to_string());
+    let refused = |error: norn_expr::decision::DecisionError| {eprintln!("flow decision failure {error:?}");refusal(error.to_string())};
     let slice = decision
         .validate_slice(value_from_runtime(&RuntimeValue::Object(slice)).map_err(refused)?)
         .map_err(refused)?;
