@@ -1,0 +1,44 @@
+name: contract-evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-contract-evidence]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Review exact law transitions
+        run: |
+          echo '[{"path":"fixtures/demo/explorer/three-systems.definitions.json","pointer":"/12/payload","old":"sha256:1f6088b209b62ecfc976195f6311f6fc252e4c349db202fb764252e5a1c73c49","new":"sha256:0168a805185311351f19a8d7a04123a8ac2ed597806c9d979899fb3c85791272"},{"path":"fixtures/demo/explorer/three-systems.definitions.json","pointer":"/17/payload","old":"sha256:fceaa848e30c0e916aa6e8010e7d7ffd8054212f7947818c7ba3d7b9e6ca1c0b","new":"sha256:df65929b78d02735b6d85166240ea4c0ad1a4c798a258bb3da0a60cbca6363db"},{"path":"registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json","pointer":"/payload","old":"sha256:1f6088b209b62ecfc976195f6311f6fc252e4c349db202fb764252e5a1c73c49","new":"sha256:0168a805185311351f19a8d7a04123a8ac2ed597806c9d979899fb3c85791272"},{"path":"registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json","pointer":"/payload","old":"sha256:fceaa848e30c0e916aa6e8010e7d7ffd8054212f7947818c7ba3d7b9e6ca1c0b","new":"sha256:df65929b78d02735b6d85166240ea4c0ad1a4c798a258bb3da0a60cbca6363db"}]' > "$RUNNER_TEMP/transitions.json"
+          NORN_LAW_PIN_TRANSITIONS="$RUNNER_TEMP/transitions.json" cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+          git diff --binary HEAD -- crates/norn-ir/tests/golden/law-pins.json > "$RUNNER_TEMP/generated.patch"
+          test -s "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: law-generated
+          path: ${{ runner.temp }}/generated.patch
+      - name: Exercise affected contracts
+        if: always()
+        run: |
+          cargo test --locked --no-fail-fast -p norn-cell -p norn-checker --test suites -- constitution:: mapping_links:: artifact_set::
