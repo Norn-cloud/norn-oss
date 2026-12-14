@@ -368,7 +368,8 @@ impl Cell {
         let (st, adm) = self.post("/v1/definitions:admit", ADM, &b);
         assert_eq!((st, adm["admitted"].as_bool()), (200, Some(true)), "{adm}");
         b["signoff"] = json!({"restatementSha256": adm["restatementSha256"]});
-        assert_eq!(self.post("/v1/definitions:install", ADM, &b).0, 200);
+        let (st, response) = self.post("/v1/definitions:install", ADM, &b);
+        assert_eq!(st,200,"{response}");
     }
 
     fn guard(&self, variant: Option<&str>) {
