@@ -102,7 +102,9 @@ fn fixture(
         store.commit(&batch).unwrap();
     }
     drop(store);
-    let host = dev_host(open_store(&dir, model), at, Policy).with_pseudonym_secret(sec);
+    let host = dev_host(open_store(&dir, model), at, Policy)
+        .expect("host")
+        .with_pseudonym_secret(sec);
     (host, dir)
 }
 
@@ -457,7 +459,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel:
         hook: std::sync::Mutex::new(hook),
     };
     let store = HostStore::from_engine(engine, model).unwrap();
-    let host = dev_host(store, physical(ORG), Policy);
+    let host = dev_host(store, physical(ORG), Policy).expect("host");
     let transport = Recording::default();
     let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
     assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);

@@ -177,7 +177,7 @@ mod declassify {
                 })
                 .into();
             store.commit(&super::super::cell_fixture::writes(SCOPE.into(), 2, rows))?;
-            let host = super::super::cell_fixture::dev_host(store, demo_scope(), grants);
+            let host = super::super::cell_fixture::dev_host(store, demo_scope(), grants)?;
             let query = super::super::cell_fixture::demo_query();
             for actor in ["a", "b", "a"] {
                 let [reveal, band, whole] = grants.of(actor);

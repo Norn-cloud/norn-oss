@@ -98,15 +98,12 @@ fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
         |mut s| {
             for (index, chunk) in rows.chunks(48).enumerate() {
                 let at = CLOCK + u64::try_from(index).unwrap();
-                s.commit(&crate::cell_fixture::writes(
-                    key.clone(),
-                    at,
-                    chunk.to_vec(),
-                ))
-                .unwrap();
+                let batch = crate::cell_fixture::writes(key.clone(), at, chunk.to_vec());
+                s.commit(&batch).unwrap();
             }
         },
-    );
+    )
+    .expect("sqlite fixture");
     let engine = NativeEngine::open_unsynced(&path, StoreOptions::default()).unwrap();
     let store = HostStore::from_engine(engine, model).unwrap();
     let auth = ReadPolicy(|r| {
@@ -118,7 +115,7 @@ fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
             _ => false,
         }
     });
-    (dev_host(store, physical(), auth), directory)
+    (dev_host(store, physical(), auth).expect("host"), directory)
 }
 
 fn params(limit: Option<&str>, sort: Option<&str>, filter: Option<&str>) -> ObjectQueryParams {

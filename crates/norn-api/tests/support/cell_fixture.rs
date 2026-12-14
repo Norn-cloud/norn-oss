@@ -59,12 +59,8 @@ pub(crate) fn install_fixture<E: SqlEngine>(
     receipt: &str,
     clock: u64,
 ) -> Result<(), CellError> {
-    store.install_definitions(
-        model.clone(),
-        retained(canonical_set, receipt, clock),
-        Some(0),
-        scope,
-    )?;
+    let input = retained(canonical_set, receipt, clock);
+    store.install_definitions(model.clone(), input, Some(0), scope)?;
     Ok(())
 }
 
@@ -78,14 +74,16 @@ pub(crate) fn conversion_entity(object: &norn_ir::ObjectTypeDef) -> serde_json::
     })
 }
 
+type Setup<T> = Result<T, Box<dyn std::error::Error>>;
+
 pub(crate) fn dev_host<E: SqlEngine, A: norn_api::authz::Authorizer + 'static>(
     store: HostStore<E>,
     scope: norn_api::scope::CellScope,
     authz: A,
-) -> norn_api::host::DevHost<E> {
+) -> Setup<norn_api::host::DevHost<E>> {
     norn_api::host::DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
-        .expect("host")
-        .with_authorizer(authz)
+        .map(|host| host.with_authorizer(authz))
+        .map_err(|e| format!("{}: {}", e.code, e.message).into())
 }
 
 pub(crate) fn put_row<const N: usize>(
@@ -108,13 +106,12 @@ pub(crate) fn sqlite_fixture(
     receipt: &str,
     clock: u64,
     seed: impl FnOnce(HostStore<norn_cell::engine::NativeEngine>),
-) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("tempdir");
+) -> Setup<(tempfile::TempDir, std::path::PathBuf)> {
+    let dir = tempfile::tempdir()?;
     let path = dir.path().join("cell.sqlite");
-    let mut store =
-        HostStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).expect("store");
-    let json = serde_json::to_string(defs).expect("defs");
-    install_fixture(&mut store, model, scope, json, receipt, clock).expect("install");
+    let mut store = HostStore::open(&path, model.clone(), norn_cell::StoreOptions::default())?;
+    let json = serde_json::to_string(defs)?;
+    install_fixture(&mut store, model, scope, json, receipt, clock)?;
     seed(store);
-    (dir, path)
+    Ok((dir, path))
 }

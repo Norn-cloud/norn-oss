@@ -95,7 +95,7 @@ fn wrap(store: norn_cell::HostStore<NativeEngine>) -> DevHost<NativeEngine> {
         "reviewer" => r.capability != ReadCapability::Sources,
         _ => false,
     });
-    dev_host(store, demo_scope(), auth)
+    dev_host(store, demo_scope(), auth).expect("host")
 }
 
 fn inbox_for(

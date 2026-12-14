@@ -136,9 +136,10 @@ fn transform_host(
         |mut store| {
             store.commit(batch).unwrap();
         },
-    );
+    )
+    .expect("sqlite fixture");
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
-    (dev_host(store, physical(), Policy), dir)
+    (dev_host(store, physical(), Policy).expect("host"), dir)
 }
 
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {

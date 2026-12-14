@@ -202,7 +202,7 @@ fn tq(lin: &str, bkt: &str) -> TraceQuery {
     trace
 }
 fn qhost<E: SqlEngine>(s: HostStore<E>) -> DevHost<E> {
-    dev_host(s, phys(), Policy)
+    dev_host(s, phys(), Policy).expect("host")
 }
 fn cut(r: &Receipt) -> KnowledgeCutoff {
     KnowledgeCutoff {

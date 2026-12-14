@@ -92,7 +92,7 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
             .commit(&crate::cell_fixture::writes(key, CLOCK, writes))
             .unwrap();
     }
-    dev_host(store, physical(), grants)
+    dev_host(store, physical(), grants).expect("host")
 }
 
 fn rows() -> impl gs::PrintableGenerator<Vec<(bool, bool)>> {

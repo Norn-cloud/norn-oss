@@ -62,14 +62,15 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
             let cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
             let _ = capture_quality(cell, 80_000, "bad-source");
         },
-    );
+    )
+    .expect("sqlite fixture");
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
     let auth = ReadPolicy(|r| match r.access.principal().subject_id.as_str() {
         "reader" => true,
         "partial" => !(r.capability == ReadCapability::Values && r.access.resource().id == HIDDEN),
         _ => false,
     });
-    (dev_host(store, physical(), auth), dir)
+    (dev_host(store, physical(), auth).expect("host"), dir)
 }
 
 fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<DisclosedObjectPage> {

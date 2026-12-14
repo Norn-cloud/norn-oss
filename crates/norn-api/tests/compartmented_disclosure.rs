@@ -373,6 +373,7 @@ mod tests {
         policy: CompartmentedPolicy,
     ) -> DevHost<NativeEngine> {
         crate::cell_fixture::dev_host(open_store(path, model), physical(ORG), policy)
+            .expect("host")
             .with_pseudonym_secret(Some(&SECRET))
     }
 

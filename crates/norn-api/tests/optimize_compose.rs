@@ -24,7 +24,8 @@ fn read_services_admit_only_named_actors_in_the_host_scope(tc: hegel::TestCase) 
     let [named, org_ok, env_ok] = std::array::from_fn(|_| tc.draw(gs::booleans()));
     let store = HostStore::open_in_memory(Model::from_definitions(&[], &[]).unwrap()).unwrap();
     let host =
-        crate::cell_fixture::dev_host(store, crate::cell_fixture::demo_scope(), AllowReaders);
+        crate::cell_fixture::dev_host(store, crate::cell_fixture::demo_scope(), AllowReaders)
+            .expect("host");
     let scope = crate::cell_fixture::query_scope(
         Some(if org_ok { "org_demo" } else { "org_other" }),
         Some(if env_ok { "dev" } else { "prod" }),
