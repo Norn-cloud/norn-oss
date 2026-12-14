@@ -109,7 +109,6 @@ const RULES: &[(Pattern, JsonKind, Check)] = {
         (NamePrefix("tsconfig"), ToolConfig, Typed(Schema::TsConfig)),
         (Suffix(".jsonc"), ToolConfig, ToolOwned),
         (Exact("tools/lint/oxlint.json"), ToolConfig, Parse),
-        (Exact("crates/norn-api/tests/function_receipt_set.json"), TestFixture, Parse),
         (Prefix("crates/norn-builtins/src/schemas/"), Authored, Parse),
         (Prefix("crates/norn-checker/conformance/messages/"), Authored, Parse),
         (Prefix("crates/norn-kernel/schema/"), Authored, Parse),

@@ -16,9 +16,7 @@
 //! The schemas derive from `norn_ir::completeness`. The shipped probe describes
 //! synthetic, sampled observations at fixed commit positions. Confirmation,
 //! reservation, cancellation and release refer to the same owned line, quantity
-//! and unit. Two reports both require a hold. Only one has an independent
-//! settlement and a balance observation. No conclusion about a live system or
-//! a client follows.
+//! and unit. The report describes only the supplied observations.
 //!
 //! ## Adapter responsibilities
 //!

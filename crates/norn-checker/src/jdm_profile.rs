@@ -2,9 +2,7 @@
 //!
 //! This module checks a `RuleIR` v2 graph ([`norn_ir::JdmGraph`]) before
 //! `norn_expr::decision` may load it. Each finding has its own stable
-//! code ([`codes`]); `fixtures/rule-ir-v2/invalid/` holds one canonical
-//! rejection fixture per T2 code, and `fixtures/ir/artifact-set/` the T3
-//! cases.
+//! code ([`codes`]). Artifact-set cases live in `fixtures/ir/artifact-set/`.
 //!
 //! # T2: one graph (`validate_jdm_graph`, run by [`crate::typed_roots::validate_rule_ir_v2_payload`])
 //!
