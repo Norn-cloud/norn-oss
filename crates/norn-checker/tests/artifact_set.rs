@@ -19,9 +19,14 @@ fn fixtures() -> PathBuf {
 fn artifact(entry: &Value) -> ArtifactEnvelope {
     let path = entry.as_str().or_else(|| entry["fixture"].as_str());
     let mut value = read_json(&fixtures().join(path.expect("fixture path")));
+    if let Some(key) = entry.get("removePayload").and_then(Value::as_str) {
+        let payload = value["payload"].as_object_mut().expect("payload");
+        payload.remove(key).expect("existing field");
+    }
     if let Some(Value::Object(patch)) = entry.get("patch") {
         for (key, member) in patch {
-            value[key] = member.clone();
+            let path = format!("/{}", key.trim_start_matches('/'));
+            crate::ir_fixture::set_member(&mut value, &path, member.clone());
         }
     }
     serde_json::from_value(value).expect("envelope should decode")
@@ -36,9 +41,6 @@ fn located(f: norn_checker::Diagnostic) -> Vec<String> {
     vec![id, code, f.span.map_or_default(|span| span.pointer)]
 }
 fn run(case: &Value) -> Vec<Vec<String>> {
-    diagnostics(case).into_iter().map(located).collect()
-}
-fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
     let (base, candidates) = (artifacts(case, "base"), artifacts(case, "artifacts"));
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
@@ -56,6 +58,9 @@ fn diagnostics(case: &Value) -> Vec<norn_checker::Diagnostic> {
         tenant,
     };
     check_artifact_set(&candidates, &context)
+        .into_iter()
+        .map(located)
+        .collect()
 }
 #[test]
 fn every_case_reports_exactly_its_expected_findings() {
@@ -101,12 +106,8 @@ fn pack_pin_1_generated_graph_cycles_refuse() {
         let suffix = tc.draw(gs::from_regex("[a-z0-9]{1,12}"));
         let mut case = instance_case(cycle, &suffix);
         let findings = run(&case);
-        assert_eq!(
-            findings
-                .iter()
-                .any(|finding| finding[1] == "core.composition.instance_cycle"),
-            cycle
-        );
+        let cycle_code = "core.composition.instance_cycle";
+        assert_eq!(findings.iter().any(|f| f[1] == cycle_code), cycle);
         let (set, roots) = (
             artifacts(&case, "artifacts"),
             ["retail.pack.core".to_owned()].into(),
@@ -114,13 +115,9 @@ fn pack_pin_1_generated_graph_cycles_refuse() {
         let sealed = norn_checker::artifact_set::protected_closure(&set, &roots);
         assert_eq!(sealed.is_err(), cycle);
         if !cycle {
-            assert!(
-                findings.is_empty()
-                    && sealed
-                        .expect("resolved")
-                        .iter()
-                        .any(|a| a.artifact_id == "retail.pack.leaf")
-            );
+            let resolved = sealed.expect("resolved");
+            assert!(findings.is_empty());
+            assert!(resolved.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
             let mut stale = case["artifacts"][0]["patch"]["payload"]["instances"][1].clone();
             let mut blank = stale.clone();
             (
