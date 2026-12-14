@@ -137,7 +137,7 @@ impl FlowLowering<'_> {
         next: Vec<Frame>,
     ) -> Result<(), LowerBreak> {
         let key = run_key_expr();
-        let timer_key = Self::step_key(&key, step);
+        let timer_key = Self::step_key(&Expr::input("event", vec!["runId".to_owned()]), step);
         let path = self.resumed(ResumePath {
             state,
             event: "timer",
@@ -328,7 +328,11 @@ impl FlowLowering<'_> {
 
     pub(super) fn retrying_resume(&mut self, task: &RetryTask) -> Result<(), LowerBreak> {
         let key = run_key_expr();
-        let timer_key = Self::retry_timer_key(&key, &task.node.step, task.next_attempt);
+        let timer_key = Self::retry_timer_key(
+            &Expr::input("event", vec!["runId".to_owned()]),
+            &task.node.step,
+            task.next_attempt,
+        );
         let path = self.resumed(ResumePath {
             state: &task.retrying,
             event: "timer",

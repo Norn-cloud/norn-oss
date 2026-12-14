@@ -13,7 +13,7 @@ export default flow({ id: "billing.route", version: "1.0.0" }, [
   route(
     [
       {
-        when: X.and(X.eq(X.ref("invoice", "overdue"), X.lit(true)), X.gt(X.ref("invoice", "amountMinor"), X.lit(0))),
+        when: X.and(X.eq(X.ref("invoice", "overdue"), X.lit(true)), X.gt(X.coalesce(X.ref("invoice", "amountMinor"), X.lit(0)), X.lit(0))),
         then: [perform("remind", notify, X.record({ invoiceId: X.ref("invoice", "id"), outcome: X.lit("overdue") }))],
       },
     ],

@@ -447,7 +447,7 @@ impl<'a> FlowLowering<'a> {
             guards: vec![
                 Expr::compare(
                     CompareOp::Eq,
-                    Expr::input("slice", vec!["run".to_owned()]),
+                    Expr::input("slice", vec!["run".to_owned(), "run_id".to_owned()]),
                     Expr::lit(Value::Null),
                 ),
                 Expr::compare(
