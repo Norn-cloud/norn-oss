@@ -258,7 +258,6 @@ pub(crate) fn apply(
             .ty;
         let predicted = ty.conform(v)?.wire();
         let row = key.get_mut(&mut staged)?;
-        // The compiler also emits a write program for each transfer leg.
         if moved.contains(&(key.clone(), property)) && row.values.get(property) != Some(&predicted)
         {
             return Err(Fault::Code("transfer-mismatch"));

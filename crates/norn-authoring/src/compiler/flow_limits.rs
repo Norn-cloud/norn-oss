@@ -1,4 +1,4 @@
-//! Flow resource limits reporting (`tools/norn-ts/src/flow-limits.ts`).
+//! Flow resource limits reporting.
 //!
 //! Computes per-flow durable step counts, retry attempts and delays, decision
 //! row counts, command/timer fan-out, and checks them against [`FLOW_MAX_RECURS`],
@@ -329,7 +329,7 @@ fn build_flow_limit_checks(
     ]
 }
 
-/// Formats human-readable limit summaries (`renderFlowLimits` in `flow-limits.ts`).
+/// Formats human-readable limit summaries.
 #[must_use]
 pub fn render_flow_limits(limits: &[FlowLimits]) -> String {
     let mut lines = Vec::new();
@@ -382,7 +382,7 @@ pub fn render_flow_limits(limits: &[FlowLimits]) -> String {
 }
 
 /// Counts top-level elements of a rendered ZEN list literal (`[{...}, {...}]`),
-/// skipping strings and nested brackets (`listLength` in `flow-limits.ts`).
+/// skipping strings and nested brackets.
 #[must_use]
 pub(crate) fn list_length(text: &str) -> usize {
     let source = text.trim();

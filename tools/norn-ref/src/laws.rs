@@ -9,7 +9,7 @@ use crate::store::{Key, Rows, dimension, field, path};
 use crate::value::{Ty, Value};
 use crate::{Fault, Result};
 
-// A signed opening contra account, keyed by book then unit. It is fixed at genesis.
+/// A signed opening contra account, keyed by book then unit and fixed at genesis.
 pub(crate) type Offsets = BTreeMap<String, BTreeMap<String, String>>;
 
 pub(crate) fn check(

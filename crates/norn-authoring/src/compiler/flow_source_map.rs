@@ -1,7 +1,6 @@
 //! Flow AST definitions, source-map graph projection, and flow resource limits.
 //!
-//! Ports `tools/norn-ts/src/builder/flow.ts`, `flow-source-map.ts`, and
-//! `flow-limits.ts`.
+//! Defines the authoring flow AST, source-map graph, and resource limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 

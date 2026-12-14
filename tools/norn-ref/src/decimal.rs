@@ -110,8 +110,8 @@ impl From<i64> for Dec {
     }
 }
 
-// One digit of long division. The remainder always stays below the denominator,
-// including when multiplying the numerator by ten would overflow.
+/// One digit of long division, keeping the remainder below the denominator
+/// even when multiplying the numerator by ten would overflow.
 fn digit(rem: u128, den: u128) -> (u128, u128) {
     let (mut value, mut carry) = (0, 0);
     for _ in 0..10 {
@@ -207,8 +207,6 @@ impl Dec {
         };
         let (a, b) = (magnitude(self)?, magnitude(rhs)?);
         let (left_neg, right_neg) = (self.mantissa < 0, (rhs.mantissa < 0) != subtract);
-        // Only one operand is upscaled. If that magnitude exceeds u128,
-        // even subtracting the largest signed magnitude cannot bring it back into range.
         let mantissa = if left_neg == right_neg {
             signed(a.checked_add(b).ok_or(Fault::Code("overflow"))?, left_neg)?
         } else if a >= b {

@@ -309,7 +309,7 @@ impl ReceiptLog {
         Some(parent_hash(&left, &right))
     }
 
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
+    #[cfg(test)]
     pub(crate) fn prove_inclusion(&self, index: usize) -> InclusionProof {
         let mut b = Vec::new();
         let idx = u64::try_from(index).unwrap_or(u64::MAX);
@@ -319,7 +319,7 @@ impl ReceiptLog {
             .unwrap_or_else(|_| InclusionProof(ct_merkle::InclusionProof::from_digests(Vec::new())))
     }
 
-    #[allow(dead_code, reason = "in-memory proof helper for RFC 6962 vector tests")]
+    #[cfg(test)]
     pub(crate) fn prove_consistency(&self, additions: usize) -> ConsistencyProof {
         let mut b = Vec::new();
         let old = self

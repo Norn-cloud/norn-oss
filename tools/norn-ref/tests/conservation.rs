@@ -53,10 +53,10 @@ fn seeded_melt_preserves_fine_mass_and_weighted_assay() {
     }
 }
 
+/// Each line contributes half a cent; the mutant rounds every line to even first.
 #[test]
 fn rounding_an_order_once_kills_the_per_line_rounding_mutant() {
     for lines in 2..=64 {
-        // Each line contributes half a cent. The mutant rounds every line to even first.
         let calc = |n: i64| {
             let p = program(
                 &[

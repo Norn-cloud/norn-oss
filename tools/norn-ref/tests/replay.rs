@@ -54,7 +54,6 @@ fn compiled_cash_shift_binds_links_pins_consumes_and_produces_atomically() {
     assert_eq!(execute("replay-trace", &req).unwrap(), result);
     let digest = req["receipts"][0]["hash"].as_str().unwrap();
     let mut bytes = digest.as_bytes().to_vec();
-    // Toggle one digest bit, keeping the hexadecimal encoding valid.
     let digit = u8::from_str_radix(&digest[..1], 16).unwrap() ^ 1;
     bytes[0] = b"0123456789abcdef"[usize::from(digit)];
     req["receipts"][0]["hash"] = json!(String::from_utf8(bytes).unwrap());

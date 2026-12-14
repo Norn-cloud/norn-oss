@@ -36,7 +36,7 @@ fn named<'a>(v: &'a Json, rules: &mut BTreeMap<&'a str, &'a Json>) -> Result<()>
     }
 }
 
-// Expectations are computed in integer cents, independently of the interpreted programs.
+/// Expectations are computed in integer cents, independently of the interpreted programs.
 fn cents(n: i64) -> String {
     let a = n.unsigned_abs();
     let sign = if n < 0 { "-" } else { "" };
