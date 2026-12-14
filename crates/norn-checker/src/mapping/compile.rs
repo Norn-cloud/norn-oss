@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::entitlement_core::{self, Output};
 use crate::core_expr::{
-    DEFAULT_CORE_BUDGET, ProgramReads, admit_program_standalone, eval_core_with_expr_context,
+    DEFAULT_CORE_BUDGET, ProgramReads, admit_mapping_program, eval_core_with_expr_context,
     program_reads,
 };
 use norn_core::AdmittedCore;
@@ -797,7 +797,7 @@ fn compile_map(
     let input_types =
         input_fields_with_children(source, &map.source.dataset).ok_or_else(unresolved)?;
     let compile = |program: &CoreProgram| {
-        admit_program_standalone(program, DEFAULT_CORE_BUDGET).map_err(|failure| {
+        admit_mapping_program(program, None).map_err(|failure| {
             Box::new(error(
                 codes::INVALID_EXPRESSION,
                 format!("mapping program does not admit: {failure}"),

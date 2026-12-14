@@ -363,6 +363,16 @@ pub(crate) fn admit_program_against_env_any(
     let core = admit_core(program.clone(), &core_env)
         .map_err(|error| CoreAdmissionError::invalid(error.to_string()))?;
     check_totality_and_ops(program, &core)?;
+    check_reads(program, &core, env, None)?;
+    Ok(core)
+}
+
+fn check_reads(
+    program: &CoreProgram,
+    core: &AdmittedCore,
+    env: &ZenTypeEnv,
+    mapping_target: Option<&Type>,
+) -> Result<(), CoreAdmissionError> {
     if !core.footprints().prefetch.whole_aliases.is_empty() {
         return Err(CoreAdmissionError::invalid(format!(
             "program reads undeclared alias(es): {:?}",
@@ -371,7 +381,14 @@ pub(crate) fn admit_program_against_env_any(
     }
     for (path, read_ty) in core.read_types() {
         let declared = resolve_path_type(path, env).map_err(CoreAdmissionError::invalid)?;
-        if !core_type_matches_zen(read_ty, declared, env) {
+        let direct_quantity = mapping_target.is_some_and(|target| {
+            path.alias == norn_expr::INPUT_VARIABLE
+                && matches!(declared, Type::Number)
+                && matches!(read_ty, CoreType::Quantity(_))
+                && matches!(program.body.lets.as_slice(), [binding] if binding.id == program.body.result && matches!(binding.op, Op::Read { .. }))
+                && core_type_matches_zen(read_ty, target, env)
+        });
+        if !direct_quantity && !core_type_matches_zen(read_ty, declared, env) {
             return Err(CoreAdmissionError::invalid(format!(
                 "read path {:?}.{} declares {read_ty:?}, incompatible with environment type {declared:?}",
                 path.alias,
@@ -381,6 +398,58 @@ pub(crate) fn admit_program_against_env_any(
     }
     for path in program.read_paths() {
         resolve_path_type(&path, env).map_err(CoreAdmissionError::invalid)?;
+    }
+    Ok(())
+}
+
+/// A mapping quarantines a row whose local timestamp cannot be resolved.
+/// All other operations must be total, including other calendar arithmetic.
+pub(crate) fn admit_mapping_program(
+    program: &CoreProgram,
+    context: Option<(&ZenTypeEnv, &Type)>,
+) -> Result<AdmittedCore, CoreAdmissionError> {
+    use norn_ir::v2::core::TrapKind;
+    if !program.params.is_empty() {
+        return Err(CoreAdmissionError::invalid(
+            "mapping cannot declare parameters",
+        ));
+    }
+    let budget = super::DEFAULT_CORE_BUDGET;
+    let env = context.map_or_else(
+        || core_env_for_program(program, budget),
+        |(bindings, _)| core_env_for_zen(bindings, budget),
+    );
+    let core = admit_core(program.clone(), &env)
+        .map_err(|error| CoreAdmissionError::invalid(error.to_string()))?;
+    check_budget_and_ops(program, &core)?;
+    if !core.report().traps.is_empty() {
+        let result = program.body.result;
+        let resolves_input = program
+            .read_paths()
+            .iter()
+            .any(|path| path.alias == norn_expr::INPUT_VARIABLE)
+            && program.body.lets.iter().any(|binding| {
+                binding.id == result && matches!(binding.op, Op::ResolveLocalTimestamp { .. })
+            });
+        if !resolves_input
+            || !core.report().traps.iter().all(|site| {
+                site.at == result
+                    && matches!(
+                        site.kind,
+                        TrapKind::DateOverflow
+                            | TrapKind::InvalidLocalTimestamp
+                            | TrapKind::InvalidTimezone
+                            | TrapKind::NonexistentLocalTime
+                            | TrapKind::AmbiguousLocalTime
+                    )
+            })
+        {
+            check_totality_and_ops(program, &core)?;
+        }
+    }
+    if let Some((bindings, expected)) = context {
+        check_reads(program, &core, bindings, Some(expected))?;
+        check_result(&core, expected, bindings)?;
     }
     Ok(core)
 }
@@ -393,13 +462,22 @@ pub(crate) fn admit_program_against_env(
     budget: u64,
 ) -> Result<AdmittedCore, CoreAdmissionError> {
     let core = admit_program_against_env_any(program, env, budget)?;
+    check_result(&core, expected, env)?;
+    Ok(core)
+}
+
+fn check_result(
+    core: &AdmittedCore,
+    expected: &Type,
+    env: &ZenTypeEnv,
+) -> Result<(), CoreAdmissionError> {
     if !abs_matches_zen(core.range(), expected, env) {
         return Err(CoreAdmissionError::invalid(format!(
             "program returns {:?}, expected {expected:?}",
             core.range()
         )));
     }
-    Ok(core)
+    Ok(())
 }
 
 /// Admit a JDM unary input cell [`CoreProgram`]: param 0 must be named `"$"`

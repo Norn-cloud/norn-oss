@@ -442,10 +442,7 @@ fn check_map_local(
         }
     }
     for (program, at) in expressions(map, index) {
-        if let Err(failure) = crate::core_expr::admit_program_standalone(
-            program,
-            crate::core_expr::DEFAULT_CORE_BUDGET,
-        ) {
+        if let Err(failure) = crate::core_expr::admit_mapping_program(program, None) {
             out.push(error(
                 codes::INVALID_EXPRESSION,
                 format!("mapping program does not admit: {failure}"),
@@ -1812,9 +1809,7 @@ fn typed(
     at: &Span,
     out: &mut Vec<Diagnostic>,
 ) {
-    if crate::core_expr::admit_program_standalone(program, crate::core_expr::DEFAULT_CORE_BUDGET)
-        .is_err()
-    {
+    if crate::core_expr::admit_mapping_program(program, None).is_err() {
         return;
     }
     if program.params.is_empty()
@@ -1831,12 +1826,7 @@ fn typed(
             _ => {}
         }
     }
-    if let Err(failure) = crate::core_expr::admit_program_against_env(
-        program,
-        env,
-        expected,
-        crate::core_expr::DEFAULT_CORE_BUDGET,
-    ) {
+    if let Err(failure) = crate::core_expr::admit_mapping_program(program, Some((env, expected))) {
         out.push(error(codes::EXPRESSION_TYPE, failure.message, at.clone()));
     }
 }

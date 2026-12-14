@@ -12,9 +12,9 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 
 pub(crate) use admit::{
-    abs_may_be_null, abs_to_zen_type, admit_decision_output, admit_program_against_env,
-    admit_program_against_env_any, admit_program_standalone, admit_unary_cell_program,
-    refined_derivation_type,
+    abs_may_be_null, abs_to_zen_type, admit_decision_output, admit_mapping_program,
+    admit_program_against_env, admit_program_against_env_any, admit_program_standalone,
+    admit_unary_cell_program, refined_derivation_type,
 };
 pub(crate) use eval::{
     core_bool_const, core_read_text, decode_core_program, eval_core_with_expr_context,
