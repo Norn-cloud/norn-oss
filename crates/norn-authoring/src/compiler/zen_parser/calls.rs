@@ -286,9 +286,7 @@ impl CoreLowerer {
             }
             (CallFn::Floor, [arg]) => self.lower_floor(arg, scope, depth),
             (CallFn::TryMul, [a, b]) => self.lower_try_mul(a, b, scope, depth),
-            (CallFn::NearestQuotients, [a, b]) => {
-                self.lower_nearest_quotients(a, b, scope, depth)
-            }
+            (CallFn::NearestQuotients, [a, b]) => self.lower_nearest_quotients(a, b, scope, depth),
             (CallFn::Concat, [a, b]) => self.lower_list_concat(a, b, scope, depth),
             (CallFn::EndsWith | CallFn::Contains | CallFn::Lower | CallFn::Upper, _) => {
                 Err(ExprError::new(
