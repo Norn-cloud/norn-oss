@@ -63,48 +63,30 @@ mod query_support;
 mod rest;
 use query_support::governed;
 
-#[path = "catalog_counts.rs"]
 mod catalog_counts;
 
-#[path = "compartmented_disclosure.rs"]
 mod compartmented_disclosure;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "concurrency_exhaustive.rs"]
 mod concurrency_exhaustive;
-#[path = "feed_mode_patch.rs"]
 mod feed_mode_patch;
-#[path = "host_perimeter.rs"]
 mod host_perimeter;
-#[path = "jcs_rfc8785_corpus.rs"]
 mod jcs_rfc8785_corpus;
 #[path = "link_held_findings.rs"]
 mod link_held_findings;
 
-#[path = "object_query.rs"]
 mod object_query;
-#[path = "object_routes.rs"]
 mod object_routes;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "optimize_compose.rs"]
 mod optimize_compose;
-#[path = "privacy.rs"]
 mod privacy;
-#[path = "pull_cursor_atomicity_quint.rs"]
 mod pull_cursor_atomicity_quint;
-#[path = "pull_rest.rs"]
 mod pull_rest;
-#[path = "question_routes.rs"]
 mod question_routes;
-#[path = "read_authority.rs"]
 mod read_authority;
-#[path = "source_capture_atomicity.rs"]
 mod source_capture_atomicity;
 
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "action_timer.rs"]
 mod action_timer;
-#[path = "transform_routes.rs"]
 mod transform_routes;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "v2_actions.rs"]
 mod v2_actions;

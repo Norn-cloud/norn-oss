@@ -59,48 +59,66 @@ mod tests {
         params.filter.direction = Some("out".into());
         params.filter.link = Some(role.into());
         let q = scope_query();
-        let links = get_object_links(
-            host,
-            &q,
-            Some("admin"),
-            "canon.Holding",
-            key,
-            &params,
-            &Mapping,
-        );
+        let admin = Some("admin");
+        let links = get_object_links(host, &q, admin, "canon.Holding", key, &params, &Mapping);
         let links = links.expect("get_object_links");
         links.items.iter().map(|edge| edge.target.clone()).collect()
-    }
-    fn load_artifact(path: &str) -> ArtifactEnvelope {
-        rest::artifact(path).expect("fixture artifact")
     }
     fn erpnext_artifacts() -> Vec<ArtifactEnvelope> {
         rest_catalog(&["erpnext"]).expect("ERPNext catalog")
     }
-    fn edit<'a>(
+    fn edit<'a, T: serde::de::DeserializeOwned + serde::Serialize>(
         set: &'a mut [ArtifactEnvelope],
         id: &str,
-        change: impl FnOnce(&mut Value),
+        change: impl FnOnce(&mut T),
     ) -> &'a ArtifactEnvelope {
         let artifact = set.iter_mut().find(|a| a.artifact_id == id).expect(id);
         let mut wire = serde_json::to_value(&*artifact).expect("wire");
-        change(&mut wire);
-        *artifact = serde_json::from_value(wire).expect("artifact");
+        let mut payload = serde_json::from_value(wire["payload"].take()).expect(id);
+        change(&mut payload);
+        wire["payload"] = json!(payload);
+        *artifact = serde_json::from_value(wire).expect(id);
         artifact
     }
     fn erpnext_patch_artifacts() -> Vec<ArtifactEnvelope> {
+        use norn_ir::{
+            mapping::MappingIr,
+            source_schema::SourceSchemaIr,
+            v2::{core::Op, ty::CoreType},
+        };
         let mut set = erpnext_artifacts();
-        let source = edit(&mut set, "erpnext.rest.source", |wire| {
-            for field in wire["payload"]["fields"].as_array_mut().expect("fields") {
-                let n = field["name"].as_str();
-                if field["dataset"] == WLB && matches!(n, Some("valuation_method" | "owner_ref")) {
-                    field["required"] = json!(false);
+        let optional = |field: &str| matches!(field, "valuation_method" | "owner_ref");
+        let patch_source = |schema: &mut SourceSchemaIr| {
+            for field in &mut schema.fields {
+                if field.dataset == WLB && optional(&field.name) {
+                    field.required = Some(false);
                 }
             }
-        });
+        };
+        let source = edit(&mut set, "erpnext.rest.source", patch_source);
         let sha = norn_checker::ArtifactRef::of(source).expect("ref").sha256;
-        let pin = |wire: &mut Value| wire["payload"]["source"]["sha256"] = json!(sha);
-        edit(&mut set, "erpnext.rest.mapping", pin);
+        let patch_mapping = |mapping: &mut MappingIr| {
+            mapping.source.sha256 = sha;
+            let mut changed = 0;
+            for map in mapping.maps.iter_mut().filter(|m| m.id == "holding") {
+                let values = map.properties.iter_mut().map(|p| &mut p.value);
+                let keys = map.links.iter_mut().map(|l| &mut l.key);
+                for program in values.chain(keys) {
+                    if let [binding] = program.body.lets.as_mut_slice()
+                        && let Op::Read { path } = &binding.op
+                        && path.alias == "input"
+                        && path.hops.is_empty()
+                        && optional(path.property.as_str())
+                    {
+                        let inner = Box::new(binding.ty.clone());
+                        binding.ty = CoreType::Option { inner };
+                        changed = usize::saturating_add(changed, 1);
+                    }
+                }
+            }
+            assert_eq!(changed, 2);
+        };
+        edit(&mut set, "erpnext.rest.mapping", patch_mapping);
         set
     }
     fn holding_profile(mode: FeedMode, version_kind: VersionKind) -> PullProfile {
@@ -113,11 +131,6 @@ mod tests {
         if version_kind == VersionKind::Uint64 {
             feed.initial.version = "0".into();
         }
-        profile
-    }
-    fn seq_profile(mode: FeedMode, version_kind: VersionKind) -> PullProfile {
-        let mut profile = holding_profile(mode, version_kind);
-        profile.feeds[0].version_path = "/seq".into();
         profile
     }
     fn mapping_input(dataset: &str) -> MappingInput {
@@ -269,7 +282,8 @@ mod tests {
             (pick(patch, uint), pick(given_patch, given_uint));
         let declared = json!({"feeds": {WLB: {"mode": mode, "versionKind": kind}}});
         let decl: FeedDeclaration = serde_json::from_value(declared).expect("decl");
-        let mut profile = seq_profile(given_mode, given_kind);
+        let mut profile = holding_profile(given_mode, given_kind);
+        profile.feeds[0].version_path = "/seq".into();
         profile.feeds[0].mode = pins_mode.then_some(given_mode);
         profile.feeds[0].version_kind = pins_kind.then_some(given_kind);
         profile.feeds[0].initial.version = "0".into();
@@ -322,7 +336,7 @@ mod tests {
             "norn.connect.mapping",
         ] {
             let path = format!("registry/packs/sources/artifacts/{name}.json");
-            set.push(load_artifact(&path));
+            set.push(rest::artifact(&path).expect("fixture artifact"));
         }
         let (mut base_json, mut tenant_json) = (Vec::new(), Vec::new());
         for artifact in set {

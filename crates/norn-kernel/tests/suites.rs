@@ -28,6 +28,7 @@ mod invariant_commit;
     reason = "integration test fixtures and assertions"
 )]
 mod location_hierarchy;
+#[path = "outbox_ledger.rs"]
 mod outbox_ledger;
 #[allow(
     clippy::expect_used,
