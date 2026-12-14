@@ -498,7 +498,15 @@ fn infer_binary(
                 "membership expects a value and an array of the same type",
             ));
         };
-        if !(l.is_numeric() && items.is_numeric()) && merge_schemas(&l, items, "$").is_err() {
+        let quotient_candidates = matches!(
+            right,
+            Expr::Call {
+                func: CallFn::NearestQuotients,
+                ..
+            }
+        ) && l.is_numeric()
+            && items.is_numeric();
+        if !quotient_candidates && merge_schemas(&l, items, "$").is_err() {
             return Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
                 "membership expects a value and an array of the same type",
@@ -544,13 +552,12 @@ fn infer_compare(
             && matches!(r, ValueSchema::Nullable(_) | ValueSchema::JsonValue { .. }))
             || (matches!(r, ValueSchema::Null { .. })
                 && matches!(l, ValueSchema::Nullable(_) | ValueSchema::JsonValue { .. }));
-        let (ln, rn) = (l.non_null(), r.non_null());
-        let same_scalar = ln.is_scalar()
-            && rn.is_scalar()
-            && (ln.type_label() == rn.type_label()
-                || matches!(ln, ValueSchema::Null { .. })
-                || matches!(rn, ValueSchema::Null { .. })
-                || (ln.is_numeric() && rn.is_numeric()));
+        let same_scalar = l.is_scalar()
+            && r.is_scalar()
+            && (l.type_label() == r.type_label()
+                || matches!(l, ValueSchema::Null { .. })
+                || matches!(r, ValueSchema::Null { .. })
+                || (l.non_null().is_numeric() && r.non_null().is_numeric()));
         if !null_check && !same_scalar {
             return Err(ExprError::new(
                 "NORN-FLOW-EXPRESSION",
