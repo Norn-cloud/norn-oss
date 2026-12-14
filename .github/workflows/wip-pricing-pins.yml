@@ -1,0 +1,40 @@
+name: pricing-pins
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-pricing-pins]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - name: Replay approved law transitions
+        run: |
+          echo '[{"path": "registry/packs/analytics/artifacts/bi.MetricSlice.non_additive_ratio_consistent.law.json", "pointer": "/payload", "old": "sha256:1e28c35679c42258b4165b3da461c85947f158a4b9b3c2dd70943265a3a02717", "new": "sha256:31b2ed31ba4169bfe9e2d46f03f576d015792fd23b544a3b07f388e7ac694ee8"}, {"path": "registry/packs/compute-units/artifacts/compute.UsageEvent.token_usage_billed_exact.law.json", "pointer": "/payload", "old": "sha256:b68d1ea1b47ce6facf8c7e216482d5d479ebef21f361138647e04070b799b632", "new": "sha256:0d784f3e880bcc32751ea7e3ad4b4a5e3597984494545ad5a53e4a2204571b76"}]' > "$RUNNER_TEMP/transitions.json"
+          NORN_LAW_PIN_TRANSITIONS="$RUNNER_TEMP/transitions.json" cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+          cargo test --locked -p norn-ir --test suites -- --exact law_ir::every_repository_law_keeps_its_canonical_bytes_and_pin
+          git diff --binary HEAD -- crates/norn-ir/tests/golden/law-pins.json > "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: law-replay
+          path: ${{ runner.temp }}/generated.patch
