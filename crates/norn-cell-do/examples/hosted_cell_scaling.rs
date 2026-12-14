@@ -80,6 +80,24 @@ impl Review {
             check(topology, alternate, Some(&approval)),
             Err(TopologyApprovalError::StaleProposal)
         );
+        let mut stale = approval.clone();
+        stale.graph_digest.push('0');
+        assert_eq!(
+            check(topology, topology, Some(&stale)),
+            Err(TopologyApprovalError::StaleGraph)
+        );
+        let mut changed = approval.clone();
+        changed.constraints_digest.push('0');
+        assert_eq!(
+            check(topology, topology, Some(&changed)),
+            Err(TopologyApprovalError::StaleConstraints)
+        );
+        let mut unnamed = approval.clone();
+        unnamed.approval_id.clear();
+        assert_eq!(
+            check(topology, topology, Some(&unnamed)),
+            Err(TopologyApprovalError::InvalidApprovalId)
+        );
         let mut foreign = approval.clone();
         foreign.scope.environment_id = Some("other".into());
         assert_eq!(
