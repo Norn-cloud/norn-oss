@@ -150,6 +150,14 @@ enum OccurrenceLimit {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ParticleIdentity {
+    name: Option<String>,
+    reference: Option<String>,
+    type_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Particle {
     node: String,
     kind: String,
@@ -157,9 +165,8 @@ struct Particle {
     max_occurs: OccurrenceLimit,
     nillable: Option<bool>,
     parent: Option<String>,
-    name: Option<String>,
-    reference: Option<String>,
-    type_name: Option<String>,
+    #[serde(flatten)]
+    identity: ParticleIdentity,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -422,6 +429,37 @@ fn parse(file: XsdFile<'_>, budget: &mut BundleBudget) -> Result<Vec<XsdNode>, S
     Ok(nodes)
 }
 
+fn is_in_set(set: &BTreeSet<&str>, key: &str) -> bool {
+    set.contains(key)
+}
+
+fn is_particle_kind(local: &str) -> bool {
+    matches!(
+        local,
+        "element" | "sequence" | "choice" | "all" | "any" | "group"
+    )
+}
+
+fn is_facet_kind(local: &str) -> bool {
+    matches!(
+        local,
+        "enumeration"
+            | "pattern"
+            | "whiteSpace"
+            | "length"
+            | "minLength"
+            | "maxLength"
+            | "minInclusive"
+            | "maxInclusive"
+            | "minExclusive"
+            | "maxExclusive"
+            | "totalDigits"
+            | "fractionDigits"
+            | "assertion"
+            | "explicitTimezone"
+    )
+}
+
 fn semantic_nodes(nodes: &[XsdNode]) -> Vec<&XsdNode> {
     let mut opaque = BTreeSet::new();
     nodes
@@ -432,7 +470,7 @@ fn semantic_nodes(nodes: &[XsdNode]) -> Vec<&XsdNode> {
                 || node
                     .parent
                     .as_deref()
-                    .is_some_and(|parent| opaque.contains(parent));
+                    .is_some_and(|parent| is_in_set(&opaque, parent));
             if skip {
                 opaque.insert(node.id.as_str());
             }
@@ -494,23 +532,6 @@ fn describe_profile(
         "substitutionGroup",
         "memberTypes",
     ];
-    const PARTICLE_KINDS: [&str; 6] = ["element", "sequence", "choice", "all", "any", "group"];
-    const FACET_KINDS: [&str; 14] = [
-        "enumeration",
-        "pattern",
-        "whiteSpace",
-        "length",
-        "minLength",
-        "maxLength",
-        "minInclusive",
-        "maxInclusive",
-        "minExclusive",
-        "maxExclusive",
-        "totalDigits",
-        "fractionDigits",
-        "assertion",
-        "explicitTimezone",
-    ];
     let mut profile = XsdProfile::default();
     for node in semantic_nodes(nodes) {
         let mut references = BTreeMap::new();
@@ -532,7 +553,7 @@ fn describe_profile(
                 .insert(node.id.clone(), references);
         }
         let Some(local) = node.local() else { continue };
-        if PARTICLE_KINDS.contains(&local) {
+        if is_particle_kind(local) {
             let (min, max) = occurrences(node)?;
             profile.particles.push(Particle {
                 node: node.id.clone(),
@@ -543,19 +564,21 @@ fn describe_profile(
                 }),
                 nillable: optional_bool(node, "nillable")?,
                 parent: node.parent.clone(),
-                name: node.attributes.get("name").cloned(),
-                reference: node
-                    .attributes
-                    .get("ref")
-                    .map(|v| node.qname(v))
-                    .transpose()?,
-                type_name: node
-                    .attributes
-                    .get("type")
-                    .map(|v| node.qname(v))
-                    .transpose()?,
+                identity: ParticleIdentity {
+                    name: node.attributes.get("name").cloned(),
+                    reference: node
+                        .attributes
+                        .get("ref")
+                        .map(|v| node.qname(v))
+                        .transpose()?,
+                    type_name: node
+                        .attributes
+                        .get("type")
+                        .map(|v| node.qname(v))
+                        .transpose()?,
+                },
             });
-        } else if FACET_KINDS.contains(&local) {
+        } else if is_facet_kind(local) {
             profile.facets.push(Facet {
                 node: node.id.clone(),
                 parent: node.parent.clone(),
@@ -630,6 +653,13 @@ fn admit(
     if total > MAX_BUNDLE_BYTES {
         return Err("schema bundle exceeds 64 MiB".into());
     }
+    let admitted_pins: BTreeSet<(&str, &str)> = source
+        .files
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .map(|p| (p.path.as_str(), p.sha256.as_str()))
+        .collect();
     let mut paths = BTreeSet::new();
     for (index, file) in files.iter().enumerate() {
         if !paths.insert(file.path) {
@@ -642,14 +672,15 @@ fn admit(
                 || std::borrow::Cow::Owned(sha256_hex(file.bytes)),
                 |pin| std::borrow::Cow::Borrowed(pin.sha256.as_str()),
             );
-        if !source.files.as_ref().is_some_and(|pins| {
-            pins.iter()
-                .any(|p| p.path == file.path && p.sha256 == digest.as_ref())
-        }) {
+        if !has_admitted_pin(&admitted_pins, file.path, digest.as_ref()) {
             return Err(format!("unadmitted bytes: {}", file.path));
         }
     }
     Ok(())
+}
+
+fn has_admitted_pin(pins: &BTreeSet<(&str, &str)>, path: &str, digest: &str) -> bool {
+    pins.contains(&(path, digest))
 }
 
 /// The fields of a reader-produced source schema that can repeat, by
@@ -670,7 +701,7 @@ pub fn repeating_fields(schema: &SourceSchemaIr) -> BTreeSet<(String, String)> {
     schema
         .fields
         .iter()
-        .filter(|field| names.contains(field.name.as_str()))
+        .filter(|field| is_in_set(&names, field.name.as_str()))
         .map(|field| (field.dataset.clone(), field.name.clone()))
         .collect()
 }

@@ -382,11 +382,12 @@ impl Context<'_> {
     fn link(
         &self,
         target: Option<&str>,
-        uses_range: bool,
-        to_one: bool,
-        required: bool,
+        origin: LinkOrigin,
+        arity: LinkArity,
         degraded: Option<Degradation>,
     ) -> Ask {
+        let (to_one, required) = arity.flags();
+        let uses_range = matches!(origin, LinkOrigin::FromRange);
         match target {
             Some(target) if self.names.contains_key(target) => Ask::Member {
                 shape: Shape::Link {
@@ -407,6 +408,40 @@ impl Context<'_> {
                 ),
             )),
             None => Ask::Deferred(defer_spec(DEFER_NO_LINK_TARGET)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LinkOrigin {
+    Direct,
+    FromRange,
+}
+
+#[derive(Clone, Copy)]
+enum LinkArity {
+    ManyOptional,
+    ManyRequired,
+    OneOptional,
+    OneRequired,
+}
+
+impl LinkArity {
+    const fn from_bounds(to_one: bool, required: bool) -> Self {
+        match (to_one, required) {
+            (false, false) => Self::ManyOptional,
+            (false, true) => Self::ManyRequired,
+            (true, false) => Self::OneOptional,
+            (true, true) => Self::OneRequired,
+        }
+    }
+
+    const fn flags(self) -> (bool, bool) {
+        match self {
+            Self::ManyOptional => (false, false),
+            Self::ManyRequired => (false, true),
+            Self::OneOptional => (true, false),
+            Self::OneRequired => (true, true),
         }
     }
 }
@@ -873,7 +908,12 @@ fn restriction_shape(
                         return Ok(Ask::Deferred(defer_spec(DEFER_FILLER_CLASS_EXPR)));
                     }
                 };
-                Ok(context.link(target, uses_range, false, false, None))
+                let origin = if uses_range {
+                    LinkOrigin::FromRange
+                } else {
+                    LinkOrigin::Direct
+                };
+                Ok(context.link(target, origin, LinkArity::ManyOptional, None))
             } else {
                 let (dt, uses_range) = match filler {
                     Filler::Unqualified => (range.unwrap_or(""), range.is_some()),
@@ -934,7 +974,12 @@ fn restriction_shape(
                 ),
             });
             return if is_object {
-                Ok(context.link(range, true, false, true, degraded))
+                Ok(context.link(
+                    range,
+                    LinkOrigin::FromRange,
+                    LinkArity::ManyRequired,
+                    degraded,
+                ))
             } else if !context.at_most_one(class, property) {
                 defer(
                     &codes::OWL_FILLER_SCOPED,
@@ -1018,7 +1063,12 @@ fn restriction_shape(
             .join("; "),
     });
     if is_object {
-        Ok(context.link(range, true, most == Some(1), required, degraded))
+        Ok(context.link(
+            range,
+            LinkOrigin::FromRange,
+            LinkArity::from_bounds(most == Some(1), required),
+            degraded,
+        ))
     } else {
         Ok(Ask::Member {
             shape: Shape::Value {

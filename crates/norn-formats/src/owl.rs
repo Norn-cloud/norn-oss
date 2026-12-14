@@ -351,38 +351,7 @@ fn lower(
         let Some(interface) = lowered.interfaces.get(iri) else {
             continue;
         };
-        let (namespace, local) = name.rsplit_once('.').ok_or("unqualified interface name")?;
-        let iface_value =
-            serde_json::to_value(interface).map_err(|error| format!("{name}: {error}"))?;
-        let iface_json = norn_ir::json_tree_from_value(iface_value)
-            .map_err(|error| format!("{name}: {error}"))?;
-        let payload = norn_ir::ArtifactPayload::from_kind_object(
-            &norn_ir::ArtifactKind::Entity,
-            std::collections::BTreeMap::from([
-                (
-                    "entityVersion".to_owned(),
-                    norn_ir::JsonValue::String("2.0".to_owned()),
-                ),
-                ("interface".to_owned(), iface_json),
-            ]),
-        );
-        artifacts.push(ArtifactEnvelope {
-            ir_version: norn_ir::SUPPORTED_IR_VERSION.to_owned(),
-            artifact_id: crate::owl_lower::artifact_id(name),
-            namespace: namespace.to_owned(),
-            name: local.to_owned(),
-            version: "0.1.0".to_owned(),
-            lifecycle: norn_ir::ArtifactLifecycle::Draft,
-            scope: norn_ir::ScopeRef::default(),
-            dependencies: Vec::new(),
-            provenance: norn_ir::ArtifactProvenance {
-                source: norn_ir::ProvenanceSource::Import,
-                source_path: Some(iri.clone()),
-                actor_id: None,
-                created_at: None,
-            },
-            payload,
-        });
+        artifacts.push(interface_envelope(iri, name, interface)?);
         datasets.push(SourceDataset {
             id: iri.clone(),
             native_name: model
@@ -430,4 +399,43 @@ fn lower(
         artifacts,
     });
     Ok(())
+}
+
+fn interface_envelope(
+    iri: &str,
+    name: &str,
+    interface: &norn_ir::InterfaceDef,
+) -> Result<ArtifactEnvelope, String> {
+    let (namespace, local) = name.rsplit_once('.').ok_or("unqualified interface name")?;
+    let iface_value =
+        serde_json::to_value(interface).map_err(|error| format!("{name}: {error}"))?;
+    let iface_json =
+        norn_ir::json_tree_from_value(iface_value).map_err(|error| format!("{name}: {error}"))?;
+    let payload = norn_ir::ArtifactPayload::from_kind_object(
+        &norn_ir::ArtifactKind::Entity,
+        std::collections::BTreeMap::from([
+            (
+                "entityVersion".to_owned(),
+                norn_ir::JsonValue::String("2.0".to_owned()),
+            ),
+            ("interface".to_owned(), iface_json),
+        ]),
+    );
+    Ok(ArtifactEnvelope {
+        ir_version: norn_ir::SUPPORTED_IR_VERSION.to_owned(),
+        artifact_id: crate::owl_lower::artifact_id(name),
+        namespace: namespace.to_owned(),
+        name: local.to_owned(),
+        version: "0.1.0".to_owned(),
+        lifecycle: norn_ir::ArtifactLifecycle::Draft,
+        scope: norn_ir::ScopeRef::default(),
+        dependencies: Vec::new(),
+        provenance: norn_ir::ArtifactProvenance {
+            source: norn_ir::ProvenanceSource::Import,
+            source_path: Some(iri.to_owned()),
+            actor_id: None,
+            created_at: None,
+        },
+        payload,
+    })
 }

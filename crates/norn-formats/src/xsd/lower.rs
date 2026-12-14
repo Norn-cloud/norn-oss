@@ -163,7 +163,7 @@ fn resolve_fields(
                     }
                 }
             }
-            let base = if repeating.contains(&field.name) {
+            let base = if is_repeating(repeating, &field.name) {
                 None
             } else {
                 builtin(&field.native_type, &types, &children, 0)?
@@ -182,6 +182,10 @@ fn resolve_fields(
         }
     }
     Ok(())
+}
+
+fn is_repeating(repeating: &BTreeSet<String>, name: &str) -> bool {
+    repeating.contains(name)
 }
 
 type Parsed = Vec<Result<Vec<XsdNode>, String>>;
