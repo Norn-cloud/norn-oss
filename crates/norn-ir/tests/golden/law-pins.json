@@ -104,7 +104,7 @@
   "registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json#/payload": "sha256:3d4a5a72e6364d094306f0ab89a6078a571bb000a9d0a766600b20abd93ade92",
   "registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json#/payload": "sha256:cbb015fe4e8d47d7ba7c9d0083cf06c9df8e4624b8d824a9262c5de79f415476",
   "registry/packs/stripe/artifacts/stripe.ChargeObservation.non_negative_charge_amount.law.json#/payload": "sha256:a7e74116cafce1eb1f74f6d33bc0df7ba91298c3475a4a7a4ecaea7fafc6ce96",
-  "registry/packs/stripe/artifacts/stripe.RefundRequest.positive_refund_and_distinct_approver.law.json#/payload": "sha256:fa2321e32f856d8f75106c5bd9e8ef71edb68307c3ebab08f4381a0e542e901c",
+  "registry/packs/stripe/artifacts/stripe.RefundRequest.positive_refund_and_distinct_approver.law.json#/payload": "sha256:9f3216ca54c4db08d4d1f5db6fd179c7d1024c67cda2fb14427a7eec19b0ff15",
   "registry/packs/time/artifacts/time.Calendar.tzdb_version_pinned.law.json#/payload": "sha256:5a425850a86b01a0220c677b9ff0f46d21605799786ac75dfd2e4fa2b2f92655",
   "registry/packs/time/artifacts/time.MaterializedWindow.resolved_matches_bounds.law.json#/payload": "sha256:833cbf76f413fdb4521f2ce33d09b9902169d28a41eb2a7325f3c1314f31939d",
   "registry/packs/time/artifacts/time.WorkingWindow.valid_local_window.law.json#/payload": "sha256:0129868c69eeae832169ead5c0562074ca01bb20b2fe3d9048c5122b449a2b7c"
