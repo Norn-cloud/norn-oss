@@ -1,14 +1,14 @@
 //! Scalar match-table dispatch construction for unguarded `First`/`Unique`
 //! single-column tables.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Rounding;
 use norn_ir::v2::matching::{MatchTable, Pat};
 
 use crate::compiled::{CompiledBlock, CompiledOp, CompiledTallyMeasure, CompiledType};
 use crate::pat::CompiledPat;
-use crate::value::{Dec, Value};
+use crate::value::Value;
 
 /// One compiled match arm with pre-parsed patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +91,53 @@ pub(super) fn build_scalar_dispatch(
     }
 }
 
+fn sweep_ranges<T: Ord + Copy>(
+    lo: T,
+    hi: T,
+    intervals: &[(usize, T, T)],
+    step_up: impl Fn(T) -> Option<T>,
+    step_down: impl Fn(T) -> Option<T>,
+) -> (Vec<T>, Vec<Option<usize>>) {
+    let mut events: BTreeMap<T, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+    events.entry(lo).or_default();
+    for &(arm_idx, from, to) in intervals {
+        if from > to {
+            continue;
+        }
+        events.entry(from).or_default().0.push(arm_idx);
+        if to < hi
+            && let Some(next) = step_up(to)
+        {
+            events.entry(next).or_default().1.push(arm_idx);
+        }
+    }
+    let keys: Vec<T> = events.keys().copied().collect();
+    let mut active: BTreeSet<usize> = BTreeSet::new();
+    let mut ends: Vec<T> = Vec::with_capacity(keys.len());
+    let mut dispatch_arms: Vec<Option<usize>> = Vec::with_capacity(keys.len());
+    let mut next_keys = keys.iter().skip(1);
+    for (start, (adds, removes)) in events {
+        for idx in removes {
+            active.remove(&idx);
+        }
+        for idx in adds {
+            active.insert(idx);
+        }
+        let end = next_keys.next().and_then(|&s| step_down(s)).unwrap_or(hi);
+        let matched = active.first().copied();
+        if dispatch_arms.last() == Some(&matched) {
+            if let Some(last_end) = ends.last_mut() {
+                *last_end = end;
+            }
+        } else {
+            let _ = start;
+            ends.push(end);
+            dispatch_arms.push(matched);
+        }
+    }
+    (ends, dispatch_arms)
+}
+
 fn build_int_dispatch(lo: i64, hi: i64, arms: &[CompiledArm]) -> ScalarDispatch {
     if lo > hi {
         return ScalarDispatch::Int {
@@ -100,41 +147,27 @@ fn build_int_dispatch(lo: i64, hi: i64, arms: &[CompiledArm]) -> ScalarDispatch 
             arms: Vec::new(),
         };
     }
-    let mut starts = BTreeSet::from([lo]);
-    for arm in arms {
-        if let Some(CompiledPat::IntRange { lo: plo, hi: phi }) = arm.pats.first() {
-            let from = (*plo).max(lo);
-            let to = (*phi).min(hi);
-            if from <= to {
-                starts.insert(from);
-                if let Some(next) = to.checked_add(1).filter(|_| to < hi) {
-                    starts.insert(next);
+    let mut intervals = Vec::new();
+    for (idx, arm) in arms.iter().enumerate() {
+        match arm.pats.first() {
+            Some(CompiledPat::Wild) => intervals.push((idx, lo, hi)),
+            Some(CompiledPat::IntRange { lo: plo, hi: phi }) => {
+                let from = (*plo).max(lo);
+                let to = (*phi).min(hi);
+                if from <= to {
+                    intervals.push((idx, from, to));
                 }
             }
+            _ => {}
         }
     }
-    let mut ends: Vec<i64> = Vec::with_capacity(starts.len());
-    let mut dispatch_arms: Vec<Option<usize>> = Vec::with_capacity(starts.len());
-    let mut next_starts = starts.iter().skip(1);
-    for &start in &starts {
-        let end = next_starts
-            .next()
-            .and_then(|s| s.checked_sub(1))
-            .unwrap_or(hi);
-        let matched = arms.iter().position(|arm| {
-            arm.pats
-                .first()
-                .is_some_and(|p| p.matches(&Value::Int(start)))
-        });
-        if dispatch_arms.last() == Some(&matched) {
-            if let Some(last_end) = ends.last_mut() {
-                *last_end = end;
-            }
-        } else {
-            ends.push(end);
-            dispatch_arms.push(matched);
-        }
-    }
+    let (ends, dispatch_arms) = sweep_ranges(
+        lo,
+        hi,
+        &intervals,
+        |v| v.checked_add(1),
+        |v| v.checked_sub(1),
+    );
     ScalarDispatch::Int {
         lo,
         hi,
@@ -158,13 +191,19 @@ fn build_dec_dispatch(
             arms: Vec::new(),
         });
     }
-    let mut starts = BTreeSet::from([lo]);
-    for arm in raw_table.arms.iter() {
-        match arm.pats.first()? {
-            Pat::Wild => {}
+    let mut intervals = Vec::new();
+    for (idx, (raw_arm, compiled_arm)) in raw_table.arms.iter().zip(arms).enumerate() {
+        match raw_arm.pats.first()? {
+            Pat::Wild => intervals.push((idx, lo, hi)),
             Pat::DecInterval {
                 lo: plo, hi: phi, ..
             } => {
+                if !matches!(
+                    compiled_arm.pats.first(),
+                    Some(CompiledPat::DecInterval(Some(_)))
+                ) {
+                    continue;
+                }
                 let from = norn_match::decimal::to_units(
                     plo.as_str(),
                     scale,
@@ -178,10 +217,7 @@ fn build_dec_dispatch(
                 )?
                 .min(hi);
                 if from <= to {
-                    starts.insert(from);
-                    if let Some(next) = to.checked_add(1).filter(|_| to < hi) {
-                        starts.insert(next);
-                    }
+                    intervals.push((idx, from, to));
                 }
             }
             Pat::Bool { .. }
@@ -192,27 +228,13 @@ fn build_dec_dispatch(
             | Pat::Some { .. } => return None,
         }
     }
-    let mut ends: Vec<i128> = Vec::with_capacity(starts.len());
-    let mut dispatch_arms: Vec<Option<usize>> = Vec::with_capacity(starts.len());
-    let mut next_starts = starts.iter().skip(1);
-    for &start in &starts {
-        let end = next_starts
-            .next()
-            .and_then(|s| s.checked_sub(1))
-            .unwrap_or(hi);
-        let sample = Value::Dec(Dec::new(start, scale)?);
-        let matched = arms
-            .iter()
-            .position(|arm| arm.pats.first().is_some_and(|p| p.matches(&sample)));
-        if dispatch_arms.last() == Some(&matched) {
-            if let Some(last_end) = ends.last_mut() {
-                *last_end = end;
-            }
-        } else {
-            ends.push(end);
-            dispatch_arms.push(matched);
-        }
-    }
+    let (ends, dispatch_arms) = sweep_ranges(
+        lo,
+        hi,
+        &intervals,
+        |v| v.checked_add(1),
+        |v| v.checked_sub(1),
+    );
     Some(ScalarDispatch::Dec {
         scale,
         lo,
@@ -224,25 +246,26 @@ fn build_dec_dispatch(
 }
 
 fn build_text_dispatch(arms: &[CompiledArm]) -> ScalarDispatch {
-    let mut all_lits = BTreeSet::new();
-    for arm in arms {
-        if let Some(CompiledPat::TextIn(values)) = arm.pats.first() {
-            all_lits.extend(values.iter().cloned());
+    let mut wild = None;
+    let mut first_match: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, arm) in arms.iter().enumerate() {
+        match arm.pats.first() {
+            Some(CompiledPat::Wild) => {
+                wild = Some(idx);
+                break;
+            }
+            Some(CompiledPat::TextIn(values)) => {
+                for lit in values {
+                    first_match.entry(lit.clone()).or_insert(idx);
+                }
+            }
+            _ => {}
         }
     }
-    let wild = arms
-        .iter()
-        .position(|arm| matches!(arm.pats.first(), Some(CompiledPat::Wild)));
-    let mut lits = Vec::new();
-    for lit in all_lits {
-        let probe = Value::Text(lit.clone());
-        let matched = arms
-            .iter()
-            .position(|arm| arm.pats.first().is_some_and(|p| p.matches(&probe)));
-        if matched != wild {
-            lits.push((lit, matched));
-        }
-    }
+    let lits = first_match
+        .into_iter()
+        .map(|(lit, idx)| (lit, Some(idx)))
+        .collect();
     ScalarDispatch::Text { lits, wild }
 }
 

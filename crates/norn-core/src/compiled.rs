@@ -258,6 +258,13 @@ pub(crate) enum CompiledOp {
     },
 }
 
+/// Whether a compiled binding requires a runtime `conform` pass on its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConformCheck {
+    Required,
+    Skip,
+}
+
 /// One compiled let-binding with inlined fuel cost and elision metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledLet {
@@ -265,7 +272,7 @@ pub(crate) struct CompiledLet {
     pub(crate) slot: usize,
     pub(crate) fuel_cost: u64,
     pub(crate) proven_elidable: bool,
-    pub(crate) skip_conform: bool,
+    pub(crate) conform: ConformCheck,
     pub(crate) ty: CompiledType,
     pub(crate) op: CompiledOp,
 }
@@ -382,12 +389,17 @@ impl Compiler<'_> {
         let slot = self.alloc_slot(binding.id);
         let fuel_cost = self.costs.get(&binding.id).copied().unwrap_or(u64::MAX);
         let proven_elidable = self.elidable.contains(&binding.id);
+        let conform = if skip_conform {
+            ConformCheck::Skip
+        } else {
+            ConformCheck::Required
+        };
         Ok(CompiledLet {
             id: binding.id,
             slot,
             fuel_cost,
             proven_elidable,
-            skip_conform,
+            conform,
             ty,
             op,
         })

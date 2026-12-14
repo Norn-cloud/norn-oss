@@ -1910,9 +1910,7 @@ mod direct_equivalence {
             return true;
         };
         match direct::serialize(&direct) {
-            Ok(bytes) => {
-                text.as_deref() == Ok(bytes.as_slice()) && domain_hash_hex(b"", value).is_ok()
-            }
+            Ok(b) => text.as_deref() == Ok(b.as_slice()) && domain_hash_hex(b"", value).is_ok(),
             Err(_refused) => text.is_err(),
         }
     }

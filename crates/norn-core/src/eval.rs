@@ -368,7 +368,7 @@ impl<'a> Machine<'a> {
             self.charge(binding.fuel_cost)?;
             let raw = self.op(binding)?;
             let elided = self.elide_mode.is_elided(binding);
-            let slot_val = if binding.skip_conform
+            let slot_val = if binding.conform == crate::compiled::ConformCheck::Skip
                 || (elided && matches!(raw.as_ref(), Some(Value::Int(_))))
             {
                 raw
