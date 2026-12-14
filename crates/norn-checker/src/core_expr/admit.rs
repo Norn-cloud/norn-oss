@@ -354,6 +354,25 @@ pub(crate) fn admit_program_against_env_any(
     env: &ZenTypeEnv,
     budget: u64,
 ) -> Result<AdmittedCore, CoreAdmissionError> {
+    admit_bound_expression(program, env, budget, false)
+}
+
+pub(crate) fn admit_precondition(
+    program: &CoreProgram,
+    env: &ZenTypeEnv,
+    budget: u64,
+) -> Result<AdmittedCore, CoreAdmissionError> {
+    let core = admit_bound_expression(program, env, budget, true)?;
+    check_result(&core, &Type::Bool, env)?;
+    Ok(core)
+}
+
+fn admit_bound_expression(
+    program: &CoreProgram,
+    env: &ZenTypeEnv,
+    budget: u64,
+    precondition: bool,
+) -> Result<AdmittedCore, CoreAdmissionError> {
     if !program.params.is_empty() {
         return Err(CoreAdmissionError::invalid(
             "expression program cannot declare parameters",
@@ -362,7 +381,11 @@ pub(crate) fn admit_program_against_env_any(
     let core_env = core_env_for_zen(env, budget);
     let core = admit_core(program.clone(), &core_env)
         .map_err(|error| CoreAdmissionError::invalid(error.to_string()))?;
-    check_totality_and_ops(program, &core)?;
+    if precondition && crate::law_core::precondition_calendar_sites(program, &core.report().traps) {
+        check_budget_and_ops(program, &core)?;
+    } else {
+        check_totality_and_ops(program, &core)?;
+    }
     check_reads(program, &core, env, None)?;
     Ok(core)
 }

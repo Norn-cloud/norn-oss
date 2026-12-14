@@ -175,6 +175,50 @@ fn collect_law_value_deps(program: &CoreProgram) -> LawValueIndex<'_> {
     index
 }
 
+/// A malformed wall time refuses the action before any effect. Only validated
+/// row-dependent resolutions qualify. Their successful results are civil
+/// instants, so the exact difference in nanoseconds always fits a decimal.
+pub(crate) fn precondition_calendar_sites(program: &CoreProgram, traps: &[TrapSite]) -> bool {
+    if traps.is_empty() {
+        return false;
+    }
+    let index = collect_law_value_deps(program);
+    let resolved = |id| {
+        index
+            .bindings
+            .get(id)
+            .is_some_and(|b| matches!(b.op, Op::ResolveLocalTimestamp { .. }))
+    };
+    traps.iter().all(|site| {
+        let Some(binding) = index.bindings.get(&site.at) else {
+            return false;
+        };
+        match &binding.op {
+            Op::SecondsBetween { from, to } => {
+                site.kind == TrapKind::Overflow
+                    && resolved(from)
+                    && resolved(to)
+                    && norn_core::INSTANT_MAX_NANOS
+                        .checked_sub(norn_core::INSTANT_MIN_NANOS)
+                        .is_some_and(|span| span <= norn_core::MAX_MANTISSA)
+            }
+            Op::ResolveLocalTimestamp { .. } => {
+                index.is_row_dep(site.at)
+                    && matches!(
+                        site.kind,
+                        TrapKind::InvalidLocalTimestamp
+                            | TrapKind::InvalidTimezone
+                            | TrapKind::AmbiguousLocalTime
+                            | TrapKind::NonexistentLocalTime
+                            | TrapKind::DateOverflow
+                    )
+                    && admissible_local_timestamp_trap(&binding.op, site.kind, &index)
+            }
+            _ => false,
+        }
+    })
+}
+
 pub(super) fn traps_admissible_for_law(
     program: &CoreProgram,
     traps: &[TrapSite],

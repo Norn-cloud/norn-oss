@@ -3,6 +3,7 @@
 //! `exceptions`, and `LawResponse::Predicate`).
 
 mod traps;
+pub(crate) use traps::precondition_calendar_sites;
 
 use std::collections::{BTreeMap, BTreeSet};
 

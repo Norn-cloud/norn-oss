@@ -445,18 +445,18 @@ export const MaterializeInterval = Norn.action({
       }),
       (ctx) =>
         Norn.byteLength(ctx.input.start_local_at) === 19 &&
-        Norn.resolveLocalTimestamp(ctx.input.start_local_at, "UTC", "reject") ===
-          Norn.addSeconds(
-            Norn.resolveLocalTimestamp(
-              "2024-01-01T" +
-                (Norn.byteLength(ctx.slice.working_window.start_local) === 5
-                  ? Norn.take(ctx.slice.working_window.start_local, 5) + ":00"
-                  : Norn.take(ctx.slice.working_window.start_local, 8)),
-              "UTC",
-              "reject",
-            ),
-            Norn.daysBetween("2024-01-01", ctx.input.calendar_date) * 86400,
+        Norn.secondsBetween(
+          Norn.resolveLocalTimestamp(
+            "2024-01-01T" +
+              (Norn.byteLength(ctx.slice.working_window.start_local) === 5
+                ? Norn.take(ctx.slice.working_window.start_local, 5) + ":00"
+                : Norn.take(ctx.slice.working_window.start_local, 8)),
+            "UTC",
+            "reject",
           ),
+          Norn.resolveLocalTimestamp(ctx.input.start_local_at, "UTC", "reject"),
+        ) ===
+          Norn.daysBetween("2024-01-01", ctx.input.calendar_date) * 86400,
       { root: "context" },
     ),
     // end_local is read on calendar_date + end_day_offset civil days: the end wall time is
@@ -471,20 +471,20 @@ export const MaterializeInterval = Norn.action({
       (ctx) =>
         [0, 1].includes(ctx.slice.working_window.end_day_offset) &&
         Norn.byteLength(ctx.input.end_local_at) === 19 &&
-        Norn.resolveLocalTimestamp(ctx.input.end_local_at, "UTC", "reject") ===
-          Norn.addSeconds(
-            Norn.resolveLocalTimestamp(
-              "2024-01-01T" +
-                (Norn.byteLength(ctx.slice.working_window.end_local) === 5
-                  ? Norn.take(ctx.slice.working_window.end_local, 5) + ":00"
-                  : Norn.take(ctx.slice.working_window.end_local, 8)),
-              "UTC",
-              "reject",
-            ),
-            (Norn.daysBetween("2024-01-01", ctx.input.calendar_date) +
-              (ctx.slice.working_window.end_day_offset === 1 ? 1 : 0)) *
-              86400,
+        Norn.secondsBetween(
+          Norn.resolveLocalTimestamp(
+            "2024-01-01T" +
+              (Norn.byteLength(ctx.slice.working_window.end_local) === 5
+                ? Norn.take(ctx.slice.working_window.end_local, 5) + ":00"
+                : Norn.take(ctx.slice.working_window.end_local, 8)),
+            "UTC",
+            "reject",
           ),
+          Norn.resolveLocalTimestamp(ctx.input.end_local_at, "UTC", "reject"),
+        ) ===
+          (Norn.daysBetween("2024-01-01", ctx.input.calendar_date) +
+            (ctx.slice.working_window.end_day_offset === 1 ? 1 : 0)) *
+            86400,
       { root: "context" },
     ),
     Norn.expression(

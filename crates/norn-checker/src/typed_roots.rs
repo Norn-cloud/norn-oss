@@ -1084,7 +1084,7 @@ fn check_action_input_preconditions(
             &environment,
             ActionExpressionSite {
                 path: &format!("payload.preconditions[{index}]"),
-                label: "precondition",
+                command_label: None,
                 limits: &action_input_expression_limits(),
             },
             diagnostics,
@@ -1146,7 +1146,7 @@ pub(crate) fn check_action_slice_preconditions(
             &environment,
             ActionExpressionSite {
                 path: &format!("payload.preconditions[{index}]"),
-                label: "precondition",
+                command_label: None,
                 limits: &ResourceLimitProfile::norn_limits_v1(),
             },
             &mut ExpressionDiagnostics {

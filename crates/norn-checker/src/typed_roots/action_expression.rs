@@ -22,7 +22,7 @@ pub(super) fn check_action_command_expression(
         environment,
         ActionExpressionSite {
             path,
-            label,
+            command_label: Some(label),
             limits: &ResourceLimitProfile::norn_limits_v1(),
         },
         diagnostics,
@@ -34,7 +34,7 @@ pub(super) fn check_action_command_expression(
 #[derive(Clone, Copy)]
 pub(super) struct ActionExpressionSite<'a> {
     pub(super) path: &'a str,
-    pub(super) label: &'a str,
+    pub(super) command_label: Option<&'a str>,
     pub(super) limits: &'a ResourceLimitProfile,
 }
 
@@ -50,11 +50,14 @@ pub(super) fn check_action_expression_with_cost(
 ) -> Option<u64> {
     let ActionExpressionSite {
         path,
-        label,
+        command_label,
         limits,
     } = site;
     let budget = limits.turn.fuel_units;
-    let admission = if matches!(expected, Type::Json) {
+    let label = command_label.unwrap_or("precondition");
+    let admission = if command_label.is_none() {
+        crate::core_expr::admit_precondition(program, environment, budget)
+    } else if matches!(expected, Type::Json) {
         crate::core_expr::admit_program_against_env_any(program, environment, budget)
     } else {
         admit_program_against_env(program, environment, expected, budget)
