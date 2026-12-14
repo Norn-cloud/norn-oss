@@ -18,7 +18,9 @@ use std::fmt::Write as _;
 
 use norn_cell::engine::SqlEngine;
 use norn_cell::mapping_bundle::MappingInput;
-use norn_ir::{ArtifactEnvelope, RuntimeValue};
+use norn_ir::v2::core::CoreProgram;
+use norn_ir::v2::ty::{CoreType, IntRange, widest_decimal};
+use norn_ir::{ArtifactEnvelope, RuntimeValue, ValueLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -601,6 +603,7 @@ pub fn generate(
     let pin = norn_checker::ArtifactRef::of(&source)
         .map_err(|e| e.to_string())?
         .sha256;
+    let row_id = CoreProgram::direct_read("input", "row_id", upload_text());
     let mapping_envelope = envelope(base(
         &mapping,
         "mapping",
@@ -609,7 +612,7 @@ pub fn generate(
             "source": {"schemaId": source_schema, "version": "0.1.0", "sha256": pin},
             "interfaces": [format!("{interface}.interface")],
             "maps": [{"id": "row", "source": {"dataset": "rows"}, "target": {"entity": format!("{object_type}.entity"), "interface": format!("{interface}.interface")},
-                "subject": "input.row_id", "sourceRecord": "input.row_id", "properties": map_properties}]}),
+                "subject": row_id, "sourceRecord": row_id, "properties": map_properties}]}),
         json!([
             {"artifactId": source_schema, "kind": "source_schema", "required": true, "version": "0.1.0"},
             {"artifactId": format!("{interface}.interface"), "kind": "entity", "required": true, "version": "0.1.0"},
@@ -696,6 +699,36 @@ fn key_of(
     Ok(key.to_vec())
 }
 
+fn upload_text() -> CoreType {
+    let limit = ValueLimits::DEFAULT.effective_string_max_bytes(None);
+    CoreType::Text {
+        max_bytes: u32::try_from(limit).unwrap_or(u32::MAX),
+    }
+}
+
+fn column_read(column: &Column, kind: ColumnKind) -> CoreProgram {
+    let ty = match kind {
+        ColumnKind::Datetime => CoreType::Instant,
+        ColumnKind::Integer => CoreType::Int(IntRange {
+            lo: i64::MIN,
+            hi: i64::MAX,
+        }),
+        ColumnKind::Decimal => CoreType::Decimal(Box::new(widest_decimal(
+            u8::try_from(column.scale.max(1)).unwrap_or(28),
+        ))),
+        ColumnKind::Boolean => CoreType::Bool,
+        ColumnKind::Text => upload_text(),
+    };
+    let ty = if column.nullable {
+        CoreType::Option {
+            inner: Box::new(ty),
+        }
+    } else {
+        ty
+    };
+    CoreProgram::direct_read("input", &column.id, ty)
+}
+
 /// Each loaded column as an object property, a source field and a mapping
 /// property, after the row id.
 fn shapes(
@@ -719,7 +752,9 @@ fn shapes(
     let mut fields = vec![
         json!({"dataset": "rows", "name": "row_id", "ordinal": 0, "nativeType": "csv.row", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true}),
     ];
-    let mut map_properties = vec![json!({"property": "row_id", "value": "input.row_id"})];
+    let mut map_properties = vec![
+        json!({"property": "row_id", "value": CoreProgram::direct_read("input", "row_id", upload_text())}),
+    ];
     for (ordinal, (column, kind)) in (1_u32..).zip(columns) {
         let kind = &if *kind == ColumnKind::Datetime && column.nullable {
             ColumnKind::Text
@@ -737,13 +772,7 @@ fn shapes(
         properties.push(property);
         fields.push(json!({"dataset": "rows", "name": column.id, "ordinal": ordinal, "nativeType": "csv",
             "typeCandidate": {"type": kind.candidate(), "origin": "declared"}, "required": !column.nullable}));
-        let input = format!("input.{}", column.id);
-        let value = match kind {
-            ColumnKind::Datetime => format!("timestamp({input})"),
-            ColumnKind::Integer | ColumnKind::Decimal | ColumnKind::Boolean | ColumnKind::Text => {
-                input
-            }
-        };
+        let value = column_read(column, *kind);
         map_properties.push(json!({"property": column.id, "value": value}));
     }
     (properties, fields, map_properties)

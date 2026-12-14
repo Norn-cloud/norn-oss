@@ -210,6 +210,30 @@ pub struct CoreProgram {
 }
 
 impl CoreProgram {
+    /// Read one field directly from a named input without traversing links.
+    #[must_use]
+    pub fn direct_read(alias: &str, property: &str, ty: CoreType) -> Self {
+        use super::idx::Idx;
+        let result = ValueId::from_raw(0);
+        let path = ReadPath {
+            alias: alias.to_owned(),
+            hops: Vec::new(),
+            property: PropertyId(property.to_owned()),
+        };
+        Self {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: vec![Let {
+                    id: result,
+                    ty,
+                    op: Op::Read { path },
+                }],
+                result,
+            },
+        }
+    }
+
     /// Whether a single snapshot supplies every input, including in dormant
     /// branches. Presence, settings and policy transforms require other hosts.
     #[must_use]

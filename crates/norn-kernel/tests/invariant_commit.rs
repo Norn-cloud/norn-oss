@@ -181,6 +181,11 @@ fn ref_rec(c: &CommandCell, prior: usize, k: &FK, own: &IO, inv: &str, att: &str
     );
 }
 fn item_act(kind: &str) -> ActionRoot {
+    let name = norn_ir::v2::core::CoreProgram::direct_read(
+        "input",
+        "item_id",
+        norn_ir::v2::ty::CoreType::Text { max_bytes: 65_536 },
+    );
     let mut effect = json!({"kind":kind,"objectIdField":"item_id","objectKind":ITEM,
         "entityArtifactId":"invariant.Item.entity","entityArtifactVersion":"1.0.0"});
     let mut input = json!({"item_id":{"type":"string"}});
@@ -198,7 +203,7 @@ fn item_act(kind: &str) -> ActionRoot {
         "idempotent":false,"ledgered":true,"ledgerCategory":"invariant.test",
         "inputSchema":closed_schema(input,&["item_id"]),"outputSchema":crate::support::scalar_schema(&[]),
         "writes":writes,"effectProgram":effect,
-        "commands":[{"connector":"test","operation":"submit","doctype":"Item","name":"input.item_id","fields":{}}]
+        "commands":[{"connector":"test","operation":"submit","doctype":"Item","name":name,"fields":{}}]
     }))
 }
 fn acall<'a>(action: &'a ActionRoot, input: Value, ik: &str, tid: &str) -> ActionCall<'a> {

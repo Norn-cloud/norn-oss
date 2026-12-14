@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use norn_core::{AdmittedCore, Date, Dec, EvalExit, ValidatedInputs, Value, eval};
 use norn_expr::{Number, Value as ExprValue};
+use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{Block, CoreProgram, Let, Literal, Op, ReadPath};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{PropertyId, RuntimeValue};
 
 /// Evaluate a unary input cell [`AdmittedCore`] with `$` bound to `subject`.
 pub(crate) fn eval_unary_cell_with_json(
@@ -345,22 +345,5 @@ pub(crate) fn core_bool_const(value: bool) -> CoreProgram {
 /// Build a direct text read [`CoreProgram`] for `alias.property`.
 #[must_use]
 pub(crate) fn core_read_text(alias: &str, property: &str, max_bytes: u32) -> CoreProgram {
-    CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![Let {
-                id: ValueId::from_raw(0),
-                ty: CoreType::Text { max_bytes },
-                op: Op::Read {
-                    path: ReadPath {
-                        alias: alias.to_owned(),
-                        hops: Vec::new(),
-                        property: PropertyId(property.to_owned()),
-                    },
-                },
-            }],
-            result: ValueId::from_raw(0),
-        },
-    }
+    CoreProgram::direct_read(alias, property, CoreType::Text { max_bytes })
 }
