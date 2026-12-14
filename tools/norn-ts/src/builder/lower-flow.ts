@@ -283,7 +283,7 @@ class FlowLowering {
     const start: Path = {
       from: "started",
       event: "start",
-      guards: [eqExpr(pathExpr("slice", "run"), litExpr(null)), eqExpr(pathExpr("event", "kind"), litExpr("start"))],
+      guards: [eqExpr(runKeyExpr(), litExpr(null)), eqExpr(pathExpr("event", "kind"), litExpr("start"))],
       scope: new Map(),
       facts: [createFact],
       key: eventRunId,
@@ -558,7 +558,7 @@ class FlowLowering {
         const owners = step.sourceMap?.id ? [step.sourceMap.id] : []
         yield* this.emit(path, state, [], [timer], `sleep ${step.millis} ms`, step.at, undefined, owners)
         const key = runKeyExpr()
-        const timerKey = this.key(key, step.step)
+        const timerKey = this.key(pathExpr("event", "runId"), step.step)
         this.resume(state, step.at, Effect.suspend(() => this.proceed(
           this.resumed(state, "timer", [
             eqExpr(pathExpr("event", "runId"), key),
@@ -753,7 +753,7 @@ class FlowLowering {
     owners: ReadonlyArray<string>,
   ): Lowering {
     return Effect.gen({ self: this }, function* () {
-        const timerKey = this.retryTimerKey(runKeyExpr(), node.step, nextAttempt)
+        const timerKey = this.retryTimerKey(pathExpr("event", "runId"), node.step, nextAttempt)
         const path = this.resumed(
           retrying,
           "timer",

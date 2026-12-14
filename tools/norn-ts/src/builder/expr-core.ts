@@ -144,7 +144,13 @@ function joinCoreTypes(a: CoreType, b: CoreType): CoreType | undefined {
   return undefined
 }
 
-function enumLiteral(entry: CoreWireLet, hint: CoreType): CoreWireLet | undefined {
+function alignedLiteral(entry: CoreWireLet, hint: CoreType): CoreWireLet | undefined {
+  if (hint.kind === "decimal" && entry.op.kind === "const" && entry.op.value.kind === "int") {
+    const { scale } = hint
+    const raw = String(entry.op.value.value)
+    const value = scale === 0 ? raw : `${raw}.${"0".repeat(scale)}`
+    return { id: entry.id, ty: { kind: "decimal", scale, lo: value, hi: value }, op: { kind: "const", value: { kind: "decimal", value } } }
+  }
   if (hint.kind !== "enum" || entry.op.kind !== "const" || entry.op.value.kind !== "text") return undefined
   const { value } = entry.op.value
   if (!hint.values.includes(value)) return undefined
@@ -186,16 +192,17 @@ class CoreLowerer {
 
   private branch(cond: number, yes: CoreWireBlock, a: CoreType, no: CoreWireBlock, b: CoreType): Effect.Effect<Lowered, ExprError> {
     let ty = joinCoreTypes(a, b) ?? a
-    if ((a.kind === "enum" && b.kind === "text") || (a.kind === "text" && b.kind === "enum")) {
-      const block = a.kind === "enum" ? no : yes
-      const hint = a.kind === "enum" ? a : b
+    const promote = (x: CoreType, y: CoreType) => (x.kind === "enum" && y.kind === "text") || (x.kind === "decimal" && y.kind === "int")
+    if (promote(a, b) || promote(b, a)) {
+      const block = promote(a, b) ? no : yes
+      const hint = promote(a, b) ? a : b
       const result = block.lets.find(l => l.id === block.result)
-      const literal = result && enumLiteral(result, hint)
-      if (!literal) return exprFail("NORN-FLOW-TYPE", "enum branch requires a literal from its declared domain")
+      const literal = result && alignedLiteral(result, hint)
+      if (!literal) return exprFail("NORN-FLOW-TYPE", "branch requires a compatible literal from its declared domain")
       const typed = { ...block, lets: block.lets.map(l => l.id === block.result ? literal : l) }
-      if (a.kind === "enum") no = typed
+      if (promote(a, b)) no = typed
       else yes = typed
-      ty = hint
+      ty = joinCoreTypes(hint, literal.ty) ?? hint
     }
     const thenKey = "then" as const
     return Effect.succeed(this.bind(ty, { kind: "if", cond, [thenKey]: yes, otherwise: no }))
@@ -372,7 +379,7 @@ class CoreLowerer {
     const retype = (id: number, hint: CoreType): CoreType | undefined => {
       const idx = this.lets.findIndex((l) => l.id === id)
       if (idx < 0) return undefined
-      const entry = enumLiteral(this.lets[idx]!, hint)
+      const entry = alignedLiteral(this.lets[idx]!, hint)
       if (!entry) return undefined
       this.lets[idx] = entry
       return entry.ty
