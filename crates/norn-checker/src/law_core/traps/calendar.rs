@@ -273,8 +273,9 @@ fn combine_int_bounds(
         }
         BinOp::Min => Some((left_lo.min(right_lo), left_hi.min(right_hi))),
         BinOp::Max => Some((left_lo.max(right_lo), left_hi.max(right_hi))),
-        BinOp::TryMul | BinOp::NearestQuotients => None,
-        BinOp::Eq
+        BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Eq
         | BinOp::Ne
         | BinOp::Lt
         | BinOp::Le

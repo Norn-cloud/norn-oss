@@ -175,10 +175,11 @@ fn arith_of(fun: BinOp) -> Option<Arith> {
         BinOp::Add => Some(Arith::Add),
         BinOp::Sub => Some(Arith::Sub),
         BinOp::Mul => Some(Arith::Mul),
-        BinOp::TryMul | BinOp::NearestQuotients => None,
         BinOp::Min => Some(Arith::Min),
         BinOp::Max => Some(Arith::Max),
-        BinOp::Eq
+        BinOp::TryMul
+        | BinOp::NearestQuotients
+        | BinOp::Eq
         | BinOp::Ne
         | BinOp::Lt
         | BinOp::Le
