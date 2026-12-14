@@ -17,6 +17,7 @@ use norn_ir::{
 use norn_kernel::cell_host::{
     FactKey, FactMutation, FactState, FactVersion, FactWrite, JsonObject, LinkMutation, LinkWrite,
 };
+use norn_kernel::decision_commit::DecisionRefusal;
 use norn_kernel::pack_mbt_support::{LawExampleVerdict as Verdict, LawIR, law_content_pin};
 use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
 use norn_kernel::{
@@ -156,13 +157,18 @@ fn pack_spec(spec: &str) -> Result<AdmittedPack, String> {
             "l" => {
                 let (id, subject) = (fixture_text(&row, "id")?, fixture_text(&row, "s")?);
                 let mut payload = json!({"lawVersion":"0.1","id":id,"owner":ns,"severity":"error","rationale":id,"provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":subject},"objectTypes":[subject]},"subject":subject,"modality":{"kind":"always"},"response":row.get("r")});
+                let fields = payload.as_object_mut().ok_or("law payload")?;
                 if row.get("r").is_none() {
-                    payload["response"] = json!({"kind":"predicate","expression":predicate(id)?});
+                    fields.insert(
+                        "response".into(),
+                        json!({"kind":"predicate","expression":predicate(id)?}),
+                    );
                 }
                 if let Some(status) = row.get("status").and_then(Value::as_str) {
-                    payload["condition"] = json!(status_guard(ns, status));
+                    fields.insert("condition".into(), json!(status_guard(ns, status)));
                 } else if row.get("requiresAccount") == Some(&Value::Bool(true)) {
-                    payload["condition"] = json!(Program::build(|p| p.exists("account")));
+                    let exists = Program::build(|p| p.exists("account"));
+                    fields.insert("condition".into(), json!(exists));
                 }
                 (fixture_text(&row, "a")?.to_owned(), "law", id, payload)
             }
@@ -229,18 +235,14 @@ fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
     .map(|_| ())
     .map_err(err)
 }
-#[allow(
-    clippy::expect_used,
-    reason = "the fixture declares the required values"
-)]
 fn dec_run<H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject>>(
     h: &mut H,
     cat: &TypeCatalog<'_>,
     ks: &[FactKey],
     facts: Vec<FactChange>,
     timers: Vec<RuntimeObject>,
-) -> Result<CommitReceipt, norn_kernel::decision_commit::DecisionRefusal<H::Error>> {
-    let sl = load_slice(h, ks.iter().cloned()).expect("fixture facts");
+) -> Result<CommitReceipt, DecisionRefusal<H::Error>> {
+    let sl = load_slice(h, ks.iter().cloned()).map_err(DecisionRefusal::Host)?;
     let turn = main_turn("t");
     let out = DecisionOutput {
         facts,
