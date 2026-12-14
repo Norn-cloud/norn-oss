@@ -552,6 +552,8 @@ pub(super) fn is_exact_host_actor_let(
         && matches!(entry.ty, CoreType::Text { .. })
 }
 
+/// Requires a total expression. A narrower text output can only reject the
+/// write with `core.out_of_range`, never truncate the committed actor ID.
 fn is_exact_host_actor_stamp_rule(
     v2_action: &JsonValue,
     parsed: &ParsedBindings,
@@ -575,7 +577,7 @@ fn is_exact_host_actor_stamp_rule(
     };
     let admitted = facts.admitted();
     let prefetch = &admitted.footprints().prefetch;
-    if !facts.total()
+    if !matches!(admitted.totality(), norn_core::Totality::Total)
         || !matches!(admitted.range(), Abs::Text { .. })
         || !admitted.settings().is_empty()
         || !prefetch.whole_aliases.is_empty()
