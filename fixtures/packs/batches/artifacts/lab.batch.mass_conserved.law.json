@@ -119,31 +119,39 @@
             {
               "id": 3,
               "op": {
-                "fun": "add",
-                "kind": "bin",
-                "lhs": 1,
-                "rhs": 2
+                "items": [
+                  1,
+                  2
+                ],
+                "kind": "list"
               },
               "ty": {
-                "amount": {
-                  "hi": "79228162514264337593543950.335",
-                  "lo": "-79228162514264337593543950.335",
-                  "scale": 3
+                "elem": {
+                  "amount": {
+                    "hi": "79228162514264337593543950.335",
+                    "lo": "-79228162514264337593543950.335",
+                    "scale": 3
+                  },
+                  "kind": "quantity",
+                  "unit": {
+                    "code": "g",
+                    "system": "ucum"
+                  }
                 },
-                "kind": "quantity",
-                "unit": {
-                  "code": "g",
-                  "system": "ucum"
-                }
+                "kind": "list",
+                "maxLen": 2
               }
             },
             {
               "id": 4,
               "op": {
-                "fun": "eq",
-                "kind": "bin",
-                "lhs": 0,
-                "rhs": 3
+                "kind": "tally",
+                "list": 3,
+                "measure": {
+                  "cmp": "equal",
+                  "kind": "sum-compare",
+                  "rhs": 0
+                }
               },
               "ty": {
                 "kind": "bool"

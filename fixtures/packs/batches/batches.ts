@@ -41,7 +41,7 @@ export const MassConserved = Norn.law({
     subject: "lab.Batch",
     condition: Norn.expression(BatchMass, _self => true),
     modality: { kind: "always" },
-    response: { kind: "predicate", expression: Norn.expression(BatchMass, self => self.input_g === self.output_g + self.loss_g) },
+    response: { kind: "predicate", expression: Norn.expression(BatchMass, self => self.input_g === Norn.sum([self.output_g, self.loss_g])) },
   },
   dependencies: [{ artifactId: "lab.Batch.entity", kind: "entity", version: "0.1.0", required: true }],
 })

@@ -325,7 +325,8 @@ export const usageEventComputeUnit = Norn.law("metered_in_compute_unit", {
   on: UsageEvent,
   must: (self) =>
     self.currency === null &&
-    ["{token}", "{input_token}", "{output_token}", "{request}", "{vCPU}.s", "{vCPU}.h", "{GPU}.s", "{GPU}.h", "GiBy"].includes(self.unit),
+    // Keep one scalar beyond the longest code so a longer unit cannot match by prefix.
+    ["{token}", "{input_token}", "{output_token}", "{request}", "{vCPU}.s", "{vCPU}.h", "{GPU}.s", "{GPU}.h", "GiBy"].includes(Norn.take(self.unit, 15)),
   because: "Compute usage events meter an admitted compute or storage UCUM unit rather than a currency.",
 })
 
