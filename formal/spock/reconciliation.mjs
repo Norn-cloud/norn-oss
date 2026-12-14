@@ -171,11 +171,51 @@ function reconcile() {
       compare(current.name, current.steps, retry);
     }
   }
+  const both = { ...original, release: 2, provider: 2 };
+  begin("joint.release");
+  const joint = releases(both);
+  for (const [first, stale] of [["consumer", 1], ["provider", 0]]) {
+    const partial = evidence.cases[first + ".refreshed"];
+    const candidate = { ...original, [first === "consumer" ? "release" : "provider"]: 2 };
+    const pending = { ...active, candidate };
+    const checked = { ...pending, reviewed: candidate };
+    const proposal = { ...checked, candidate: both };
+    const prefix = [...start,
+      { action: "propose", args: [candidate.release, candidate.provider, true, true], state: pending },
+      { action: "review", args: [], state: checked },
+      { action: "propose", args: [2, 2, true, true], state: proposal }];
+    begin(first + "-first.proposal", prefix, true);
+    compare(current.name, prefix, { admitted: true, modelOnly: true });
+    begin(first + "-first.refused", [...prefix,
+      { action: "publish", args: [], state: { ...proposal, active: both } }]);
+    const outdated = attempt(joint, partial.pins, true);
+    assert.equal(outdated.admitted, false);
+    assert.deepEqual(outdated.findings, [{
+      artifactId: root.artifactId, code: "core.composition.unresolved_pin",
+      severity: "error", pointer: "/payload/instances/" + stale,
+    }]);
+    compare(current.name, current.steps, outdated);
+    const updated = { ...proposal, reviewed: both };
+    begin(first + "-first.refreshed", [...prefix,
+      { action: "review", args: [], state: updated },
+      { action: "publish", args: [], state: { ...updated, active: both } }]);
+    const refreshed = attempt(joint, joint, true);
+    assert.equal(refreshed.admitted, true);
+    assert.deepEqual(refreshed.findings, []);
+    assert.deepEqual(refreshed.bindingObligations, []);
+    compare(current.name, current.steps, refreshed);
+  }
   begin("receipt-uniqueness");
   current.stage = "receipts";
-  // These seven attempts have distinct contents, even where admission agrees.
-  const attempts = Object.values(evidence.cases).filter(c => !c.modelOnly);
-  assert.equal(attempts.length, 7);
+  // Both orders converge to the same reviewed set through different histories.
+  const { sha256: buyerTrace, ...buyerFirst } = evidence.cases["consumer-first.refreshed"];
+  const { sha256: stockTrace, ...stockFirst } = evidence.cases["provider-first.refreshed"];
+  assert.notEqual(buyerTrace, stockTrace);
+  assert.deepEqual(buyerFirst, stockFirst);
+  const attempts = Object.entries(evidence.cases)
+    .filter(([name, c]) => !c.modelOnly && name !== "provider-first.refreshed")
+    .map(([, c]) => c);
+  assert.equal(attempts.length, 10);
   for (const key of ["setSha256", "receiptSha256"]) {
     assert.equal(new Set(attempts.map(c => c[key])).size, attempts.length, key);
   }
