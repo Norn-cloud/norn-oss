@@ -230,6 +230,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: None,
                 zen: "self".to_owned(),
                 schema,
             },
@@ -312,6 +313,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: None,
                 zen: "self".to_owned(),
                 schema: self_schema.schema.clone(),
             },
@@ -320,6 +322,7 @@ impl DefinitionCompiler<'_> {
             scope.insert(
                 "settings".to_owned(),
                 Binding::Zen {
+                    limits: None,
                     zen: "settings".to_owned(),
                     schema: ValueSchema::object(settings.clone()),
                 },

@@ -664,11 +664,20 @@ pub(crate) fn temporal_kind(expr: &Expr) -> Option<TemporalKind> {
     }
 }
 
+/// Explicit per-value bounds checked by Core when a callback binds its reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadLimits {
+    pub(crate) max_items: u32,
+    pub(crate) max_bytes: u32,
+}
+
 /// Scope binding entry for ZEN typing and rendering.
 #[derive(Clone, Debug)]
 pub(crate) enum Binding {
     /// Direct ZEN path root (for example `"self"`, `"input"`, `""`, `"event.results.load"`).
     Zen {
+        /// Applies recursively to read values, including earlier decisions.
+        limits: Option<ReadLimits>,
         /// ZEN root path.
         zen: String,
         /// Declared closed schema of this binding.

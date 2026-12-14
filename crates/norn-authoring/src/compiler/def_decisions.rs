@@ -42,6 +42,7 @@ const DECISION_ALLOWED: &[&str] = &[
     "input",
     "output",
     "scopeRequired",
+    "readLimits",
     "graph",
     "hit",
     "label",
@@ -278,6 +279,16 @@ impl DefinitionCompiler<'_> {
         spec: &DecisionGraphSpec<'_>,
         called_deps: &mut Vec<DependencyPin>,
     ) -> Result<Value, CompileError> {
+        let limits = spec.members.get("readLimits");
+        if let Some(node) = limits
+            && (spec.body.is_none() || spec.members.has("graph"))
+        {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "readLimits requires a decision callback",
+                node,
+            ));
+        }
         let Some(body_node) = spec.body else {
             let g_node = Self::member(spec.members, "graph", spec.call)?;
             let g = self.json(checker, expansion, g_node, 0)?;
@@ -286,6 +297,13 @@ impl DefinitionCompiler<'_> {
         };
         let deref = self.deref(checker, body_node)?;
         if deref.kind() == Kind::ArrayLiteralExpression {
+            if let Some(node) = limits {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "readLimits requires a decision callback",
+                    node,
+                ));
+            }
             if spec.members.has("graph") {
                 return Err(CompileError::new(
                     "NORN-FLOW-LITERAL",
@@ -312,6 +330,35 @@ impl DefinitionCompiler<'_> {
                 body_node,
             ));
         }
+        let read_limits = if let Some(node) = limits {
+            let keys = ["maxItems", "maxBytes"];
+            let fields = self.closed_record(checker, node, &keys, &keys)?;
+            let max_items = self.whole_positive_int(
+                checker,
+                Self::member(&fields, "maxItems", node)?,
+                "maxItems",
+            )?;
+            let max_bytes = self.whole_positive_int(
+                checker,
+                Self::member(&fields, "maxBytes", node)?,
+                "maxBytes",
+            )?;
+            if max_items > super::expr_render::default_collection_max_items()
+                || max_bytes > super::expr_render::default_text_max_bytes()
+            {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "readLimits cannot exceed default list or text limits",
+                    node,
+                ));
+            }
+            Some(super::expr::ReadLimits {
+                max_items,
+                max_bytes,
+            })
+        } else {
+            None
+        };
         let step_scaled = if spec.contract == "sub_decision" {
             self.infer_ordered_fold_step_profile(checker, expansion, spec.call)?
         } else {
@@ -327,6 +374,7 @@ impl DefinitionCompiler<'_> {
                 input_schema: spec.input_schema,
                 output_schema: spec.output_schema,
                 step_scaled,
+                read_limits,
                 call: spec.call,
             },
             called_deps,
@@ -478,6 +526,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: None,
                 zen: String::new(),
                 schema: ValueSchema::object(spec.input.clone()),
             },

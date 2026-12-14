@@ -28,6 +28,7 @@ pub(super) struct CallbackGraphSpec<'a> {
     pub(super) artifact_id: &'a str,
     pub(super) input_schema: &'a ObjectSchema,
     pub(super) output_schema: &'a ObjectSchema,
+    pub(super) read_limits: Option<super::expr::ReadLimits>,
     pub(super) step_scaled: Option<ScaledProfile>,
     pub(super) call: P<Node>,
 }
@@ -47,6 +48,7 @@ struct CallbackDecisionHooks<'c, 'a> {
     scope: &'c mut Scope,
     calls: &'c mut Vec<Value>,
     called_deps: &'c mut Vec<DependencyPin>,
+    read_limits: Option<super::expr::ReadLimits>,
     fold_scaled: Option<ScaledProfile>,
     fold_scaled_conflict: bool,
 }
@@ -206,6 +208,7 @@ impl CallbackDecisionHooks<'_, '_> {
         self.scope.insert(
             name.clone(),
             Binding::Zen {
+                limits: self.read_limits,
                 zen: name,
                 schema: output,
             },
@@ -487,6 +490,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: spec.read_limits,
                 zen: String::new(),
                 schema: ValueSchema::object(spec.input_schema.clone()),
             },
@@ -501,6 +505,7 @@ impl DefinitionCompiler<'_> {
                 scope: &mut scope,
                 calls: &mut calls,
                 called_deps,
+                read_limits: spec.read_limits,
                 fold_scaled: None,
                 fold_scaled_conflict: false,
             };

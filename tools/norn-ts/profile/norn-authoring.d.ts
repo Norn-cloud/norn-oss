@@ -1545,6 +1545,8 @@ declare module "@norn/authoring" {
       readonly input: I
       readonly output: O
       readonly scopeRequired: ReadonlyArray<string>
+      /** Callback only. Core enforces these bounds on each list and UTF-8 text read, including nested fields and sub-decision results. */
+      readonly readLimits?: { readonly maxItems: number; readonly maxBytes: number }
       readonly graph?: UnsafeJdmGraph
       readonly hit?: "first" | "unique"
     }

@@ -199,6 +199,7 @@ impl FlowLowering<'_> {
             ok_path.scope.insert(
                 bind.clone(),
                 Binding::Zen {
+                    limits: None,
                     zen: format!("event.results.{}", task.node.step),
                     schema: task.node.func.output.clone(),
                 },
@@ -318,6 +319,7 @@ impl FlowLowering<'_> {
                 source_map_owners: task.owners.clone(),
             });
             let failure = Binding::Zen {
+                limits: None,
                 zen: "event.failure".to_owned(),
                 schema: ValueSchema::object(Self::failure_record(decl)),
             };
@@ -572,6 +574,7 @@ impl FlowLowering<'_> {
                 scope.insert(
                     name.clone(),
                     Binding::Zen {
+                        limits: None,
                         zen: format!("slice.run.slots.bindings.{name}"),
                         schema: schema.clone(),
                     },

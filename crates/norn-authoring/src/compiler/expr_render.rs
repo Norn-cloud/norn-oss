@@ -16,7 +16,7 @@ use serde_json::Value;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::expr::{BinderId, Expr, ExprError, Scope};
+use super::expr::{BinderId, Binding, Expr, ExprError, ReadLimits, Scope};
 use super::expr_narrow::narrowed_scope;
 use super::expr_type::{ResolvedBinding, resolve_binding};
 use super::types::CompileError;
@@ -119,6 +119,10 @@ const fn convert_rounding(rounding: AuthoringRounding) -> Rounding {
 /// Converts a closed authoring [`ValueSchema`] to its refined [`CoreType`].
 #[must_use]
 pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
+    read_type(schema, None)
+}
+
+fn read_type(schema: &ValueSchema, limits: Option<ReadLimits>) -> CoreType {
     match schema {
         ValueSchema::Boolean { .. } => CoreType::Bool,
         ValueSchema::Integer { .. } => CoreType::Int(IntRange {
@@ -169,11 +173,11 @@ pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
         ValueSchema::String {
             enum_values: None, ..
         } => CoreType::Text {
-            max_bytes: default_text_max_bytes(),
+            max_bytes: limits.map_or_else(default_text_max_bytes, |l| l.max_bytes),
         },
         ValueSchema::Null { .. } => untyped_none(),
         ValueSchema::Nullable(inner) => {
-            let core = value_schema_to_core_type(inner);
+            let core = read_type(inner, limits);
             if matches!(core, CoreType::Option { .. }) {
                 core
             } else {
@@ -183,13 +187,13 @@ pub(crate) fn value_schema_to_core_type(schema: &ValueSchema) -> CoreType {
             }
         }
         ValueSchema::Array { items, .. } => CoreType::List {
-            elem: Box::new(value_schema_to_core_type(items)),
-            max_len: default_collection_max_items(),
+            elem: Box::new(read_type(items, limits)),
+            max_len: limits.map_or_else(default_collection_max_items, |l| l.max_items),
         },
         ValueSchema::Object(obj) => {
             let mut members = BTreeMap::new();
             for (key, prop) in &obj.properties {
-                let mut ty = value_schema_to_core_type(prop);
+                let mut ty = read_type(prop, limits);
                 if !obj.required.iter().any(|r| r == key) && !matches!(ty, CoreType::Option { .. })
                 {
                     ty = CoreType::Option {
@@ -484,7 +488,13 @@ impl CoreLowerer {
                 expr: inline_expr,
                 scope: inline_scope,
             } => self.lower(&inline_expr, &inline_scope, depth),
-            ResolvedBinding::Path { segments } => self.lower_read_segments(&segments, &schema),
+            ResolvedBinding::Path { segments } => {
+                let limits = match scope.get(name) {
+                    Some(Binding::Zen { limits, .. }) => *limits,
+                    Some(Binding::Inline { .. }) | None => None,
+                };
+                self.lower_read_segments(&segments, &schema, limits)
+            }
         }
     }
 
@@ -492,8 +502,9 @@ impl CoreLowerer {
         &mut self,
         segments: &[String],
         schema: &ValueSchema,
+        limits: Option<ReadLimits>,
     ) -> Result<Lowered, ExprError> {
-        let ty = value_schema_to_core_type(schema);
+        let ty = read_type(schema, limits);
         if let [root, field] = segments
             && (root == "actor" || root == "clock")
         {
@@ -539,7 +550,7 @@ impl CoreLowerer {
                 let mut fields = BTreeMap::new();
                 let mut members = BTreeMap::new();
                 for (prop, prop_schema) in &obj.properties {
-                    let prop_ty = value_schema_to_core_type(prop_schema);
+                    let prop_ty = read_type(prop_schema, limits);
                     let (id, bound_ty) = self.bind(
                         prop_ty,
                         Op::Read {

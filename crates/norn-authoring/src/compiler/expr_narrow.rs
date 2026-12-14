@@ -129,7 +129,8 @@ fn narrow_schema(schema: &ValueSchema, path: &[String]) -> ValueSchema {
 
 fn with_schema(binding: &Binding, schema: ValueSchema) -> Binding {
     match binding {
-        Binding::Zen { zen, .. } => Binding::Zen {
+        Binding::Zen { zen, limits, .. } => Binding::Zen {
+            limits: *limits,
             zen: zen.clone(),
             schema,
         },
