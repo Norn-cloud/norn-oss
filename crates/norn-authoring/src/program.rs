@@ -222,7 +222,7 @@ impl AuthoringProgram {
 
         let mut requested: std::collections::BTreeSet<_> = roots.iter().cloned().collect();
         for &(module, file, _) in crate::vfs::AUTHORING_MODULES {
-            let referenced = vfs.files.values().any(|source| source.contains(module));
+            let referenced = vfs_mentions_module(&vfs, module);
             if referenced && vfs.is_pinned_file(file) && requested.insert(file.to_owned()) {
                 roots.push(file.to_owned());
             }
@@ -503,4 +503,8 @@ impl AuthoringProgram {
     ) -> Result<Option<P<SourceFile>>, AuthoringError> {
         file_name.map(|name| self.source_file(name)).transpose()
     }
+}
+
+fn vfs_mentions_module(vfs: &BoundedVfs, module: &str) -> bool {
+    vfs.files.values().any(|source| source.contains(module))
 }

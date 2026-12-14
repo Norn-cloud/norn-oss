@@ -470,7 +470,7 @@ impl Entry {
     }
 
     pub(crate) fn write(&self, value: &impl Serialize) {
-        if let Ok(payload) = serde_json::to_vec(value) {
+        if let Ok(payload) = norn_ir::canonical::canonical_json_of(value) {
             self.write_raw(&payload);
         }
     }

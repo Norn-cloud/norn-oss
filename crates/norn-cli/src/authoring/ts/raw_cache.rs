@@ -346,7 +346,7 @@ pub(super) fn write(entry: &Entry, record: &RawCompileWrite<'_>) {
     let questions_bytes = if record.retained_questions.is_empty() {
         Vec::new()
     } else {
-        let Ok(bytes) = serde_json::to_vec(record.retained_questions) else {
+        let Ok(bytes) = norn_ir::canonical::canonical_json_of(record.retained_questions) else {
             return;
         };
         bytes
@@ -453,7 +453,7 @@ fn try_apply_bytes(
         let Some(id) = cur.read_str() else {
             return Ok(None);
         };
-        if seen_ids.contains(id) {
+        if seen_ids.get(id).is_some() {
             return Ok(None);
         }
         emitted_ids.push(id);

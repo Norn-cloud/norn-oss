@@ -38,6 +38,13 @@ fn attach_z3_status(grades: &mut Option<Value>, available: bool) {
     }
 }
 
+/// Whether the caller needs `LAW-HONESTY-1` output alongside `GRADE-1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HonestyOutput {
+    Include,
+    Skip,
+}
+
 /// Load the `GRADE-1` sidecar and `LAW-HONESTY-1` entries for a `norn check`
 /// report, applying full context (`base`, `registry`, `tenant`), Ring-0 proof
 /// discharge, and optional external Z3 `--prove` upgrades.
@@ -46,8 +53,9 @@ pub(crate) fn load_grades_and_honesty(
     context_json: &str,
     report_json: &str,
     prove: bool,
-    need_honesty: bool,
+    honesty_output: HonestyOutput,
 ) -> (Option<Value>, Option<Vec<LawHonestyEntry>>) {
+    let need_honesty = honesty_output == HonestyOutput::Include;
     let has_z3 = prove && crate::verify::z3_available();
     let load_honesty = || {
         need_honesty
