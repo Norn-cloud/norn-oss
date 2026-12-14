@@ -1,4 +1,4 @@
-//! Branch-condition narrowing: refine operand ranges and Date read slots on
+//! Branch-condition narrowing: refine operand ranges and repeated reads on
 //! each arm, and report arms a condition proves dead.
 
 use norn_ir::v2::core::{BinOp, Block, Literal, Op, ReadPath, UnOp};
@@ -50,6 +50,7 @@ impl<'p> Analyzer<'p> {
         }
     }
 
+    /// Repeated reads share one immutable input value and one checked type per path.
     fn apply_narrow(&self, x: ValueId, abs: Abs, env: &mut Env) -> bool {
         if let Abs::Date { lo, hi } = &abs {
             let (lo, hi) = (*lo, *hi);
@@ -80,7 +81,14 @@ impl<'p> Analyzer<'p> {
             }
             return true;
         }
-        if let Some(slot) = env.values.get_mut(&x) {
+        if let Some(path) = self.read_path_of(x) {
+            env.reads.insert(path.clone(), abs.clone());
+            for (id, slot) in &mut env.values {
+                if self.read_path_of(*id) == Some(path) {
+                    slot.clone_from(&abs);
+                }
+            }
+        } else if let Some(slot) = env.values.get_mut(&x) {
             *slot = abs;
         }
         true

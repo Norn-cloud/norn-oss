@@ -179,7 +179,8 @@ export function refreshSalesOrderGuard(): void {
 
 export function refreshConstitution(): void {
   const sourcePath = "scripts/demo/constitution.source.ts"
-  const line = '    { field: "loss_fine_g", inputRequired: false, expression: Norn.expression(Measurements, x => x.input_fine_g - x.output_fine_g) },\n'
+  const line = readFileSync(join(root, sourcePath), "utf8").split(/\r?\n/).find(row => row.includes('field: "loss_fine_g"'))
+  assert(line, "missing loss derivation")
   const withLoss = definitions(join(root, sourcePath), sourcePath)
   const withoutLoss = withMutant("constitution", sourcePath, line, file => definitions(file, sourcePath))
   const contracts = (artifacts: typeof withLoss) => canonicalJson(artifacts.filter(a => artifactId(a) !== "constitution.melt.convert.action"))
