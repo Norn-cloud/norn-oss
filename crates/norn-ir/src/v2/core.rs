@@ -415,6 +415,11 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    /// Exact decimal product, returning None on mantissa overflow.
+    TryMul,
+    /// All representable nearest quotients at the common decimal scale,
+    /// in ascending order. Zero divisor and out-of-range results give [].
+    NearestQuotients,
     Min,
     Max,
     Eq,

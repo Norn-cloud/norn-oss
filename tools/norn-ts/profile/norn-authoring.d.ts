@@ -255,7 +255,7 @@ declare module "@norn/authoring" {
       | { readonly kind: "read"; readonly path: CoreWireReadPath }
       | { readonly kind: "exists"; readonly path: CoreWireReadPath }
       | { readonly kind: "un"; readonly fun: CoreWireUnOp; readonly arg: number }
-      | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
+      | { readonly kind: "bin"; readonly fun: "add" | "sub" | "mul" | "try-mul" | "nearest-quotients" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"; readonly lhs: number; readonly rhs: number }
       | { readonly kind: "div"; readonly num: number; readonly den: number; readonly rounding: CoreWireRounding; readonly scale: number }
       | { readonly kind: "scaled-binary"; readonly fun: CoreWireScaledOp; readonly lhs: number; readonly rhs: number; readonly scale: number; readonly rounding: CoreWireRounding }
       | { readonly kind: "date-add-months"; readonly date: number; readonly months: number; readonly mode: "clamp" | "reject" }

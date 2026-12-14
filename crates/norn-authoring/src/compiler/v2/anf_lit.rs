@@ -84,7 +84,13 @@ impl<'a> Core<'a> {
                 boolean(&rhs.1, at)?;
                 Ok((lhs, rhs))
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => Ok((lhs, rhs)),
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::TryMul
+            | BinOp::NearestQuotients
+            | BinOp::Min
+            | BinOp::Max => Ok((lhs, rhs)),
         }
     }
 

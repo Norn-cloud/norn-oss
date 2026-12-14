@@ -266,7 +266,13 @@ fn lower_core_block(
                     BinOp::Ge => P::GreaterOrEqual(a, b),
                     BinOp::And => P::And(a, b),
                     BinOp::Or => P::Or(a, b),
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Min | BinOp::Max => return None,
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::TryMul
+                    | BinOp::NearestQuotients
+                    | BinOp::Min
+                    | BinOp::Max => return None,
                 }
             }
             Op::If {

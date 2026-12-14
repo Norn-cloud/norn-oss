@@ -22,7 +22,7 @@ export type CoreType =
 
 export type CoreUnOp = "not" | "neg" | "abs" | "is-some" | "len" | "trim"
 /** `add` is typed arithmetic for numbers and bounded UTF-8 concatenation for text. */
-export type CoreBinOp = "add" | "sub" | "mul" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
+export type CoreBinOp = "add" | "sub" | "mul" | "try-mul" | "nearest-quotients" | "min" | "max" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or"
 export type CoreScaledOp = "add" | "subtract" | "multiply" | "divide"
 export type CoreComparison = "equal" | "not-equal" | "less" | "less-or-equal" | "greater" | "greater-or-equal"
 export interface CoreTallyFilter { readonly field: string; readonly cmp: CoreComparison; readonly rhs: number }

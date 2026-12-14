@@ -357,7 +357,9 @@ fn validate_op(op: &Op, fields: &BTreeMap<String, String>, alias: &str) -> Resul
             | BinOp::Ge
             | BinOp::And
             | BinOp::Or => Ok(()),
-            BinOp::Mul | BinOp::Min | BinOp::Max => Err("unsupported binary Core operation".into()),
+            BinOp::Mul | BinOp::Min | BinOp::TryMul | BinOp::NearestQuotients | BinOp::Max => {
+                Err("unsupported binary Core operation".into())
+            }
         },
         Op::Param { .. }
         | Op::Exists { .. }
@@ -726,7 +728,9 @@ fn lower_binary(
                 budget,
             )
         }
-        BinOp::Mul | BinOp::Min | BinOp::Max => Err("unsupported binary Core operation".into()),
+        BinOp::Mul | BinOp::Min | BinOp::TryMul | BinOp::NearestQuotients | BinOp::Max => {
+            Err("unsupported binary Core operation".into())
+        }
     }
 }
 

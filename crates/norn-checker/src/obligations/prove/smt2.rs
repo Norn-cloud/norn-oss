@@ -493,6 +493,9 @@ impl Encoder<'_> {
             BinOp::Sub => pair().map(|(left, right)| format!("(- {left} {right})")),
             BinOp::Min => pair().map(|(l, r)| format!("(ite (<= {l} {r}) {l} {r})")),
             BinOp::Max => pair().map(|(l, r)| format!("(ite (>= {l} {r}) {l} {r})")),
+            BinOp::TryMul | BinOp::NearestQuotients => {
+                Err(unsupported(at, "checked decimal operation"))
+            }
             BinOp::Mul => {
                 let scales = (
                     self.sort_of(lhs)?.scale(),

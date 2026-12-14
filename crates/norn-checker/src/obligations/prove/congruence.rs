@@ -204,5 +204,7 @@ const fn bin_code(fun: BinOp) -> (u8, bool) {
         BinOp::Ge => (10, false),
         BinOp::And => (11, true),
         BinOp::Or => (12, true),
+        BinOp::TryMul => (13, true),
+        BinOp::NearestQuotients => (14, false),
     }
 }

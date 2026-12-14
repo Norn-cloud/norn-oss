@@ -251,7 +251,7 @@ fn project_binary(
         BinOp::Ge => RowExpr::Compare(RowComparison::GreaterOrEqual, left, right),
         BinOp::And => RowExpr::And(left, right),
         BinOp::Or => RowExpr::Or(left, right),
-        BinOp::Min | BinOp::Max => return None,
+        BinOp::TryMul | BinOp::NearestQuotients | BinOp::Min | BinOp::Max => return None,
     })
 }
 
