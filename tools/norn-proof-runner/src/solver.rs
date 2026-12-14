@@ -1104,6 +1104,7 @@ mod tests {
     const SAMPLE_CHALLENGE: &str =
         "38b81e029dda4b4e41c155db562fc1eef758792ee95b17792e378bb306ae4cd5";
 
+    use crate::assert_laws;
     type JobMutator = fn(&mut Value);
     type ReportMutator = fn(&mut JobSpec, &mut i32, &mut Value, &mut Option<Value>);
 
@@ -1269,10 +1270,14 @@ mod tests {
             let cold_bytes = serialize_checked_report(&cold, &[]).expect("serialize cold report");
             let warm_bytes = serialize_checked_report(&warm, &[]).expect("serialize warm report");
 
-            assert_eq!(
-                cold_bytes, warm_bytes,
-                "{label}: bound report must not depend on elapsedMs"
-            );
+            fn assert_differential(label: &str, cold: &[u8], warm: &[u8]) {
+                assert_eq!(
+                    cold, warm,
+                    "{label}: bound report must not depend on elapsedMs"
+                );
+                assert_eq!(sha256_hex(cold), sha256_hex(warm));
+            }
+            assert_differential(label, &cold_bytes, &warm_bytes);
             let digest = sha256_hex(&cold_bytes);
             assert_eq!(digest.len(), 64, "{label}");
             assert!(
@@ -1368,9 +1373,10 @@ mod tests {
         for (label, mutate) in cases {
             let mut job = sample_job_json("step", "law");
             mutate(&mut job);
-            assert!(
-                parse_job_spec(&job).is_err(),
-                "expected job mutation {label} to fail"
+            assert_laws(
+                label,
+                parse_job_spec(&sample_job_json("step", "law")).is_ok(),
+                parse_job_spec(&job).is_ok(),
             );
         }
     }
@@ -1448,10 +1454,12 @@ mod tests {
             let mut exit_code = 0;
             let mut report = sample_ok_report("law", 78, 10);
             let mut itf = None;
+            let valid = build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_ok();
             mutate(&mut spec, &mut exit_code, &mut report, &mut itf);
-            assert!(
-                build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_err(),
-                "expected ok mutation {label} to fail"
+            assert_laws(
+                label,
+                valid,
+                build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_ok(),
             );
         }
     }
@@ -1545,10 +1553,12 @@ mod tests {
             let mut exit_code = 1;
             let mut report = sample_violation_report("law", 6, 0, 5, 10);
             let mut itf = Some(sample_itf("6", "0", "5"));
+            let valid = build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_ok();
             mutate(&mut spec, &mut exit_code, &mut report, &mut itf);
-            assert!(
-                build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_err(),
-                "expected violation mutation {label} to fail"
+            assert_laws(
+                label,
+                valid,
+                build_bound_report(&spec, exit_code, &report, itf.as_ref()).is_ok(),
             );
         }
     }
@@ -1562,7 +1572,12 @@ mod tests {
             ("9223372036854775807", i64::MAX),
             ("-9223372036854775808", i64::MIN),
         ];
+        fn assert_differential(raw: &str) {
+            let canonical = raw.parse::<i64>().ok().filter(|v| v.to_string() == raw);
+            assert_eq!(parse_itf_bigint(raw).ok(), canonical);
+        }
         for (raw, expected) in valid_bigints {
+            assert_differential(raw);
             assert_eq!(parse_itf_bigint(raw).expect("valid bigint"), expected);
         }
         for invalid in [
@@ -1624,9 +1639,12 @@ mod tests {
             report["warnings"] = json!([leaked]);
             let bound = build_bound_report(&sample_spec(StepKind::Step, "law"), 0, &report, None)
                 .expect("syntactically valid report before host-path gate");
-            assert!(
-                serialize_checked_report(&bound, &runtime_paths).is_err(),
-                "expected host path leak {leaked:?} to be rejected"
+            let mut portable = bound.clone();
+            portable["checker"]["warnings"] = json!(["portable diagnostic"]);
+            assert_laws(
+                leaked,
+                serialize_checked_report(&portable, &runtime_paths).is_ok(),
+                serialize_checked_report(&bound, &runtime_paths).is_ok(),
             );
         }
     }

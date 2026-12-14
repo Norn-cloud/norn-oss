@@ -345,6 +345,12 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+fn assert_laws(label: &str, control: bool, mutated: bool) {
+    assert!(control, "{label}: valid control rejected");
+    assert!(!mutated, "{label}: invalid mutation accepted");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -359,13 +365,16 @@ mod tests {
                 .join("../..")
                 .as_path(),
         )?;
-        for (text, expected) in files.iter().zip([
-            "4b36c913f6a6596f4cf76b046398513acd605f0620e49d77f68ec897b565e8e5",
-            "763aacca5ee8864fb038de651d957c9b9309f2cc25b45a12334a1e62c5e58677",
-            "f6b4e48e9b4acf3d52fe2bbb4777547595ab1e54006efce5e5975ce32bedd09a",
-        ]) {
-            assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())), expected);
+        fn assert_oracle(files: &[String; 3]) {
+            for (text, expected) in files.iter().zip([
+                "4b36c913f6a6596f4cf76b046398513acd605f0620e49d77f68ec897b565e8e5",
+                "763aacca5ee8864fb038de651d957c9b9309f2cc25b45a12334a1e62c5e58677",
+                "f6b4e48e9b4acf3d52fe2bbb4777547595ab1e54006efce5e5975ce32bedd09a",
+            ]) {
+                assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())), expected);
+            }
         }
+        assert_oracle(&files);
         Ok(())
     }
 
@@ -378,7 +387,11 @@ mod tests {
         for flag in ["staleRejected", "acceptancePassed", "cases"] {
             let mut bad = report.clone();
             bad[flag] = Value::Null;
-            assert!(check_report(&bad).is_err());
+            assert_laws(
+                flag,
+                check_report(&report).is_ok(),
+                check_report(&bad).is_ok(),
+            );
         }
         for i in 0..3 {
             for key in [
@@ -468,6 +481,17 @@ mod evidence_controls {
         assert!(candidates(&run, &report).is_err());
         fs::write(restored, bytes)?;
         candidates(&run, &report)?;
+        fn assert_differential(root: &Path, scratch: &Path) -> Result<()> {
+            for label in ["original", "mutant"] {
+                let name = format!("constitution.{label}.guarantees.json");
+                assert_eq!(
+                    fs::read(root.join(&name))?,
+                    fs::read(scratch.join("candidates").join(&name))?
+                );
+            }
+            Ok(())
+        }
+        assert_differential(&root, &scratch.0)?;
         assert_eq!(
             fs::read(
                 scratch
