@@ -79,7 +79,7 @@ tasks:
       - "!/tools/norn-ts/test/**/*"
       - "!/tools/norn-ts/corpus/**/*"
       - "!/tools/norn-ts/fixtures/**/*"
-      - "!/scripts/importers/erpnext_runtime.py"
+      - "!/scripts/importers/erpnext-runtime.ts"
       - "!/scripts/importers/erpnext-runtime.lock.json"
       - "!/crates/norn-cli/cli.contract.json"
     deps:

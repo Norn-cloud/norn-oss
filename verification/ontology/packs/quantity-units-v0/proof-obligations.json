@@ -107,15 +107,15 @@
       "obligationId": "quantity-ontology.owl-semantic-equivalence",
       "claim": "OWL 2 RL entailment agrees with the canonical closed hierarchy for every quantity/unit membership case in the reviewed v0 shared fixture.",
       "status": "implemented_bounded_external_reasoner",
-      "implementedBy": ["owlrl 7.6.2", "verification/ontology/scripts/validate_semantics.py"],
-      "evidence": ["verification/ontology/fixtures/registry-conformance-v0.json", "verification/ontology/scripts/validate_semantics.py"]
+      "implementedBy": ["owlrl 7.6.2", "verification/ontology/scripts/validate-semantics.ts"],
+      "evidence": ["verification/ontology/fixtures/registry-conformance-v0.json", "verification/ontology/scripts/validate-semantics.ts"]
     },
     {
       "obligationId": "quantity-ontology.shacl-differential-equivalence",
       "claim": "A pinned SHACL engine agrees with the closed Norn validators for every quantity/unit reference instance in the reviewed v0 shared fixture.",
       "status": "implemented_bounded_shacl_differential",
-      "implementedBy": ["pyshacl 0.40.1", "verification/ontology/scripts/validate_semantics.py"],
-      "evidence": ["verification/ontology/fixtures/registry-conformance-v0.json", "verification/ontology/scripts/validate_semantics.py"]
+      "implementedBy": ["pyshacl 0.40.1", "verification/ontology/scripts/validate-semantics.ts"],
+      "evidence": ["verification/ontology/fixtures/registry-conformance-v0.json", "verification/ontology/scripts/validate-semantics.ts"]
     },
     {
       "obligationId": "quantity-ontology.mapping-correctness-proof",

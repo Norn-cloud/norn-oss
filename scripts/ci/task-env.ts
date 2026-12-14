@@ -7,7 +7,6 @@ import {
   cpuCount,
   currentEnv,
   currentProcess,
-  existsSync,
   getEnv,
   isExecutableFile,
   mergeEnv,
@@ -194,11 +193,7 @@ export function ensureNextest(env: EnvMap = currentEnv()): Effect.Effect<void, A
 }
 
 export function interopImporterCommand(root: string, outputDir: string): readonly [string, ...string[]] {
-  const tsImporter = join(root, "scripts/importers/erpnext-runtime.ts")
-  if (existsSync(tsImporter)) {
-    return ["bun", tsImporter, "--output", outputDir, "--interop-only"]
-  }
-  return ["python3", join(root, "scripts/importers/erpnext_runtime.py"), "--output", outputDir, "--interop-only"]
+  return ["bun", join(root, "scripts/importers/erpnext-runtime.ts"), "--output", outputDir, "--interop-only"]
 }
 
 export function prepareInterop(

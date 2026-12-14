@@ -74,22 +74,22 @@
       "obligationId": "ontology.owl-semantic-equivalence",
       "claim": "OWL 2 RL closure over the company-commerce witness corpus produces no disjointness inconsistency or owl:Nothing instance.",
       "status": "implemented_bounded_external_reasoner",
-      "implementedBy": ["owlrl 7.6.2", "verification/ontology/scripts/semantic_check.py"],
+      "implementedBy": ["owlrl 7.6.2", "verification/ontology/scripts/semantic-check.ts"],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/ontology.owl.ttl",
         "verification/ontology/packs/company-commerce-v0/semantic-check-report.json",
-        "verification/ontology/scripts/semantic_check.py"
+        "verification/ontology/scripts/semantic-check.ts"
       ]
     },
     {
       "obligationId": "ontology.shacl-differential-equivalence",
       "claim": "A pinned SHACL engine accepts the generated positive witness corpus and rejects an Order witness with no lineItems.",
       "status": "implemented_bounded_shacl_differential",
-      "implementedBy": ["pyshacl 0.40.1", "verification/ontology/scripts/semantic_check.py"],
+      "implementedBy": ["pyshacl 0.40.1", "verification/ontology/scripts/semantic-check.ts"],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/shapes.shacl.ttl",
         "verification/ontology/packs/company-commerce-v0/semantic-check-report.json",
-        "verification/ontology/scripts/semantic_check.py"
+        "verification/ontology/scripts/semantic-check.ts"
       ]
     },
     {

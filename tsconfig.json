@@ -164,6 +164,13 @@
     "registry/packs/time/calendars.ts",
     "registry/packs/tracking/tracking.ts",
     "registry/studio/record-page.ts",
+    "scripts/benchmarks/common.ts",
+    "scripts/benchmarks/p1-world-model.ts",
+    "scripts/benchmarks/p2-tpcdi-metric-oracle.ts",
+    "scripts/benchmarks/p3-noninterference.ts",
+    "scripts/benchmarks/p4-bird-questions.ts",
+    "scripts/benchmarks/p5-solver-ocr-oracle.ts",
+    "scripts/benchmarks/run-all.ts",
     "scripts/bootstrap-model-tools.ts",
     "scripts/ci/affected.test.ts",
     "scripts/ci/affected.ts",
@@ -200,6 +207,7 @@
     "scripts/dev/fixture-producers.ts",
     "scripts/dev/refresh-core-fixtures.ts",
     "scripts/emulate/run_emulate_harness.mjs",
+    "scripts/importers/erpnext-runtime.ts",
     "sdks/python/examples/demo-project/order.ts",
     "sdks/python/models/demo/sales.ts",
     "sdks/python/models/run-demo.ts",
@@ -212,6 +220,10 @@
     "tools/norn-ts/profile/norn-units.d.ts",
     "tools/norn-ts/templates/starter/src/product.ts",
     "tools/norn-ts/test-policy.ts",
+    "verification/exact-arith-v1/compare-exact-sum-ir.ts",
+    "verification/ontology/scripts/build-company-commerce-pack.ts",
+    "verification/ontology/scripts/semantic-check.ts",
+    "verification/ontology/scripts/validate-semantics.ts",
     "verification/quantity-ledger/book.ts"
   ]
 }

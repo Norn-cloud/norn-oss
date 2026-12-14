@@ -8,7 +8,7 @@
   "projectionMethod": "reviewed_static_v0",
   "reproductionChecker": "crates/norn-skeleton-guard/src/json_kinds/ontology.rs",
   "semanticDifferential": {
-    "checker": "verification/ontology/scripts/validate_semantics.py",
+    "checker": "verification/ontology/scripts/validate-semantics.ts",
     "fixture": "verification/ontology/fixtures/registry-conformance-v0.json",
     "toolLock": "verification/ontology/tools/requirements.lock",
     "owlProfile": "OWL 2 RL via owlrl 7.6.2",

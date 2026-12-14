@@ -3,7 +3,7 @@
 The unmodified OSI 0.1.1 schema is acquired at runtime from Apache Ossie,
 commit `faf581054dcf7964d5fe0ceae7d6f415c8ce32a5`. Its source and exact SHA256
 are in `scripts/importers/erpnext-runtime.lock.json`. Acquire it outside the
-checkout with `python3 scripts/importers/erpnext_runtime.py --output EXTERNAL_SCRATCH --interop-only`
+checkout with `bun scripts/importers/erpnext-runtime.ts --output EXTERNAL_SCRATCH --interop-only`
 and set `NORN_UPSTREAM_FIXTURE_DIR=EXTERNAL_SCRATCH` before running the
 `norn-checker` `metric_interchange` tests. Missing, altered or in-tree input fails.
 

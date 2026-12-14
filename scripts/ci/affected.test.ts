@@ -40,8 +40,11 @@ import {
   lockDrift,
   runMoonCrates,
 } from "./moon-crates.ts"
+import { acquireInterop, type InteropPin } from "../importers/erpnext-runtime.ts"
 import {
   Effect,
+  Result,
+  ScriptError,
   chmodSync,
   copyFileSync,
   currentEnv,
@@ -1808,18 +1811,140 @@ if (e.FAIL) process.exit(Number(e.FAIL))
     })
   })
 
+  test("interop overlaps downloads and checks cached and extracted bytes", () => {
+    const buildStoredZip = (name: string, payload: Uint8Array): Uint8Array => {
+      const nameBytes = new TextEncoder().encode(name)
+      const localHeader = new Uint8Array(30 + nameBytes.length + payload.length)
+      const lv = new DataView(localHeader.buffer)
+      lv.setUint32(0, 0x04034b50, true)
+      lv.setUint16(4, 20, true)
+      lv.setUint32(18, payload.length, true)
+      lv.setUint32(22, payload.length, true)
+      lv.setUint16(26, nameBytes.length, true)
+      localHeader.set(nameBytes, 30)
+      localHeader.set(payload, 30 + nameBytes.length)
+
+      const cdHeader = new Uint8Array(46 + nameBytes.length)
+      const cv = new DataView(cdHeader.buffer)
+      cv.setUint32(0, 0x02014b50, true)
+      cv.setUint16(4, 20, true)
+      cv.setUint16(6, 20, true)
+      cv.setUint32(20, payload.length, true)
+      cv.setUint32(24, payload.length, true)
+      cv.setUint16(28, nameBytes.length, true)
+      cdHeader.set(nameBytes, 46)
+
+      const eocd = new Uint8Array(22)
+      const ev = new DataView(eocd.buffer)
+      ev.setUint32(0, 0x06054b50, true)
+      ev.setUint16(8, 1, true)
+      ev.setUint16(10, 1, true)
+      ev.setUint32(12, cdHeader.length, true)
+      ev.setUint32(16, localHeader.length, true)
+
+      const out = new Uint8Array(localHeader.length + cdHeader.length + eocd.length)
+      out.set(localHeader, 0)
+      out.set(cdHeader, localHeader.length)
+      out.set(eocd, localHeader.length + cdHeader.length)
+      return out
+    }
+
+    const scriptsMoon = Bun.YAML.parse(readFileSync(join(REPO, "scripts/moon.yml"), "utf8")) as {
+      tasks: Record<string, { deps?: string[]; command?: string; options?: { cache?: boolean } }>
+    }
+    expect(scriptsMoon.tasks.fixtures?.deps).toContain("~:interop-fixtures")
+    expect(scriptsMoon.tasks.fixtures?.command).toBe("bun scripts/ci/fixtures.ts --core-only")
+    expect(scriptsMoon.tasks["interop-fixtures"]?.options?.cache).toBe(false)
+
+    const fixtureBytes = new TextEncoder().encode("fixture")
+    const schemaBytes = new TextEncoder().encode("schema")
+    const zipBytes = buildStoredZip("member", fixtureBytes)
+    const data: Record<string, Uint8Array> = { "one.ttl": schemaBytes, "two.zip": zipBytes }
+    const members: Record<string, string> = { member: sha256Bytes(fixtureBytes) }
+    const pins: Record<string, InteropPin> = {
+      "one.ttl": { url: "one.ttl", sha256: sha256Bytes(schemaBytes) },
+      "two.zip": { url: "two.zip", sha256: sha256Bytes(zipBytes), extractTo: "corpus", members },
+    }
+
+    const tmp = mkdtempSync(join("/tmp", "wf-interop-unit-"))
+    const repo = join(tmp, "repo")
+    const lock = join(repo, "scripts/importers/erpnext-runtime.lock.json")
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, JSON.stringify({ interop: pins }), "utf8")
+    const cache = join(tmp, "cache")
+    const env = { NORN_INTEROP_CACHE: cache }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const concurrentFetch = (name: string, accept: string) =>
+      Effect.gen(function* () {
+        expect(accept === "text/turtle").toBe(name.endsWith(".ttl"))
+        inFlight += 1
+        if (inFlight > maxInFlight) maxInFlight = inFlight
+        yield* Effect.sleep("20 millis")
+        inFlight -= 1
+        const payload = data[name]
+        if (!payload) {
+          return yield* Effect.fail(new ScriptError({ message: `missing mock pin ${name}` }))
+        }
+        return payload
+      })
+
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        yield* acquireInterop(tmp, { root: repo, env, fetchFn: concurrentFetch })
+        expect(maxInFlight).toBe(2)
+        expect(new TextDecoder().decode(readFileSync(join(tmp, "corpus/member")))).toBe("fixture")
+
+        const unexpectedFetch = () =>
+          Effect.fail(new ScriptError({ message: "unexpected download" }))
+        yield* acquireInterop(tmp, { root: repo, env, fetchFn: unexpectedFetch })
+
+        members.member = "0".repeat(64)
+        writeFileSync(lock, JSON.stringify({ interop: pins }), "utf8")
+        const memberMismatch = yield* Effect.result(
+          acquireInterop(tmp, { root: repo, env, fetchFn: unexpectedFetch }),
+        )
+        expect(Result.isFailure(memberMismatch)).toBe(true)
+        if (Result.isFailure(memberMismatch)) {
+          expect(memberMismatch.failure._tag).toBe("ScriptError")
+          if (memberMismatch.failure._tag === "ScriptError") {
+            expect(memberMismatch.failure.message).toContain("member digest mismatch")
+          }
+        }
+
+        writeFileSync(join(cache, "one.ttl"), "corrupt", "utf8")
+        const wrongFetch = () => Effect.succeed(new TextEncoder().encode("wrong"))
+        const interopMismatch = yield* Effect.result(
+          acquireInterop(tmp, { root: repo, env, fetchFn: wrongFetch }),
+        )
+        expect(Result.isFailure(interopMismatch)).toBe(true)
+        if (Result.isFailure(interopMismatch)) {
+          expect(interopMismatch.failure._tag).toBe("ScriptError")
+          if (interopMismatch.failure._tag === "ScriptError") {
+            expect(interopMismatch.failure.message).toContain("interop digest mismatch")
+          }
+        }
+        expect(new TextDecoder().decode(readFileSync(join(tmp, "one.ttl")))).toBe("schema")
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            rmSync(tmp, { recursive: true, force: true })
+          }),
+        ),
+      ),
+    )
+  })
+
   test("native consumers validate private fixtures before running", () => {
     withTempDirSync("wf-interop-", tmp => {
       const root = join(tmp, "workspace")
-      copyScriptTree(root, ["scripts/ci/task-env.ts", "scripts/ci/rust-nextest.ts", "scripts/ci/features.ts"])
-      const tsImporter = join(REPO, "scripts/importers/erpnext-runtime.ts")
-      const pyImporter = join(REPO, "scripts/importers/erpnext_runtime.py")
-      if (existsSync(tsImporter)) {
-        copyScriptTree(root, ["scripts/importers/erpnext-runtime.ts"])
-      } else {
-        mkdirSync(join(root, "scripts/importers"), { recursive: true })
-        copyFileSync(pyImporter, join(root, "scripts/importers/erpnext_runtime.py"))
-      }
+      copyScriptTree(root, [
+        "scripts/ci/task-env.ts",
+        "scripts/ci/rust-nextest.ts",
+        "scripts/ci/features.ts",
+        "scripts/importers/erpnext-runtime.ts",
+      ])
       writeFile(root, "scripts/ci/affected.ts", 'process.stdout.write("--workspace\\n")\n')
       const bin = join(root, "bin")
       makeStub(

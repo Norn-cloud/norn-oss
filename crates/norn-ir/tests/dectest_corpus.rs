@@ -31,7 +31,7 @@ const FILES: [&str; 8] = [
 fn corpus() -> PathBuf {
     let root = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR")
         .map(PathBuf::from)
-        .expect("NORN_UPSTREAM_FIXTURE_DIR is unset: this test reads the checksum-pinned dectest files fetched outside the tree. Run `python3 scripts/importers/erpnext_runtime.py --output EXTERNAL_SCRATCH --interop-only` and set NORN_UPSTREAM_FIXTURE_DIR to that directory");
+        .expect("NORN_UPSTREAM_FIXTURE_DIR is unset: this test reads the checksum-pinned dectest files fetched outside the tree. Run `bun scripts/importers/erpnext-runtime.ts --output EXTERNAL_SCRATCH --interop-only` and set NORN_UPSTREAM_FIXTURE_DIR to that directory");
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
