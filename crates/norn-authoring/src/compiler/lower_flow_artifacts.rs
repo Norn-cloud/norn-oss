@@ -20,6 +20,35 @@ impl FlowLowering<'_> {
         format!("{}.entity", self.run_type)
     }
 
+    pub(super) fn retained_binding(schema: &ValueSchema) -> ValueSchema {
+        match schema {
+            ValueSchema::Object(record) => {
+                let mut retained = record.clone();
+                let required: BTreeSet<_> = record.required.iter().collect();
+                for (name, field) in &mut retained.properties {
+                    let member = Self::retained_binding(field);
+                    *field = if required.contains(name) {
+                        member
+                    } else {
+                        member.into_nullable()
+                    };
+                }
+                ValueSchema::Object(retained)
+            }
+            ValueSchema::Array { items, labels } => ValueSchema::Array {
+                items: Box::new(Self::retained_binding(items)),
+                labels: labels.clone(),
+            },
+            ValueSchema::Nullable(inner) => Self::retained_binding(inner).into_nullable(),
+            ValueSchema::String { .. }
+            | ValueSchema::Integer { .. }
+            | ValueSchema::Number { .. }
+            | ValueSchema::Boolean { .. }
+            | ValueSchema::Null { .. }
+            | ValueSchema::JsonValue { .. } => schema.clone(),
+        }
+    }
+
     fn slots_schema(&self) -> ObjectSchema {
         let mut ordered = Vec::new();
         let mut optional = Vec::new();
@@ -27,7 +56,7 @@ impl FlowLowering<'_> {
             let mut b_ordered = Vec::with_capacity(self.binding_order.len());
             for name in &self.binding_order {
                 if let Some(schema) = self.binding_schemas.get(name) {
-                    b_ordered.push((name.clone(), schema.clone()));
+                    b_ordered.push((name.clone(), Self::retained_binding(schema)));
                 }
             }
             ordered.push((

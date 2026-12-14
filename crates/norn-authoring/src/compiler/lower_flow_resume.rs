@@ -444,6 +444,17 @@ impl FlowLowering<'_> {
         }
         let state = format!("failed_{}", snake_case_tag(tag));
         let value = match &failure {
+            Binding::Zen {
+                zen,
+                schema: ValueSchema::Object(record),
+                ..
+            } => Expr::Record(
+                record
+                    .property_order
+                    .iter()
+                    .map(|name| (name.clone(), dot_path_expr(&format!("{zen}.{name}"))))
+                    .collect(),
+            ),
             Binding::Zen { zen, .. } => dot_path_expr(zen),
             Binding::Inline { inline, scope, .. } => match Self::expand_flow_expr(inline, scope) {
                 Ok(r) => r,
@@ -455,7 +466,10 @@ impl FlowLowering<'_> {
         };
         let merged = self.merge_optional_schema(
             self.uncaught.clone(),
-            failure.schema().clone(),
+            match &failure {
+                Binding::Zen { schema, .. } => Self::retained_binding(schema),
+                Binding::Inline { schema, .. } => schema.clone(),
+            },
             at,
             "uncaught failure",
         )?;
