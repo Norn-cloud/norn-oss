@@ -1,5 +1,5 @@
-//! Ordered-fold oracle replay (`fold-fifo-oracle.json` 1008 histories,
-//! `fold-average-oracle.json` 648 histories, transfers, returns, capacity),
+//! Ordered-fold oracle replay (independent generated 1008 FIFO histories,
+//! 648 moving-average histories, transfers, returns, capacity),
 //! independent signed-integer scaled/rescale oracles, sticky shared fuel,
 //! excess-precision & scaled-profile bypass refusals, and bundle-aware tzdb.
 
@@ -95,10 +95,6 @@ fn pj(s: &str) -> Res<Json> { Ok(serde_json::from_str(s)?) }
 #[rustfmt::skip]
 fn jg<'a>(v: &'a Json, k: &str) -> Res<&'a Json> { v.get(k).ok_or_else(|| format!("missing `{k}`").into()) }
 #[rustfmt::skip]
-fn js<'a>(v: &'a Json, k: &str) -> Res<&'a str> { jg(v, k)?.as_str().ok_or_else(|| format!("non-str `{k}`").into()) }
-#[rustfmt::skip]
-fn ji(v: &Json, k: &str) -> Res<i64> { Ok(js(v, k)?.parse()?) }
-#[rustfmt::skip]
 fn emp_list() -> CoreProgram { build(|b| b.e(lty(rty(&[("id", txt())]), 1), Op::List { items: Vec::new() })) }
 #[rustfmt::skip]
 fn enode(id: &str, exprs: Vec<(&str, CoreProgram)>) -> JdmNode {
@@ -123,8 +119,7 @@ fn mk_rule(id: &str, ct: RuleContractV2, ins: &Json, outs: &Json, g: JdmGraph) -
 }
 #[rustfmt::skip]
 fn fold_rule(id: &str, it: &Json, st: &Json, st_ty: CT, arith: FoldArithmetic, step_exprs: Vec<(&str, CoreProgram)>, check_fifo: bool) -> Res<(RuleRoot, BTreeMap<String, RuleRoot>)> {
-    let ev = pj(r#"{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"],"additionalProperties":false}"#)?;
-    let rec = pj(r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#)?;
+    let (ev, rec) = (pj(r#"{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"],"additionalProperties":false}"#)?, pj(r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#)?);
     let sl = json!({"type":"object","properties":{"items":{"type":"array","items":it},"initial":st},"required":["items","initial"],"additionalProperties":false});
     let r_in = json!({"type":"object","properties":{"slice":sl,"event":ev},"required":["slice","event"],"additionalProperties":false});
     let c_it = json!({"type":"object","properties":{"actionId":{"type":"string"},"state":st},"required":["actionId","state"],"additionalProperties":false});
@@ -133,27 +128,18 @@ fn fold_rule(id: &str, it: &Json, st: &Json, st_ty: CT, arith: FoldArithmetic, s
     let fnode = JdmNode::DecisionNode { id: "fold".into(), name: "fold".into(), position: None, content: JdmSubDecisionContent { key: "oracle.step".into(), input_field: Some("slice.items".into()), output_path: Some("result".into()), execution_mode: None, pass_through: Some(true), ordered_fold: Some(ofold) } };
     let (mut cb, mut params) = (F::new(), IdxVec::new());
     params.push(Param { name: "result".into(), ty: st_ty.clone() })?;
-    let res = cb.e(st_ty.clone(), Op::Param { param: ParamId::from_raw(0) });
-    let aid = cb.t("result");
+    let (res, aid) = (cb.e(st_ty.clone(), Op::Param { param: ParamId::from_raw(0) }), cb.t("result"));
     let CT::Record { members } = &st_ty else { return Err("expected record accumulator".into()) };
     let projection = members.iter().map(|(key, ty)| (key.as_str(), build(|b| b.r(ty.clone(), "input", key)))).collect();
     let step_graph = graph_of(vec![enode("s0", step_exprs), enode("project", projection)]);
     let cty = rty(&[("actionId", txt()), ("state", st_ty)]);
-    let crec = cb.rec(cty.clone(), &[("actionId", aid), ("state", res)]);
-    let clty = lty(cty, 1);
-    let clist = cb.e(clty.clone(), Op::List { items: vec![crec] });
-    let cfin = if check_fifo {
-        let (id0, rd, z) = (cb.rh(d0(), "slice", "initial", "demand"), cb.f(d0(), res, "demand"), cb.d("0"));
-        let (g1, g2) = (cb.b(BO::Gt, id0, z), cb.b(BO::Eq, rd, z));
-        let ok = cb.b(BO::And, g1, g2);
-        let tr = cb.trap(clty.clone());
-        cb.ite(clty, ok, pure(clist), tr)
-    } else { clist };
+    let (crec, list_ty) = (cb.rec(cty.clone(), &[("actionId", aid), ("state", res)]), lty(cty, 1));
+    let clist = cb.e(list_ty.clone(), Op::List { items: vec![crec] });
+    let cfin = if check_fifo { let (id0, rd, z) = (cb.rh(d0(), "slice", "initial", "demand"), cb.f(d0(), res, "demand"), cb.d("0")); let (g1, g2) = (cb.b(BO::Gt, id0, z), cb.b(BO::Eq, rd, z)); let (ok, tr) = (cb.b(BO::And, g1, g2), cb.trap(list_ty.clone())); cb.ite(list_ty, ok, pure(clist), tr) } else { clist };
     let cmd_p = CoreProgram { params, tables: IdxVec::new(), body: Block { lets: cb.l, result: cfin } };
     let root = mk_rule(id, RuleContractV2::Decide, &r_in, &r_out, graph_of(vec![fnode, enode("emit", vec![("facts", emp_list()), ("commands", cmd_p), ("timers", emp_list())])]))?;
     let s_in = json!({"type":"object","properties":{"accumulator":st,"item":it,"index":{"type":"integer"}},"required":["accumulator","item","index"],"additionalProperties":false});
-    let step = mk_rule("oracle.step", RuleContractV2::SubDecision, &s_in, st, step_graph)?;
-    Ok((root, BTreeMap::from([("oracle.step".into(), step)])))
+    Ok((root, BTreeMap::from([("oracle.step".into(), mk_rule("oracle.step", RuleContractV2::SubDecision, &s_in, st, step_graph)?)])))
 }
 #[rustfmt::skip]
 fn fifo_decision() -> Res<AdmittedDecision> {
@@ -183,32 +169,22 @@ fn average_decision() -> Res<AdmittedDecision> {
     let cost = build(|b| {
         let (kind, iq, iv, aq, av, pr) = (b.r(txt(), "item", "kind"), b.r(d0(), "item", "quantity"), b.r(d0(), "item", "value"), b.r(d0(), "accumulator", "quantity"), b.r(d0(), "accumulator", "value"), b.r(iss_ty(), "$", "prior"));
         let (is_r, is_ret) = (b.eq_t(kind, "receipt"), b.eq_t(kind, "return"));
-        let rb = b.sub(|s| { let (pq, pv, prq, prv) = (s.f(d0(), pr, "quantity"), s.f(d0(), pr, "value"), s.f(d0(), pr, "rq"), s.f(d0(), pr, "rv")); let (rem_q, rem_v) = (s.s(SO::Subtract, pq, prq), s.s(SO::Subtract, pv, prv)); let full = s.b(BO::Eq, iq, rem_q); let rd = s.sub(|d| { let p = d.s(SO::Multiply, iq, pv); d.s(SO::Divide, p, pq) }); let raw = s.ite(d0(), full, pure(rem_v), rd); let cap = s.b(BO::Gt, raw, rem_v); s.ite(d0(), cap, pure(rem_v), pure(raw)) });
-        let db = b.sub(|s| { let full = s.b(BO::Eq, iq, aq); let od = s.sub(|d| { let p = d.s(SO::Multiply, iq, av); d.s(SO::Divide, p, aq) }); s.ite(d0(), full, pure(av), od) });
+        let rb = b.sub(|s| { let (pq, pv, prq, prv) = (s.f(d0(), pr, "quantity"), s.f(d0(), pr, "value"), s.f(d0(), pr, "rq"), s.f(d0(), pr, "rv")); let (rem_q, rem_v) = (s.s(SO::Subtract, pq, prq), s.s(SO::Subtract, pv, prv)); let (full, rd) = (s.b(BO::Eq, iq, rem_q), s.sub(|d| { let p = d.s(SO::Multiply, iq, pv); d.s(SO::Divide, p, pq) })); let raw = s.ite(d0(), full, pure(rem_v), rd); let cap = s.b(BO::Gt, raw, rem_v); s.ite(d0(), cap, pure(rem_v), pure(raw)) });
+        let db = b.sub(|s| { let (full, od) = (s.b(BO::Eq, iq, aq), s.sub(|d| { let p = d.s(SO::Multiply, iq, av); d.s(SO::Divide, p, aq) })); s.ite(d0(), full, pure(av), od) });
         let non_r = b.sub(|s| s.ite(d0(), is_ret, rb, db));
         b.ite(d0(), is_r, pure(iv), non_r)
     });
     let qty = build(|b| {
         let (kind, iq, iv, exp, aq, pr, dp, c, z) = (b.r(txt(), "item", "kind"), b.r(d0(), "item", "quantity"), b.r(d0(), "item", "value"), b.r(CT::Option { inner: Box::new(d0()) }, "item", "expected"), b.r(d0(), "accumulator", "quantity"), b.r(iss_ty(), "$", "prior"), b.r(CT::Bool, "$", "dup"), b.r(d0(), "$", "cost"), b.d("0"));
         let (is_r, is_ret, is_d, is_t) = (b.eq_t(kind, "receipt"), b.eq_t(kind, "return"), b.eq_t(kind, "delivery"), b.eq_t(kind, "transfer"));
-        let is_out = b.b(BO::Or, is_d, is_t);
-        let (pos_q, rcpt_ok) = (b.b(BO::Gt, iq, z), b.b(BO::Ge, iv, z));
-        let (pq, prq) = (b.f(d0(), pr, "quantity"), b.f(d0(), pr, "rq"));
+        let (is_out, pos_q, rcpt_ok, pq, prq) = (b.b(BO::Or, is_d, is_t), b.b(BO::Gt, iq, z), b.b(BO::Ge, iv, z), b.f(d0(), pr, "quantity"), b.f(d0(), pr, "rq"));
         let rem_q = b.s(SO::Subtract, pq, prq);
-        let ret_ok = b.b(BO::Le, iq, rem_q);
-        let ndup = b.e(CT::Bool, Op::Un { fun: UnOp::Not, arg: dp });
-        let ole = b.b(BO::Le, iq, aq);
+        let (ret_ok, ndup, ole) = (b.b(BO::Le, iq, rem_q), b.e(CT::Bool, Op::Un { fun: UnOp::Not, arg: dp }), b.b(BO::Le, iq, aq));
         let out_ok = b.b(BO::And, ole, ndup);
         let n_ok = b.ite(CT::Bool, is_ret, pure(ret_ok), pure(out_ok));
-        let b_ok = b.ite(CT::Bool, is_r, pure(rcpt_ok), pure(n_ok));
-        let has_e = b.e(CT::Bool, Op::Un { fun: UnOp::IsSome, arg: exp });
-        let eb = b.sub(|s| { let ev = s.e(d0(), Op::Unwrap { value: exp }); s.b(BO::Eq, c, ev) });
-        let tr_c = b.e(CT::Bool, Op::Const { value: Literal::Bool(true) });
-        let e_ok = b.ite(CT::Bool, has_e, eb, pure(tr_c));
-        let v1 = b.b(BO::And, pos_q, b_ok);
-        let valid = b.b(BO::And, v1, e_ok);
-        let tb = b.sub(|s| { let (sq, addq) = (s.s(SO::Subtract, aq, iq), s.s(SO::Add, aq, iq)); s.ite(d0(), is_out, pure(sq), pure(addq)) });
-        let trap = b.trap(d0());
+        let (b_ok, has_e, eb, tr_c) = (b.ite(CT::Bool, is_r, pure(rcpt_ok), pure(n_ok)), b.e(CT::Bool, Op::Un { fun: UnOp::IsSome, arg: exp }), b.sub(|s| { let ev = s.e(d0(), Op::Unwrap { value: exp }); s.b(BO::Eq, c, ev) }), b.e(CT::Bool, Op::Const { value: Literal::Bool(true) }));
+        let (e_ok, v1) = (b.ite(CT::Bool, has_e, eb, pure(tr_c)), b.b(BO::And, pos_q, b_ok));
+        let (valid, tb, trap) = (b.b(BO::And, v1, e_ok), b.sub(|s| { let (sq, addq) = (s.s(SO::Subtract, aq, iq), s.s(SO::Add, aq, iq)); s.ite(d0(), is_out, pure(sq), pure(addq)) }), b.trap(d0()));
         b.ite(d0(), valid, tb, trap)
     });
     let val = build(|b| { let (kind, av, c) = (b.r(txt(), "item", "kind"), b.r(d0(), "accumulator", "value"), b.r(d0(), "$", "cost")); let (d1, d2) = (b.eq_t(kind, "delivery"), b.eq_t(kind, "transfer")); let out = b.b(BO::Or, d1, d2); let (sv, adv) = (b.s(SO::Subtract, av, c), b.s(SO::Add, av, c)); b.ite(d0(), out, pure(sv), pure(adv)) });
@@ -216,14 +192,8 @@ fn average_decision() -> Res<AdmittedDecision> {
     let issues = build(|b| {
         let (list, kind, ev, rf, iq, c, z) = (b.r(is.clone(), "accumulator", "issues"), b.r(txt(), "item", "kind"), b.r(txt(), "item", "eventId"), b.r(txt(), "item", "reference"), b.r(d0(), "item", "quantity"), b.r(d0(), "$", "cost"), b.d("0"));
         let (is_d, is_t, is_r) = (b.eq_t(kind, "delivery"), b.eq_t(kind, "transfer"), b.eq_t(kind, "return"));
-        let is_out = b.b(BO::Or, is_d, is_t);
-        let ob = b.sub(|s| { let rq = s.ite(d0(), is_t, pure(z), pure(iq)); let rec = s.rec(iss_ty(), &[("id", ev), ("quantity", rq), ("rq", z), ("rv", z), ("value", c)]); s.push1(is.clone(), list, rec) });
-        let rb = b.sub(|s| {
-            let emp = s.e(is.clone(), Op::List { items: Vec::new() });
-            let (acc, elem) = (s.id(), s.id());
-            let step = s.sub(|st| { let eid = st.f(txt(), elem, "id"); let m = st.b(BO::Eq, eid, rf); let ub = st.sub(|u| { let (eq, evv, erq, erv) = (u.f(d0(), elem, "quantity"), u.f(d0(), elem, "value"), u.f(d0(), elem, "rq"), u.f(d0(), elem, "rv")); let (nrq, nrv) = (u.s(SO::Add, erq, iq), u.s(SO::Add, erv, c)); u.rec(iss_ty(), &[("id", eid), ("quantity", eq), ("rq", nrq), ("rv", nrv), ("value", evv)]) }); let chosen = st.ite(iss_ty(), m, ub, pure(elem)); st.push1(is.clone(), acc, chosen) });
-            s.e(is.clone(), Op::Fold { list, init: emp, acc, elem, step })
-        });
+        let (is_out, ob) = (b.b(BO::Or, is_d, is_t), b.sub(|s| { let rq = s.ite(d0(), is_t, pure(z), pure(iq)); let rec = s.rec(iss_ty(), &[("id", ev), ("quantity", rq), ("rq", z), ("rv", z), ("value", c)]); s.push1(is.clone(), list, rec) }));
+        let rb = b.sub(|s| { let (emp, acc, elem) = (s.e(is.clone(), Op::List { items: Vec::new() }), s.id(), s.id()); let step = s.sub(|st| { let eid = st.f(txt(), elem, "id"); let m = st.b(BO::Eq, eid, rf); let ub = st.sub(|u| { let (eq, evv, erq, erv) = (u.f(d0(), elem, "quantity"), u.f(d0(), elem, "value"), u.f(d0(), elem, "rq"), u.f(d0(), elem, "rv")); let (nrq, nrv) = (u.s(SO::Add, erq, iq), u.s(SO::Add, erv, c)); u.rec(iss_ty(), &[("id", eid), ("quantity", eq), ("rq", nrq), ("rv", nrv), ("value", evv)]) }); let chosen = st.ite(iss_ty(), m, ub, pure(elem)); st.push1(is.clone(), acc, chosen) }); s.e(is.clone(), Op::Fold { list, init: emp, acc, elem, step }) });
         let non_o = b.ite(is.clone(), is_r, rb, pure(list));
         b.ite(is.clone(), is_out, ob, pure(non_o))
     });
@@ -254,34 +224,80 @@ fn ref_bin(op: SO, a: i128, b: i128, scale: u8, mode: R) -> Option<i128> {
     (out.unsigned_abs() <= u128::try_from(MAX_MANTISSA).ok()?).then_some(out)
 }
 
+type Layer = (&'static str, i64, i64);
+#[rustfmt::skip]
+struct FifoCase { receipts: Vec<Layer>, deliveries: Vec<i64>, layers: Vec<Layer>, allocs: Vec<Layer> }
+#[rustfmt::skip]
+struct AvgStep { id: String, kind: &'static str, qty: i64, val: i64, reference: &'static str, bal_qty: i64, bal_val: i64, alloc_val: i64 }
+#[rustfmt::skip]
+fn ref_half_away(lhs: i64, rhs: i64, den: i64) -> Res<i64> { Ok(i64::try_from(ref_quot(i128::from(lhs).checked_mul(i128::from(rhs)).ok_or("mul")?, i128::from(den), R::HalfAwayFromZero).map_err(|err| format!("{err:?}"))?)?) }
+#[rustfmt::skip]
+fn fifo_oracle_step(layers: &[Layer], demand: i64) -> Res<(Vec<Layer>, Vec<Layer>)> {
+    let (mut rem, mut next, mut allocs) = (demand, Vec::new(), Vec::new());
+    for &(id, qty, val) in layers {
+        let taken = rem.min(qty);
+        let cost = if taken == qty { val } else { ref_half_away(taken, val, qty)? };
+        rem = rem.checked_sub(taken).ok_or("rem")?;
+        if taken < qty { next.push((id, qty.checked_sub(taken).ok_or("q")?, val.checked_sub(cost).ok_or("v")?)); }
+        if taken > 0 { allocs.push((id, taken, cost)); }
+    }
+    (rem == 0).then_some((next, allocs)).ok_or_else(|| "unsatisfied fifo demand".into())
+}
+#[rustfmt::skip]
+fn fifo_oracle_cases() -> Res<Vec<FifoCase>> {
+    let mut out = Vec::with_capacity(1008);
+    for first_q in 1_i64..=3 { for second_q in 1_i64..=3 { for first_v in 0_i64..=3 { for second_v in 0_i64..=3 {
+        let (total, init) = (first_q.checked_add(second_q).ok_or("tot")?, vec![("a", first_q, first_v), ("b", second_q, second_v)]);
+        for ship in 1_i64..=total {
+            let (after_ship, ship_allocs) = fifo_oracle_step(&init, ship)?;
+            out.push(FifoCase { receipts: init.clone(), deliveries: vec![ship], layers: after_ship.clone(), allocs: ship_allocs });
+            if ship < total { let fin = total.checked_sub(ship).ok_or("fin")?; let (after_fin, fin_allocs) = fifo_oracle_step(&after_ship, fin)?; out.push(FifoCase { receipts: init.clone(), deliveries: vec![ship, fin], layers: after_fin, allocs: fin_allocs }); }
+        }
+    } } } }
+    Ok(out)
+}
+#[rustfmt::skip]
+fn average_oracle_cases() -> Res<Vec<Vec<AvgStep>>> {
+    let mut out = Vec::with_capacity(648);
+    for first_q in 1_i64..=8 { for first_v in 0_i64..=8 { for second_v in 0_i64..=8 {
+        let mut evs = vec![("a".into(), "receipt", first_q, first_v, ""), ("b".into(), "receipt", 2, second_v, ""), ("d".into(), "delivery", first_q, 0, ""), ("reprice".into(), "receipt", 1, 3, "")];
+        for idx in 0..first_q { evs.push((format!("r{idx}"), "return", 1, 0, "d")); }
+        evs.push(("final".into(), "delivery", first_q.checked_add(3).ok_or("fq")?, 0, ""));
+        let (mut qty, mut val, mut iss, mut steps) = (0_i64, 0_i64, BTreeMap::<String, (i64, i64, i64, i64)>::new(), Vec::with_capacity(evs.len()));
+        for (id, kind, eq, ev, reference) in evs {
+            let alloc_val = match kind {
+                "receipt" => { qty = qty.checked_add(eq).ok_or("rq")?; val = val.checked_add(ev).ok_or("rv")?; ev }
+                "delivery" => { let c = if eq == qty { val } else { ref_half_away(eq, val, qty)? }; qty = qty.checked_sub(eq).ok_or("dq")?; val = val.checked_sub(c).ok_or("dv")?; iss.insert(id.clone(), (eq, c, 0, 0)); c }
+                "return" => { let &(pq, pv, rq, rv) = iss.get(reference).ok_or("ref")?; let (rem_q, rem_v) = (pq.checked_sub(rq).ok_or("rq")?, pv.checked_sub(rv).ok_or("rv")?); let c = if eq == rem_q { rem_v } else { ref_half_away(eq, pv, pq)? }.min(rem_v); qty = qty.checked_add(eq).ok_or("tq")?; val = val.checked_add(c).ok_or("tv")?; iss.insert(reference.into(), (pq, pv, rq.checked_add(eq).ok_or("nrq")?, rv.checked_add(c).ok_or("nrv")?)); c }
+                _ => return Err("kind".into()),
+            };
+            steps.push(AvgStep { id, kind, qty: eq, val: ev, reference, bal_qty: qty, bal_val: val, alloc_val });
+        }
+        out.push(steps);
+    } } }
+    Ok(out)
+}
+
 #[test]
 #[rustfmt::skip]
 fn fifo_and_average_oracles_replay_through_typed_decision_evaluator() -> Res {
-    let fifo = fifo_decision()?;
-    let fcases: Vec<Json> = serde_json::from_str(include_str!("fixtures/decision/fold-fifo-oracle.json"))?;
+    let (fifo, fcases) = (fifo_decision()?, fifo_oracle_cases()?);
     assert_eq!(fcases.len(), 1008);
     let mk_l = |id: &str, q: i64, v: i64| json!({"id": id, "quantity": q, "value": v});
+    let mk_ls = |xs: &[Layer]| Json::Array(xs.iter().map(|&(id, q, v)| mk_l(id, q, v)).collect());
     let fi = |d: i64| json!({"demand": d, "value": 0, "layers": [], "allocations": []});
-    for c in &fcases {
-        let (mut ls, mut last) = (Vec::new(), None);
-        for e in jg(c, "history")?.as_array().ok_or("hist")? {
-            let q = ji(e, "quantity")?;
-            if js(e, "kind")? == "receipt" { ls.push(mk_l(js(e, "id")?, q, ji(e, "value")?)); } else {
-                let r = run_fold(&fifo, &fi(q), &Json::Array(ls))?;
-                assert_eq!(jg(&r, "demand")?, &json!(0));
-                ls = jg(&r, "layers")?.as_array().ok_or("layers")?.clone();
-                last = Some(r);
-            }
+    for case in &fcases {
+        let (mut ls, mut last) = (case.receipts.iter().map(|&(id, q, v)| mk_l(id, q, v)).collect::<Vec<_>>(), None);
+        for &dq in &case.deliveries {
+            let r = run_fold(&fifo, &fi(dq), &Json::Array(ls))?;
+            assert_eq!(jg(&r, "demand")?, &json!(0));
+            ls = jg(&r, "layers")?.as_array().ok_or("layers")?.clone();
+            last = Some(r);
         }
-        let al = jg(&last.ok_or("del")?, "allocations")?.clone();
-        for (act, field) in [(Json::Array(ls), "layers"), (al, "allocations")] {
-            let exp: Vec<_> = jg(c, field)?.as_array().ok_or("arr")?.iter().map(|l| Ok(mk_l(js(l, "receipt")?, ji(l, "quantity")?, ji(l, "value")?))).collect::<Res<_>>()?;
-            assert_eq!(act, Json::Array(exp));
-        }
+        assert_eq!((Json::Array(ls), jg(&last.ok_or("del")?, "allocations")?.clone()), (mk_ls(&case.layers), mk_ls(&case.allocs)));
     }
     let cp1 = json!([mk_l("a", 2, 20), mk_l("b", 3, 60)]);
-    let mut rev = cp1.as_array().ok_or("arr")?.clone();
-    rev.reverse();
+    let mut rev = cp1.as_array().ok_or("arr")?.clone(); rev.reverse();
     let r_cp1 = run_fold(&fifo, &fi(4), &cp1)?;
     assert_eq!(r_cp1, run_fold(&fifo, &fi(4), &Json::Array(rev))?);
     assert_eq!((jg(&r_cp1, "value")?, jg(&r_cp1, "layers")?), (&json!(60), &json!([mk_l("b", 1, 20)])));
@@ -289,22 +305,15 @@ fn fifo_and_average_oracles_replay_through_typed_decision_evaluator() -> Res {
     let cap = run_fold(&fifo, &fi(7), &json!([mk_l("c2", 5, 5), mk_l("c1", 5, 5)]))?;
     assert_eq!((jg(&cap, "allocations")?, jg(&cap, "layers")?), (&json!([mk_l("c1", 5, 5), mk_l("c2", 2, 2)]), &json!([mk_l("c2", 3, 3)])));
     assert!(run_fold(&fifo, &fi(7), &json!([mk_l("c1", 5, 5), mk_l("c2", -1, 0)])).is_err());
-
-    let avg = average_decision()?;
-    let acases: Vec<Json> = serde_json::from_str(include_str!("fixtures/decision/fold-average-oracle.json"))?;
+    let (avg, acases, ainit) = (average_decision()?, average_oracle_cases()?, json!({"quantity": 0, "value": 0, "allocation": 0, "issues": []}));
     assert_eq!(acases.len(), 648);
-    let ainit = json!({"quantity": 0, "value": 0, "allocation": 0, "issues": []});
     let mv = |i: usize, id: &str, k: &str, q: i64, v: i64, rf: &str, ex: Option<i64>| json!({"id": format!("{i:03}"), "eventId": id, "kind": k, "quantity": q, "value": v, "reference": rf, "expected": ex});
     for hist in &acases {
         let mut items = Vec::new();
-        for (i, st) in hist.as_array().ok_or("steps")?.iter().enumerate() {
-            let e = jg(st, "event")?;
-            let v: i64 = e.get("value").and_then(Json::as_str).unwrap_or("0").parse()?;
-            let rf = e.get("delivery").and_then(Json::as_str).unwrap_or("");
-            items.push(mv(i, js(e, "id")?, js(e, "kind")?, ji(e, "quantity")?, v, rf, None));
+        for (i, st) in hist.iter().enumerate() {
+            items.push(mv(i, &st.id, st.kind, st.qty, st.val, st.reference, None));
             let r = run_fold(&avg, &ainit, &Json::Array(items.clone()))?;
-            let bal = jg(st, "balance")?;
-            assert_eq!((jg(&r, "quantity")?, jg(&r, "value")?, jg(&r, "allocation")?), (&json!(ji(bal, "quantity")?), &json!(ji(bal, "value")?), &json!(ji(jg(st, "allocation")?, "value")?)));
+            assert_eq!((jg(&r, "quantity")?, jg(&r, "value")?, jg(&r, "allocation")?), (&json!(st.bal_qty), &json!(st.bal_val), &json!(st.alloc_val)));
         }
     }
     let tr = run_fold(&avg, &ainit, &json!([mv(0, "r", "receipt", 5, 3, "", None), mv(1, "t", "transfer", 3, 0, "", None)]))?;
@@ -320,21 +329,18 @@ fn fifo_and_average_oracles_replay_through_typed_decision_evaluator() -> Res {
 #[test]
 #[rustfmt::skip]
 fn scaled_arithmetic_rescale_oracle_bypass_fuel_and_tzdb_bundles() -> Res {
-    for scale in 0_u8..=4 {
-        for mode in MODES {
-            let site = PropertyType::Decimal { additivity: PropertyAdditivity::default(), scale: WholeNumber(u64::from(scale)), rounding: Some(mode), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new() };
-            for raw in i8::MIN..=i8::MAX {
-                let d = Dec::new(i128::from(raw), 2).ok_or("d")?;
-                let num: Number = d.to_string().parse()?;
-                let want = if scale >= 2 { Ok(i128::from(raw).saturating_mul(10_i128.pow(u32::from(scale.saturating_sub(2))))) } else { ref_quot(i128::from(raw), 10_i128.pow(u32::from(2_u8.saturating_sub(scale))), mode) };
-                assert_eq!(sres(d, scale, mode).ok().map(Dec::mantissa), want.ok());
-                assert_eq!(rescale_decimal(&site, &num).ok().and_then(|n| Dec::parse(n.as_str())).and_then(|x| scoeff(scale, x).ok()), want.ok());
-            }
+    for scale in 0_u8..=4 { for mode in MODES {
+        let site = PropertyType::Decimal { additivity: PropertyAdditivity::default(), scale: WholeNumber(u64::from(scale)), rounding: Some(mode), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new() };
+        for raw in i8::MIN..=i8::MAX {
+            let d = Dec::new(i128::from(raw), 2).ok_or("d")?;
+            let num: Number = d.to_string().parse()?;
+            let want = if scale >= 2 { Ok(i128::from(raw).saturating_mul(10_i128.pow(u32::from(scale.saturating_sub(2))))) } else { ref_quot(i128::from(raw), 10_i128.pow(u32::from(2_u8.saturating_sub(scale))), mode) };
+            assert_eq!(sres(d, scale, mode).ok().map(Dec::mantissa), want.ok());
+            assert_eq!(rescale_decimal(&site, &num).ok().and_then(|n| Dec::parse(n.as_str())).and_then(|x| scoeff(scale, x).ok()), want.ok());
         }
-    }
-    let big = Dec::new(1_000_000_000_000_000, 2).ok_or("big")?;
+    } }
+    let (big, one) = (Dec::new(1_000_000_000_000_000, 2).ok_or("big")?, Dec::new(1, 0).ok_or("1")?);
     assert_eq!(sbin(SO::Multiply, big, big, 2, R::Refuse)?, Dec::new(10_000_000_000_000_000_000_000_000_000, 2).ok_or("w")?);
-    let one = Dec::new(1, 0).ok_or("1")?;
     for s in [19_u8, 28, u8::MAX] { assert_eq!(sbin(SO::Add, one, one, s, R::Refuse), Err(SR::OutsideDeclaredScale)); assert_eq!(sres(one, s, R::Refuse), Err(SR::OutsideDeclaredScale)); }
     assert_eq!(sbin(SO::Divide, one, Dec::new(0, 0).ok_or("0")?, 2, R::HalfEven), Err(SR::Quotient(QR::ZeroDivisor)));
     assert_eq!(sbin(SO::Divide, one, Dec::new(3, 0).ok_or("3")?, 2, R::Refuse), Err(SR::Quotient(QR::Inexact)));
@@ -350,15 +356,11 @@ fn scaled_arithmetic_rescale_oracle_bypass_fuel_and_tzdb_bundles() -> Res {
         let (Some(da), Some(db)) = (Dec::new(a, scale), Dec::new(b, scale)) else { return };
         assert_eq!(sbin(op, da, db, scale, mode).ok().map(Dec::mantissa), ref_bin(op, a, b, scale, mode));
     }).settings(Settings::new().test_cases(256)).run();
-
     let d2 = dty(2, R::Refuse);
     let nty = rty(&[("inner", rty(&[("x", d2.clone())]))]);
     assert!(to_core_value(&Value::object([("inner", Value::object([("x", Value::Number("1.005".parse()?))]))]), &nty).is_err());
     assert!(scoeff(2, Dec::new(1005, 3).ok_or("x")?).is_err() && scoeff(2, Dec::new(-1005, 3).ok_or("x")?).is_err());
-    let sit = pj(r#"{"type":"object","properties":{"id":{"type":"string"},"n":{"type":"number"}},"required":["id","n"],"additionalProperties":false}"#)?;
-    let sst = pj(r#"{"type":"object","properties":{"total":{"type":"number"}},"required":["total"],"additionalProperties":false}"#)?;
-    let sty = rty(&[("total", d2.clone())]);
-    let (v0, v1) = (ValueId::from_raw(0), ValueId::from_raw(1));
+    let (sit, sst, sty, v0, v1) = (pj(r#"{"type":"object","properties":{"id":{"type":"string"},"n":{"type":"number"}},"required":["id","n"],"additionalProperties":false}"#)?, pj(r#"{"type":"object","properties":{"total":{"type":"number"}},"required":["total"],"additionalProperties":false}"#)?, rty(&[("total", d2.clone())]), ValueId::from_raw(0), ValueId::from_raw(1));
     for (op, ty, code) in [
         (Op::Bin { fun: BO::Mul, lhs: v0, rhs: v1 }, d2.clone(), "decision.fold.unprofiled_arithmetic"),
         (Op::Div { num: v0, den: v1, rounding: R::Refuse, scale: 2 }, d2.clone(), "decision.fold.unprofiled_division"),
@@ -370,39 +372,30 @@ fn scaled_arithmetic_rescale_oracle_bypass_fuel_and_tzdb_bundles() -> Res {
         let (r, s) = fold_rule("oracle.bypass", &sit, &sst, sty.clone(), FoldArithmetic { scale: 2, rounding: R::Refuse }, vec![("total", sp)], false)?;
         assert!(matches!(AdmittedDecision::admit(&r, &s, binding()), Err(AdmissionError::InvalidExpression { code: ref c, .. }) if c == code));
     }
-
     let (r_ok, s_ok) = fold_rule("oracle.scale2", &sit, &sst, sty, FoldArithmetic { scale: 2, rounding: R::Refuse }, vec![("total", build(|b| { let (a, n) = (b.r(d2.clone(), "accumulator", "total"), b.r(d2.clone(), "item", "n")); b.e(d2.clone(), Op::ScaledBinary { fun: SO::Add, lhs: a, rhs: n, scale: 2, rounding: R::Refuse }) }))], false)?;
     let d_s2 = AdmittedDecision::admit(&r_ok, &s_ok, binding())?;
     assert!(run_fold(&d_s2, &json!({"total": 1}), &json!([{"id": "a", "n": 1.005}])).is_err());
     assert!(run_fold(&d_s2, &json!({"total": 1.005}), &json!([])).is_err());
-
-    let fifo = fifo_decision()?;
-    let sl = value(&pj(r#"{"items":[{"id":"a","quantity":1,"value":10},{"id":"b","quantity":1,"value":20}],"initial":{"demand":2,"value":0,"layers":[],"allocations":[]}}"#)?);
-    let ev = Value::object([("kind", Value::from("k"))]);
+    let (fifo, sl, ev) = (fifo_decision()?, value(&pj(r#"{"items":[{"id":"a","quantity":1,"value":10},{"id":"b","quantity":1,"value":20}],"initial":{"demand":2,"value":0,"layers":[],"allocations":[]}}"#)?), Value::object([("kind", Value::from("k"))]));
     let full = run(&fifo, sl.clone(), ev.clone(), EB::new(2_000_000))?;
     assert!(matches!(run(&fifo, sl, ev.clone(), EB::new(full.units_used.saturating_sub(1))), Err(DecisionError::BudgetExhausted { .. })));
     let mut tf = TurnFuel::new(10);
     assert!(tf.charge(11).is_err() && tf.remaining() == 0 && tf.charge(1).is_err());
-
-    let pol_ty = CT::Enum { values: BTreeSet::from(["reject".into(), "earlier".into(), "later".into()]) };
-    let (mut tb, mut params) = (F::new(), IdxVec::new());
+    let (pol_ty, mut tb, mut params) = (CT::Enum { values: BTreeSet::from(["reject".into(), "earlier".into(), "later".into()]) }, F::new(), IdxVec::new());
     let (loc, zn) = (tb.t("2026-12-31T23:30:00"), tb.t("America/Edmonton"));
     params.push(Param { name: "policy".into(), ty: pol_ty.clone() })?;
     let pol = tb.e(pol_ty.clone(), Op::Param { param: ParamId::from_raw(0) });
     let ins = tb.e(CT::Instant, Op::ResolveLocalTimestamp { local: loc, zone: zn, policy: pol });
     let ac = admit_core(CoreProgram { params, tables: IdxVec::new(), body: Block { lets: tb.l, result: ins } }, &CoreEnv { aliases: BTreeMap::new(), budget: 1_000 })?;
-    let vi = ValidatedInputs::new(&ac, vec![CV::Text("reject".into())], BTreeMap::new())?;
-    let (b25, b26) = (TzdbBundle::v2025b(), TzdbBundle::v2026c());
+    let (vi, b25, b26) = (ValidatedInputs::new(&ac, vec![CV::Text("reject".into())], BTreeMap::new())?, TzdbBundle::v2025b(), TzdbBundle::v2026c());
     assert_eq!(evaluate_core_metered_in(&ac, &vi, EB::new(1_000), b25).result?.value(), &Value::from("2027-01-01T06:30:00Z"));
     assert_eq!(evaluate_core_metered_in(&ac, &vi, EB::new(1_000), b26).result?.value(), &Value::from("2027-01-01T05:30:00Z"));
-
     let r_in = pj(r#"{"type":"object","properties":{"slice":{"type":"object","properties":{"policy":{"type":"string","enum":["reject","earlier","later"]}},"required":["policy"],"additionalProperties":false},"event":{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"],"additionalProperties":false}},"required":["slice","event"],"additionalProperties":false}"#)?;
     let r_out = pj(r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},"commands":{"type":"array","items":{"type":"object","properties":{"actionId":{"type":"string"},"starts_at":{"type":"string"}},"required":["actionId","starts_at"],"additionalProperties":false}},"timers":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}},"required":["facts","commands","timers"],"additionalProperties":false}"#)?;
     let tz_cmd = build(|db| { let (dloc, dzn, dpol) = (db.t("2026-12-31T23:30:00"), db.t("America/Edmonton"), db.r(pol_ty, "slice", "policy")); let dins = db.e(CT::Instant, Op::ResolveLocalTimestamp { local: dloc, zone: dzn, policy: dpol }); let daid = db.t("tz"); let dcty = rty(&[("actionId", txt()), ("starts_at", CT::Instant)]); let drec = db.rec(dcty.clone(), &[("actionId", daid), ("starts_at", dins)]); db.e(lty(dcty, 1), Op::List { items: vec![drec] }) });
     let tz_r = mk_rule("oracle.tz", RuleContractV2::Decide, &r_in, &r_out, graph_of(vec![enode("x", vec![("facts", emp_list()), ("commands", tz_cmd), ("timers", emp_list())])]))?;
     for (bundle, wrong, want) in [(b25, b26, "2027-01-01T06:30:00Z"), (b26, b25, "2027-01-01T05:30:00Z")] {
-        let d = AdmittedDecision::admit_in(&tz_r, &BTreeMap::new(), binding(), bundle)?;
-        let count = AdmittedDecision::compiled_count();
+        let (d, count) = (AdmittedDecision::admit_in(&tz_r, &BTreeMap::new(), binding(), bundle)?, AdmittedDecision::compiled_count());
         let d2 = AdmittedDecision::admit_in(&tz_r, &BTreeMap::new(), binding(), bundle)?;
         assert_eq!((d2.tzdb_sha256(), AdmittedDecision::compiled_count()), (d.tzdb_sha256(), count));
         let (vsl, vev) = (d.validate_slice(Value::object([("policy", Value::from("reject"))]))?, d.type_event(ev.clone())?);

@@ -328,7 +328,7 @@ Fuel is shared by selection, initial, sorting, helper graphs and value copies.
         },
         Clause {
             id: "FOLD-ORACLES",
-            description: r"The unchanged reference fixtures retain 1,008 FIFO histories and
+            description: r"Independent generated Rust oracles retain 1,008 FIFO histories and
 648 moving-average histories; every average prefix checks allocation and
 balance, including repricing, capped partial returns and final residuals.
 Integer millionths use scale zero and half-away-from-zero division. CP1 checks
@@ -338,14 +338,13 @@ Transfer correspondence retains 147 average and 245 cross-layer FIFO histories,
 paired value conservation, nonreturnable transfer identities and dependent
 reversal order. Declared guards compare live allocation cost/receipt identities
 before admitting a replay with removed originals. These are pure derivation
-fixtures; they do not implement application posting, a journal, authorization or
+oracles; they do not implement application posting, a journal, authorization or
 atomic multi-partition effects. Those remain the admitted effect bridge's work.
 Values outside the core exact decimal range are refusal vectors, including the
 retired u128-maximum examples; no wider numeric parity is claimed.
 ",
             evidence: &[
-                "crates/norn-expr/tests/fixtures/decision/fold-fifo-oracle.json",
-                "crates/norn-expr/tests/fixtures/decision/fold-average-oracle.json",
+                "crates/norn-expr/tests/ordered_fold_oracles.rs",
                 "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
                 "crates/norn-expr/tests/decision/evaluate.rs",
             ],
