@@ -1,6 +1,13 @@
 # norn-cli
 
-Native `norn` CLI for compiling, checking, formatting and running typed definitions. See the [quickstart](../../QUICK_START.md), `norn --help` and the [pinned CLI contract](cli.contract.json).
+Native `norn` CLI for compiling (`@norn/authoring` and `@norn/authoring/v2` typed Core), checking, verifying, testing, serving local/self-hosted cells, and managing packs. See [QUICK_START.md](../../QUICK_START.md), `norn --help`, and the [pinned CLI contract](cli.contract.json).
+
+## Key workflows
+
+- **Author & check:** `norn check --source <path> [--org <org> --env <env>] [--foundation|--base <pack>] [--prove] [--lockfile FILE]`, `norn compile <path> [--out FILE] [--client-out FILE]`, `norn fmt`, `norn i18n`.
+- **Verify & explain:** `norn test --source <path> <scenarios>` (or `--explore <target>`), `norn explain <kind> [id]`, `norn verify smt|quint`.
+- **Packs & cells:** `norn add <pack> --from <repo>`, `norn pack diff|update <pack>`, `norn dev`, `norn serve`, `norn perform`, `norn apply`, `norn cell plan|apply|backup|restore|verify-proof`.
+- **Agent surfaces:** `norn mcp [--explore]` (bounded read-only stdio MCP), `norn mount` (typed `nornfs` stubs), `norn capabilities`, `norn remote`.
 
 ## Compare evidence offline
 

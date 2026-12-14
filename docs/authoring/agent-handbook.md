@@ -1,23 +1,17 @@
-# Checked TypeScript recipes
+# Authoring handbook
 
-See [authoring declarations](../../tools/norn-ts/profile/norn-authoring.d.ts) for the API.
-Each recipe is a TypeScript file that `init.test.ts` compiles and admits through the Rust checker.
+Check: `norn check --source <path> --org <org> --env <env> [--foundation]`.
 
-## Typed actions and access
+## Typed Core (`@norn/authoring/v2`)
 
-[Vendor bills](../../tools/norn-ts/fixtures/handbook/actions/recipe.ts) declare types, a law,
-lifecycle actions and access rules.
+[API](../../tools/norn-ts/src/v2/index.ts), [guide](../../crates/norn-authoring/README.md):
+- [Commerce](../../fixtures/authoring_v2/commerce/commerce.ts): objects, ledgers, access.
+- [Late fee](../../tools/norn-ts/templates/agent-v2/accepted.ts): Core rule (`norn-core/1`).
 
-## Decision rules
+## `@norn/authoring`
 
-[Order tiers](../../tools/norn-ts/fixtures/handbook/decisions/recipe.ts) classify an input with
-a pure decision.
-
-## Flows
-
-[Payment capture](../../tools/norn-ts/fixtures/handbook/flow.source.ts) performs typed functions
-inside an Effect flow.
-
-## Questions
-
-[Weekly spend](../../tools/norn-ts/fixtures/handbook/question.ts) measures approved bills by week.
+[API](../../tools/norn-ts/profile/norn-authoring.d.ts):
+[Bills](../../tools/norn-ts/fixtures/handbook/actions/recipe.ts),
+[Tiers](../../tools/norn-ts/fixtures/handbook/decisions/recipe.ts),
+[Capture](../../tools/norn-ts/fixtures/handbook/flow.source.ts),
+[Spend](../../tools/norn-ts/fixtures/handbook/question.ts).

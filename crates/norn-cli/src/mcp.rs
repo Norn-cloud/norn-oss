@@ -180,7 +180,7 @@ fn exploring_session_for(root: &Path) -> Result<Session, String> {
     tools.extend(crate::explore_mcp::tools()?);
     Session::new(tools, &root.to_string_lossy())
         .map_err(|error| error.explanation)
-        .map(|session| session.with_instructions(crate::mcp_tools::MCP_INSTRUCTIONS))
+        .map(|session| session.with_instructions(crate::mcp_tools::MCP_EXPLORE_INSTRUCTIONS))
 }
 
 pub(super) fn serve(explore: bool) -> Result<(String, bool), String> {

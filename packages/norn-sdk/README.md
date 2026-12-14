@@ -13,7 +13,7 @@ bundlers such as Vite and esbuild. Regenerate its wire contract with
 
 ## Client
 
-`norn codegen --ts <artifacts> [--base <artifacts>] --out FILE` emits a types-only
+`norn-ts codegen --ts <artifacts> [--base <artifacts>] --out FILE` emits a types-only
 declaration for an admitted definition set. Use its `NornDefinitions` interface
 with `createNornClient<NornDefinitions>({ baseUrl, scope, definitionsVersion })`
 for typed action inputs and object fields, including in `client.scenarios`.
@@ -32,7 +32,7 @@ Use `client.intent(actionId, input, { idempotencyKey, trace, definitionsVersion 
 to fix the body and key across retries. Omit the key to mint a new one. Client,
 per-call, and `client.pinned(version)` pins refuse writes with `defs.stale` when
 the cell has moved to other definitions. A catalog served from a different
-version reads as `stale`. Run `norn dev` for the real routes locally.
+version reads as `stale`. Run `norn dev` or `norn-ts dev` locally.
 
 `client.call` validates `receipt | pending | refused` against the wire contract.
 A missing or unreadable answer throws `NornUnavailable`, and a malformed success

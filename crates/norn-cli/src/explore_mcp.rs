@@ -236,7 +236,7 @@ pub(crate) fn tools() -> Result<Vec<McpTool>, String> {
     [
         ("explore_open", "Open an isolated in-memory exploration session over admitted packs.", json!({
             "source":{"type":"string"},"artifacts":{"type":"string"},
-            "basePacks":{"type":"array","items":{"type":"string"}},
+            "basePacks":{"type":"array","items":{"type":"string"},"description":"Base pack paths or \"std\"/\"foundation\"."},
             "org":{"type":"string"},"env":{"type":"string"},"clockMs":identity,
             "principals":{"type":"array","items":actor_schema()}
         }), &[][..], false, None),
