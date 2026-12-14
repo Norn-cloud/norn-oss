@@ -1,0 +1,42 @@
+name: refinement-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-refinement-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: Exercise host refinement and two-cell protocol schedules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - name: Replay the native schedules on the integration tree
+        run: |
+          set -euo pipefail
+          cargo test --locked -p norn-cell --lib dst_protocols:: | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+      - name: Check both ordinary and faulted host refinements and the retained refusal traces
+        if: success() || failure()
+        env:
+          HEGEL_TEST_CASES: "2000"
+          HEGEL_SEED: "7957704884121269101"
+        run: |
+          set -euo pipefail
+          cargo test --locked -p norn-cell --test suites -- --test-threads=1 refine_the_cell_model nightly_host_refusals_are_atomic rollback_and_result_mutants_violate_the_model | tee /dev/stderr | grep -F 'test result: ok. 4 passed;'
