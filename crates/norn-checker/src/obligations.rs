@@ -789,6 +789,7 @@ fn admit(
             &ResourceLimitProfile::norn_limits_v1(),
         )
         .map_err(|_error| ChallengeError::NotAdmitted)?;
+        eprintln!("base findings {:?}", checked.diagnostics);
         let mut errors = checked
             .diagnostics
             .iter()
@@ -860,6 +861,7 @@ fn admit_candidate(
         &ResourceLimitProfile::norn_limits_v1(),
     )
     .map_err(|_error| ChallengeError::NotAdmitted)?;
+    eprintln!("candidate findings {:?}", checked.diagnostics);
     if !checked.receipt.admitted
         || checked
             .diagnostics
