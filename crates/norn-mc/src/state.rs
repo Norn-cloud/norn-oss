@@ -1,16 +1,17 @@
 //! Canonical states and the step semantics: enabledness, firing, laws and
 //! obligations. Guards, effects and invariants run through `norn-core`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::claims::{ClaimRef, ClaimState};
+use norn_ir::v2::core::ReadPath;
 use norn_ir::{ObjectTypeName, PropertyId};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ActionModel, FieldValue, LawSpec, LifecycleModel, McError, McModel, McProgram, TransitionModel,
-    Update, binding, holds,
+    ActionModel, FieldDomain, FieldValue, LawSpec, LifecycleModel, McError, McModel, McProgram,
+    TransitionModel, Update, binding, holds,
 };
 use crate::trace::{ClaimFault, Property};
 
@@ -80,6 +81,356 @@ impl McState {
     }
 }
 
+/// Deterministic streaming 64-bit canonical hash over a structured [`McState`]
+/// without allocating intermediate strings or JSON.
+pub(crate) fn canonical_hash(state: &McState) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    mix_usize(&mut hash, state.objects.len());
+    for (object_type, instances) in &state.objects {
+        mix_byte(&mut hash, 0x01);
+        mix_bytes(&mut hash, object_type.0.as_bytes());
+        mix_usize(&mut hash, instances.len());
+        for (object_id, instance) in instances {
+            mix_byte(&mut hash, 0x02);
+            mix_bytes(&mut hash, object_id.as_bytes());
+            let claim_tag = match instance.claim {
+                ClaimStatus::Live => 0_u8,
+                ClaimStatus::Pinned => 1_u8,
+                ClaimStatus::Consumed => 2_u8,
+            };
+            mix_byte(&mut hash, claim_tag);
+            mix_u64(&mut hash, u64::from(instance.clock));
+            mix_usize(&mut hash, instance.fields.len());
+            for (property, value) in &instance.fields {
+                mix_byte(&mut hash, 0x03);
+                mix_bytes(&mut hash, property.0.as_bytes());
+                match value {
+                    FieldValue::Bool(flag) => {
+                        mix_byte(&mut hash, 0x10);
+                        mix_byte(&mut hash, u8::from(*flag));
+                    }
+                    FieldValue::Int(number) => {
+                        mix_byte(&mut hash, 0x11);
+                        mix_u64(&mut hash, number.cast_unsigned());
+                    }
+                    FieldValue::Enum(text) => {
+                        mix_byte(&mut hash, 0x12);
+                        mix_bytes(&mut hash, text.as_bytes());
+                    }
+                }
+            }
+        }
+    }
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 27;
+    hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^ (hash >> 31)
+}
+
+#[inline]
+fn mix_byte(hash: &mut u64, byte: u8) {
+    *hash ^= u64::from(byte);
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+}
+
+#[inline]
+fn mix_u64(hash: &mut u64, word: u64) {
+    for byte in word.to_le_bytes() {
+        mix_byte(hash, byte);
+    }
+}
+
+#[inline]
+fn mix_usize(hash: &mut u64, value: usize) {
+    mix_u64(hash, u64::try_from(value).unwrap_or(u64::MAX));
+}
+
+#[inline]
+fn mix_bytes(hash: &mut u64, bytes: &[u8]) {
+    mix_usize(hash, bytes.len());
+    for &byte in bytes {
+        mix_byte(hash, byte);
+    }
+}
+
+/// Pre-resolved core program over fixed alias bindings.
+#[derive(Debug)]
+pub(crate) struct CompiledProgram<'m> {
+    core: &'m AdmittedCore,
+    reads: Vec<(&'m ReadPath, Result<&'m ClaimRef, &'m str>)>,
+}
+
+impl<'m> CompiledProgram<'m> {
+    pub(crate) fn new(program: &'m McProgram, aliases: &'m BTreeMap<String, ClaimRef>) -> Self {
+        let reads = program
+            .reads
+            .iter()
+            .map(|path| {
+                let target = aliases.get(&path.alias).ok_or(path.alias.as_str());
+                (path, target)
+            })
+            .collect();
+        Self {
+            core: &program.core,
+            reads,
+        }
+    }
+}
+
+/// Pre-resolved store-gate role of one action binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreBindingKind {
+    Produce,
+    RequireNoLifecycle,
+    RequireLifecycleConsume,
+    RequireLifecycleUse,
+}
+
+#[derive(Debug)]
+pub(crate) struct StoreBinding<'m> {
+    object: &'m ClaimRef,
+    kind: StoreBindingKind,
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledTransition<'m> {
+    object: &'m ClaimRef,
+    lifecycle: &'m LifecycleModel,
+    transition: &'m TransitionModel,
+}
+
+#[derive(Debug)]
+pub(crate) enum CompiledUpdate<'m> {
+    Set(&'m FieldValue),
+    Add(i64),
+    Core(CompiledProgram<'m>),
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledWrite<'m> {
+    object: &'m ClaimRef,
+    property: &'m PropertyId,
+    domain: &'m FieldDomain,
+    update: CompiledUpdate<'m>,
+}
+
+/// Pre-resolved action avoiding repeated binding, lifecycle and domain lookups.
+#[derive(Debug)]
+pub(crate) struct CompiledAction<'m> {
+    pub(crate) action: &'m ActionModel,
+    store_bindings: Option<Vec<StoreBinding<'m>>>,
+    transition: Option<CompiledTransition<'m>>,
+    guard: Option<CompiledProgram<'m>>,
+    refusals: Vec<CompiledProgram<'m>>,
+    produce: Vec<(&'m ClaimRef, Instance)>,
+    consume: Vec<&'m ClaimRef>,
+    pin: Vec<&'m ClaimRef>,
+    release: Vec<&'m ClaimRef>,
+    writes: Vec<CompiledWrite<'m>>,
+}
+
+impl<'m> CompiledAction<'m> {
+    pub(crate) fn new(model: &'m McModel, action: &'m ActionModel) -> Result<Self, McError> {
+        let store_bindings = action.store_gated.then(|| {
+            action
+                .bindings
+                .iter()
+                .map(|(slot, object)| {
+                    let kind = if holds(&action.claims.produce, slot) {
+                        StoreBindingKind::Produce
+                    } else if model.lifecycle_of(object).is_none() {
+                        StoreBindingKind::RequireNoLifecycle
+                    } else if holds(&action.claims.consume, slot) {
+                        StoreBindingKind::RequireLifecycleConsume
+                    } else {
+                        StoreBindingKind::RequireLifecycleUse
+                    };
+                    StoreBinding { object, kind }
+                })
+                .collect()
+        });
+        let transition = match &action.transition {
+            Some((slot, id)) => {
+                let object = binding(action, slot)?;
+                let lifecycle = model
+                    .lifecycle_of(object)
+                    .ok_or_else(|| McError::Invalid(format!("{slot} has no lifecycle")))?;
+                let transition = lifecycle
+                    .transition(id)
+                    .ok_or_else(|| McError::Invalid(id.0.clone()))?;
+                Some(CompiledTransition {
+                    object,
+                    lifecycle,
+                    transition,
+                })
+            }
+            None => None,
+        };
+        let guard = action
+            .guard
+            .as_ref()
+            .map(|program| CompiledProgram::new(program, &action.bindings));
+        let refusals = action
+            .refusals
+            .iter()
+            .map(|program| CompiledProgram::new(program, &action.bindings))
+            .collect();
+        let produce = action
+            .claims
+            .produce
+            .iter()
+            .map(|slot| {
+                let claim = binding(action, slot)?;
+                Ok((claim, fresh(model, claim, None)?))
+            })
+            .collect::<Result<Vec<_>, McError>>()?;
+        let resolve_slots = |slots: &BTreeSet<String>| -> Result<Vec<&'m ClaimRef>, McError> {
+            slots.iter().map(|slot| binding(action, slot)).collect()
+        };
+        let consume = resolve_slots(&action.claims.consume)?;
+        let pin = resolve_slots(&action.claims.pin)?;
+        let release = resolve_slots(&action.claims.release)?;
+        let writes = action
+            .writes
+            .iter()
+            .map(|write| {
+                let object = binding(action, &write.target.alias)?;
+                let property = &write.target.property;
+                let domain = model.domain(object, property)?;
+                let update = match &write.update {
+                    Update::Set(value) => CompiledUpdate::Set(value),
+                    Update::Add(delta) => CompiledUpdate::Add(*delta),
+                    Update::Core(program) => {
+                        CompiledUpdate::Core(CompiledProgram::new(program, &action.bindings))
+                    }
+                };
+                Ok(CompiledWrite {
+                    object,
+                    property,
+                    domain,
+                    update,
+                })
+            })
+            .collect::<Result<Vec<_>, McError>>()?;
+        Ok(Self {
+            action,
+            store_bindings,
+            transition,
+            guard,
+            refusals,
+            produce,
+            consume,
+            pin,
+            release,
+            writes,
+        })
+    }
+}
+
+/// Pre-resolved tick step with per-state timer upper bounds.
+#[derive(Debug)]
+pub(crate) struct CompiledTick<'m> {
+    pub(crate) object: ClaimRef,
+    lifecycle: &'m LifecycleModel,
+    max_timer_by_state: BTreeMap<&'m str, u32>,
+}
+
+impl<'m> CompiledTick<'m> {
+    pub(crate) fn new(object: ClaimRef, lifecycle: &'m LifecycleModel) -> Self {
+        let mut max_timer_by_state: BTreeMap<&'m str, u32> = BTreeMap::new();
+        for transition in &lifecycle.transitions {
+            let Some(limit) = transition.timer_ticks else {
+                continue;
+            };
+            for state in &transition.from {
+                max_timer_by_state
+                    .entry(state.as_str())
+                    .and_modify(|existing| *existing = (*existing).max(limit))
+                    .or_insert(limit);
+            }
+        }
+        Self {
+            object,
+            lifecycle,
+            max_timer_by_state,
+        }
+    }
+}
+
+/// Pre-resolved timer step with direct lifecycle and threshold references.
+#[derive(Debug)]
+pub(crate) struct CompiledTimer<'m> {
+    pub(crate) object: ClaimRef,
+    lifecycle: &'m LifecycleModel,
+    pub(crate) transition: &'m TransitionModel,
+    ticks: u32,
+}
+
+impl<'m> CompiledTimer<'m> {
+    pub(crate) const fn new(
+        object: ClaimRef,
+        lifecycle: &'m LifecycleModel,
+        transition: &'m TransitionModel,
+        ticks: u32,
+    ) -> Self {
+        Self {
+            object,
+            lifecycle,
+            transition,
+            ticks,
+        }
+    }
+}
+
+/// Pre-resolved global law.
+#[derive(Debug)]
+pub(crate) enum CompiledLaw<'m> {
+    Invariant {
+        name: &'m str,
+        program: CompiledProgram<'m>,
+    },
+    WhilePresent {
+        name: &'m str,
+        required: Vec<&'m ClaimRef>,
+        program: CompiledProgram<'m>,
+    },
+    Conservation {
+        name: &'m str,
+        terms: &'m [(ClaimRef, PropertyId)],
+        total: i128,
+    },
+}
+
+impl<'m> CompiledLaw<'m> {
+    pub(crate) fn new(law: &'m LawSpec) -> Self {
+        match law {
+            LawSpec::Invariant {
+                name,
+                aliases,
+                program,
+            } => Self::Invariant {
+                name: name.as_str(),
+                program: CompiledProgram::new(program, aliases),
+            },
+            LawSpec::WhilePresent {
+                name,
+                aliases,
+                program,
+            } => Self::WhilePresent {
+                name: name.as_str(),
+                required: aliases.values().collect(),
+                program: CompiledProgram::new(program, aliases),
+            },
+            LawSpec::Conservation { name, terms, total } => Self::Conservation {
+                name: name.as_str(),
+                terms: terms.as_slice(),
+                total: i128::from(*total),
+            },
+        }
+    }
+}
+
 pub(crate) fn fresh(
     model: &McModel,
     object: &ClaimRef,
@@ -103,12 +454,6 @@ pub(crate) fn fresh(
         clock: 0,
         fields,
     })
-}
-
-fn internal(error: &McError) -> Property {
-    Property::Eval {
-        detail: error.to_string(),
-    }
 }
 
 fn to_value(value: &FieldValue) -> Value {
@@ -138,26 +483,20 @@ fn from_value(value: Value) -> Result<FieldValue, Property> {
     }
 }
 
-/// Evaluate `program` with each alias read from `state`; absent objects
-/// contribute no reads.
-pub(crate) fn run(
-    program: &McProgram,
-    aliases: &BTreeMap<String, ClaimRef>,
-    state: &McState,
-) -> Result<FieldValue, Property> {
+/// Evaluate pre-resolved `program` against `state`; absent objects contribute
+/// no reads.
+fn run_compiled(program: &CompiledProgram<'_>, state: &McState) -> Result<FieldValue, Property> {
     let fault = |detail: String| Property::Eval { detail };
     let mut reads = BTreeMap::new();
-    for path in &program.reads {
-        let object = aliases
-            .get(&path.alias)
-            .ok_or_else(|| fault(format!("unbound alias {}", path.alias)))?;
+    for &(path, target) in &program.reads {
+        let object = target.map_err(|alias| fault(format!("unbound alias {alias}")))?;
         if let Some(value) = state.field(object, &path.property) {
             reads.insert(path.clone(), to_value(value));
         }
     }
-    let inputs = ValidatedInputs::new(&program.core, Vec::new(), reads)
+    let inputs = ValidatedInputs::new(program.core, Vec::new(), reads)
         .map_err(|error| fault(error.to_string()))?;
-    let report = eval(&program.core, &inputs).map_err(|error| fault(error.to_string()))?;
+    let report = eval(program.core, &inputs).map_err(|error| fault(error.to_string()))?;
     match report.exit {
         EvalExit::Value(value) => from_value(value),
         EvalExit::Trap(site) => Err(fault(format!("{:?} trap", site.kind))),
@@ -175,18 +514,31 @@ fn current<'s>(instance: &'s Instance, lifecycle: &LifecycleModel) -> Option<&'s
 /// Whether the claim store lets a `store_gated` `action` reach its guard in
 /// `state`, with the bound consumed object of a lifecycle type it would fault on.
 fn store_open<'a>(
-    model: &McModel,
-    action: &'a ActionModel,
+    bindings: &'a [StoreBinding<'a>],
     state: &McState,
-) -> (bool, Option<(&'a String, &'a ClaimRef)>) {
+) -> (bool, Option<(StoreBindingKind, &'a ClaimRef)>) {
     let mut spent = None;
-    for (slot, object) in &action.bindings {
-        match (holds(&action.claims.produce, slot), status(state, object)) {
-            (true, None) | (false, Some(ClaimStatus::Live | ClaimStatus::Pinned)) => {}
-            (false, Some(ClaimStatus::Consumed)) if model.lifecycle_of(object).is_some() => {
-                spent.get_or_insert((slot, object));
+    for entry in bindings {
+        match (entry.kind, status(state, entry.object)) {
+            (StoreBindingKind::Produce, None)
+            | (
+                StoreBindingKind::RequireNoLifecycle
+                | StoreBindingKind::RequireLifecycleConsume
+                | StoreBindingKind::RequireLifecycleUse,
+                Some(ClaimStatus::Live | ClaimStatus::Pinned),
+            ) => {}
+            (
+                StoreBindingKind::RequireLifecycleConsume | StoreBindingKind::RequireLifecycleUse,
+                Some(ClaimStatus::Consumed),
+            ) => {
+                spent.get_or_insert((entry.kind, entry.object));
             }
-            (true, Some(_)) | (false, None | Some(ClaimStatus::Consumed)) => return (false, None),
+            (StoreBindingKind::Produce, Some(_))
+            | (StoreBindingKind::RequireNoLifecycle, None | Some(ClaimStatus::Consumed))
+            | (
+                StoreBindingKind::RequireLifecycleConsume | StoreBindingKind::RequireLifecycleUse,
+                None,
+            ) => return (false, None),
         }
     }
     (true, spent)
@@ -204,43 +556,37 @@ fn boolean(action: &ActionModel, value: &FieldValue) -> Result<bool, Property> {
 /// Whether `action`'s claim gate, transition source state, guard and
 /// refusals let it fire in `state`.
 pub(crate) fn action_enabled(
-    model: &McModel,
-    action: &ActionModel,
+    action: &CompiledAction<'_>,
     state: &McState,
 ) -> Result<bool, Property> {
     let mut spent = None;
-    if action.store_gated {
-        let (open, consumed) = store_open(model, action, state);
+    if let Some(bindings) = &action.store_bindings {
+        let (open, consumed) = store_open(bindings, state);
         if !open {
             return Ok(false);
         }
         spent = consumed;
     }
-    if let Some((slot, id)) = &action.transition {
-        let object = binding(action, slot).map_err(|error| internal(&error))?;
-        let Some(instance) = state.instance(object) else {
+    if let Some(tr) = &action.transition {
+        let Some(instance) = state.instance(tr.object) else {
             return Ok(false);
         };
-        let lifecycle = model.lifecycle_of(object);
-        let transition = lifecycle.and_then(|lifecycle| lifecycle.transition(id));
-        let at = lifecycle.and_then(|lifecycle| current(instance, lifecycle));
-        if !matches!((transition, at), (Some(transition), Some(at)) if transition.from.contains(at))
-        {
+        if !current(instance, tr.lifecycle).is_some_and(|at| holds(&tr.transition.from, at)) {
             return Ok(false);
         }
     }
     if let Some(guard) = &action.guard
-        && !boolean(action, &run(guard, &action.bindings, state)?)?
+        && !boolean(action.action, &run_compiled(guard, state)?)?
     {
         return Ok(false);
     }
     for refusal in &action.refusals {
-        if boolean(action, &run(refusal, &action.bindings, state)?)? {
+        if boolean(action.action, &run_compiled(refusal, state)?)? {
             return Ok(false);
         }
     }
     match spent {
-        Some((slot, claim)) if holds(&action.claims.consume, slot) => {
+        Some((StoreBindingKind::RequireLifecycleConsume, claim)) => {
             Err(claim_fault(ClaimFault::DoubleConsume, claim))
         }
         Some((_, claim)) => Err(claim_fault(ClaimFault::UseAfterConsume, claim)),
@@ -260,10 +606,8 @@ fn status(state: &McState, claim: &ClaimRef) -> Option<ClaimStatus> {
 }
 
 /// The claim checks of `action` against `state`, before any effect.
-fn check_claims(action: &ActionModel, state: &McState) -> Result<(), Property> {
-    let object = |slot: &String| binding(action, slot).map_err(|error| internal(&error));
-    for slot in &action.claims.produce {
-        let claim = object(slot)?;
+fn check_claims(action: &CompiledAction<'_>, state: &McState) -> Result<(), Property> {
+    for &(claim, _) in &action.produce {
         match status(state, claim) {
             None => {}
             Some(ClaimStatus::Consumed) => {
@@ -276,24 +620,23 @@ fn check_claims(action: &ActionModel, state: &McState) -> Result<(), Property> {
     }
     let rows = [
         (
-            &action.claims.consume,
+            action.consume.as_slice(),
             (ClaimStatus::Live, ClaimStatus::Live),
             ClaimFault::DoubleConsume,
         ),
         (
-            &action.claims.pin,
+            action.pin.as_slice(),
             (ClaimStatus::Live, ClaimStatus::Pinned),
             ClaimFault::UseAfterConsume,
         ),
         (
-            &action.claims.release,
+            action.release.as_slice(),
             (ClaimStatus::Pinned, ClaimStatus::Pinned),
             ClaimFault::UseAfterConsume,
         ),
     ];
-    for (slots, allowed, after_consume) in rows {
-        for slot in slots {
-            let claim = object(slot)?;
+    for (claims, allowed, after_consume) in rows {
+        for &claim in claims {
             let fault = match status(state, claim) {
                 Some(found) if found == allowed.0 || found == allowed.1 => continue,
                 None => ClaimFault::Missing,
@@ -320,26 +663,24 @@ fn writable(before: &McState, next: &McState, object: &ClaimRef) -> Result<(), P
 
 fn compute(
     action: &ActionModel,
-    update: &Update,
-    object: &ClaimRef,
-    property: &PropertyId,
+    write: &CompiledWrite<'_>,
     state: &McState,
 ) -> Result<FieldValue, Property> {
-    match update {
-        Update::Set(value) => Ok(value.clone()),
-        Update::Add(delta) => match state.field(object, property) {
+    match &write.update {
+        CompiledUpdate::Set(value) => Ok((*value).clone()),
+        CompiledUpdate::Add(delta) => match state.field(write.object, write.property) {
             Some(FieldValue::Int(number)) => number
                 .checked_add(*delta)
                 .map(FieldValue::Int)
                 .ok_or_else(|| Property::Domain {
-                    object: object.clone(),
-                    property: property.clone(),
+                    object: write.object.clone(),
+                    property: write.property.clone(),
                 }),
             Some(FieldValue::Bool(_) | FieldValue::Enum(_)) | None => Err(Property::Eval {
                 detail: format!("{} adds to a missing integer", action.name),
             }),
         },
-        Update::Core(program) => run(program, &action.bindings, state),
+        CompiledUpdate::Core(program) => run_compiled(program, state),
     }
 }
 
@@ -347,65 +688,49 @@ fn compute(
 /// that state, take the transition, apply the writes, then end, pin and
 /// release claims.
 pub(crate) fn fire_action(
-    model: &McModel,
-    action: &ActionModel,
+    action: &CompiledAction<'_>,
     state: &McState,
+    values: &mut Vec<FieldValue>,
 ) -> Result<McState, Property> {
     check_claims(action, state)?;
-    let object = |slot: &String| binding(action, slot).map_err(|error| internal(&error));
     let mut next = state.clone();
-    for slot in &action.claims.produce {
-        let claim = object(slot)?;
-        next.insert(
-            claim,
-            fresh(model, claim, None).map_err(|error| internal(&error))?,
-        );
+    for (claim, template) in &action.produce {
+        next.insert(claim, template.clone());
     }
-    let mut values = Vec::with_capacity(action.writes.len());
+    values.clear();
     for write in &action.writes {
-        let claim = object(&write.target.alias)?;
-        writable(state, &next, claim)?;
-        let property = &write.target.property;
-        values.push((
-            claim,
-            property,
-            compute(action, &write.update, claim, property, &next)?,
-        ));
+        writable(state, &next, write.object)?;
+        values.push(compute(action.action, write, &next)?);
     }
-    if let Some((slot, id)) = &action.transition {
-        let claim = object(slot)?;
-        writable(state, &next, claim)?;
-        let transition = model
-            .lifecycle_of(claim)
-            .and_then(|lifecycle| lifecycle.transition(id))
-            .ok_or_else(|| internal(&McError::Invalid(id.0.clone())))?;
-        move_to(model, &mut next, claim, transition);
+    if let Some(tr) = &action.transition {
+        writable(state, &next, tr.object)?;
+        move_to(&mut next, tr.object, tr.lifecycle, tr.transition);
     }
-    for (claim, property, value) in values {
-        let domain = model
-            .domain(claim, property)
-            .map_err(|error| internal(&error))?;
-        let target = next.instance_mut(claim);
-        match target {
-            Some(instance) if domain.admits(&value) => {
-                instance.fields.insert(property.clone(), value);
+    for (write, value) in action.writes.iter().zip(values.drain(..)) {
+        match next.instance_mut(write.object) {
+            Some(instance) if write.domain.admits(&value) => {
+                if let Some(slot) = instance.fields.get_mut(write.property) {
+                    *slot = value;
+                } else {
+                    instance.fields.insert(write.property.clone(), value);
+                }
             }
             Some(_) | None => {
                 return Err(Property::Domain {
-                    object: claim.clone(),
-                    property: property.clone(),
+                    object: write.object.clone(),
+                    property: write.property.clone(),
                 });
             }
         }
     }
     let ends = [
-        (&action.claims.consume, ClaimStatus::Consumed),
-        (&action.claims.pin, ClaimStatus::Pinned),
-        (&action.claims.release, ClaimStatus::Live),
+        (action.consume.as_slice(), ClaimStatus::Consumed),
+        (action.pin.as_slice(), ClaimStatus::Pinned),
+        (action.release.as_slice(), ClaimStatus::Live),
     ];
-    for (slots, to) in ends {
-        for slot in slots {
-            if let Some(instance) = next.instance_mut(object(slot)?) {
+    for (claims, to) in ends {
+        for &claim in claims {
+            if let Some(instance) = next.instance_mut(claim) {
                 instance.claim = to;
             }
         }
@@ -413,55 +738,46 @@ pub(crate) fn fire_action(
     Ok(next)
 }
 
-fn move_to(model: &McModel, next: &mut McState, object: &ClaimRef, transition: &TransitionModel) {
-    let property = model
-        .lifecycle_of(object)
-        .map(|lifecycle| lifecycle.property.clone());
-    if let (Some(property), Some(instance)) = (property, next.instance_mut(object)) {
-        instance
-            .fields
-            .insert(property, FieldValue::Enum(transition.to.clone()));
+fn move_to(
+    next: &mut McState,
+    object: &ClaimRef,
+    lifecycle: &LifecycleModel,
+    transition: &TransitionModel,
+) {
+    if let Some(instance) = next.instance_mut(object) {
+        if let Some(slot) = instance.fields.get_mut(&lifecycle.property) {
+            *slot = FieldValue::Enum(transition.to.clone());
+        } else {
+            instance.fields.insert(
+                lifecycle.property.clone(),
+                FieldValue::Enum(transition.to.clone()),
+            );
+        }
         instance.clock = 0;
     }
 }
 
-fn timed<'m>(
-    model: &'m McModel,
-    state: &McState,
-    object: &ClaimRef,
-) -> Option<(&'m LifecycleModel, u32, String)> {
-    let instance = state.instance(object)?;
-    if instance.claim == ClaimStatus::Consumed {
-        return None;
-    }
-    let lifecycle = model.lifecycle_of(object)?;
-    let at = current(instance, lifecycle)?.to_owned();
-    Some((lifecycle, instance.clock, at))
-}
-
-/// Whether `object`'s clock may advance: a timer leaves its state and has
+/// Whether `tick.object`'s clock may advance: a timer leaves its state and has
 /// not yet fired.
-pub(crate) fn tick_enabled(model: &McModel, state: &McState, object: &ClaimRef) -> bool {
-    timed(model, state, object).is_some_and(|(lifecycle, clock, at)| {
-        lifecycle
-            .transitions
-            .iter()
-            .filter(|transition| holds(&transition.from, &at))
-            .filter_map(|transition| transition.timer_ticks)
-            .max()
-            .is_some_and(|limit| clock < limit)
-    })
+pub(crate) fn tick_enabled(tick: &CompiledTick<'_>, state: &McState) -> bool {
+    let Some(instance) = state.instance(&tick.object) else {
+        return false;
+    };
+    if instance.claim == ClaimStatus::Consumed {
+        return false;
+    }
+    current(instance, tick.lifecycle)
+        .and_then(|at| tick.max_timer_by_state.get(at))
+        .is_some_and(|&limit| instance.clock < limit)
 }
 
-pub(crate) fn timer_enabled(
-    model: &McModel,
-    state: &McState,
-    object: &ClaimRef,
-    transition: &TransitionModel,
-) -> bool {
-    timed(model, state, object).is_some_and(|(_, clock, at)| {
-        transition.from.contains(&at) && transition.timer_ticks.is_some_and(|ticks| clock >= ticks)
-    })
+pub(crate) fn timer_enabled(timer: &CompiledTimer<'_>, state: &McState) -> bool {
+    let Some(instance) = state.instance(&timer.object) else {
+        return false;
+    };
+    instance.claim != ClaimStatus::Consumed
+        && instance.clock >= timer.ticks
+        && current(instance, timer.lifecycle).is_some_and(|at| holds(&timer.transition.from, at))
 }
 
 pub(crate) fn fire_tick(state: &McState, object: &ClaimRef) -> McState {
@@ -472,42 +788,36 @@ pub(crate) fn fire_tick(state: &McState, object: &ClaimRef) -> McState {
     next
 }
 
-pub(crate) fn fire_timer(
-    model: &McModel,
-    state: &McState,
-    object: &ClaimRef,
-    transition: &TransitionModel,
-) -> McState {
+pub(crate) fn fire_timer(state: &McState, timer: &CompiledTimer<'_>) -> McState {
     let mut next = state.clone();
-    move_to(model, &mut next, object, transition);
+    move_to(&mut next, &timer.object, timer.lifecycle, timer.transition);
     next
 }
 
+fn all_present(state: &McState, required: &[&ClaimRef]) -> bool {
+    required
+        .iter()
+        .all(|object| state.instance(object).is_some())
+}
+
 /// The first law `state` violates.
-pub(crate) fn law_violation(model: &McModel, state: &McState) -> Option<Property> {
-    for law in &model.laws {
+pub(crate) fn law_violation(laws: &[CompiledLaw<'_>], state: &McState) -> Option<Property> {
+    for law in laws {
         match law {
-            LawSpec::WhilePresent { aliases, .. }
-                if aliases
-                    .values()
-                    .any(|object| state.instance(object).is_none()) => {}
-            LawSpec::Invariant {
-                name,
-                aliases,
-                program,
-            }
-            | LawSpec::WhilePresent {
-                name,
-                aliases,
-                program,
-            } => match run(program, aliases, state) {
-                Ok(FieldValue::Bool(true)) => {}
-                Ok(FieldValue::Bool(false) | FieldValue::Int(_) | FieldValue::Enum(_)) => {
-                    return Some(Property::Law { name: name.clone() });
+            CompiledLaw::WhilePresent { required, .. } if !all_present(state, required) => {}
+            CompiledLaw::Invariant { name, program }
+            | CompiledLaw::WhilePresent { name, program, .. } => {
+                match run_compiled(program, state) {
+                    Ok(FieldValue::Bool(true)) => {}
+                    Ok(FieldValue::Bool(false) | FieldValue::Int(_) | FieldValue::Enum(_)) => {
+                        return Some(Property::Law {
+                            name: (*name).to_owned(),
+                        });
+                    }
+                    Err(fault) => return Some(fault),
                 }
-                Err(fault) => return Some(fault),
-            },
-            LawSpec::Conservation { name, terms, total } => {
+            }
+            CompiledLaw::Conservation { name, terms, total } => {
                 let sum = terms.iter().try_fold(0_i128, |sum, (object, property)| {
                     match state.field(object, property) {
                         Some(FieldValue::Int(number)) => sum.checked_add(i128::from(*number)),
@@ -515,8 +825,10 @@ pub(crate) fn law_violation(model: &McModel, state: &McState) -> Option<Property
                         Some(FieldValue::Bool(_) | FieldValue::Enum(_)) => None,
                     }
                 });
-                if sum != Some(i128::from(*total)) {
-                    return Some(Property::Law { name: name.clone() });
+                if sum != Some(*total) {
+                    return Some(Property::Law {
+                        name: (*name).to_owned(),
+                    });
                 }
             }
         }
@@ -537,7 +849,7 @@ pub(crate) fn settled(model: &McModel, state: &McState) -> bool {
         };
         instances.values().all(|instance| {
             instance.claim == ClaimStatus::Consumed
-                || current(instance, lifecycle).is_some_and(|at| lifecycle.terminal.contains(at))
+                || current(instance, lifecycle).is_some_and(|at| holds(&lifecycle.terminal, at))
         })
     })
 }
