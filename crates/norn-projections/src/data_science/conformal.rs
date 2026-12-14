@@ -4,9 +4,8 @@
 //!
 //! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
 
-use std::fmt;
-
 use super::{ceil_rank, normalize_float, usize_to_f64};
+use crate::common::impl_error_display;
 
 const MAD_CONSISTENCY_SCALE: f64 = 1.4826;
 
@@ -38,32 +37,14 @@ pub enum ConformalError {
     InvalidDetectorConfig(&'static str),
 }
 
-impl fmt::Display for ConformalError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyCalibrationSet => {
-                write!(f, "conformal calibration requires at least one residual")
-            }
-            Self::InvalidAlpha { alpha } => {
-                write!(f, "miscoverage alpha must lie in (0, 1), got {alpha}")
-            }
-            Self::InvalidStepSize { gamma } => {
-                write!(f, "ACI step size gamma must be finite and > 0, got {gamma}")
-            }
-            Self::LengthMismatch {
-                actual_len,
-                predicted_len,
-            } => write!(
-                f,
-                "actual length ({actual_len}) != predicted length ({predicted_len})"
-            ),
-            Self::NonFiniteInput(field) => write!(f, "non-finite input in `{field}`"),
-            Self::InvalidDetectorConfig(msg) => write!(f, "invalid detector config: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for ConformalError {}
+impl_error_display!(ConformalError {
+    Self::EmptyCalibrationSet => "conformal calibration requires at least one residual";
+    Self::InvalidAlpha { alpha } => "miscoverage alpha must lie in (0, 1), got {alpha}";
+    Self::InvalidStepSize { gamma } => "ACI step size gamma must be finite and > 0, got {gamma}";
+    Self::LengthMismatch { actual_len, predicted_len } => "actual length ({actual_len}) != predicted length ({predicted_len})";
+    Self::NonFiniteInput(field) => "non-finite input in `{field}`";
+    Self::InvalidDetectorConfig(msg) => "invalid detector config: {msg}";
+});
 
 /// Symmetric conformal prediction interval `[lower, upper]` centered at `point_forecast`.
 #[derive(Debug, Clone, PartialEq)]

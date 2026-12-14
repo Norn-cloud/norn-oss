@@ -4,6 +4,7 @@ use std::fmt;
 use norn_ir::canonical::{CanonicalJsonError, HashProfile, canonical_json_of, domain_hash_hex};
 use norn_ir::{JsonValue, LineageObject, LinkId, ObjectTypeDef, TechnicalType, object_stable_id};
 
+use crate::common::{EntityIndex, json_array, json_object as object, json_string as string};
 use crate::lineage::{
     CausalChain, LineageEdge, LineageEdgeKind, LineageNode, LineageNodeKind, project_views,
 };
@@ -123,19 +124,6 @@ pub const PROV_JSONLD_CONTEXT_URL: &str = "https://openprovenance.org/prov-jsonl
 
 pub const NORN_PREFIX_IRI: &str = "urn:norn:";
 
-fn string(value: impl Into<String>) -> JsonValue {
-    JsonValue::String(value.into())
-}
-
-fn object<const N: usize>(members: [(&str, JsonValue); N]) -> JsonValue {
-    JsonValue::Object(
-        members
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect(),
-    )
-}
-
 struct ChainIndex<'c> {
     nodes: BTreeMap<&'c str, &'c LineageNode>,
     outgoing: BTreeMap<&'c str, Vec<&'c LineageEdge>>,
@@ -199,12 +187,7 @@ impl UniqueDatasets {
     }
 
     fn into_json(self) -> JsonValue {
-        JsonValue::Array(
-            self.list
-                .iter()
-                .map(|(namespace, name)| dataset(namespace, name))
-                .collect(),
-        )
+        json_array(self.list.iter().map(|(ns, name)| dataset(ns, name)))
     }
 }
 
@@ -366,7 +349,7 @@ pub fn openlineage_run_events(
 }
 
 fn values(items: &[&str]) -> JsonValue {
-    JsonValue::Array(items.iter().map(|item| string(*item)).collect())
+    json_array(items.iter().copied().map(string))
 }
 
 fn label(text: &str) -> JsonValue {
@@ -392,39 +375,26 @@ fn prov_node(scope: &ExportScope, node: &LineageNode) -> Result<JsonValue, Inter
         ("@id".to_owned(), string(scope.resource_id(&node.id)?)),
         ("label".to_owned(), label(&node.label)),
     ]);
-    let statement = match node.kind {
+    let (statement, types): (&str, Vec<&str>) = match node.kind {
         LineageNodeKind::Commit => {
             if let Some(at) = &node.recorded_at {
                 members.insert("startTime".to_owned(), string(at.as_str()));
                 members.insert("endTime".to_owned(), string(at.as_str()));
             }
-            members.insert("type".to_owned(), values(&[kind_type.as_str()]));
-            "Activity"
+            ("Activity", vec![kind_type.as_str()])
         }
         LineageNodeKind::Technical(TechnicalType::Owner) => {
-            members.insert(
-                "type".to_owned(),
-                values(&["prov:Person", kind_type.as_str()]),
-            );
-            "Agent"
+            ("Agent", vec!["prov:Person", kind_type.as_str()])
         }
-        LineageNodeKind::Decision => {
-            members.insert(
-                "type".to_owned(),
-                values(&["prov:Plan", kind_type.as_str()]),
-            );
-            "Entity"
-        }
+        LineageNodeKind::Decision => ("Entity", vec!["prov:Plan", kind_type.as_str()]),
         LineageNodeKind::Fact
         | LineageNodeKind::Observation
         | LineageNodeKind::Trigger
         | LineageNodeKind::SourceRecord
         | LineageNodeKind::Technical(_)
-        | LineageNodeKind::Object => {
-            members.insert("type".to_owned(), values(&[kind_type.as_str()]));
-            "Entity"
-        }
+        | LineageNodeKind::Object => ("Entity", vec![kind_type.as_str()]),
     };
+    members.insert("type".to_owned(), values(&types));
     members.insert("@type".to_owned(), string(statement));
     Ok(JsonValue::Object(members))
 }
@@ -616,10 +586,7 @@ pub fn skos_concept_scheme(
     defs: &[ObjectTypeDef],
 ) -> Result<JsonValue, InteropError> {
     let views = project_views(defs);
-    let mut defs_by_name: BTreeMap<&str, &ObjectTypeDef> = BTreeMap::new();
-    for def in defs {
-        defs_by_name.entry(def.name.as_str()).or_insert(def);
-    }
+    let defs_by_name = EntityIndex::from_defs(defs);
     let mut schemes: Vec<String> = Vec::new();
     let mut seen_schemes: BTreeSet<String> = BTreeSet::new();
     let mut concepts = Vec::with_capacity(views.business.types.len());
@@ -644,7 +611,7 @@ pub fn skos_concept_scheme(
         if label != local {
             members.insert("skos:altLabel".to_owned(), string(local));
         }
-        if let Some(def) = defs_by_name.get(name.as_str()).copied() {
+        if let Some(def) = defs_by_name.get(name.as_str()) {
             if let Some(description) = &def.description {
                 members.insert("skos:definition".to_owned(), string(description.as_str()));
             }

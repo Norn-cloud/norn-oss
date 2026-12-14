@@ -10,12 +10,13 @@
 //! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use norn_ir::JsonValue;
 use vpsearch::{BestCandidate, MetricSpace, Owned, Tree};
 
 use super::{EntityResolutionError, canonical_value, normalize_float};
+use crate::common::{json_object, json_string};
 
 const QUANT_MAX: f64 = 127.0;
 const NORM_EPS: f64 = 1e-15;
@@ -390,28 +391,16 @@ impl VectorIndex {
     /// Serialize index metadata and deterministic point summary into [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "metric".to_owned(),
-            JsonValue::String(self.metric.as_str().to_owned()),
-        );
-        obj.insert(
-            "quantization".to_owned(),
-            JsonValue::String(self.quantization.as_str().to_owned()),
-        );
-        obj.insert(
-            "dimension".to_owned(),
-            JsonValue::String(self.dimension.to_string()),
-        );
-        obj.insert(
-            "vectorCount".to_owned(),
-            JsonValue::String(self.points.len().to_string()),
-        );
-        obj.insert(
-            "storageBytesEstimate".to_owned(),
-            JsonValue::String(self.storage_bytes_estimate().to_string()),
-        );
-        JsonValue::Object(obj)
+        json_object([
+            ("metric", json_string(self.metric.as_str())),
+            ("quantization", json_string(self.quantization.as_str())),
+            ("dimension", json_string(self.dimension.to_string())),
+            ("vectorCount", json_string(self.points.len().to_string())),
+            (
+                "storageBytesEstimate",
+                json_string(self.storage_bytes_estimate().to_string()),
+            ),
+        ])
     }
 
     fn finalize_hits(&self, best: Vec<RankedCandidate>) -> Vec<VectorSearchHit> {

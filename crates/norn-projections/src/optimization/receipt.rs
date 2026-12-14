@@ -12,11 +12,11 @@ use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
 use super::PriorityTier;
 use super::cvar::CvarCertificate;
 use super::economics::DecisionEconomicsPolicy;
-use super::solver::normalize_float;
 use super::solver::{
     LexicographicOutcome, LexicographicProblem, LinearProgram, MilpProblem, SolveError,
     SolveOutcome, SolveStatus,
 };
+use crate::common::{canonical_value, json_array, json_object, json_string};
 
 /// Embedded solver engine identifier stamped on every [`OptimizationReceipt`].
 pub const SOLVER_VERSION: &str = "norn-microlp/0.9.0";
@@ -46,34 +46,28 @@ impl LexicographicStageReceipt {
     /// Serialize this stage receipt into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "tier".to_owned(),
-            JsonValue::String(self.tier.as_str().to_owned()),
-        );
-        obj.insert("label".to_owned(), JsonValue::String(self.label.clone()));
-        obj.insert(
-            "status".to_owned(),
-            JsonValue::String(self.status.as_str().to_owned()),
-        );
-        obj.insert(
-            "objectiveValue".to_owned(),
-            self.objective_value
-                .map_or(JsonValue::Null, |v| JsonValue::Number(canonical_value(v))),
-        );
-        obj.insert(
-            "lockedTolerance".to_owned(),
-            JsonValue::Number(canonical_value(self.locked_tolerance)),
-        );
-        obj.insert(
-            "simplexIterations".to_owned(),
-            JsonValue::String(self.simplex_iterations.to_string()),
-        );
-        obj.insert(
-            "bnbNodesExplored".to_owned(),
-            JsonValue::String(self.bnb_nodes_explored.to_string()),
-        );
-        JsonValue::Object(obj)
+        json_object([
+            ("tier", json_string(self.tier.as_str())),
+            ("label", json_string(&self.label)),
+            ("status", json_string(self.status.as_str())),
+            (
+                "objectiveValue",
+                self.objective_value
+                    .map_or(JsonValue::Null, |v| JsonValue::Number(canonical_value(v))),
+            ),
+            (
+                "lockedTolerance",
+                JsonValue::Number(canonical_value(self.locked_tolerance)),
+            ),
+            (
+                "simplexIterations",
+                json_string(self.simplex_iterations.to_string()),
+            ),
+            (
+                "bnbNodesExplored",
+                json_string(self.bnb_nodes_explored.to_string()),
+            ),
+        ])
     }
 }
 
@@ -168,20 +162,22 @@ impl OptimizationReceipt {
             .collect();
         let final_objective = stages.last().and_then(|s| s.objective_value);
         let optimality_gap = (outcome.status == SolveStatus::Optimal).then_some(0.0);
-        let solution = canonical_solution(&outcome.solution);
-        Self::assemble(ReceiptParts {
+        Self {
             problem_sha256,
+            solver_version: SOLVER_VERSION.to_owned(),
             status: outcome.status,
             stages,
             objective_value: final_objective,
-            solution,
+            solution: canonical_solution(&outcome.solution),
             optimality_gap,
             max_constraint_violation: canonical_value(outcome.max_constraint_violation),
             total_simplex_iterations: outcome.total_simplex_iterations,
             total_bnb_nodes: outcome.total_bnb_nodes,
             economics_policy,
             cvar_certificates,
-        })
+            receipt_sha256: String::new(),
+        }
+        .seal()
     }
 
     /// Serialize this receipt (including `receiptSha256`) into canonical [`JsonValue`].
@@ -209,20 +205,21 @@ impl OptimizationReceipt {
         economics_policy: Option<DecisionEconomicsPolicy>,
         cvar_certificates: Vec<CvarCertificate>,
     ) -> Result<Self, SolveError> {
-        let stage = LexicographicStageReceipt {
-            tier,
-            label,
-            status: outcome.status,
-            objective_value: outcome.objective_value.map(canonical_value),
-            locked_tolerance: 0.0,
-            simplex_iterations: outcome.simplex_iterations,
-            bnb_nodes_explored: outcome.bnb_nodes_explored,
-        };
-        Self::assemble(ReceiptParts {
+        let objective_value = outcome.objective_value.map(canonical_value);
+        Self {
             problem_sha256,
+            solver_version: SOLVER_VERSION.to_owned(),
             status: outcome.status,
-            stages: vec![stage],
-            objective_value: outcome.objective_value.map(canonical_value),
+            stages: vec![LexicographicStageReceipt {
+                tier,
+                label,
+                status: outcome.status,
+                objective_value,
+                locked_tolerance: 0.0,
+                simplex_iterations: outcome.simplex_iterations,
+                bnb_nodes_explored: outcome.bnb_nodes_explored,
+            }],
+            objective_value,
             solution: canonical_solution(&outcome.solution),
             optimality_gap: outcome.optimality_gap.map(canonical_value),
             max_constraint_violation: canonical_value(outcome.max_constraint_violation),
@@ -230,116 +227,66 @@ impl OptimizationReceipt {
             total_bnb_nodes: outcome.bnb_nodes_explored,
             economics_policy,
             cvar_certificates,
-        })
+            receipt_sha256: String::new(),
+        }
+        .seal()
     }
 
-    fn assemble(parts: ReceiptParts) -> Result<Self, SolveError> {
-        let mut receipt = Self {
-            problem_sha256: parts.problem_sha256,
-            solver_version: SOLVER_VERSION.to_owned(),
-            status: parts.status,
-            stages: parts.stages,
-            objective_value: parts.objective_value,
-            solution: parts.solution,
-            optimality_gap: parts.optimality_gap,
-            max_constraint_violation: parts.max_constraint_violation,
-            total_simplex_iterations: parts.total_simplex_iterations,
-            total_bnb_nodes: parts.total_bnb_nodes,
-            economics_policy: parts.economics_policy,
-            cvar_certificates: parts.cvar_certificates,
-            receipt_sha256: String::new(),
-        };
-        let payload = JsonValue::Object(receipt.payload_json_map());
-        receipt.receipt_sha256 = domain_hash_hex(RECEIPT_HASH_DOMAIN, &payload)
+    fn seal(mut self) -> Result<Self, SolveError> {
+        let payload = JsonValue::Object(self.payload_json_map());
+        self.receipt_sha256 = domain_hash_hex(RECEIPT_HASH_DOMAIN, &payload)
             .map_err(|err| SolveError::Canonicalization(err.to_string()))?;
-        Ok(receipt)
+        Ok(self)
     }
 
     fn payload_json_map(&self) -> BTreeMap<String, JsonValue> {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "problemSha256".to_owned(),
-            JsonValue::String(self.problem_sha256.clone()),
-        );
-        obj.insert(
-            "solverVersion".to_owned(),
-            JsonValue::String(self.solver_version.clone()),
-        );
-        obj.insert(
-            "status".to_owned(),
-            JsonValue::String(self.status.as_str().to_owned()),
-        );
-        obj.insert(
-            "stages".to_owned(),
-            JsonValue::Array(
-                self.stages
-                    .iter()
-                    .map(LexicographicStageReceipt::to_json)
-                    .collect(),
+        let opt_num = |v: Option<f64>| v.map_or(JsonValue::Null, JsonValue::Number);
+        [
+            ("problemSha256", json_string(&self.problem_sha256)),
+            ("solverVersion", json_string(&self.solver_version)),
+            ("status", json_string(self.status.as_str())),
+            (
+                "stages",
+                json_array(self.stages.iter().map(LexicographicStageReceipt::to_json)),
             ),
-        );
-        obj.insert(
-            "objectiveValue".to_owned(),
-            self.objective_value
-                .map_or(JsonValue::Null, JsonValue::Number),
-        );
-        obj.insert(
-            "solution".to_owned(),
-            JsonValue::Object(
-                self.solution
-                    .iter()
-                    .map(|(k, &v)| (k.clone(), JsonValue::Number(v)))
-                    .collect(),
+            ("objectiveValue", opt_num(self.objective_value)),
+            (
+                "solution",
+                JsonValue::Object(
+                    self.solution
+                        .iter()
+                        .map(|(k, &v)| (k.clone(), JsonValue::Number(v)))
+                        .collect(),
+                ),
             ),
-        );
-        obj.insert(
-            "optimalityGap".to_owned(),
-            self.optimality_gap
-                .map_or(JsonValue::Null, JsonValue::Number),
-        );
-        obj.insert(
-            "maxConstraintViolation".to_owned(),
-            JsonValue::Number(self.max_constraint_violation),
-        );
-        obj.insert(
-            "totalSimplexIterations".to_owned(),
-            JsonValue::String(self.total_simplex_iterations.to_string()),
-        );
-        obj.insert(
-            "totalBnbNodes".to_owned(),
-            JsonValue::String(self.total_bnb_nodes.to_string()),
-        );
-        obj.insert(
-            "economicsPolicy".to_owned(),
-            self.economics_policy
-                .as_ref()
-                .map_or(JsonValue::Null, DecisionEconomicsPolicy::to_json),
-        );
-        obj.insert(
-            "cvarCertificates".to_owned(),
-            JsonValue::Array(
-                self.cvar_certificates
-                    .iter()
-                    .map(CvarCertificate::to_json)
-                    .collect(),
+            ("optimalityGap", opt_num(self.optimality_gap)),
+            (
+                "maxConstraintViolation",
+                JsonValue::Number(self.max_constraint_violation),
             ),
-        );
-        obj
+            (
+                "totalSimplexIterations",
+                json_string(self.total_simplex_iterations.to_string()),
+            ),
+            (
+                "totalBnbNodes",
+                json_string(self.total_bnb_nodes.to_string()),
+            ),
+            (
+                "economicsPolicy",
+                self.economics_policy
+                    .as_ref()
+                    .map_or(JsonValue::Null, DecisionEconomicsPolicy::to_json),
+            ),
+            (
+                "cvarCertificates",
+                json_array(self.cvar_certificates.iter().map(CvarCertificate::to_json)),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
     }
-}
-
-struct ReceiptParts {
-    problem_sha256: String,
-    status: SolveStatus,
-    stages: Vec<LexicographicStageReceipt>,
-    objective_value: Option<f64>,
-    solution: BTreeMap<String, f64>,
-    optimality_gap: Option<f64>,
-    max_constraint_violation: f64,
-    total_simplex_iterations: usize,
-    total_bnb_nodes: usize,
-    economics_policy: Option<DecisionEconomicsPolicy>,
-    cvar_certificates: Vec<CvarCertificate>,
 }
 
 fn canonical_solution(solution: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
@@ -347,13 +294,4 @@ fn canonical_solution(solution: &BTreeMap<String, f64>) -> BTreeMap<String, f64>
         .iter()
         .map(|(k, &v)| (k.clone(), canonical_value(v)))
         .collect()
-}
-
-fn canonical_value(value: f64) -> f64 {
-    let norm = normalize_float(value);
-    if (norm - norm.round()).abs() <= 1e-10 {
-        normalize_float(norm.round())
-    } else {
-        norm
-    }
 }

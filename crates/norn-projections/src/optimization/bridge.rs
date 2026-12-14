@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::common::{json_array, json_object, json_string};
 use norn_ir::JsonValue;
 use norn_ir::canonical::domain_hash_hex;
 
@@ -306,90 +307,57 @@ pub(super) fn problem_to_json(
     constraints: &[LinearConstraint],
     stages: &[LexicographicStage],
 ) -> JsonValue {
-    let mut vars_sorted = variables.to_vec();
+    let mut vars_sorted: Vec<&DecisionVariable> = variables.iter().collect();
     vars_sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let vars_json = JsonValue::Array(
-        vars_sorted
-            .into_iter()
-            .map(|v| {
-                let mut obj = BTreeMap::new();
-                obj.insert("name".to_owned(), JsonValue::String(v.name));
-                obj.insert(
-                    "kind".to_owned(),
-                    JsonValue::String(v.kind.as_str().to_owned()),
-                );
-                obj.insert("lower".to_owned(), bound_json(v.lower));
-                obj.insert("upper".to_owned(), bound_json(v.upper));
-                JsonValue::Object(obj)
-            })
-            .collect(),
-    );
-
-    let constraints_json = JsonValue::Array(constraints.iter().map(constraint_to_json).collect());
-
-    let stages_json = JsonValue::Array(
-        stages
-            .iter()
-            .map(|s| {
-                let mut obj = BTreeMap::new();
-                obj.insert(
-                    "tier".to_owned(),
-                    JsonValue::String(s.tier.as_str().to_owned()),
-                );
-                obj.insert("label".to_owned(), JsonValue::String(s.label.clone()));
-                obj.insert(
-                    "sense".to_owned(),
-                    JsonValue::String(s.objective.sense.as_str().to_owned()),
-                );
-                obj.insert(
-                    "constant".to_owned(),
-                    JsonValue::Number(normalize_float(s.objective.constant)),
-                );
-                obj.insert(
-                    "epsilonTolerance".to_owned(),
-                    JsonValue::Number(normalize_float(s.epsilon_tolerance)),
-                );
-                obj.insert(
-                    "terms".to_owned(),
-                    JsonValue::Object(
-                        s.objective
-                            .terms
-                            .iter()
-                            .map(|(k, &v)| (k.clone(), JsonValue::Number(normalize_float(v))))
-                            .collect(),
-                    ),
-                );
-                JsonValue::Object(obj)
-            })
-            .collect(),
-    );
-
-    let mut root = BTreeMap::new();
-    root.insert("kind".to_owned(), JsonValue::String(kind.to_owned()));
-    root.insert("variables".to_owned(), vars_json);
-    root.insert("constraints".to_owned(), constraints_json);
-    root.insert("stages".to_owned(), stages_json);
-    JsonValue::Object(root)
+    let vars_json = json_array(vars_sorted.into_iter().map(|v| {
+        json_object([
+            ("name", json_string(&v.name)),
+            ("kind", json_string(v.kind.as_str())),
+            ("lower", bound_json(v.lower)),
+            ("upper", bound_json(v.upper)),
+        ])
+    }));
+    let constraints_json = json_array(constraints.iter().map(constraint_to_json));
+    let stages_json = json_array(stages.iter().map(|s| {
+        json_object([
+            ("tier", json_string(s.tier.as_str())),
+            ("label", json_string(&s.label)),
+            ("sense", json_string(s.objective.sense.as_str())),
+            (
+                "constant",
+                JsonValue::Number(normalize_float(s.objective.constant)),
+            ),
+            (
+                "epsilonTolerance",
+                JsonValue::Number(normalize_float(s.epsilon_tolerance)),
+            ),
+            ("terms", number_map(&s.objective.terms)),
+        ])
+    }));
+    json_object([
+        ("kind", json_string(kind)),
+        ("variables", vars_json),
+        ("constraints", constraints_json),
+        ("stages", stages_json),
+    ])
 }
 
 pub(super) fn constraint_to_json(c: &LinearConstraint) -> JsonValue {
-    let mut obj = BTreeMap::new();
-    obj.insert("name".to_owned(), JsonValue::String(c.name.clone()));
-    obj.insert(
-        "sense".to_owned(),
-        JsonValue::String(c.sense.as_str().to_owned()),
-    );
-    obj.insert("rhs".to_owned(), JsonValue::Number(normalize_float(c.rhs)));
-    obj.insert(
-        "terms".to_owned(),
-        JsonValue::Object(
-            c.terms
-                .iter()
-                .map(|(k, &v)| (k.clone(), JsonValue::Number(normalize_float(v))))
-                .collect(),
-        ),
-    );
-    JsonValue::Object(obj)
+    json_object([
+        ("name", json_string(&c.name)),
+        ("sense", json_string(c.sense.as_str())),
+        ("rhs", JsonValue::Number(normalize_float(c.rhs))),
+        ("terms", number_map(&c.terms)),
+    ])
+}
+
+fn number_map(terms: &BTreeMap<String, f64>) -> JsonValue {
+    JsonValue::Object(
+        terms
+            .iter()
+            .map(|(k, &v)| (k.clone(), JsonValue::Number(normalize_float(v))))
+            .collect(),
+    )
 }
 
 pub(super) fn hash_problem_json(value: &JsonValue) -> Result<String, SolveError> {

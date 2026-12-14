@@ -4,11 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::optimization::{
-    DecisionVariable, LinearConstraint, LinearObjective, MilpProblem, SolveOutcome, SolveStatus,
-    SolverConfig, solve_milp,
-};
+use crate::optimization::SolveStatus;
 
+use super::lp_builder::{LpBuilder, read_var, require_optimal};
 use super::{IntelligenceError, Receipt, Snapshot, finite, identifier, invalid, receipt, unique};
 
 /// Bounded variable in a minimization model.
@@ -107,13 +105,13 @@ pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Analysis>, In
             "hierarchical optimization requires commitments and an escalation fork",
         ));
     }
-    let global = solve(&lower(&plan.global, "global")?)?;
+    let global = lower(&plan.global, "global")?.solve_default()?;
     require_optimal(&global)?;
     let prices = dual_prices(&plan.global)?;
     let commitments = assemble_commitments(plan, &global, &prices)?;
     let mut local = lower(&plan.local, "local")?;
     add_bands(&mut local, plan, &commitments, false)?;
-    let result = solve(&local)?;
+    let result = local.solve_default()?;
     let local = if result.status == SolveStatus::Infeasible {
         escalate(plan, &commitments)?
     } else {
@@ -132,70 +130,46 @@ pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Analysis>, In
     )
 }
 
-fn lower(model: &Model, label: &str) -> Result<MilpProblem, IntelligenceError> {
-    let mut objective = BTreeMap::new();
-    let mut variables = Vec::new();
+fn lower(model: &Model, label: &str) -> Result<LpBuilder, IntelligenceError> {
+    let mut builder = LpBuilder::minimize();
     for (name, variable) in &model.variables {
         identifier(name)?;
         if name.starts_with("__norn:") {
             return Err(invalid("reserved decision name"));
         }
-        let (min, max) = (finite(variable.min)?, finite(variable.max)?);
-        if min > max {
+        if variable.min > variable.max {
             return Err(invalid("inverted decision bounds"));
         }
-        let decision = if variable.integral {
-            DecisionVariable::integer(name, min, max)
-        } else {
-            DecisionVariable::continuous(name, min, max)
-        };
-        variables.push(decision);
-        objective.insert(name.to_owned(), finite(variable.coefficient)?);
+        builder.add_var(
+            name,
+            variable.min,
+            variable.max,
+            variable.integral,
+            variable.coefficient,
+        )?;
     }
-    let constraints = model.limits.iter().map(|(name, limit)| {
-        LinearConstraint::le(
+    for (name, limit) in &model.limits {
+        builder.add_le(
             format!("{label}:{name}"),
             limit
                 .terms
                 .iter()
                 .map(|(id, &coefficient)| (id.as_str(), coefficient)),
             limit.max,
-        )
-    });
-    Ok(MilpProblem {
-        variables,
-        constraints: constraints.collect(),
-        objective: LinearObjective::minimize(objective),
-    })
-}
-
-fn solve(model: &MilpProblem) -> Result<SolveOutcome, IntelligenceError> {
-    solve_milp(model, &SolverConfig::default())
-        .map_err(|error| IntelligenceError::Solver(error.to_string()))
-}
-
-fn require_optimal(result: &SolveOutcome) -> Result<(), IntelligenceError> {
-    if result.status == SolveStatus::Optimal {
-        Ok(())
-    } else {
-        Err(IntelligenceError::Solver(result.status.as_str().to_owned()))
+        );
     }
+    Ok(builder)
 }
 
 fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError> {
-    let mut dual = MilpProblem {
-        variables: Vec::new(),
-        constraints: Vec::new(),
-        objective: LinearObjective::maximize(BTreeMap::<String, f64>::new()),
-    };
+    let mut dual = LpBuilder::maximize();
     let mut columns: BTreeMap<_, Vec<_>> = model
         .variables
         .keys()
         .map(|id| (id.as_str(), Vec::new()))
         .collect();
     for (index, limit) in model.limits.values().enumerate() {
-        let row = format!("row:{index}");
-        add_dual_variable(&mut dual, &row, limit.max);
+        dual.add_continuous_unbounded(format!("row:{index}"), f64::NEG_INFINITY, 0.0, limit.max);
         for (variable, &coefficient) in &limit.terms {
             columns
                 .get_mut(variable.as_str())
@@ -206,8 +180,8 @@ fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError
     for (index, (id, variable)) in model.variables.iter().enumerate() {
         let upper = format!("upper:{index}");
         let lower = format!("lower:{index}");
-        add_dual_variable(&mut dual, &upper, variable.max);
-        add_dual_variable(&mut dual, &lower, -variable.min);
+        dual.add_continuous_unbounded(&upper, f64::NEG_INFINITY, 0.0, variable.max);
+        dual.add_continuous_unbounded(&lower, f64::NEG_INFINITY, 0.0, -variable.min);
         let mut terms: Vec<_> = columns
             .remove(id.as_str())
             .ok_or(IntelligenceError::Arithmetic)?
@@ -215,40 +189,21 @@ fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError
             .map(|(row, coefficient)| (format!("row:{row}"), coefficient))
             .collect();
         terms.extend([(upper, 1.0), (lower, -1.0)]);
-        dual.constraints
-            .push(LinearConstraint::equal(id, terms, variable.coefficient));
+        dual.add_eq(id, terms, variable.coefficient);
     }
-    let outcome = solve(&dual)?;
+    let outcome = dual.solve_default()?;
     require_optimal(&outcome)?;
     model
         .limits
         .keys()
         .enumerate()
-        .map(|(index, id)| {
-            let price = read(&outcome, &format!("row:{index}"))?;
-            Ok((id.to_owned(), price))
-        })
+        .map(|(index, id)| Ok((id.to_owned(), read_var(&outcome, &format!("row:{index}"))?)))
         .collect()
-}
-
-fn add_dual_variable(model: &mut MilpProblem, name: &str, rhs: f64) {
-    model
-        .variables
-        .push(DecisionVariable::continuous(name, f64::NEG_INFINITY, 0.0));
-    model.objective.terms.insert(name.to_owned(), rhs);
-}
-
-fn read(outcome: &SolveOutcome, variable: &str) -> Result<f64, IntelligenceError> {
-    outcome
-        .solution
-        .get(variable)
-        .copied()
-        .ok_or(IntelligenceError::Arithmetic)
 }
 
 fn assemble_commitments(
     plan: &Plan,
-    global: &SolveOutcome,
+    global: &crate::optimization::SolveOutcome,
     prices: &BTreeMap<String, f64>,
 ) -> Result<BTreeMap<String, GlobalCommitment>, IntelligenceError> {
     unique(
@@ -260,7 +215,7 @@ fn assemble_commitments(
         .iter()
         .map(|(id, spec)| {
             identifier(id)?;
-            let target = read(global, &spec.global_variable)?;
+            let target = read_var(global, &spec.global_variable)?;
             if spec.downward_variance < 0.0
                 || spec.upward_variance < 0.0
                 || !plan.local.variables.contains_key(&spec.local_variable)
@@ -284,7 +239,7 @@ fn assemble_commitments(
 }
 
 fn add_bands(
-    model: &mut MilpProblem,
+    model: &mut LpBuilder,
     plan: &Plan,
     commitments: &BTreeMap<String, GlobalCommitment>,
     relax: bool,
@@ -299,17 +254,10 @@ fn add_bands(
             let name = format!("__norn:{side}:{id}");
             let mut terms = BTreeMap::from([(variable.to_owned(), sign)]);
             if relax {
-                model
-                    .variables
-                    .push(DecisionVariable::continuous(&name, 0.0, f64::INFINITY));
-                model.objective.terms.insert(name, 1.0);
-                terms.insert(format!("__norn:{side}:{id}"), -1.0);
+                model.add_continuous_unbounded(&name, 0.0, f64::INFINITY, 1.0);
+                terms.insert(name, -1.0);
             }
-            model.constraints.push(LinearConstraint::le(
-                format!("band:{side}:{id}"),
-                terms,
-                max,
-            ));
+            model.add_le(format!("band:{side}:{id}"), terms, max);
         }
     }
     Ok(())
@@ -320,17 +268,17 @@ fn escalate(
     commitments: &BTreeMap<String, GlobalCommitment>,
 ) -> Result<LocalResult, IntelligenceError> {
     let mut model = lower(&plan.local, "local")?;
-    model.objective.terms.clear();
+    model.clear_objective();
     add_bands(&mut model, plan, commitments, true)?;
-    let optimum = solve(&model)?;
+    let optimum = model.solve_default()?;
     if optimum.status == SolveStatus::Infeasible {
         return Ok(LocalResult::InfeasibleWithoutCommitments);
     }
     require_optimal(&optimum)?;
     let mut changes = BTreeMap::new();
     for (id, band) in commitments {
-        let lower_decrease = read(&optimum, &format!("__norn:lower:{id}"))?;
-        let upper_increase = read(&optimum, &format!("__norn:upper:{id}"))?;
+        let lower_decrease = read_var(&optimum, &format!("__norn:lower:{id}"))?;
+        let upper_increase = read_var(&optimum, &format!("__norn:upper:{id}"))?;
         if lower_decrease > 0.0 || upper_increase > 0.0 {
             changes.insert(
                 id.to_owned(),

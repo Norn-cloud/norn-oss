@@ -9,9 +9,10 @@ use crate::optimization::{
     ConstraintSense, CvarConstraint, LexicographicProblem, LexicographicStage, LinearConstraint,
     LinearObjective, LinearProgram, MilpProblem, OptimizationReceipt, PriorityTier, ScenarioDraw,
     SolveStatus, SolverConfig, VariableKind, evaluate_cvar_certificate, lower_cvar_into_milp,
-    solve_lexicographic, solve_lp, solve_milp,
+    solve_lp, solve_milp,
 };
 
+use super::lp_builder::{solve_lex, solver_error};
 use super::{IntelligenceError, Receipt, Snapshot, finite, identifier, invalid, receipt, unique};
 
 mod lowering;
@@ -321,10 +322,6 @@ fn sort_and_validate(input: &mut Allocation) -> Result<(), IntelligenceError> {
     Ok(())
 }
 
-pub(super) fn solver_error(error: impl std::fmt::Display) -> IntelligenceError {
-    IntelligenceError::Solver(error.to_string())
-}
-
 fn solve(
     mut model: Model,
     input: &Allocation,
@@ -517,7 +514,7 @@ fn solve_model(
         constraints: problem.constraints.clone(),
         stages: stages.to_vec(),
     };
-    let outcome = solve_lexicographic(&lexicographic, config).map_err(solver_error)?;
+    let outcome = solve_lex(&lexicographic, config)?;
     let certificates = certificate(outcome.status, &outcome.solution)?;
     OptimizationReceipt::from_lexicographic_outcome(&lexicographic, &outcome, None, certificates)
         .map_err(solver_error)

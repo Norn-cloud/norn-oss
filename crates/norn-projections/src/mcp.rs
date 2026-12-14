@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::common::impl_error_display;
 use norn_ir::{
     ActionCommandOperation, ActionEffectProgram, ActionRoot, ActionUiEffect, JsonObject, JsonValue,
     McpTool, McpToolAnnotations, WriteChange,
@@ -14,17 +15,9 @@ pub enum McpProjectionError {
     InputSchemaNotObject,
 }
 
-impl std::fmt::Display for McpProjectionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InputSchemaNotObject => {
-                formatter.write_str("MCP tools require an object inputSchema (type: \"object\")")
-            }
-        }
-    }
-}
-
-impl std::error::Error for McpProjectionError {}
+impl_error_display!(McpProjectionError {
+    Self::InputSchemaNotObject => "MCP tools require an object inputSchema (type: \"object\")";
+});
 
 pub fn action_tool(action: &ActionRoot) -> Result<McpTool, McpProjectionError> {
     action_tool_with_server_filled(action, &BTreeSet::new())

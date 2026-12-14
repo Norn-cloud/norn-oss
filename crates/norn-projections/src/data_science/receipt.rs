@@ -11,6 +11,7 @@ use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
 use super::canonical_value;
 use super::censoring::ObservationBoundsSpec;
 use super::checker::{CheckerError, StatisticalAuditInput, StatisticalFinding};
+use crate::common::{json_array, json_object, json_string};
 
 /// Statistical checker engine identifier stamped on every [`AnalysisReceipt`].
 pub const DATA_SCIENCE_CHECKER_VERSION: &str = "norn-statistical-checker/0.1.0";
@@ -109,54 +110,37 @@ impl AnalysisReceipt {
     }
 
     fn payload_json_map(&self) -> BTreeMap<String, JsonValue> {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "studyId".to_owned(),
-            JsonValue::String(self.study_id.clone()),
-        );
-        obj.insert(
-            "checkerVersion".to_owned(),
-            JsonValue::String(self.checker_version.clone()),
-        );
-        obj.insert(
-            "studySha256".to_owned(),
-            JsonValue::String(self.study_sha256.clone()),
-        );
-        obj.insert(
-            "verdict".to_owned(),
-            JsonValue::String(self.verdict.as_str().to_owned()),
-        );
-        obj.insert(
-            "evidenceLevel".to_owned(),
-            JsonValue::String(self.evidence_level.as_str().to_owned()),
-        );
-        obj.insert(
-            "findings".to_owned(),
-            JsonValue::Array(
-                self.findings
-                    .iter()
-                    .map(StatisticalFinding::to_json)
-                    .collect(),
+        [
+            ("studyId", json_string(&self.study_id)),
+            ("checkerVersion", json_string(&self.checker_version)),
+            ("studySha256", json_string(&self.study_sha256)),
+            ("verdict", json_string(self.verdict.as_str())),
+            ("evidenceLevel", json_string(self.evidence_level.as_str())),
+            (
+                "findings",
+                json_array(self.findings.iter().map(StatisticalFinding::to_json)),
             ),
-        );
-        obj.insert(
-            "computedVifs".to_owned(),
-            JsonValue::Object(
-                self.computed_vifs
-                    .iter()
-                    .map(|(k, &v)| (k.clone(), finite_or_tag(v)))
-                    .collect(),
+            (
+                "computedVifs",
+                JsonValue::Object(
+                    self.computed_vifs
+                        .iter()
+                        .map(|(k, &v)| (k.clone(), finite_or_tag(v)))
+                        .collect(),
+                ),
             ),
-        );
-        obj.insert(
-            "srmChiSquared".to_owned(),
-            self.srm_chi_squared.map_or(JsonValue::Null, finite_or_tag),
-        );
-        obj.insert(
-            "srmPValue".to_owned(),
-            self.srm_p_value.map_or(JsonValue::Null, finite_or_tag),
-        );
-        obj
+            (
+                "srmChiSquared",
+                self.srm_chi_squared.map_or(JsonValue::Null, finite_or_tag),
+            ),
+            (
+                "srmPValue",
+                self.srm_p_value.map_or(JsonValue::Null, finite_or_tag),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect()
     }
 }
 
@@ -166,30 +150,9 @@ pub(super) fn hash_study_input(input: &StatisticalAuditInput) -> Result<String, 
         .map_err(|err| CheckerError::Canonicalization(err.to_string()))
 }
 
-pub(super) struct ReceiptDraft {
-    pub(super) study_id: String,
-    pub(super) study_sha256: String,
-    pub(super) verdict: AnalysisVerdict,
-    pub(super) evidence_level: EvidenceLevel,
-    pub(super) findings: Vec<StatisticalFinding>,
-    pub(super) computed_vifs: BTreeMap<String, f64>,
-    pub(super) srm_chi_squared: Option<f64>,
-    pub(super) srm_p_value: Option<f64>,
-}
-
-pub(super) fn finalize_receipt(draft: ReceiptDraft) -> Result<AnalysisReceipt, CheckerError> {
-    let mut receipt = AnalysisReceipt {
-        study_id: draft.study_id,
-        checker_version: DATA_SCIENCE_CHECKER_VERSION.to_owned(),
-        study_sha256: draft.study_sha256,
-        verdict: draft.verdict,
-        evidence_level: draft.evidence_level,
-        findings: draft.findings,
-        computed_vifs: draft.computed_vifs,
-        srm_chi_squared: draft.srm_chi_squared,
-        srm_p_value: draft.srm_p_value,
-        receipt_sha256: String::new(),
-    };
+pub(super) fn finalize_receipt(
+    mut receipt: AnalysisReceipt,
+) -> Result<AnalysisReceipt, CheckerError> {
     let payload = JsonValue::Object(receipt.payload_json_map());
     receipt.receipt_sha256 = domain_hash_hex(RECEIPT_HASH_DOMAIN, &payload)
         .map_err(|err| CheckerError::Canonicalization(err.to_string()))?;
@@ -209,116 +172,92 @@ pub(super) fn finite_or_tag(v: f64) -> JsonValue {
 }
 
 fn string_array(items: &[String]) -> JsonValue {
-    JsonValue::Array(items.iter().map(|s| JsonValue::String(s.clone())).collect())
+    json_array(items.iter().map(json_string))
 }
 
 fn experiment_to_json(exp: &super::checker::ExperimentAuditSpec) -> JsonValue {
-    let mut e = BTreeMap::new();
-    e.insert(
-        "experimentId".to_owned(),
-        JsonValue::String(exp.experiment_id.clone()),
-    );
-    e.insert(
-        "preregistrationSha256".to_owned(),
-        exp.preregistration_sha256
-            .as_ref()
-            .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
-    );
-    e.insert(
-        "observedArmCounts".to_owned(),
-        JsonValue::Array(
-            exp.observed_arm_counts
-                .iter()
-                .map(|c| JsonValue::String(c.to_string()))
-                .collect(),
+    json_object([
+        ("experimentId", json_string(&exp.experiment_id)),
+        (
+            "preregistrationSha256",
+            exp.preregistration_sha256
+                .as_deref()
+                .map_or(JsonValue::Null, json_string),
         ),
-    );
-    e.insert(
-        "expectedArmShares".to_owned(),
-        JsonValue::Array(
-            exp.expected_arm_shares
-                .iter()
-                .copied()
-                .map(finite_or_tag)
-                .collect(),
+        (
+            "observedArmCounts",
+            json_array(
+                exp.observed_arm_counts
+                    .iter()
+                    .map(|c| json_string(c.to_string())),
+            ),
         ),
-    );
-    JsonValue::Object(e)
+        (
+            "expectedArmShares",
+            json_array(exp.expected_arm_shares.iter().copied().map(finite_or_tag)),
+        ),
+    ])
 }
 
 fn study_input_to_json(input: &StatisticalAuditInput) -> JsonValue {
-    let mut obj = BTreeMap::new();
-    obj.insert(
-        "studyId".to_owned(),
-        JsonValue::String(input.study_id.clone()),
-    );
-    obj.insert(
-        "splitCutoff".to_owned(),
-        input
-            .split_cutoff
-            .map_or(JsonValue::Null, |v| JsonValue::String(v.to_string())),
-    );
-    obj.insert(
-        "trainingKnowledgeTimes".to_owned(),
-        JsonValue::Array(
+    json_object([
+        ("studyId", json_string(&input.study_id)),
+        (
+            "splitCutoff",
             input
-                .training_knowledge_times
-                .iter()
-                .map(|v| JsonValue::String(v.to_string()))
-                .collect(),
+                .split_cutoff
+                .map_or(JsonValue::Null, |v| json_string(v.to_string())),
         ),
-    );
-    obj.insert(
-        "rightCensoredCount".to_owned(),
-        JsonValue::String(input.right_censored_count.to_string()),
-    );
-    obj.insert(
-        "observationBounds".to_owned(),
-        input
-            .observation_bounds
-            .as_ref()
-            .map_or(JsonValue::Null, ObservationBoundsSpec::to_json),
-    );
-    obj.insert(
-        "usesSurvivalModel".to_owned(),
-        JsonValue::Bool(input.uses_survival_model),
-    );
-    obj.insert(
-        "sampleSize".to_owned(),
-        JsonValue::String(input.sample_size.to_string()),
-    );
-    obj.insert(
-        "predictorCount".to_owned(),
-        JsonValue::String(input.predictor_count.to_string()),
-    );
-    obj.insert(
-        "predictorNames".to_owned(),
-        string_array(&input.predictor_names),
-    );
-    obj.insert(
-        "designMatrix".to_owned(),
-        JsonValue::Array(
+        (
+            "trainingKnowledgeTimes",
+            json_array(
+                input
+                    .training_knowledge_times
+                    .iter()
+                    .map(|v| json_string(v.to_string())),
+            ),
+        ),
+        (
+            "rightCensoredCount",
+            json_string(input.right_censored_count.to_string()),
+        ),
+        (
+            "observationBounds",
             input
-                .design_matrix
-                .iter()
-                .map(|row| JsonValue::Array(row.iter().copied().map(finite_or_tag).collect()))
-                .collect(),
+                .observation_bounds
+                .as_ref()
+                .map_or(JsonValue::Null, ObservationBoundsSpec::to_json),
         ),
-    );
-    obj.insert(
-        "controlVariables".to_owned(),
-        string_array(&input.control_variables),
-    );
-    obj.insert(
-        "postTreatmentVariables".to_owned(),
-        string_array(&input.post_treatment_variables),
-    );
-    obj.insert(
-        "experiment".to_owned(),
-        input
-            .experiment
-            .as_ref()
-            .map_or(JsonValue::Null, experiment_to_json),
-    );
-    JsonValue::Object(obj)
+        (
+            "usesSurvivalModel",
+            JsonValue::Bool(input.uses_survival_model),
+        ),
+        ("sampleSize", json_string(input.sample_size.to_string())),
+        (
+            "predictorCount",
+            json_string(input.predictor_count.to_string()),
+        ),
+        ("predictorNames", string_array(&input.predictor_names)),
+        (
+            "designMatrix",
+            json_array(
+                input
+                    .design_matrix
+                    .iter()
+                    .map(|row| json_array(row.iter().copied().map(finite_or_tag))),
+            ),
+        ),
+        ("controlVariables", string_array(&input.control_variables)),
+        (
+            "postTreatmentVariables",
+            string_array(&input.post_treatment_variables),
+        ),
+        (
+            "experiment",
+            input
+                .experiment
+                .as_ref()
+                .map_or(JsonValue::Null, experiment_to_json),
+        ),
+    ])
 }

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::common::impl_error_display;
 use norn_ir::{JsonObject, JsonValue, McpTool, McpToolAnnotations};
 
 pub const TOOL_EXTENSION: &str = "x-norn-tool";
@@ -126,13 +127,9 @@ pub struct ManifestError {
     pub reason: String,
 }
 
-impl std::fmt::Display for ManifestError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.operation, self.reason)
-    }
-}
-
-impl std::error::Error for ManifestError {}
+impl_error_display!(ManifestError {
+    Self { operation, reason } => "{operation}: {reason}";
+});
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolManifest {

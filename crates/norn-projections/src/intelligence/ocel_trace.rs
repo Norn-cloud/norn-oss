@@ -8,8 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ConsumptionMode, Lifecycle};
 use serde::{Deserialize, Serialize};
 
+pub use super::ocel::{
+    ActivityStats, DfgEdge, DirectlyFollows, TraceVariant, discover_directly_follows,
+};
 use super::ocel::{
-    OcelAttribute, OcelAttributeType, OcelEvent, OcelLog, OcelObject, OcelRelationship, OcelType,
+    OcelAttribute, OcelEvent, OcelLog, OcelRelationship, build_ocel_log, nearest_rank_in_place,
     object_key, ocel_time,
 };
 use super::{
@@ -85,209 +88,6 @@ pub struct ConformanceModel {
     /// Consumption discipline of each object type; absent means unrestricted.
     #[serde(default)]
     pub consumption: BTreeMap<String, ConsumptionMode>,
-}
-
-/// One object-type-specific directly-follows edge with its waiting times.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DfgEdge {
-    /// Object type whose traces contain the edge.
-    pub object_type: String,
-    /// Preceding activity.
-    pub from_activity: String,
-    /// Following activity.
-    pub to_activity: String,
-    /// Number of adjacencies.
-    pub count: usize,
-    /// Nearest-rank median waiting time.
-    pub p50_ms: u64,
-    /// Nearest-rank 95th percentile waiting time.
-    pub p95_ms: u64,
-    /// Longest waiting time.
-    pub max_ms: u64,
-}
-
-/// One distinct activity sequence of an object type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TraceVariant {
-    /// Object type.
-    pub object_type: String,
-    /// Activities in trace order.
-    pub activities: Vec<String>,
-    /// Objects following the sequence.
-    pub objects: usize,
-}
-
-/// Per-activity volume, refusals and service latency.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ActivityStats {
-    /// Activity.
-    pub activity: String,
-    /// Events of the activity.
-    pub events: usize,
-    /// Refused events of the activity.
-    pub refused: usize,
-    /// Nearest-rank median latency.
-    pub p50_latency_us: u64,
-    /// Nearest-rank 95th percentile latency.
-    pub p95_latency_us: u64,
-    /// Longest latency.
-    pub max_latency_us: u64,
-}
-
-/// Directly-follows graph, variants and activity statistics of a columnar log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DirectlyFollows {
-    /// Edges ordered by object type and activities.
-    pub edges: Vec<DfgEdge>,
-    /// Variants ordered by descending frequency.
-    pub variants: Vec<TraceVariant>,
-    /// Activities ordered by name.
-    pub activities: Vec<ActivityStats>,
-    /// Edge with the largest 95th percentile waiting time.
-    pub bottleneck: Option<DfgEdge>,
-}
-
-fn nearest_rank<T: Copy>(sorted: &[T], per_hundred: usize) -> Option<T> {
-    let rank = sorted
-        .len()
-        .checked_mul(per_hundred)?
-        .div_ceil(100)
-        .checked_sub(1)?;
-    sorted.get(rank).copied()
-}
-
-fn spread(sorted: &[u64]) -> (u64, u64, u64) {
-    (
-        nearest_rank(sorted, 50).unwrap_or_default(),
-        nearest_rank(sorted, 95).unwrap_or_default(),
-        sorted.last().copied().unwrap_or_default(),
-    )
-}
-
-type RelationRow<'a> = (&'a str, &'a str, i64, usize, &'a str);
-
-fn relation_rows<'a>(
-    events: EventColumns<'a>,
-    relations: RelationColumns<'a>,
-) -> Result<Vec<RelationRow<'a>>, ColumnarError> {
-    relations
-        .object_types
-        .iter()
-        .zip(relations.object_ids)
-        .zip(relations.event)
-        .enumerate()
-        .map(|(row, ((&object_type, &object_id), &event))| {
-            let event = usize::try_from(event).ok();
-            event
-                .and_then(|event| {
-                    Some((
-                        object_type,
-                        object_id,
-                        *events.timestamps_ms.get(event)?,
-                        event,
-                        *events.activities.get(event)?,
-                    ))
-                })
-                .ok_or(ColumnarError::RelationOutOfRange { row })
-        })
-        .collect()
-}
-
-/// Discover the object-centric directly-follows graph over borrowed columns:
-/// each object's events in time order, edge waiting-time percentiles, variant
-/// frequencies and per-activity refusals and latencies.
-///
-/// # Errors
-///
-/// [`ColumnarError::RelationOutOfRange`] for a relation outside the event table.
-pub fn discover_directly_follows(
-    view: &ColumnarEventLogView<'_>,
-) -> Result<DirectlyFollows, ColumnarError> {
-    let events = view.events();
-    let mut rows = relation_rows(events, view.relations())?;
-    rows.sort_unstable();
-    rows.dedup_by(|left, right| left.0 == right.0 && left.1 == right.1 && left.3 == right.3);
-    let mut samples = Vec::new();
-    let mut variants = BTreeMap::<(&str, Vec<&str>), usize>::new();
-    let mut current = Vec::new();
-    let nexts = rows.iter().skip(1).map(Some).chain([None]);
-    for (row, next) in rows.iter().zip(nexts) {
-        current.push(row.4);
-        match next {
-            Some(next) if next.0 == row.0 && next.1 == row.1 => {
-                samples.push(((row.0, row.4, next.4), next.2.abs_diff(row.2)));
-            }
-            Some(_) | None => {
-                let objects = variants
-                    .entry((row.0, std::mem::take(&mut current)))
-                    .or_default();
-                *objects = objects.saturating_add(1);
-            }
-        }
-    }
-    samples.sort_unstable();
-    let edges: Vec<DfgEdge> = samples
-        .chunk_by(|left, right| left.0 == right.0)
-        .map(|group| {
-            let waits: Vec<u64> = group.iter().map(|sample| sample.1).collect();
-            let (object_type, from, to) = group.first().map_or(("", "", ""), |sample| sample.0);
-            let (p50_ms, p95_ms, max_ms) = spread(&waits);
-            DfgEdge {
-                object_type: object_type.to_owned(),
-                from_activity: from.to_owned(),
-                to_activity: to.to_owned(),
-                count: group.len(),
-                p50_ms,
-                p95_ms,
-                max_ms,
-            }
-        })
-        .collect();
-    let bottleneck = edges
-        .iter()
-        .max_by_key(|edge| (edge.p95_ms, edge.count))
-        .cloned();
-    let mut variants: Vec<TraceVariant> = variants
-        .into_iter()
-        .map(|((object_type, activities), objects)| TraceVariant {
-            object_type: object_type.to_owned(),
-            activities: activities.into_iter().map(str::to_owned).collect(),
-            objects,
-        })
-        .collect();
-    variants.sort_by_key(|variant| Reverse(variant.objects));
-    Ok(DirectlyFollows {
-        edges,
-        variants,
-        activities: activity_stats(events),
-        bottleneck,
-    })
-}
-
-fn activity_stats(events: EventColumns<'_>) -> Vec<ActivityStats> {
-    let mut samples: Vec<(&str, u64, bool)> = events
-        .activities
-        .iter()
-        .zip(events.latency_us)
-        .zip(events.refused)
-        .map(|((&activity, &latency), &refused)| (activity, latency, refused))
-        .collect();
-    samples.sort_unstable();
-    samples
-        .chunk_by(|left, right| left.0 == right.0)
-        .map(|group| {
-            let latencies: Vec<u64> = group.iter().map(|sample| sample.1).collect();
-            let (p50_latency_us, p95_latency_us, max_latency_us) = spread(&latencies);
-            ActivityStats {
-                activity: group.first().map_or("", |sample| sample.0).to_owned(),
-                events: group.len(),
-                refused: group.iter().filter(|sample| sample.2).count(),
-                p50_latency_us,
-                p95_latency_us,
-                max_latency_us,
-            }
-        })
-        .collect()
 }
 
 /// Why an observed trace departs from the declared model.
@@ -731,36 +531,13 @@ fn ocel_log(ordered: &[&CellActionTrace]) -> Result<OcelLog, IntelligenceError> 
         .iter()
         .map(|object| object.object_type.as_str())
         .collect();
-    Ok(OcelLog {
-        event_types: activities
-            .into_iter()
-            .map(|name| OcelType {
-                name: name.to_owned(),
-                attributes: EVENT_ATTRIBUTES
-                    .into_iter()
-                    .map(|name| OcelAttributeType {
-                        name,
-                        value_type: "string",
-                    })
-                    .collect(),
-            })
-            .collect(),
-        object_types: object_types
-            .into_iter()
-            .map(|name| OcelType {
-                name: name.to_owned(),
-                attributes: Vec::new(),
-            })
-            .collect(),
-        objects: objects
-            .into_iter()
-            .map(|object| OcelObject {
-                id: object_key(object),
-                object_type: object.object_type.clone(),
-            })
-            .collect(),
+    Ok(build_ocel_log(
+        activities,
+        &EVENT_ATTRIBUTES,
+        object_types,
+        objects,
         events,
-    })
+    ))
 }
 
 fn kpis(ordered: &[&CellActionTrace]) -> Result<TraceKpis, IntelligenceError> {
@@ -769,7 +546,6 @@ fn kpis(ordered: &[&CellActionTrace]) -> Result<TraceKpis, IntelligenceError> {
         .filter(|trace| trace.outcome == TraceOutcome::Committed)
         .collect();
     let mut latencies: Vec<u64> = ordered.iter().map(|trace| trace.latency_us).collect();
-    latencies.sort_unstable();
     let refused = ordered.len().saturating_sub(committed.len());
     Ok(TraceKpis {
         events: ordered.len(),
@@ -784,7 +560,7 @@ fn kpis(ordered: &[&CellActionTrace]) -> Result<TraceKpis, IntelligenceError> {
             .iter()
             .map(|trace| trace.produced_objects.len())
             .sum(),
-        p95_latency_us: nearest_rank(&latencies, 95).unwrap_or_default(),
+        p95_latency_us: nearest_rank_in_place(&mut latencies, 95),
     })
 }
 

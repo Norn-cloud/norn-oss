@@ -5,11 +5,38 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::solver::{
-    ConstraintSense, LinearConstraint, LinearObjective, MilpProblem, ObjectiveSense, SolveError,
-    SolveOutcome, SolveStatus, SolverConfig, VariableKind, failed_outcome, normalize_float,
+    ConstraintSense, DecisionVariable, LinearConstraint, LinearObjective, LinearProgram,
+    MilpProblem, ObjectiveSense, SolveError, SolveOutcome, SolveStatus, SolverConfig, VariableKind,
+    failed_outcome, normalize_float,
 };
+use crate::common::ZERO_SNAP_TOL;
 
-const ZERO_SNAP_TOL: f64 = 1e-13;
+#[derive(Clone, Copy)]
+pub(super) struct ProblemView<'a> {
+    pub(super) variables: &'a [DecisionVariable],
+    pub(super) constraints: &'a [LinearConstraint],
+    pub(super) objective: &'a LinearObjective,
+}
+
+impl<'a> From<&'a LinearProgram> for ProblemView<'a> {
+    fn from(lp: &'a LinearProgram) -> Self {
+        Self {
+            variables: &lp.variables,
+            constraints: &lp.constraints,
+            objective: &lp.objective,
+        }
+    }
+}
+
+impl<'a> From<&'a MilpProblem> for ProblemView<'a> {
+    fn from(milp: &'a MilpProblem) -> Self {
+        Self {
+            variables: &milp.variables,
+            constraints: &milp.constraints,
+            objective: &milp.objective,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ValidatedRow {
@@ -87,19 +114,20 @@ pub(super) struct WarmBasis {
 }
 
 pub(super) fn solve_with_microlp(
-    milp: &MilpProblem,
+    problem: ProblemView<'_>,
     config: &SolverConfig,
 ) -> Result<SolveOutcome, SolveError> {
-    let validated = validate_model(milp, config.feasibility_tolerance)?;
-    solve_prevalidated(milp, config, &validated, None)
+    let validated = validate_model(problem, config.feasibility_tolerance)?;
+    solve_prevalidated(problem, config, &validated, None)
 }
 
-pub(super) fn solve_prevalidated(
-    milp: &MilpProblem,
+pub(super) fn solve_prevalidated<'a>(
+    milp: impl Into<ProblemView<'a>>,
     config: &SolverConfig,
     validated: &ValidatedModel,
     retain_basis: Option<&mut Option<WarmBasis>>,
 ) -> Result<SolveOutcome, SolveError> {
+    let milp = milp.into();
     let tolerance = config.feasibility_tolerance;
     if validated.bounds.iter().any(|&(lb, ub)| lb > ub + tolerance)
         || validated
@@ -160,7 +188,7 @@ pub(super) fn solve_prevalidated(
 }
 
 fn build_microlp_problem(
-    milp: &MilpProblem,
+    milp: ProblemView<'_>,
     validated: &ValidatedModel,
 ) -> (
     microlp::Problem,
@@ -213,7 +241,7 @@ fn build_microlp_problem(
 }
 
 fn interpret_microlp_result(
-    milp: &MilpProblem,
+    milp: ProblemView<'_>,
     config: &SolverConfig,
     handles: &[(String, VariableKind, microlp::Variable)],
     has_integer: bool,
@@ -263,14 +291,15 @@ fn interpret_microlp_result(
     }
 }
 
-pub(super) fn finish_solution(
-    milp: &MilpProblem,
+pub(super) fn finish_solution<'a>(
+    milp: impl Into<ProblemView<'a>>,
     config: &SolverConfig,
     handles: &[(String, VariableKind, microlp::Variable)],
     sol: &microlp::Solution,
     iters: usize,
     nodes: usize,
 ) -> SolveOutcome {
+    let milp = milp.into();
     let mut solution = BTreeMap::new();
     for (name, kind, handle) in handles {
         let raw = sol.var_value(*handle);
@@ -286,7 +315,7 @@ pub(super) fn finish_solution(
         };
         solution.insert(name.clone(), normalize_float(snapped));
     }
-    let objective_value = normalize_float(evaluate_objective(&milp.objective, &solution));
+    let objective_value = normalize_float(evaluate_objective(milp.objective, &solution));
     let max_constraint_violation = normalize_float(compute_max_violation(milp, &solution));
     if max_constraint_violation > config.feasibility_tolerance.max(1e-6) {
         return failed_outcome(SolveStatus::Infeasible, iters, nodes);
@@ -310,14 +339,15 @@ pub(super) fn domain_bounds(kind: VariableKind, lower: f64, upper: f64) -> (f64,
     }
 }
 
-pub(super) fn validate_model(
-    milp: &MilpProblem,
+pub(super) fn validate_model<'a>(
+    milp: impl Into<ProblemView<'a>>,
     feas_tol: f64,
 ) -> Result<ValidatedModel, SolveError> {
+    let milp = milp.into();
     let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
     let mut bounds = Vec::with_capacity(milp.variables.len());
 
-    for var in &milp.variables {
+    for var in milp.variables {
         if var.name.trim().is_empty() || name_to_idx.contains_key(&var.name) {
             return Err(SolveError::DuplicateOrEmptyVariable(var.name.clone()));
         }
@@ -377,9 +407,13 @@ pub(super) fn evaluate_objective(
     total
 }
 
-pub(super) fn compute_max_violation(milp: &MilpProblem, solution: &BTreeMap<String, f64>) -> f64 {
+pub(super) fn compute_max_violation<'a>(
+    milp: impl Into<ProblemView<'a>>,
+    solution: &BTreeMap<String, f64>,
+) -> f64 {
+    let milp = milp.into();
     let mut max_viol = 0.0_f64;
-    for var in &milp.variables {
+    for var in milp.variables {
         let val = solution.get(&var.name).copied().unwrap_or(0.0);
         let (lb, ub) = if var.kind == VariableKind::Binary {
             (var.lower.max(0.0), var.upper.min(1.0))
@@ -396,7 +430,7 @@ pub(super) fn compute_max_violation(milp: &MilpProblem, solution: &BTreeMap<Stri
             max_viol = max_viol.max(val - ub);
         }
     }
-    for constraint in &milp.constraints {
+    for constraint in milp.constraints {
         let mut lhs = 0.0_f64;
         for (name, &coeff) in &constraint.terms {
             lhs += coeff * solution.get(name).copied().unwrap_or(0.0);

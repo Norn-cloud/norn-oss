@@ -4,6 +4,7 @@ use super::{
     ConflictEvidence, GoalConflictKind, GoalConstraintDecl, GoalObjectiveDecl,
     OptimizationCompileError, OptimizationProblemSpec,
 };
+use crate::common::{json_array as array, json_object as object, json_string as string};
 use norn_ir::JsonValue;
 
 impl OptimizationProblemSpec {
@@ -64,23 +65,6 @@ impl OptimizationProblemSpec {
             ),
         ])
     }
-}
-
-fn object<const N: usize>(entries: [(&str, JsonValue); N]) -> JsonValue {
-    JsonValue::Object(
-        entries
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
-}
-
-fn array(entries: impl Iterator<Item = JsonValue>) -> JsonValue {
-    JsonValue::Array(entries.collect())
-}
-
-fn string(value: impl AsRef<str>) -> JsonValue {
-    JsonValue::String(value.as_ref().to_owned())
 }
 
 fn optional(value: Option<impl ToString>) -> JsonValue {

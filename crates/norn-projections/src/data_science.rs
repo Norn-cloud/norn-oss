@@ -48,23 +48,9 @@ pub use forecast::{
     reconcile_hierarchy, run_bitemporal_tournament, validate_asof_knowledge,
 };
 
-const ZERO_SNAP_TOL: f64 = 1e-13;
 const PIVOT_SINGULAR_TOL: f64 = 1e-12;
 
-/// Convert a `usize` to `f64` without `as` casts, working identically on
-/// 32-bit (`wasm32`) and 64-bit targets.
-pub(super) fn usize_to_f64(value: usize) -> f64 {
-    let mut rem = u64::try_from(value).unwrap_or(u64::MAX);
-    let mut acc = 0.0_f64;
-    let mut scale = 1.0_f64;
-    while rem > 0 {
-        let low = u32::try_from(rem & 0xFFFF_FFFF).unwrap_or(0);
-        acc += f64::from(low) * scale;
-        rem = rem.checked_shr(32).unwrap_or(0);
-        scale *= 4_294_967_296.0;
-    }
-    acc
-}
+pub(super) use crate::common::{canonical_value, normalize_float, usize_to_f64};
 
 /// Compute `ceil(target)` as a 1-based rank clamped into `[1, max_len]`
 /// without `as` conversions. Returns `max_len + 1` when `target > max_len`.
@@ -86,25 +72,6 @@ pub(super) fn ceil_rank(target: f64, max_len: usize) -> usize {
         }
     }
     lo
-}
-
-/// Normalize signed zero and sub-tolerance numerical noise to `+0.0`.
-pub(super) fn normalize_float(value: f64) -> f64 {
-    if value.abs() <= ZERO_SNAP_TOL {
-        0.0
-    } else {
-        value
-    }
-}
-
-/// Canonical float representation matching `norn-projections` receipts.
-pub(super) fn canonical_value(value: f64) -> f64 {
-    let norm = normalize_float(value);
-    if (norm - norm.round()).abs() <= 1e-10 {
-        normalize_float(norm.round())
-    } else {
-        norm
-    }
 }
 
 /// Deterministic square matrix inversion via `nalgebra` LU decomposition.

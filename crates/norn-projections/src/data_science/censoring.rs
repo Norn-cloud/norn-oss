@@ -11,9 +11,6 @@
 //!
 //! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
 use ndarray::Array2;
 use norn_ir::JsonValue;
 use statrs::distribution::{Continuous, ContinuousCDF, Normal, Weibull};
@@ -21,6 +18,7 @@ use survival::regression::{SurvregControl, SurvregData, SurvregDistribution, sur
 use survival::surv_analysis::{SurvfitKMData, SurvfitKMOptions, survfitkm};
 
 use super::{ln_gamma, normalize_float, usize_to_f64};
+use crate::common::{impl_error_display, json_object, json_string};
 
 const TIME_TIE_TOL: f64 = 1e-12;
 const DEFAULT_CONFIDENCE_LEVEL: f64 = 0.95;
@@ -74,34 +72,14 @@ impl ObservationBoundsSpec {
     /// Serialize this observation-bound specification into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "entityType".to_owned(),
-            JsonValue::String(self.entity_type.clone()),
-        );
-        obj.insert(
-            "metricField".to_owned(),
-            JsonValue::String(self.metric_field.clone()),
-        );
-        obj.insert(
-            "rightCensoredWhen".to_owned(),
-            self.right_censored_when
-                .as_ref()
-                .map_or(JsonValue::Null, |v| JsonValue::String(v.clone())),
-        );
-        obj.insert(
-            "leftCensoredWhen".to_owned(),
-            self.left_censored_when
-                .as_ref()
-                .map_or(JsonValue::Null, |v| JsonValue::String(v.clone())),
-        );
-        obj.insert(
-            "intervalFrom".to_owned(),
-            self.interval_from
-                .as_ref()
-                .map_or(JsonValue::Null, |v| JsonValue::String(v.clone())),
-        );
-        JsonValue::Object(obj)
+        let opt = |v: &Option<String>| v.as_deref().map_or(JsonValue::Null, json_string);
+        json_object([
+            ("entityType", json_string(&self.entity_type)),
+            ("metricField", json_string(&self.metric_field)),
+            ("rightCensoredWhen", opt(&self.right_censored_when)),
+            ("leftCensoredWhen", opt(&self.left_censored_when)),
+            ("intervalFrom", opt(&self.interval_from)),
+        ])
     }
 }
 
@@ -168,32 +146,15 @@ pub enum CensoringError {
     NonConvergentWeibull,
 }
 
-impl fmt::Display for CensoringError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyObservations => {
-                write!(f, "survival estimation requires at least one observation")
-            }
-            Self::NoObservedEvents => write!(
-                f,
-                "parametric survival estimation requires at least one observed event"
-            ),
-            Self::InvalidDuration { id, duration } => {
-                write!(f, "observation `{id}` has invalid duration {duration}")
-            }
-            Self::InvalidBounds { id, left, right } => {
-                write!(f, "observation `{id}` has invalid bounds [{left}, {right}]")
-            }
-            Self::InvalidConfidenceLevel { confidence } => {
-                write!(f, "confidence level must lie in (0, 1), got {confidence}")
-            }
-            Self::InvalidBoundsSpec(msg) => write!(f, "invalid observation bounds spec: {msg}"),
-            Self::NonConvergentWeibull => write!(f, "Weibull MLE failed to converge"),
-        }
-    }
-}
-
-impl std::error::Error for CensoringError {}
+impl_error_display!(CensoringError {
+    Self::EmptyObservations => "survival estimation requires at least one observation";
+    Self::NoObservedEvents => "parametric survival estimation requires at least one observed event";
+    Self::InvalidDuration { id, duration } => "observation `{id}` has invalid duration {duration}";
+    Self::InvalidBounds { id, left, right } => "observation `{id}` has invalid bounds [{left}, {right}]";
+    Self::InvalidConfidenceLevel { confidence } => "confidence level must lie in (0, 1), got {confidence}";
+    Self::InvalidBoundsSpec(msg) => "invalid observation bounds spec: {msg}";
+    Self::NonConvergentWeibull => "Weibull MLE failed to converge";
+});
 
 /// Single distinct event-time point on a Kaplan-Meier survival curve.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

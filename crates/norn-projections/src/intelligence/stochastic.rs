@@ -4,10 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::optimization::{
-    DecisionVariable, LinearConstraint, LinearObjective, MilpProblem, SolverConfig, solve_milp,
-};
+use crate::optimization::LinearConstraint;
 
+use super::lp_builder::LpBuilder;
 use super::{IntelligenceError, Receipt, Snapshot, finite, identifier, invalid, receipt};
 
 const PROBABILITY_SCALE: u32 = 10_000;
@@ -64,8 +63,7 @@ pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Solution>, In
         first_stage,
         second_stage,
     } = lower(plan)?;
-    let result = solve_milp(&model, &SolverConfig::default())
-        .map_err(|error| IntelligenceError::Solver(error.to_string()))?;
+    let result = model.solve_default()?;
     let read = |decisions: Decisions<'_>| {
         decisions
             .into_iter()
@@ -90,7 +88,7 @@ pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Solution>, In
 }
 
 struct Lowered<'a> {
-    model: MilpProblem,
+    model: LpBuilder,
     first_stage: Decisions<'a>,
     second_stage: BTreeMap<&'a str, Decisions<'a>>,
 }
@@ -105,11 +103,7 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
             "invalid scenario probabilities or violation budget",
         ));
     }
-    let mut model = MilpProblem {
-        variables: Vec::new(),
-        constraints: Vec::new(),
-        objective: LinearObjective::minimize(BTreeMap::<String, f64>::new()),
-    };
+    let mut model = LpBuilder::minimize();
     let first_stage = add_decisions(&mut model, &plan.first_stage, "commit", 1.0)?;
     let mut second_stage = BTreeMap::new();
     let mut indicators = BTreeMap::new();
@@ -127,30 +121,27 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
         let indicator = format!("violation:{index}");
         let relaxed = plan.violation_budget_bps >= scenario.probability_bps
             && scenario.limits.values().any(|limit| limit.chance_bounded);
-        let constraints = scenario.limits.iter().map(|(id, limit)| {
-            lower_limit(
-                format!("{prefix}:{id}"),
+        for (limit_id, limit) in &scenario.limits {
+            model.push_constraint(lower_limit(
+                format!("{prefix}:{limit_id}"),
                 limit,
                 &first_stage,
                 &recourse,
                 relaxed.then_some(indicator.as_str()),
-            )
-        });
-        model
-            .constraints
-            .extend(constraints.collect::<Result<Vec<_>, _>>()?);
+            )?);
+        }
         if relaxed {
-            model.variables.push(DecisionVariable::binary(&indicator));
+            model.add_binary(&indicator);
             indicators.insert(indicator, f64::from(scenario.probability_bps));
         }
         second_stage.insert(id.as_str(), recourse);
     }
     if !indicators.is_empty() {
-        model.constraints.push(LinearConstraint::le(
+        model.add_le(
             "violation_budget",
             indicators,
             f64::from(plan.violation_budget_bps),
-        ));
+        );
     }
     Ok(Lowered {
         model,
@@ -160,7 +151,7 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
 }
 
 fn add_decisions<'a>(
-    model: &mut MilpProblem,
+    model: &mut LpBuilder,
     decisions: &'a BTreeMap<String, Decision>,
     prefix: &str,
     weight: f64,
@@ -170,16 +161,13 @@ fn add_decisions<'a>(
         .map(|(id, &decision)| {
             identifier(id)?;
             let name = format!("{prefix}:{id}");
-            let variable = if decision.integral {
-                DecisionVariable::integer(&name, finite(decision.min)?, finite(decision.max)?)
-            } else {
-                DecisionVariable::continuous(&name, finite(decision.min)?, finite(decision.max)?)
-            };
-            model.objective.terms.insert(
-                format!("{prefix}:{id}"),
-                finite(finite(decision.coefficient)? * weight)?,
-            );
-            model.variables.push(variable);
+            model.add_var(
+                &name,
+                decision.min,
+                decision.max,
+                decision.integral,
+                finite(decision.coefficient)? * weight,
+            )?;
             Ok((id.as_str(), (name, decision)))
         })
         .collect()

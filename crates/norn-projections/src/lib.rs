@@ -1,3 +1,5 @@
+mod common;
+
 /// Deterministic brownfield ontology auto-matching and zero-config
 /// cross-source Fellegi-Sunter entity resolution.
 pub mod brownfield_match;

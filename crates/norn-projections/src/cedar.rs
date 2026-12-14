@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 mod actions;
 use actions::{render_actions, v2_action_resource_kinds};
 
+use crate::common::{ChainFault, EntityIndex, PropertyCatalog, RefFault};
 use norn_ir::{
     ActionRoot, Link, Multiplicity, ObjectTypeDef, ObjectTypeName, Property, PropertyConstraints,
     PropertyType, PropertyTypeDef,
@@ -175,9 +176,8 @@ fn project(
 ) -> CedarSchemaProjection {
     let mut losses = BTreeSet::new();
     let types = object_type_index(object_types, &mut losses);
-    let (catalog, duplicate_catalog_names) = property_type_catalog(property_types);
-    let mut attributes =
-        project_object_attributes(&types, &catalog, &duplicate_catalog_names, &mut losses);
+    let catalog = PropertyCatalog::unique_only(property_types);
+    let mut attributes = project_object_attributes(&types, &catalog, &mut losses);
     project_inverse_attributes(&types, interfaces, &mut attributes, &mut losses);
 
     let principal_attributes = project_principal_attributes(principal_attributes, &mut losses);
@@ -268,36 +268,22 @@ fn object_type_index<'a>(
     object_types: &'a [ObjectTypeDef],
     losses: &mut BTreeSet<CedarLoss>,
 ) -> CedarObjectTypes<'a> {
-    let mut grouped_types: BTreeMap<&str, Vec<&ObjectTypeDef>> = BTreeMap::new();
-    for object_type in object_types {
-        grouped_types
-            .entry(object_type.name.as_str())
-            .or_default()
-            .push(object_type);
-    }
-
-    let mut by_name: BTreeMap<&str, &ObjectTypeDef> = BTreeMap::new();
-    for (name, definitions) in &grouped_types {
-        if definitions.len() == 1 {
-            if let Some(definition) = definitions.first() {
-                by_name.insert(name, *definition);
-            }
-        } else {
-            add_loss(
-                losses,
-                (*name).to_owned(),
-                "duplicate object type name is ambiguous",
-            );
-        }
+    let index = EntityIndex::unique_only(object_types);
+    for &dup in &index.duplicates {
+        add_loss(
+            losses,
+            dup.to_owned(),
+            "duplicate object type name is ambiguous",
+        );
     }
 
     let mut cedar_names = BTreeMap::new();
     let mut namespaces: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, object_type) in &by_name {
+    for (&name, &object_type) in &index.by_name {
         let Some(cedar_name) = cedar_entity_name(name) else {
             add_loss(
                 losses,
-                (*name).to_owned(),
+                name.to_owned(),
                 "object type name cannot be represented as a Cedar entity type",
             );
             continue;
@@ -305,7 +291,7 @@ fn object_type_index<'a>(
         let Some((namespace, local)) = cedar_name.rsplit_once("::") else {
             add_loss(
                 losses,
-                (*name).to_owned(),
+                name.to_owned(),
                 "object type name has no Cedar namespace",
             );
             continue;
@@ -313,7 +299,7 @@ fn object_type_index<'a>(
         if is_reserved_host_type(namespace, &cedar_name) {
             add_loss(
                 losses,
-                (*name).to_owned(),
+                name.to_owned(),
                 "object type collides with a reserved Norn host namespace or entity",
             );
             continue;
@@ -322,22 +308,40 @@ fn object_type_index<'a>(
             .entry(namespace.to_owned())
             .or_default()
             .insert(local.to_owned());
-        cedar_names.insert(*name, cedar_name);
+        cedar_names.insert(name, cedar_name);
         report_object_losses(object_type, losses);
     }
 
     let mut lineages = BTreeMap::new();
-    for name in by_name.keys().copied() {
-        let (lineage, issue) = object_lineage(name, &by_name);
-        if let Some(issue) = issue {
-            add_loss(losses, issue.subject, issue.reason);
+    for &name in index.by_name.keys() {
+        let (mut lineage, fault) = index.walk_extends(name, true, None);
+        lineage.reverse();
+        if let Some(fault) = fault {
+            match fault {
+                ChainFault::Cycle(_) | ChainFault::TooDeep(_) => add_loss(
+                    losses,
+                    name.to_owned(),
+                    "object type inheritance cycle could not be flattened",
+                ),
+                ChainFault::Missing { supertype, .. } => add_loss(
+                    losses,
+                    format!("{name} extends {supertype}"),
+                    "supertype is absent or ambiguous in the supplied object types",
+                ),
+            }
         }
         lineages.insert(name, lineage);
     }
 
+    let all_names = index
+        .by_name
+        .keys()
+        .copied()
+        .chain(index.duplicates.iter().copied())
+        .collect();
     CedarObjectTypes {
-        all_names: grouped_types.keys().copied().collect(),
-        by_name,
+        all_names,
+        by_name: index.by_name,
         cedar_names,
         namespaces,
         lineages,
@@ -346,8 +350,7 @@ fn object_type_index<'a>(
 
 fn project_object_attributes(
     types: &CedarObjectTypes<'_>,
-    catalog: &BTreeMap<&str, &PropertyTypeDef>,
-    duplicate_catalog_names: &BTreeSet<&str>,
+    catalog: &PropertyCatalog<'_>,
     losses: &mut BTreeSet<CedarLoss>,
 ) -> BTreeMap<String, BTreeMap<String, CedarAttribute>> {
     let mut attributes = BTreeMap::new();
@@ -369,9 +372,7 @@ fn project_object_attributes(
         let mut projected = BTreeMap::new();
         for (property_id, property) in effective_properties {
             let subject = format!("{name}.{property_id}");
-            if let Some(attribute) =
-                project_property(&subject, property, catalog, duplicate_catalog_names, losses)
-            {
+            if let Some(attribute) = project_property(&subject, property, catalog, losses) {
                 insert_attribute(&mut projected, property_id, attribute, name, losses);
             }
         }
@@ -496,17 +497,22 @@ fn render_schema(
     schema
 }
 
+fn push_line(out: &mut String, args: std::fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String is infallible; its trait signature still returns Result"
+    )]
+    let _ = out.write_fmt(args);
+    out.push('\n');
+}
+
 fn render_object_types(
     schema: &mut String,
     namespaces: &BTreeMap<String, BTreeSet<String>>,
     attributes: &BTreeMap<String, BTreeMap<String, CedarAttribute>>,
 ) {
     for (namespace, locals) in namespaces {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-        )]
-        let _ = writeln!(schema, "namespace {namespace} {{");
+        push_line(schema, format_args!("namespace {namespace} {{"));
         for local in locals {
             let ir_name = format!("{}.{}", namespace.replace("::", "."), local);
             let mut fields = vec!["scope: Norn::Scope".to_owned(), HOST_ATTRIBUTES.to_owned()];
@@ -515,21 +521,13 @@ fn render_object_types(
                     format!("{name}?: {}", cedar_attribute_type(*attribute))
                 }));
             }
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-            )]
-            let _ = writeln!(schema, "  entity {local} = {{");
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-            )]
-            let _ = writeln!(schema, "    {}", fields.join(",\n    "));
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-            )]
-            let _ = writeln!(schema, "  }};");
+            push_line(
+                schema,
+                format_args!(
+                    "  entity {local} = {{\n    {}\n  }};",
+                    fields.join(",\n    ")
+                ),
+            );
         }
         schema.push_str("}\n");
     }
@@ -545,11 +543,10 @@ fn render_actor(
         format!("{name}?: {}", cedar_principal_attribute_type(*attribute))
     }));
     fields.push("scope: Scope".to_owned());
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-    )]
-    let _ = writeln!(schema, "    {}\n  }};", fields.join(",\n    "));
+    push_line(
+        schema,
+        format_args!("    {}\n  }};", fields.join(",\n    ")),
+    );
 }
 
 fn project_principal_attributes(
@@ -592,33 +589,27 @@ fn cedar_principal_attribute_type(attribute: CedarPrincipalAttribute) -> &'stati
 
 fn report_object_losses(object_type: &ObjectTypeDef, losses: &mut BTreeSet<CedarLoss>) {
     let name = object_type.name.as_str();
-    if object_type.description.is_some() {
-        add_loss(
-            losses,
-            name.to_owned(),
+    for (cond, reason) in [
+        (
+            object_type.description.is_some(),
             "object type description is not represented",
-        );
-    }
-    if !object_type.status.is_active() {
-        add_loss(
-            losses,
-            name.to_owned(),
+        ),
+        (
+            !object_type.status.is_active(),
             "object type status is not represented",
-        );
-    }
-    if object_type.extends.is_some() {
-        add_loss(
-            losses,
-            name.to_owned(),
+        ),
+        (
+            object_type.extends.is_some(),
             "object type inheritance is flattened; Cedar type inheritance is not emitted",
-        );
-    }
-    if !object_type.implements.is_empty() {
-        add_loss(
-            losses,
-            name.to_owned(),
+        ),
+        (
+            !object_type.implements.is_empty(),
             "implemented interface identity is not represented in Cedar",
-        );
+        ),
+    ] {
+        if cond {
+            add_loss(losses, name.to_owned(), reason);
+        }
     }
     if !object_type.identity.is_empty() {
         add_loss(
@@ -644,29 +635,27 @@ fn report_object_losses(object_type: &ObjectTypeDef, losses: &mut BTreeSet<Cedar
 }
 
 fn report_link_losses(subject: &str, link: &Link, losses: &mut BTreeSet<CedarLoss>) {
-    if link.description.is_some() {
-        add_loss(
-            losses,
-            subject.to_owned(),
+    for (cond, reason) in [
+        (
+            link.description.is_some(),
             "link description is not represented",
-        );
-    }
-    add_loss(
-        losses,
-        subject.to_owned(),
-        "link target type is not constrained by the generic Cedar record",
-    );
-    add_loss(
-        losses,
-        subject.to_owned(),
-        "EntityIR has no hierarchy marker, so Cedar memberOf cannot be inferred",
-    );
-    if link.cardinality.required {
-        add_loss(
-            losses,
-            subject.to_owned(),
+        ),
+        (
+            true,
+            "link target type is not constrained by the generic Cedar record",
+        ),
+        (
+            true,
+            "EntityIR has no hierarchy marker, so Cedar memberOf cannot be inferred",
+        ),
+        (
+            link.cardinality.required,
             "link minimum cardinality is not represented by an optional Cedar attribute",
-        );
+        ),
+    ] {
+        if cond {
+            add_loss(losses, subject.to_owned(), reason);
+        }
     }
     for property in &link.properties {
         add_loss(
@@ -680,36 +669,34 @@ fn report_link_losses(subject: &str, link: &Link, losses: &mut BTreeSet<CedarLos
 fn project_property(
     subject: &str,
     property: &Property,
-    catalog: &BTreeMap<&str, &PropertyTypeDef>,
-    duplicate_catalog_names: &BTreeSet<&str>,
+    catalog: &PropertyCatalog<'_>,
     losses: &mut BTreeSet<CedarLoss>,
 ) -> Option<CedarAttribute> {
-    let (property_type, catalog_constraints) =
-        match resolve_property_type(&property.property_type, catalog, duplicate_catalog_names) {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                let (loss_subject, reason) = match error {
-                    ResolveTypeError::Missing(name) => (
-                        format!("{subject} -> {name}"),
-                        "property type reference is absent from the supplied catalog",
-                    ),
-                    ResolveTypeError::Duplicate(name) => (
-                        format!("{subject} -> {name}"),
-                        "property type reference is ambiguous in the supplied catalog",
-                    ),
-                    ResolveTypeError::Cycle(name) => (
-                        format!("{subject} -> {name}"),
-                        "property type reference chain is cyclic",
-                    ),
-                };
-                add_loss(losses, loss_subject, reason);
-                report_property_metadata(subject, property, &[], losses);
-                return None;
-            }
-        };
+    let (property_type, layers) = match catalog.resolve(&property.property_type, None) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let (name, reason) = match error {
+                RefFault::Missing(name) => (
+                    name,
+                    "property type reference is absent from the supplied catalog",
+                ),
+                RefFault::Duplicate(name) => (
+                    name,
+                    "property type reference is ambiguous in the supplied catalog",
+                ),
+                RefFault::Cycle(name) | RefFault::TooDeep(name) => {
+                    (name, "property type reference chain is cyclic")
+                }
+            };
+            add_loss(losses, format!("{subject} -> {name}"), reason);
+            report_property_metadata(subject, property, &[], losses);
+            return None;
+        }
+    };
 
+    let catalog_constraints: Vec<PropertyConstraints> = layers.into_iter().cloned().collect();
     report_property_metadata(subject, property, &catalog_constraints, losses);
-    project_value_type(subject, &property_type, losses)
+    project_value_type(subject, property_type, losses)
 }
 
 fn project_value_type(
@@ -717,83 +704,64 @@ fn project_value_type(
     property_type: &PropertyType,
     losses: &mut BTreeSet<CedarLoss>,
 ) -> Option<CedarAttribute> {
-    match property_type {
-        PropertyType::Text { format } => {
-            if format.is_some() {
-                add_loss(
-                    losses,
-                    subject.to_owned(),
-                    "text format constraint is not represented",
-                );
-            }
-            Some(CedarAttribute::String)
-        }
-        PropertyType::Integer { .. } => Some(CedarAttribute::Long),
-        PropertyType::Decimal { unit, .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
+    let (attr, reason, extra): (
+        Option<CedarAttribute>,
+        Option<&'static str>,
+        Option<&'static str>,
+    ) = match property_type {
+        PropertyType::Text { format } => (
+            Some(CedarAttribute::String),
+            format
+                .as_ref()
+                .map(|_| "text format constraint is not represented"),
+            None,
+        ),
+        PropertyType::Integer { .. } => (Some(CedarAttribute::Long), None, None),
+        PropertyType::Decimal { unit, .. } => (
+            Some(CedarAttribute::Decimal),
+            Some(
                 "decimal scale and numeric comparison semantics are not represented; Cedar uses String",
-            );
-            if unit.is_some() {
-                add_loss(
-                    losses,
-                    subject.to_owned(),
-                    "decimal unit is not represented",
-                );
-            }
-            Some(CedarAttribute::Decimal)
-        }
-        PropertyType::Boolean {} => Some(CedarAttribute::Bool),
-        PropertyType::Timestamp { .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "timestamp timezone semantics are not represented; Cedar uses String",
-            );
-            Some(CedarAttribute::String)
-        }
-        PropertyType::Date {} | PropertyType::Duration {} => {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "date or duration semantics are not represented; Cedar uses String",
-            );
-            Some(CedarAttribute::String)
-        }
-        PropertyType::Enum { .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
+            ),
+            unit.as_ref().map(|_| "decimal unit is not represented"),
+        ),
+        PropertyType::Boolean {} => (Some(CedarAttribute::Bool), None, None),
+        PropertyType::Timestamp { .. } => (
+            Some(CedarAttribute::String),
+            Some("timestamp timezone semantics are not represented; Cedar uses String"),
+            None,
+        ),
+        PropertyType::Date {} | PropertyType::Duration {} => (
+            Some(CedarAttribute::String),
+            Some("date or duration semantics are not represented; Cedar uses String"),
+            None,
+        ),
+        PropertyType::Enum { .. } => (
+            Some(CedarAttribute::String),
+            Some(
                 "closed enum values are projected as String without their allowed-value constraint",
-            );
-            Some(CedarAttribute::String)
-        }
-        PropertyType::Record { .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "structured record property types are not represented in Cedar",
-            );
-            None
-        }
-        PropertyType::JsonExt { .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "opaque JSON property types are not represented in Cedar",
-            );
-            None
-        }
-        PropertyType::Ref { .. } | PropertyType::DecimalBinding { .. } => {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "property type is not bound to a concrete value type",
-            );
-            None
-        }
+            ),
+            None,
+        ),
+        PropertyType::Record { .. } => (
+            None,
+            Some("structured record property types are not represented in Cedar"),
+            None,
+        ),
+        PropertyType::JsonExt { .. } => (
+            None,
+            Some("opaque JSON property types are not represented in Cedar"),
+            None,
+        ),
+        PropertyType::Ref { .. } | PropertyType::DecimalBinding { .. } => (
+            None,
+            Some("property type is not bound to a concrete value type"),
+            None,
+        ),
+    };
+    for msg in reason.into_iter().chain(extra) {
+        add_loss(losses, subject.to_owned(), msg);
     }
+    attr
 }
 
 fn report_property_metadata(
@@ -802,62 +770,45 @@ fn report_property_metadata(
     catalog_constraints: &[PropertyConstraints],
     losses: &mut BTreeSet<CedarLoss>,
 ) {
-    let mut constraints = Vec::new();
-    constraints.push(&property.constraints);
-    constraints.extend(catalog_constraints.iter());
-    let nullable = constraints.iter().any(|constraint| constraint.nullable);
-    if nullable {
-        add_loss(
-            losses,
-            subject.to_owned(),
+    let all = std::iter::once(&property.constraints).chain(catalog_constraints.iter());
+    let nullable = all.clone().any(|c| c.nullable);
+    let has_bounds = all.clone().any(|c| c.min.is_some() || c.max.is_some());
+    let has_text = all
+        .clone()
+        .any(|c| c.min_length.is_some() || c.max_length.is_some() || c.pattern.is_some());
+    for (cond, reason) in [
+        (
+            nullable,
             "Cedar has no null value; nullable is represented only as an optional attribute",
-        );
-    } else {
-        add_loss(
-            losses,
-            subject.to_owned(),
+        ),
+        (
+            !nullable,
             "required property presence is not enforced because Cedar attributes are optional",
-        );
-    }
-    for constraint in constraints {
-        if constraint.min.is_some() || constraint.max.is_some() {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "numeric bounds are not represented in Cedar schema",
-            );
-        }
-        if constraint.min_length.is_some()
-            || constraint.max_length.is_some()
-            || constraint.pattern.is_some()
-        {
-            add_loss(
-                losses,
-                subject.to_owned(),
-                "text length or pattern constraints are not represented in Cedar schema",
-            );
-        }
-    }
-    if property.description.is_some() {
-        add_loss(
-            losses,
-            subject.to_owned(),
+        ),
+        (
+            has_bounds,
+            "numeric bounds are not represented in Cedar schema",
+        ),
+        (
+            has_text,
+            "text length or pattern constraints are not represented in Cedar schema",
+        ),
+        (
+            property.description.is_some(),
             "property description is not represented",
-        );
-    }
-    if property.default.is_some() {
-        add_loss(
-            losses,
-            subject.to_owned(),
+        ),
+        (
+            property.default.is_some(),
             "property default is not represented in Cedar schema",
-        );
-    }
-    if property.computed.is_some() {
-        add_loss(
-            losses,
-            subject.to_owned(),
+        ),
+        (
+            property.computed.is_some(),
             "computed property expression is not represented in Cedar schema",
-        );
+        ),
+    ] {
+        if cond {
+            add_loss(losses, subject.to_owned(), reason);
+        }
     }
 }
 
@@ -903,95 +854,6 @@ fn cedar_attribute_type(attribute: CedarAttribute) -> &'static str {
         CedarAttribute::Link { many: false } => "{ type: String, key: String }",
         CedarAttribute::Link { many: true } => "Set<{ type: String, key: String }>",
     }
-}
-
-fn property_type_catalog(
-    property_types: &[PropertyTypeDef],
-) -> (BTreeMap<&str, &PropertyTypeDef>, BTreeSet<&str>) {
-    let mut catalog = BTreeMap::new();
-    let mut duplicates = BTreeSet::new();
-    for property_type in property_types {
-        let name = property_type.name.as_str();
-        if duplicates.contains(name) {
-            continue;
-        }
-        if catalog.insert(name, property_type).is_some() {
-            catalog.remove(name);
-            duplicates.insert(name);
-        }
-    }
-    (catalog, duplicates)
-}
-
-enum ResolveTypeError {
-    Missing(String),
-    Duplicate(String),
-    Cycle(String),
-}
-
-fn resolve_property_type(
-    property_type: &PropertyType,
-    catalog: &BTreeMap<&str, &PropertyTypeDef>,
-    duplicate_names: &BTreeSet<&str>,
-) -> Result<(PropertyType, Vec<PropertyConstraints>), ResolveTypeError> {
-    let mut current = property_type;
-    let mut constraints = Vec::new();
-    let mut visited = BTreeSet::new();
-    loop {
-        let PropertyType::Ref { name, .. } = current else {
-            return Ok((current.clone(), constraints));
-        };
-        let name = name.as_str();
-        if !visited.insert(name) {
-            return Err(ResolveTypeError::Cycle(name.to_owned()));
-        }
-        if duplicate_names.contains(name) {
-            return Err(ResolveTypeError::Duplicate(name.to_owned()));
-        }
-        let Some(definition) = catalog.get(name) else {
-            return Err(ResolveTypeError::Missing(name.to_owned()));
-        };
-        constraints.push(definition.constraints.clone());
-        current = &definition.property_type;
-    }
-}
-
-struct LineageIssue {
-    subject: String,
-    reason: &'static str,
-}
-
-fn object_lineage<'a>(
-    name: &'a str,
-    by_name: &BTreeMap<&'a str, &'a ObjectTypeDef>,
-) -> (Vec<&'a ObjectTypeDef>, Option<LineageIssue>) {
-    let mut lineage = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut current = Some(name);
-    let mut issue = None;
-    while let Some(current_name) = current {
-        if !visited.insert(current_name) {
-            issue = Some(LineageIssue {
-                subject: name.to_owned(),
-                reason: "object type inheritance cycle could not be flattened",
-            });
-            break;
-        }
-        let Some(definition) = by_name.get(current_name) else {
-            issue = Some(LineageIssue {
-                subject: format!("{name} extends {current_name}"),
-                reason: "supertype is absent or ambiguous in the supplied object types",
-            });
-            break;
-        };
-        lineage.push(*definition);
-        current = definition
-            .extends
-            .as_ref()
-            .map(norn_ir::ObjectTypeName::as_str);
-    }
-    lineage.reverse();
-    (lineage, issue)
 }
 
 fn add_loss(losses: &mut BTreeSet<CedarLoss>, subject: String, reason: &'static str) {

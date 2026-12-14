@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::common::{json_array, json_object, json_string};
 use norn_ir::JsonValue;
 use norn_ir::canonical::domain_hash_hex;
 
@@ -570,7 +571,7 @@ impl UnionFind {
 }
 
 fn str_array(items: &[String]) -> JsonValue {
-    JsonValue::Array(items.iter().cloned().map(JsonValue::String).collect())
+    json_array(items.iter().map(json_string))
 }
 
 fn merge_decision_payload(
@@ -581,29 +582,17 @@ fn merge_decision_payload(
     approver: &str,
     rationale: &str,
 ) -> JsonValue {
-    JsonValue::Object(BTreeMap::from([
+    json_object([
+        ("decisionId", json_string(decision_id)),
+        ("clusterId", json_string(cluster_id)),
+        ("mergedRecordIds", str_array(merged_record_ids)),
         (
-            "decisionId".to_owned(),
-            JsonValue::String(decision_id.to_owned()),
-        ),
-        (
-            "clusterId".to_owned(),
-            JsonValue::String(cluster_id.to_owned()),
-        ),
-        ("mergedRecordIds".to_owned(), str_array(merged_record_ids)),
-        (
-            "approvedProposalHashes".to_owned(),
+            "approvedProposalHashes",
             str_array(approved_proposal_hashes),
         ),
-        (
-            "approver".to_owned(),
-            JsonValue::String(approver.to_owned()),
-        ),
-        (
-            "rationale".to_owned(),
-            JsonValue::String(rationale.to_owned()),
-        ),
-    ]))
+        ("approver", json_string(approver)),
+        ("rationale", json_string(rationale)),
+    ])
 }
 
 fn split_decision_payload(
@@ -613,42 +602,21 @@ fn split_decision_payload(
     split_out_record_ids: &[String],
     preserved_source_ids: &[String],
 ) -> JsonValue {
-    JsonValue::Object(BTreeMap::from([
+    json_object([
+        ("decisionId", json_string(&request.decision_id)),
         (
-            "decisionId".to_owned(),
-            JsonValue::String(request.decision_id.clone()),
+            "originalClusterId",
+            json_string(&request.original_cluster_id),
         ),
+        ("remainingClusterId", json_string(remaining_cluster_id)),
+        ("newClusterId", json_string(new_cluster_id)),
+        ("splitOutRecordIds", str_array(split_out_record_ids)),
+        ("preservedSourceIds", str_array(preserved_source_ids)),
         (
-            "originalClusterId".to_owned(),
-            JsonValue::String(request.original_cluster_id.clone()),
+            "parentMergeDecisionId",
+            json_string(&request.parent_merge_decision_id),
         ),
-        (
-            "remainingClusterId".to_owned(),
-            JsonValue::String(remaining_cluster_id.to_owned()),
-        ),
-        (
-            "newClusterId".to_owned(),
-            JsonValue::String(new_cluster_id.to_owned()),
-        ),
-        (
-            "splitOutRecordIds".to_owned(),
-            str_array(split_out_record_ids),
-        ),
-        (
-            "preservedSourceIds".to_owned(),
-            str_array(preserved_source_ids),
-        ),
-        (
-            "parentMergeDecisionId".to_owned(),
-            JsonValue::String(request.parent_merge_decision_id.clone()),
-        ),
-        (
-            "approver".to_owned(),
-            JsonValue::String(request.approver.clone()),
-        ),
-        (
-            "rationale".to_owned(),
-            JsonValue::String(request.rationale.clone()),
-        ),
-    ]))
+        ("approver", json_string(&request.approver)),
+        ("rationale", json_string(&request.rationale)),
+    ])
 }

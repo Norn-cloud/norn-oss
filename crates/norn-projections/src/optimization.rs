@@ -19,7 +19,8 @@
 //! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+
+use crate::common::impl_error_display;
 
 use norn_ir::JsonValue;
 
@@ -290,32 +291,13 @@ pub enum OptimizationCompileError {
     EmptyExpression(String),
 }
 
-impl fmt::Display for OptimizationCompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidInput(message) => write!(f, "invalid goal program input: {message}"),
-            Self::DuplicateId(id) => write!(f, "duplicate goal program declaration id `{id}`"),
-            Self::CompensableSafetyConstraint(id) => write!(
-                f,
-                "constraint `{id}` is at a constitutional/safety tier and must be non-compensatory"
-            ),
-            Self::InvertedBounds { id, lower, upper } => {
-                write!(
-                    f,
-                    "declaration `{id}` has inverted bounds ({lower} > {upper})"
-                )
-            }
-            Self::EmptyExpression(id) => {
-                write!(
-                    f,
-                    "declaration `{id}` has an empty metric or predicate expression"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for OptimizationCompileError {}
+impl_error_display!(OptimizationCompileError {
+    Self::InvalidInput(message) => "invalid goal program input: {message}";
+    Self::DuplicateId(id) => "duplicate goal program declaration id `{id}`";
+    Self::CompensableSafetyConstraint(id) => "constraint `{id}` is at a constitutional/safety tier and must be non-compensatory";
+    Self::InvertedBounds { id, lower, upper } => "declaration `{id}` has inverted bounds ({lower} > {upper})";
+    Self::EmptyExpression(id) => "declaration `{id}` has an empty metric or predicate expression";
+});
 
 /// Normalize a metric expression for structural comparison (trim + collapse ASCII whitespace).
 fn normalize_metric(expr: &str) -> String {
@@ -435,6 +417,23 @@ pub fn compile_optimization_problem(
     })
 }
 
+fn push_conflict(
+    conflicts: &mut Vec<GoalConflictFinding>,
+    kind: GoalConflictKind,
+    evidence: ConflictEvidence,
+    local_id: &str,
+    global_id: &str,
+    message: String,
+) {
+    conflicts.push(GoalConflictFinding {
+        kind,
+        evidence,
+        local_id: local_id.to_owned(),
+        global_id: global_id.to_owned(),
+        message,
+    });
+}
+
 fn record_unit(
     bindings: &mut BTreeMap<String, (String, String)>,
     conflicts: &mut Vec<GoalConflictFinding>,
@@ -447,15 +446,16 @@ fn record_unit(
     };
     if let Some((existing_unit, first_id)) = bindings.get(metric) {
         if existing_unit != unit {
-            conflicts.push(GoalConflictFinding {
-                kind: GoalConflictKind::UnitDimensionMismatch,
-                evidence: ConflictEvidence::Structural,
-                local_id: decl_id.to_owned(),
-                global_id: first_id.clone(),
-                message: format!(
+            push_conflict(
+                conflicts,
+                GoalConflictKind::UnitDimensionMismatch,
+                ConflictEvidence::Structural,
+                decl_id,
+                first_id,
+                format!(
                     "metric `{metric}` mixes unit `{unit}` ({decl_id}) with `{existing_unit}` ({first_id}); violates Law C5"
                 ),
-            });
+            );
         }
     } else {
         bindings.insert(metric.to_owned(), (unit.to_owned(), decl_id.to_owned()));
@@ -497,16 +497,17 @@ fn detect_constraint_pair_conflicts(
                 second.bounds.lower_bound,
                 second.bounds.upper_bound,
             ) {
-                conflicts.push(GoalConflictFinding {
-                    kind: GoalConflictKind::HardConstraintContradiction,
-                    evidence: ConflictEvidence::Refuted,
-                    local_id: second.id.clone(),
-                    global_id: first.id.clone(),
-                    message: format!(
+                push_conflict(
+                    conflicts,
+                    GoalConflictKind::HardConstraintContradiction,
+                    ConflictEvidence::Refuted,
+                    &second.id,
+                    &first.id,
+                    format!(
                         "constraints `{}` and `{}` impose disjoint bounds on `{metric}` (UNSAT)",
                         first.id, second.id
                     ),
-                });
+                );
             }
         }
     }
@@ -520,7 +521,7 @@ fn detect_objective_conflicts(
 ) {
     for (i, first) in objs.iter().enumerate() {
         for second in objs.iter().skip(i.saturating_add(1)) {
-            let opposing = matches!(
+            if matches!(
                 (first.direction, second.direction),
                 (
                     OptimizationDirection::Maximize,
@@ -529,23 +530,23 @@ fn detect_objective_conflicts(
                     OptimizationDirection::Minimize,
                     OptimizationDirection::Maximize
                 )
-            );
-            if opposing {
+            ) {
                 let (local, global) = if first.priority_tier >= second.priority_tier {
                     (first, second)
                 } else {
                     (second, first)
                 };
-                conflicts.push(GoalConflictFinding {
-                    kind: GoalConflictKind::OpposingObjectives,
-                    evidence: ConflictEvidence::Structural,
-                    local_id: local.id.clone(),
-                    global_id: global.id.clone(),
-                    message: format!(
+                push_conflict(
+                    conflicts,
+                    GoalConflictKind::OpposingObjectives,
+                    ConflictEvidence::Structural,
+                    &local.id,
+                    &global.id,
+                    format!(
                         "local objective `{}` ({}) opposes `{}` ({}) on metric `{metric}`",
                         local.id, local.scope_owner, global.id, global.scope_owner
                     ),
-                });
+                );
             }
             if bounds_disjoint(
                 first.bounds.lower_bound,
@@ -553,46 +554,52 @@ fn detect_objective_conflicts(
                 second.bounds.lower_bound,
                 second.bounds.upper_bound,
             ) {
-                conflicts.push(GoalConflictFinding {
-                    kind: GoalConflictKind::HardConstraintContradiction,
-                    evidence: ConflictEvidence::Refuted,
-                    local_id: first.id.clone(),
-                    global_id: second.id.clone(),
-                    message: format!(
+                push_conflict(
+                    conflicts,
+                    GoalConflictKind::HardConstraintContradiction,
+                    ConflictEvidence::Refuted,
+                    &first.id,
+                    &second.id,
+                    format!(
                         "objectives `{}` and `{}` impose disjoint bounds on `{metric}` (UNSAT)",
                         first.id, second.id
                     ),
-                });
+                );
             }
         }
         for constraint in constraints {
-            let Some(c_metric) = constraint.metric_expr.as_deref().map(normalize_metric) else {
-                continue;
-            };
-            if c_metric != metric {
+            if constraint
+                .metric_expr
+                .as_deref()
+                .map(normalize_metric)
+                .as_deref()
+                != Some(metric)
+            {
                 continue;
             }
             let target_conflicts = first.target_value.is_some_and(|target| {
                 constraint.bounds.lower_bound.is_some_and(|lo| target < lo)
                     || constraint.bounds.upper_bound.is_some_and(|hi| target > hi)
             });
-            let interval_conflicts = bounds_disjoint(
-                first.bounds.lower_bound,
-                first.bounds.upper_bound,
-                constraint.bounds.lower_bound,
-                constraint.bounds.upper_bound,
-            );
-            if target_conflicts || interval_conflicts {
-                conflicts.push(GoalConflictFinding {
-                    kind: GoalConflictKind::HardConstraintContradiction,
-                    evidence: ConflictEvidence::Refuted,
-                    local_id: first.id.clone(),
-                    global_id: constraint.id.clone(),
-                    message: format!(
+            if target_conflicts
+                || bounds_disjoint(
+                    first.bounds.lower_bound,
+                    first.bounds.upper_bound,
+                    constraint.bounds.lower_bound,
+                    constraint.bounds.upper_bound,
+                )
+            {
+                push_conflict(
+                    conflicts,
+                    GoalConflictKind::HardConstraintContradiction,
+                    ConflictEvidence::Refuted,
+                    &first.id,
+                    &constraint.id,
+                    format!(
                         "objective `{}` ({}) contradicts hard constraint `{}` on `{metric}` (UNSAT)",
                         first.id, first.scope_owner, constraint.id
                     ),
-                });
+                );
             }
         }
     }
@@ -615,36 +622,36 @@ fn detect_contribution_conflicts(
         let src_tier = input.goal_tiers.get(&edge.source_goal_id).copied();
         let dst_tier = input.goal_tiers.get(&edge.target_goal_id).copied();
         match edge.effect {
-            ContributionEffect::ConflictsWith => {
-                conflicts.push(GoalConflictFinding {
-                    kind: GoalConflictKind::HardConstraintContradiction,
-                    evidence: ConflictEvidence::Structural,
-                    local_id: edge.source_goal_id.clone(),
-                    global_id: edge.target_goal_id.clone(),
-                    message: format!(
-                        "goal `{}` explicitly conflicts with `{}` (edge `{}`)",
-                        edge.source_goal_id, edge.target_goal_id, edge.id
-                    ),
-                });
-            }
+            ContributionEffect::ConflictsWith => push_conflict(
+                conflicts,
+                GoalConflictKind::HardConstraintContradiction,
+                ConflictEvidence::Structural,
+                &edge.source_goal_id,
+                &edge.target_goal_id,
+                format!(
+                    "goal `{}` explicitly conflicts with `{}` (edge `{}`)",
+                    edge.source_goal_id, edge.target_goal_id, edge.id
+                ),
+            ),
             ContributionEffect::Hurts | ContributionEffect::TradesOffAgainst => {
                 if let (Some(src), Some(dst)) = (src_tier, dst_tier)
                     && dst.is_hard_non_compensatory()
                     && src > dst
                 {
-                    conflicts.push(GoalConflictFinding {
-                        kind: GoalConflictKind::PriorityInversion,
-                        evidence: ConflictEvidence::Structural,
-                        local_id: edge.source_goal_id.clone(),
-                        global_id: edge.target_goal_id.clone(),
-                        message: format!(
+                    push_conflict(
+                        conflicts,
+                        GoalConflictKind::PriorityInversion,
+                        ConflictEvidence::Structural,
+                        &edge.source_goal_id,
+                        &edge.target_goal_id,
+                        format!(
                             "lower-tier goal `{}` ({}) cannot hurt or trade off against non-compensatory `{}` ({})",
                             edge.source_goal_id,
                             src.as_str(),
                             edge.target_goal_id,
                             dst.as_str()
                         ),
-                    });
+                    );
                 }
             }
             ContributionEffect::Supports | ContributionEffect::Refines => {}

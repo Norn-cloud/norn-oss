@@ -1,9 +1,11 @@
 //! Pure projections of governed ontology records into deterministic intelligence receipts.
 
-use std::{collections::BTreeSet, fmt};
+use std::collections::BTreeSet;
 
 use norn_ir::canonical::{canonical_json_of, domain_hash_hex, nfc};
 use serde::{Deserialize, Serialize};
+
+use crate::common::impl_error_display;
 
 pub mod anomaly;
 pub mod bench;
@@ -12,6 +14,7 @@ pub mod causal;
 pub mod compliance;
 pub mod digital_twin;
 pub mod hierarchical;
+mod lp_builder;
 pub mod ocel;
 pub mod ocel_trace;
 pub mod optimize_compiler;
@@ -67,20 +70,12 @@ pub enum IntelligenceError {
     Solver(String),
 }
 
-impl fmt::Display for IntelligenceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidInput(message) => write!(f, "invalid intelligence input: {message}"),
-            Self::Arithmetic => f.write_str("intelligence arithmetic exceeded its supported range"),
-            Self::Canonical(message) => {
-                write!(f, "intelligence receipt encoding failed: {message}")
-            }
-            Self::Solver(message) => write!(f, "optimization evidence failed: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for IntelligenceError {}
+impl_error_display!(IntelligenceError {
+    Self::InvalidInput(message) => "invalid intelligence input: {message}";
+    Self::Arithmetic => "intelligence arithmetic exceeded its supported range";
+    Self::Canonical(message) => "intelligence receipt encoding failed: {message}";
+    Self::Solver(message) => "optimization evidence failed: {message}";
+});
 
 fn invalid(message: impl Into<String>) -> IntelligenceError {
     IntelligenceError::InvalidInput(message.into())

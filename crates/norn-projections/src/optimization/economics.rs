@@ -10,9 +10,7 @@
 //!
 //! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
+use crate::common::{impl_error_display, json_object, json_string};
 use norn_ir::JsonValue;
 
 use super::PriorityTier;
@@ -99,38 +97,14 @@ pub enum EconomicsRefusal {
     EmptyIdentifier(&'static str),
 }
 
-impl fmt::Display for EconomicsRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UndeclaredAsymmetricRisk { decision_id } => write!(
-                f,
-                "refused to auto-decide `{decision_id}`: asymmetric risk requires explicit costs or a safety floor (naive 0.5/q50 defaults are forbidden)"
-            ),
-            Self::InvalidCost { field, value } => {
-                write!(f, "cost `{field}` must be finite and positive, got {value}")
-            }
-            Self::AmbiguousCostModel {
-                decision_id,
-                reason,
-            } => write!(
-                f,
-                "ambiguous decision economics for `{decision_id}`: {reason}"
-            ),
-            Self::InvalidSafetyFloorTier { tier } => write!(
-                f,
-                "safety floor tier `{}` is compensable; expected constitutional_hard or safety_harm_floor",
-                tier.as_str()
-            ),
-            Self::InvalidSafetyFloorValue { value } => write!(
-                f,
-                "safety floor probability/quantile `{value}` must lie strictly within (0.0, 1.0)"
-            ),
-            Self::EmptyIdentifier(field) => write!(f, "`{field}` must not be empty"),
-        }
-    }
-}
-
-impl std::error::Error for EconomicsRefusal {}
+impl_error_display!(EconomicsRefusal {
+    Self::UndeclaredAsymmetricRisk { decision_id } => "refused to auto-decide `{decision_id}`: asymmetric risk requires explicit costs or a safety floor (naive 0.5/q50 defaults are forbidden)";
+    Self::InvalidCost { field, value } => "cost `{field}` must be finite and positive, got {value}";
+    Self::AmbiguousCostModel { decision_id, reason } => "ambiguous decision economics for `{decision_id}`: {reason}";
+    Self::InvalidSafetyFloorTier { tier } => "safety floor tier `{}` is compensable; expected constitutional_hard or safety_harm_floor", tier.as_str();
+    Self::InvalidSafetyFloorValue { value } => "safety floor probability/quantile `{value}` must lie strictly within (0.0, 1.0)";
+    Self::EmptyIdentifier(field) => "`{field}` must not be empty";
+});
 
 /// Derived asymmetric decision policy kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -357,73 +331,46 @@ impl DecisionEconomicsPolicy {
     /// Serialize this policy into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "decisionId".to_owned(),
-            JsonValue::String(self.decision_id.clone()),
-        );
         match &self.kind {
             EconomicsPolicyKind::BayesOptimalThreshold {
                 false_positive_cost,
                 false_negative_cost,
                 threshold,
-            } => {
-                obj.insert(
-                    "kind".to_owned(),
-                    JsonValue::String("bayes_optimal_threshold".to_owned()),
-                );
-                obj.insert(
-                    "falsePositiveCost".to_owned(),
-                    JsonValue::Number(*false_positive_cost),
-                );
-                obj.insert(
-                    "falseNegativeCost".to_owned(),
-                    JsonValue::Number(*false_negative_cost),
-                );
-                obj.insert("threshold".to_owned(), JsonValue::Number(*threshold));
-            }
+            } => json_object([
+                ("decisionId", json_string(&self.decision_id)),
+                ("kind", json_string("bayes_optimal_threshold")),
+                ("falsePositiveCost", JsonValue::Number(*false_positive_cost)),
+                ("falseNegativeCost", JsonValue::Number(*false_negative_cost)),
+                ("threshold", JsonValue::Number(*threshold)),
+            ]),
             EconomicsPolicyKind::NewsvendorQuantile {
                 underage_cost,
                 overage_cost,
                 critical_fractile,
-            } => {
-                obj.insert(
-                    "kind".to_owned(),
-                    JsonValue::String("newsvendor_quantile".to_owned()),
-                );
-                obj.insert("underageCost".to_owned(), JsonValue::Number(*underage_cost));
-                obj.insert("overageCost".to_owned(), JsonValue::Number(*overage_cost));
-                obj.insert(
-                    "criticalFractile".to_owned(),
-                    JsonValue::Number(*critical_fractile),
-                );
-            }
+            } => json_object([
+                ("decisionId", json_string(&self.decision_id)),
+                ("kind", json_string("newsvendor_quantile")),
+                ("underageCost", JsonValue::Number(*underage_cost)),
+                ("overageCost", JsonValue::Number(*overage_cost)),
+                ("criticalFractile", JsonValue::Number(*critical_fractile)),
+            ]),
             EconomicsPolicyKind::LexicographicSafetyFloor {
                 tier,
                 enforced_value,
                 overrides_expected_cost_value,
                 rationale,
-            } => {
-                obj.insert(
-                    "kind".to_owned(),
-                    JsonValue::String("lexicographic_safety_floor".to_owned()),
-                );
-                obj.insert(
-                    "tier".to_owned(),
-                    JsonValue::String(tier.as_str().to_owned()),
-                );
-                obj.insert(
-                    "enforcedValue".to_owned(),
-                    JsonValue::Number(*enforced_value),
-                );
-                obj.insert(
-                    "overridesExpectedCostValue".to_owned(),
+            } => json_object([
+                ("decisionId", json_string(&self.decision_id)),
+                ("kind", json_string("lexicographic_safety_floor")),
+                ("tier", json_string(tier.as_str())),
+                ("enforcedValue", JsonValue::Number(*enforced_value)),
+                (
+                    "overridesExpectedCostValue",
                     overrides_expected_cost_value.map_or(JsonValue::Null, JsonValue::Number),
-                );
-                obj.insert("rationale".to_owned(), JsonValue::String(rationale.clone()));
-            }
+                ),
+                ("rationale", json_string(rationale)),
+            ]),
         }
-        JsonValue::Object(obj)
     }
 }
 

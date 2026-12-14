@@ -175,44 +175,34 @@ fn action_resource_kinds<'a>(
 
 fn report_action_losses(action: &ActionRoot, losses: &mut BTreeSet<CedarLoss>) {
     let action_id = action.action_id.as_str();
-    if action.title.is_some() || action.description.is_some() {
-        add_loss(
-            losses,
-            action_id.to_owned(),
+    for (cond, reason) in [
+        (
+            action.title.is_some() || action.description.is_some(),
             "action title or description is not represented",
-        );
-    }
-    if !action.preconditions.is_empty() {
-        add_loss(
-            losses,
-            action_id.to_owned(),
+        ),
+        (
+            !action.preconditions.is_empty(),
             "action preconditions are not represented in Cedar schema",
-        );
-    }
-    if !action.writes.is_empty() {
-        add_loss(
-            losses,
-            action_id.to_owned(),
+        ),
+        (
+            !action.writes.is_empty(),
             "action write-set semantics are not represented in Cedar schema",
-        );
-    }
-    if action.access.is_some() {
-        add_loss(
-            losses,
-            action_id.to_owned(),
+        ),
+        (
+            action.access.is_some(),
             "ActionIR access reference is not represented in Cedar schema",
-        );
-    }
-    if !action.scope_required.is_empty() {
-        add_loss(
-            losses,
-            action_id.to_owned(),
+        ),
+        (
+            !action.scope_required.is_empty(),
             "action-specific required scope dimensions are not represented",
-        );
+        ),
+        (
+            true,
+            "action input and output schemas are not represented in Cedar schema",
+        ),
+    ] {
+        if cond {
+            add_loss(losses, action_id.to_owned(), reason);
+        }
     }
-    add_loss(
-        losses,
-        action_id.to_owned(),
-        "action input and output schemas are not represented in Cedar schema",
-    );
 }

@@ -17,8 +17,8 @@
 //! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
+use crate::common::{impl_error_display, json_object, json_string};
 use norn_ir::JsonValue;
 
 use super::solver::normalize_float;
@@ -94,37 +94,31 @@ impl CvarCertificate {
     /// Serialize this `CVaR` certificate into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "constraintName".to_owned(),
-            JsonValue::String(self.constraint_name.clone()),
-        );
-        obj.insert(
-            "alphaBps".to_owned(),
-            JsonValue::Number(f64::from(self.alpha_bps)),
-        );
-        obj.insert(
-            "maxTailLoss".to_owned(),
-            JsonValue::Number(normalize_float(self.max_tail_loss)),
-        );
-        obj.insert(
-            "varEstimate".to_owned(),
-            JsonValue::Number(normalize_float(self.var_estimate)),
-        );
-        obj.insert(
-            "realizedCvar".to_owned(),
-            JsonValue::Number(normalize_float(self.realized_cvar)),
-        );
-        obj.insert(
-            "scenarioCount".to_owned(),
-            JsonValue::String(self.scenario_count.to_string()),
-        );
-        obj.insert(
-            "worstScenarioLoss".to_owned(),
-            JsonValue::Number(normalize_float(self.worst_scenario_loss)),
-        );
-        obj.insert("satisfied".to_owned(), JsonValue::Bool(self.satisfied));
-        JsonValue::Object(obj)
+        json_object([
+            ("constraintName", json_string(&self.constraint_name)),
+            ("alphaBps", JsonValue::Number(f64::from(self.alpha_bps))),
+            (
+                "maxTailLoss",
+                JsonValue::Number(normalize_float(self.max_tail_loss)),
+            ),
+            (
+                "varEstimate",
+                JsonValue::Number(normalize_float(self.var_estimate)),
+            ),
+            (
+                "realizedCvar",
+                JsonValue::Number(normalize_float(self.realized_cvar)),
+            ),
+            (
+                "scenarioCount",
+                json_string(self.scenario_count.to_string()),
+            ),
+            (
+                "worstScenarioLoss",
+                JsonValue::Number(normalize_float(self.worst_scenario_loss)),
+            ),
+            ("satisfied", JsonValue::Bool(self.satisfied)),
+        ])
     }
 }
 
@@ -159,42 +153,17 @@ pub enum CvarError {
     AuxVariableCollision(String),
 }
 
-impl fmt::Display for CvarError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyConstraintName => write!(f, "CVaR constraint name must not be empty"),
-            Self::InvalidAlphaBps(bps) => {
-                write!(f, "CVaR alpha_bps `{bps}` must be in 1..=9999")
-            }
-            Self::NonFiniteNumber(msg) => write!(f, "non-finite CVaR parameter: {msg}"),
-            Self::EmptyScenarios => write!(f, "CVaR constraint requires at least one scenario"),
-            Self::InvalidScenarioId(id) => {
-                write!(f, "duplicate or empty scenario_id `{id}`")
-            }
-            Self::InvalidProbability {
-                scenario_id,
-                probability,
-            } => write!(
-                f,
-                "scenario `{scenario_id}` has invalid probability `{probability}`"
-            ),
-            Self::ProbabilitySumMismatch { sum } => {
-                write!(f, "scenario probabilities sum to {sum}, expected 1.0")
-            }
-            Self::UnknownVariable(name) => {
-                write!(f, "scenario references undeclared variable `{name}`")
-            }
-            Self::AuxVariableCollision(name) => {
-                write!(
-                    f,
-                    "CVaR auxiliary variable `{name}` collides with existing variable"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for CvarError {}
+impl_error_display!(CvarError {
+    Self::EmptyConstraintName => "CVaR constraint name must not be empty";
+    Self::InvalidAlphaBps(bps) => "CVaR alpha_bps `{bps}` must be in 1..=9999";
+    Self::NonFiniteNumber(msg) => "non-finite CVaR parameter: {msg}";
+    Self::EmptyScenarios => "CVaR constraint requires at least one scenario";
+    Self::InvalidScenarioId(id) => "duplicate or empty scenario_id `{id}`";
+    Self::InvalidProbability { scenario_id, probability } => "scenario `{scenario_id}` has invalid probability `{probability}`";
+    Self::ProbabilitySumMismatch { sum } => "scenario probabilities sum to {sum}, expected 1.0";
+    Self::UnknownVariable(name) => "scenario references undeclared variable `{name}`";
+    Self::AuxVariableCollision(name) => "CVaR auxiliary variable `{name}` collides with existing variable";
+});
 
 /// Lower a [`CvarConstraint`] directly into a [`LinearProgram`] using exact
 /// Rockafellar-Uryasev linear epigraph constraints.

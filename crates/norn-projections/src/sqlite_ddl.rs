@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 
+use crate::common::{ChainFault, EntityIndex, PropertyCatalog, RefFault, impl_error_display};
 use norn_ir::{
     KeyName, KeySpec, LinkCardinality, LinkId, Multiplicity, ObjectTypeDef, ObjectTypeName,
-    Property, PropertyId, PropertyKind, PropertyType, PropertyTypeDef, PropertyTypeName,
+    Property, PropertyId, PropertyKind, PropertyTypeDef,
 };
 
 pub const ADMITTED_SQLITE_SUBSET: &str = "CREATE TABLE IF NOT EXISTS (TEXT/INTEGER, NOT NULL, \
@@ -188,58 +189,18 @@ pub enum SqliteDdlError {
     },
 }
 
-impl fmt::Display for SqliteDdlError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DuplicateObjectType(name) => write!(f, "object type `{name}` is declared twice"),
-            Self::DuplicatePropertyType(name) => {
-                write!(f, "property type `{name}` is declared twice")
-            }
-            Self::UnknownSupertype {
-                object_type,
-                supertype,
-            } => write!(
-                f,
-                "object type `{object_type}` extends `{supertype}`, which is not in the input"
-            ),
-            Self::SupertypeChain(name) => {
-                write!(f, "supertype chain of `{name}` is cyclic or too deep")
-            }
-            Self::UnresolvedPropertyType {
-                owner,
-                property,
-                name,
-            } => write!(
-                f,
-                "property `{owner}.{property}` refs `{name}`, which is not in the input"
-            ),
-            Self::PropertyTypeChain(name) => {
-                write!(f, "property type chain of `{name}` is cyclic or too deep")
-            }
-            Self::KeyNotLocal {
-                object_type,
-                key,
-                property,
-            } => write!(
-                f,
-                "key `{object_type}.{key}` component `{property}` has no physical column in the type's lineage"
-            ),
-            Self::TooManyColumns(table) => {
-                write!(f, "table `{table}` exceeds {MAX_COLUMNS_PER_TABLE} columns")
-            }
-            Self::StatementTooLarge(table) => write!(
-                f,
-                "a statement of table `{table}` exceeds {MAX_STATEMENT_BYTES} bytes"
-            ),
-            Self::NameCollision { first, second } => write!(
-                f,
-                "SQLite names `{first}` and `{second}` are equal up to ASCII case and would share one table or index"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SqliteDdlError {}
+impl_error_display!(SqliteDdlError {
+    Self::DuplicateObjectType(name) => "object type `{name}` is declared twice";
+    Self::DuplicatePropertyType(name) => "property type `{name}` is declared twice";
+    Self::UnknownSupertype { object_type, supertype } => "object type `{object_type}` extends `{supertype}`, which is not in the input";
+    Self::SupertypeChain(name) => "supertype chain of `{name}` is cyclic or too deep";
+    Self::UnresolvedPropertyType { owner, property, name } => "property `{owner}.{property}` refs `{name}`, which is not in the input";
+    Self::PropertyTypeChain(name) => "property type chain of `{name}` is cyclic or too deep";
+    Self::KeyNotLocal { object_type, key, property } => "key `{object_type}.{key}` component `{property}` has no physical column in the type's lineage";
+    Self::TooManyColumns(table) => "table `{table}` exceeds {MAX_COLUMNS_PER_TABLE} columns";
+    Self::StatementTooLarge(table) => "a statement of table `{table}` exceeds {MAX_STATEMENT_BYTES} bytes";
+    Self::NameCollision { first, second } => "SQLite names `{first}` and `{second}` are equal up to ASCII case and would share one table or index";
+});
 
 #[must_use]
 pub fn object_table_name(object_type: &str) -> String {
@@ -290,26 +251,32 @@ fn project(
     input: &SqliteDdlInput<'_>,
     naming: ColumnNaming,
 ) -> Result<SqliteSchema, SqliteDdlError> {
-    let mut by_name: BTreeMap<&str, &ObjectTypeDef> = BTreeMap::new();
-    for def in input.object_types {
-        if by_name.insert(def.name.as_str(), def).is_some() {
-            return Err(SqliteDdlError::DuplicateObjectType(
-                def.name.as_str().to_owned(),
-            ));
-        }
+    let index = EntityIndex::from_defs(input.object_types);
+    if let Some(&dup) = index.duplicates.first() {
+        return Err(SqliteDdlError::DuplicateObjectType(dup.to_owned()));
     }
-    let mut property_types: BTreeMap<&str, &PropertyTypeDef> = BTreeMap::new();
-    for def in input.property_types {
-        if property_types.insert(def.name.as_str(), def).is_some() {
-            return Err(SqliteDdlError::DuplicatePropertyType(
-                def.name.as_str().to_owned(),
-            ));
-        }
+    let catalog = PropertyCatalog::unique_only(input.property_types);
+    if let Some(&dup) = catalog.duplicates.first() {
+        return Err(SqliteDdlError::DuplicatePropertyType(dup.to_owned()));
     }
+    let by_name = &index.by_name;
+    let property_types = &catalog;
 
     let mut ancestors: BTreeMap<&str, Vec<&ObjectTypeDef>> = BTreeMap::new();
     for def in by_name.values() {
-        ancestors.insert(def.name.as_str(), ancestor_chain(def, &by_name)?);
+        let (chain, fault) = index.walk_extends(def.name.as_str(), false, Some(MAX_CHAIN_DEPTH));
+        if let Some(fault) = fault {
+            return Err(match fault {
+                ChainFault::Missing { child, supertype } => SqliteDdlError::UnknownSupertype {
+                    object_type: child.to_owned(),
+                    supertype: supertype.to_owned(),
+                },
+                ChainFault::Cycle(name) | ChainFault::TooDeep(name) => {
+                    SqliteDdlError::SupertypeChain(name.to_owned())
+                }
+            });
+        }
+        ancestors.insert(def.name.as_str(), chain);
     }
 
     let mut order: Vec<(usize, &str)> = ancestors
@@ -328,7 +295,7 @@ fn project(
         let table = object_table(
             def,
             chain,
-            &property_types,
+            property_types,
             naming,
             &mut names,
             &schema.object_tables,
@@ -349,7 +316,7 @@ fn project(
             if inherited.contains(link.id.as_str()) {
                 continue;
             }
-            links.push(link_table(def, link, &by_name, &property_types, naming)?);
+            links.push(link_table(def, link, by_name, property_types, naming)?);
         }
     }
     links.sort_by(|a, b| (&a.source, &a.link).cmp(&(&b.source, &b.link)));
@@ -364,68 +331,27 @@ fn project(
     Ok(schema)
 }
 
-fn ancestor_chain<'a>(
-    def: &'a ObjectTypeDef,
-    by_name: &BTreeMap<&str, &'a ObjectTypeDef>,
-) -> Result<Vec<&'a ObjectTypeDef>, SqliteDdlError> {
-    let mut chain = Vec::new();
-    let mut visited: BTreeSet<&str> = BTreeSet::from([def.name.as_str()]);
-    let mut current = def;
-    while let Some(parent) = &current.extends {
-        let Some(parent_def) = by_name.get(parent.as_str()) else {
-            return Err(SqliteDdlError::UnknownSupertype {
-                object_type: current.name.as_str().to_owned(),
-                supertype: parent.as_str().to_owned(),
-            });
-        };
-        if chain.len() >= MAX_CHAIN_DEPTH || !visited.insert(parent_def.name.as_str()) {
-            return Err(SqliteDdlError::SupertypeChain(def.name.as_str().to_owned()));
-        }
-        chain.push(*parent_def);
-        current = parent_def;
-    }
-    Ok(chain)
-}
-
 fn resolve(
     owner: &str,
     property: &Property,
-    property_types: &BTreeMap<&str, &PropertyTypeDef>,
+    property_types: &PropertyCatalog<'_>,
 ) -> Result<(PropertyKind, bool), SqliteDdlError> {
-    let mut nullable = property.constraints.nullable;
-    let mut current: &PropertyType = &property.property_type;
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    let mut depth = 0_usize;
-    loop {
-        let PropertyType::Ref { name, .. } = current else {
-            return Ok((current.kind(), nullable));
-        };
-        if !visited.insert(name.as_str()) {
-            return Err(SqliteDdlError::PropertyTypeChain(name.as_str().to_owned()));
-        }
-        let def = lookup(owner, property, name, property_types)?;
-        nullable = nullable || def.constraints.nullable;
-        current = &def.property_type;
-        depth = depth.saturating_add(1);
-        if depth > MAX_CHAIN_DEPTH {
-            return Err(SqliteDdlError::PropertyTypeChain(name.as_str().to_owned()));
-        }
-    }
-}
-
-fn lookup<'a>(
-    owner: &str,
-    property: &Property,
-    name: &PropertyTypeName,
-    property_types: &BTreeMap<&str, &'a PropertyTypeDef>,
-) -> Result<&'a PropertyTypeDef, SqliteDdlError> {
-    property_types.get(name.as_str()).copied().ok_or_else(|| {
-        SqliteDdlError::UnresolvedPropertyType {
-            owner: owner.to_owned(),
-            property: property.id.as_str().to_owned(),
-            name: name.as_str().to_owned(),
-        }
-    })
+    let (resolved, layers) = property_types
+        .resolve(&property.property_type, Some(MAX_CHAIN_DEPTH))
+        .map_err(|fault| match fault {
+            RefFault::Missing(name) | RefFault::Duplicate(name) => {
+                SqliteDdlError::UnresolvedPropertyType {
+                    owner: owner.to_owned(),
+                    property: property.id.as_str().to_owned(),
+                    name: name.to_owned(),
+                }
+            }
+            RefFault::Cycle(name) | RefFault::TooDeep(name) => {
+                SqliteDdlError::PropertyTypeChain(name.to_owned())
+            }
+        })?;
+    let nullable = property.constraints.nullable || layers.iter().any(|c| c.nullable);
+    Ok((resolved.kind(), nullable))
 }
 
 fn property_columns(
@@ -433,7 +359,7 @@ fn property_columns(
     properties: &[Property],
     skip: &BTreeSet<&str>,
     budget: usize,
-    property_types: &BTreeMap<&str, &PropertyTypeDef>,
+    property_types: &PropertyCatalog<'_>,
     naming: ColumnNaming,
 ) -> Result<(Vec<PropertyColumn>, bool), SqliteDdlError> {
     let stored: Vec<&Property> = properties
@@ -577,7 +503,7 @@ fn check_statements(table: &str, statements: &[String]) -> Result<(), SqliteDdlE
 fn object_table(
     def: &ObjectTypeDef,
     ancestors: &[&ObjectTypeDef],
-    property_types: &BTreeMap<&str, &PropertyTypeDef>,
+    property_types: &PropertyCatalog<'_>,
     naming: ColumnNaming,
     names: &mut PhysicalNames,
     projected: &[ObjectTable],
@@ -761,7 +687,7 @@ fn link_table(
     def: &ObjectTypeDef,
     link: &norn_ir::Link,
     by_name: &BTreeMap<&str, &ObjectTypeDef>,
-    property_types: &BTreeMap<&str, &PropertyTypeDef>,
+    property_types: &PropertyCatalog<'_>,
     naming: ColumnNaming,
 ) -> Result<LinkTable, SqliteDdlError> {
     let source = def.name.as_str();

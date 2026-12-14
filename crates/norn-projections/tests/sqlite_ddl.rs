@@ -128,12 +128,12 @@ fn ascii_case_equivalent_physical_names_fail_closed() {
         let (sku, other) = (format!("inventory.{sku}"), format!("inventory.{other}"));
         let skus = [decode_obj(json!({"name": sku})), decode_obj(json!({"name": other}))];
         refused(&skus, [&format!("o:{sku}"), &format!("o:{other}")], true);
-        let keys = decode_obj(json!({"name": "acme.Thing", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": key, "properties": ["code"]}, {"name": key2, "properties": ["code"]}]}));
-        refused(&[keys], [&format!("o:acme.Thing/key:{key}"), &format!("o:acme.Thing/key:{key2}")], false);
+        let key_def = decode_obj(json!({"name": "acme.Thing", "properties": [{"id": "code", "type": {"kind": "text"}}], "identity": [{"name": key, "properties": ["code"]}, {"name": key2, "properties": ["code"]}]}));
+        refused(&[key_def], [&format!("o:acme.Thing/key:{key}"), &format!("o:acme.Thing/key:{key2}")], false);
         let many = json!({"to": "many", "from": "many"});
-        let links = decode_obj(json!({"name": "acme.Owner", "links": [{"id": link, "target": sku, "cardinality": many}, {"id": link2, "target": sku, "cardinality": many}]}));
+        let link_def = decode_obj(json!({"name": "acme.Owner", "links": [{"id": link, "target": sku, "cardinality": many}, {"id": link2, "target": sku, "cardinality": many}]}));
         let target = skus[0].clone();
-        refused(&[links, target], [&format!("l:acme.Owner.{link}"), &format!("l:acme.Owner.{link2}")], true);
+        refused(&[link_def, target], [&format!("l:acme.Owner.{link}"), &format!("l:acme.Owner.{link2}")], true);
     })
     .settings(Settings::new().test_cases(64))
     .run();

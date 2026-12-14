@@ -14,15 +14,15 @@
 //! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
+use crate::common::{impl_error_display, json_object, json_string};
 use norn_ir::JsonValue;
 
 use super::censoring::ObservationBoundsSpec;
 pub use super::receipt::{
     AnalysisReceipt, AnalysisVerdict, DATA_SCIENCE_CHECKER_VERSION, EvidenceLevel,
 };
-use super::receipt::{ReceiptDraft, finalize_receipt, finite_or_tag, hash_study_input};
+use super::receipt::{finalize_receipt, finite_or_tag, hash_study_input};
 use super::{invert_matrix, normalize_float, regularized_gamma_q, usize_to_f64};
 
 /// Configurable guard thresholds for [`check_statistical_study_with_policy`].
@@ -173,28 +173,19 @@ impl StatisticalFinding {
     /// Serialize this finding into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut obj = BTreeMap::new();
-        obj.insert(
-            "code".to_owned(),
-            JsonValue::String(self.code.as_str().to_owned()),
-        );
-        obj.insert(
-            "severity".to_owned(),
-            JsonValue::String(self.severity.as_str().to_owned()),
-        );
-        obj.insert(
-            "message".to_owned(),
-            JsonValue::String(self.message.clone()),
-        );
-        obj.insert(
-            "metricValue".to_owned(),
-            self.metric_value.map_or(JsonValue::Null, finite_or_tag),
-        );
-        obj.insert(
-            "threshold".to_owned(),
-            self.threshold.map_or(JsonValue::Null, finite_or_tag),
-        );
-        JsonValue::Object(obj)
+        json_object([
+            ("code", json_string(self.code.as_str())),
+            ("severity", json_string(self.severity.as_str())),
+            ("message", json_string(&self.message)),
+            (
+                "metricValue",
+                self.metric_value.map_or(JsonValue::Null, finite_or_tag),
+            ),
+            (
+                "threshold",
+                self.threshold.map_or(JsonValue::Null, finite_or_tag),
+            ),
+        ])
     }
 }
 
@@ -209,19 +200,11 @@ pub enum CheckerError {
     Canonicalization(String),
 }
 
-impl fmt::Display for CheckerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyStudyId => write!(f, "study_id must not be empty"),
-            Self::InvalidPolicy(msg) => write!(f, "invalid statistical audit policy: {msg}"),
-            Self::Canonicalization(msg) => {
-                write!(f, "analysis receipt canonicalization failed: {msg}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for CheckerError {}
+impl_error_display!(CheckerError {
+    Self::EmptyStudyId => "study_id must not be empty";
+    Self::InvalidPolicy(msg) => "invalid statistical audit policy: {msg}";
+    Self::Canonicalization(msg) => "analysis receipt canonicalization failed: {msg}";
+});
 
 /// Audit a statistical study with the default [`StatisticalAuditPolicy`] and
 /// emit a deterministic canonical [`AnalysisReceipt`].
@@ -270,8 +253,9 @@ pub fn check_statistical_study_with_policy(
         EvidenceLevel::Observational
     };
 
-    finalize_receipt(ReceiptDraft {
+    finalize_receipt(AnalysisReceipt {
         study_id: input.study_id.clone(),
+        checker_version: DATA_SCIENCE_CHECKER_VERSION.to_owned(),
         study_sha256,
         verdict,
         evidence_level,
@@ -279,6 +263,7 @@ pub fn check_statistical_study_with_policy(
         computed_vifs,
         srm_chi_squared,
         srm_p_value,
+        receipt_sha256: String::new(),
     })
 }
 

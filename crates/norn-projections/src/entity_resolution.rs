@@ -19,7 +19,8 @@
 //!   modes with exact top-`k` and budgeted ANN search.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+
+use crate::common::impl_error_display;
 
 pub mod fellegi_sunter;
 pub mod lineage;
@@ -39,7 +40,7 @@ pub use normalize::{
 };
 pub use vector_ann::{DistanceMetric, QuantizationMode, VectorEntry, VectorIndex, VectorSearchHit};
 
-const ZERO_SNAP_TOL: f64 = 1e-13;
+pub(super) use crate::common::{canonical_value, normalize_float, usize_to_f64};
 
 /// One source record submitted to entity resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,58 +146,13 @@ pub enum EntityResolutionError {
     Canonicalization(String),
 }
 
-impl fmt::Display for EntityResolutionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyIdentifier(field) => write!(f, "`{field}` must not be empty"),
-            Self::DuplicateId(id) => write!(f, "duplicate identifier `{id}`"),
-            Self::InvalidParameter(msg) => write!(f, "invalid parameter: {msg}"),
-            Self::InsufficientInput(msg) => write!(f, "insufficient input: {msg}"),
-            Self::DimensionMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "vector dimension mismatch: expected {expected}, got {actual}"
-                )
-            }
-            Self::UnknownEntity(msg) => write!(f, "unknown entity reference: {msg}"),
-            Self::GovernanceViolation(msg) => write!(f, "governance invariant violated: {msg}"),
-            Self::Canonicalization(msg) => write!(f, "canonicalization failed: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for EntityResolutionError {}
-
-/// Convert a `usize` to `f64` without `as` casts, identically across 32-bit
-/// (`wasm32`) and 64-bit targets.
-pub(super) fn usize_to_f64(value: usize) -> f64 {
-    let mut rem = u64::try_from(value).unwrap_or(u64::MAX);
-    let mut acc = 0.0_f64;
-    let mut scale = 1.0_f64;
-    while rem > 0 {
-        let low = u32::try_from(rem & 0xFFFF_FFFF).unwrap_or(0);
-        acc += f64::from(low) * scale;
-        rem = rem.checked_shr(32).unwrap_or(0);
-        scale *= 4_294_967_296.0;
-    }
-    acc
-}
-
-/// Normalize signed zero and sub-tolerance numerical noise to `+0.0`.
-pub(super) fn normalize_float(value: f64) -> f64 {
-    if value.abs() <= ZERO_SNAP_TOL {
-        0.0
-    } else {
-        value
-    }
-}
-
-/// Canonical float representation for deterministic JSON and SHA-256 payloads.
-pub(super) fn canonical_value(value: f64) -> f64 {
-    let norm = normalize_float(value);
-    if (norm - norm.round()).abs() <= 1e-10 {
-        normalize_float(norm.round())
-    } else {
-        norm
-    }
-}
+impl_error_display!(EntityResolutionError {
+    Self::EmptyIdentifier(field) => "`{field}` must not be empty";
+    Self::DuplicateId(id) => "duplicate identifier `{id}`";
+    Self::InvalidParameter(msg) => "invalid parameter: {msg}";
+    Self::InsufficientInput(msg) => "insufficient input: {msg}";
+    Self::DimensionMismatch { expected, actual } => "vector dimension mismatch: expected {expected}, got {actual}";
+    Self::UnknownEntity(msg) => "unknown entity reference: {msg}";
+    Self::GovernanceViolation(msg) => "governance invariant violated: {msg}";
+    Self::Canonicalization(msg) => "canonicalization failed: {msg}";
+});

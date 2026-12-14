@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::common::{json_array, json_object, json_string};
 use norn_ir::JsonValue;
 use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
 
@@ -153,10 +154,7 @@ pub fn session_json(
     fork: Option<&OptimizationForkResult>,
 ) -> Result<String, SolveError> {
     let mut reply = BTreeMap::from([
-        (
-            "basePlanSha256".to_owned(),
-            JsonValue::String(digest.to_owned()),
-        ),
+        ("basePlanSha256".to_owned(), json_string(digest)),
         ("receipt".to_owned(), receipt.to_json()),
     ]);
     if let Some(result) = fork {
@@ -164,33 +162,24 @@ pub fn session_json(
             let changed = diff
                 .changed_variables
                 .iter()
-                .map(|(name, change)| {
+                .map(|(name, c)| {
                     (
                         name.clone(),
-                        JsonValue::Object(BTreeMap::from([
-                            ("before".to_owned(), JsonValue::Number(change.before)),
-                            ("after".to_owned(), JsonValue::Number(change.after)),
-                        ])),
+                        json_object([
+                            ("before", JsonValue::Number(c.before)),
+                            ("after", JsonValue::Number(c.after)),
+                        ]),
                     )
                 })
                 .collect();
-            JsonValue::Object(BTreeMap::from([
+            json_object([
+                ("objectiveDelta", JsonValue::Number(diff.objective_delta)),
+                ("changedVariables", JsonValue::Object(changed)),
                 (
-                    "objectiveDelta".to_owned(),
-                    JsonValue::Number(diff.objective_delta),
+                    "newlyBindingConstraints",
+                    json_array(diff.newly_binding_constraints.iter().map(json_string)),
                 ),
-                ("changedVariables".to_owned(), JsonValue::Object(changed)),
-                (
-                    "newlyBindingConstraints".to_owned(),
-                    JsonValue::Array(
-                        diff.newly_binding_constraints
-                            .iter()
-                            .cloned()
-                            .map(JsonValue::String)
-                            .collect(),
-                    ),
-                ),
-            ]))
+            ])
         });
         reply.insert("diff".to_owned(), diff);
     }

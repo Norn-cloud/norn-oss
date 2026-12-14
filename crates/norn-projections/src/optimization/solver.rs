@@ -7,30 +7,21 @@
 //! optimal objective value as a hard constraint before optimizing lower tiers.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
+use crate::common::impl_error_display;
 use norn_ir::JsonValue;
 
 use super::PriorityTier;
 use super::bridge::{hash_problem_json, problem_to_json};
 pub use super::bridge::{lower_spec_to_lexicographic, solve_optimization_spec};
-use super::microlp_backend::solve_with_microlp;
+use super::microlp_backend::{ProblemView, solve_with_microlp};
+pub(super) use crate::common::normalize_float;
 
 #[path = "fork.rs"]
 pub mod fork;
 
 const LOCK_NUMERICAL_MARGIN: f64 = 1e-9;
-const ZERO_SNAP_TOL: f64 = 1e-13;
 const MAX_INTEGRALITY_TOLERANCE: f64 = 1e-2;
-
-/// Normalize signed zero and sub-tolerance numerical noise to `+0.0`.
-pub(super) fn normalize_float(value: f64) -> f64 {
-    if value.abs() <= ZERO_SNAP_TOL {
-        0.0
-    } else {
-        value
-    }
-}
 
 /// Integrality domain of a [`DecisionVariable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -181,13 +172,9 @@ impl LinearConstraint {
         I: IntoIterator<Item = (K, f64)>,
         K: Into<String>,
     {
-        let mut map = BTreeMap::new();
-        for (var, coeff) in terms {
-            *map.entry(var.into()).or_insert(0.0) += coeff;
-        }
         Self {
             name: name.into(),
-            terms: map,
+            terms: collect_terms(terms),
             sense,
             rhs,
         }
@@ -261,16 +248,43 @@ impl LinearObjective {
         I: IntoIterator<Item = (K, f64)>,
         K: Into<String>,
     {
-        let mut map = BTreeMap::new();
-        for (var, coeff) in terms {
-            *map.entry(var.into()).or_insert(0.0) += coeff;
-        }
         Self {
             sense,
-            terms: map,
+            terms: collect_terms(terms),
             constant,
         }
     }
+}
+
+fn collect_terms<I, K>(terms: I) -> BTreeMap<String, f64>
+where
+    I: IntoIterator<Item = (K, f64)>,
+    K: Into<String>,
+{
+    let mut map = BTreeMap::new();
+    for (var, coeff) in terms {
+        *map.entry(var.into()).or_insert(0.0) += coeff;
+    }
+    map
+}
+
+fn single_stage_json(
+    kind: &str,
+    variables: &[DecisionVariable],
+    constraints: &[LinearConstraint],
+    objective: &LinearObjective,
+) -> JsonValue {
+    problem_to_json(
+        kind,
+        variables,
+        constraints,
+        &[LexicographicStage {
+            tier: PriorityTier::OperationalTarget,
+            label: "primary".to_owned(),
+            objective: objective.clone(),
+            epsilon_tolerance: 0.0,
+        }],
+    )
 }
 
 /// Continuous linear program (all variables must be [`VariableKind::Continuous`]).
@@ -288,17 +302,7 @@ impl LinearProgram {
     /// Serialize the linear program into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        problem_to_json(
-            "lp",
-            &self.variables,
-            &self.constraints,
-            &[LexicographicStage {
-                tier: PriorityTier::OperationalTarget,
-                label: "primary".to_owned(),
-                objective: self.objective.clone(),
-                epsilon_tolerance: 0.0,
-            }],
-        )
+        single_stage_json("lp", &self.variables, &self.constraints, &self.objective)
     }
 
     /// Compute the deterministic SHA-256 commitment of this problem.
@@ -332,17 +336,7 @@ impl MilpProblem {
     /// Serialize the MILP into deterministic canonical [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        problem_to_json(
-            "milp",
-            &self.variables,
-            &self.constraints,
-            &[LexicographicStage {
-                tier: PriorityTier::OperationalTarget,
-                label: "primary".to_owned(),
-                objective: self.objective.clone(),
-                epsilon_tolerance: 0.0,
-            }],
-        )
+        single_stage_json("milp", &self.variables, &self.constraints, &self.objective)
     }
 
     /// Compute the deterministic SHA-256 commitment of this problem.
@@ -464,29 +458,14 @@ pub enum SolveError {
     Canonicalization(String),
 }
 
-impl fmt::Display for SolveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DuplicateOrEmptyVariable(name) => {
-                write!(f, "duplicate or empty decision variable `{name}`")
-            }
-            Self::UnknownVariable(name) => {
-                write!(f, "reference to undeclared decision variable `{name}`")
-            }
-            Self::NonContinuousVariableInLp(name) => {
-                write!(
-                    f,
-                    "variable `{name}` is integer/binary; use `solve_milp` instead of `solve_lp`"
-                )
-            }
-            Self::InvalidNumber(msg) => write!(f, "invalid numeric parameter: {msg}"),
-            Self::EmptyStages => write!(f, "lexicographic problem requires at least one stage"),
-            Self::Canonicalization(msg) => write!(f, "canonical encoding failed: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for SolveError {}
+impl_error_display!(SolveError {
+    Self::DuplicateOrEmptyVariable(name) => "duplicate or empty decision variable `{name}`";
+    Self::UnknownVariable(name) => "reference to undeclared decision variable `{name}`";
+    Self::NonContinuousVariableInLp(name) => "variable `{name}` is integer/binary; use `solve_milp` instead of `solve_lp`";
+    Self::InvalidNumber(msg) => "invalid numeric parameter: {msg}";
+    Self::EmptyStages => "lexicographic problem requires at least one stage";
+    Self::Canonicalization(msg) => "canonical encoding failed: {msg}";
+});
 
 /// Single-stage LP or MILP solve outcome with feasibility residual certificate.
 #[derive(Debug, Clone, PartialEq)]
@@ -550,19 +529,15 @@ pub fn solve_lp(lp: &LinearProgram, config: &SolverConfig) -> Result<SolveOutcom
             return Err(SolveError::NonContinuousVariableInLp(var.name.clone()));
         }
     }
-    let milp = MilpProblem {
-        variables: lp.variables.clone(),
-        constraints: lp.constraints.clone(),
-        objective: lp.objective.clone(),
-    };
-    solve_milp(&milp, config)
+    validate_config(config)?;
+    solve_with_microlp(lp.into(), config)
 }
 
 /// Solve a [`MilpProblem`] using `microlp` with strict iteration and
 /// Branch-and-Bound node budgets and direct residual verification.
 pub fn solve_milp(milp: &MilpProblem, config: &SolverConfig) -> Result<SolveOutcome, SolveError> {
     validate_config(config)?;
-    solve_with_microlp(milp, config)
+    solve_with_microlp(milp.into(), config)
 }
 
 /// Solve a [`LexicographicProblem`] by optimizing strictly higher [`PriorityTier`]
@@ -611,12 +586,12 @@ pub fn solve_lexicographic(
             max_bnb_nodes: config.max_bnb_nodes.saturating_sub(total_nodes),
             ..*config
         };
-        let stage_milp = MilpProblem {
-            variables: problem.variables.clone(),
-            constraints: working_constraints.clone(),
-            objective: stage.objective.clone(),
+        let stage_view = ProblemView {
+            variables: &problem.variables,
+            constraints: &working_constraints,
+            objective: &stage.objective,
         };
-        let outcome = solve_milp(&stage_milp, &stage_config)?;
+        let outcome = solve_with_microlp(stage_view, &stage_config)?;
         total_iters = total_iters.saturating_add(outcome.simplex_iterations);
         total_nodes = total_nodes.saturating_add(outcome.bnb_nodes_explored);
 
@@ -669,7 +644,7 @@ pub fn solve_lexicographic(
     })
 }
 
-fn validate_config(config: &SolverConfig) -> Result<(), SolveError> {
+pub(crate) fn validate_config(config: &SolverConfig) -> Result<(), SolveError> {
     if !config.feasibility_tolerance.is_finite() || config.feasibility_tolerance <= 0.0 {
         return Err(SolveError::InvalidNumber(
             "feasibility_tolerance must be finite and positive".to_owned(),

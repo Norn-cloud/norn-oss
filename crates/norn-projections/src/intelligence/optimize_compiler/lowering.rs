@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use norn_ir::LawSeverity;
 
-use crate::optimization::{
-    DecisionVariable, LexicographicStage, LinearConstraint, LinearObjective, MilpProblem,
-};
+use crate::optimization::{LexicographicStage, LinearConstraint, LinearObjective, MilpProblem};
 
+use super::super::lp_builder::LpBuilder;
 use super::{
     super::{IntelligenceError, identifier, invalid},
     Allocation, Assignment, Binding, Commitment, GoalMetric, LawRule, TimeInterval,
@@ -47,12 +46,7 @@ struct Usage<'a> {
 
 pub(super) fn lower(input: &Allocation) -> Result<Model, IntelligenceError> {
     validate_records(input)?;
-    let Decisions {
-        assignments,
-        costs,
-        variables,
-    } = decisions(input);
-
+    let (mut builder, assignments, costs) = decisions(input);
     let mut indexes = UsageIndexes::default();
     let commitments: BTreeMap<_, _> = input
         .commitments
@@ -126,14 +120,13 @@ pub(super) fn lower(input: &Allocation) -> Result<Model, IntelligenceError> {
         .ok_or_else(|| invalid("missing Goal"))?
         .objective
         .clone();
-    let problem = MilpProblem {
-        variables,
-        constraints: rows.constraints,
-        objective,
-    };
+    builder.set_objective(objective);
+    for row in rows.constraints {
+        builder.push_constraint(row);
+    }
 
     Ok(Model {
-        problem,
+        problem: builder.into_milp(),
         stages,
         assignments,
         constraint_bindings: rows.bindings,
@@ -146,16 +139,16 @@ pub(super) fn lower(input: &Allocation) -> Result<Model, IntelligenceError> {
     })
 }
 
-struct Decisions {
-    assignments: BTreeMap<String, Assignment>,
-    costs: BTreeMap<String, f64>,
-    variables: Vec<DecisionVariable>,
-}
-
-fn decisions(input: &Allocation) -> Decisions {
+fn decisions(
+    input: &Allocation,
+) -> (
+    LpBuilder,
+    BTreeMap<String, Assignment>,
+    BTreeMap<String, f64>,
+) {
     let mut assignments = BTreeMap::new();
     let mut costs = BTreeMap::new();
-    let mut variables = Vec::new();
+    let mut builder = LpBuilder::minimize();
     for commitment in &input.commitments {
         for agent in &input.agents {
             if !agent.roles.contains(&commitment.role) || !agent.window.covers(commitment.window) {
@@ -168,8 +161,8 @@ fn decisions(input: &Allocation) -> Decisions {
                 {
                     continue;
                 }
-                let name = format!("assignment-{}", variables.len());
-                variables.push(DecisionVariable::binary(&name));
+                let name = format!("assignment-{}", builder.var_count());
+                builder.add_binary(&name);
                 costs.insert(name.clone(), f64::from(resource.allocation_cost_minor));
                 assignments.insert(
                     name,
@@ -183,11 +176,7 @@ fn decisions(input: &Allocation) -> Decisions {
         }
     }
 
-    Decisions {
-        assignments,
-        costs,
-        variables,
-    }
+    (builder, assignments, costs)
 }
 
 fn validate_records(input: &Allocation) -> Result<(), IntelligenceError> {

@@ -1,6 +1,7 @@
 //! Lower exact metric bounds and forecast-driven supply decisions through
 //! the existing goal compiler and columnar planner.
 
+use super::super::lp_builder::{solve_lex, solver_error as error};
 use super::{
     Fact, IntelligenceError, JsonValue, Projection, Receipt, identifier, invalid, receipt,
 };
@@ -9,7 +10,7 @@ use crate::{
     ColumnarOptimizationInput, ColumnarSeriesView, CooperativePlanReceipt, GoalProgramInput,
     NumericColumn, OptimizationReceipt, SolverConfig, TournamentConfig, VariableKind,
     compile_optimization_problem, forecast_from_columnar, lower_spec_to_lexicographic,
-    plan_from_forecast_and_constraints, solve_lexicographic,
+    plan_from_forecast_and_constraints,
 };
 use norn_ir::{LawModality, LawResponse, LawRoot, LawSeverity, PropertyType};
 use serde::{Deserialize, Serialize};
@@ -108,10 +109,6 @@ fn integer_law_bound(
         ) => return None,
     };
     Some((path.property.as_str(), bounds.0, bounds.1))
-}
-
-fn error(e: impl std::fmt::Display) -> IntelligenceError {
-    IntelligenceError::Solver(e.to_string())
 }
 
 impl Projection<'_> {
@@ -258,7 +255,7 @@ impl Projection<'_> {
             .map(|key| (key.clone(), VariableKind::Integer))
             .collect();
         let problem = lower_spec_to_lexicographic(&spec, &[], &kinds).map_err(error)?;
-        let result = solve_lexicographic(&problem, &SolverConfig::default()).map_err(error)?;
+        let result = solve_lex(&problem, &SolverConfig::default())?;
         for (metric, bounds) in decisions(&program) {
             let value = result
                 .solution

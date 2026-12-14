@@ -10,14 +10,15 @@
 //!
 //! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt;
 
-use anofox_forecast::core::{Frequency, TimeSeries, generate_future_timestamps};
-use anofox_forecast::models::Forecaster as _;
-use anofox_forecast::models::baseline::SeasonalNaive;
+use crate::common::impl_error_display;
+
+use anofox_forecast::core::TimeSeries;
 use anofox_forecast::models::exponential::{ETS, ETSSpec};
 use anofox_forecast::models::intermittent::Croston;
+use anofox_forecast::models::{Forecaster as _, IncrementalForecaster as _};
 
 pub use super::reconcile::{
     HierarchySpec, ReconciledHierarchy, ReconciliationMethod, reconcile_hierarchy,
@@ -192,36 +193,14 @@ pub enum ForecastError {
     SingularReconciliationMatrix,
 }
 
-impl fmt::Display for ForecastError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TemporalLeakage {
-                effective_time,
-                knowledge_time,
-                cutoff,
-            } => write!(
-                f,
-                "ASOF-KNOWLEDGE-1 temporal leakage: effective_time={effective_time} has knowledge_time={knowledge_time} > cutoff={cutoff}"
-            ),
-            Self::InsufficientHistory { required, actual } => {
-                write!(
-                    f,
-                    "insufficient history: required >= {required}, got {actual}"
-                )
-            }
-            Self::InvalidParameter(msg) => write!(f, "invalid forecast parameter: {msg}"),
-            Self::NonFiniteValue { index, value } => {
-                write!(f, "non-finite value at index {index}: {value}")
-            }
-            Self::HierarchyMismatch(msg) => write!(f, "hierarchy mismatch: {msg}"),
-            Self::SingularReconciliationMatrix => {
-                write!(f, "reconciliation projection matrix is singular")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ForecastError {}
+impl_error_display!(ForecastError {
+    Self::TemporalLeakage { effective_time, knowledge_time, cutoff } => "ASOF-KNOWLEDGE-1 temporal leakage: effective_time={effective_time} has knowledge_time={knowledge_time} > cutoff={cutoff}";
+    Self::InsufficientHistory { required, actual } => "insufficient history: required >= {required}, got {actual}";
+    Self::InvalidParameter(msg) => "invalid forecast parameter: {msg}";
+    Self::NonFiniteValue { index, value } => "non-finite value at index {index}: {value}";
+    Self::HierarchyMismatch(msg) => "hierarchy mismatch: {msg}";
+    Self::SingularReconciliationMatrix => "reconciliation projection matrix is singular";
+});
 
 /// Enforce `ASOF-KNOWLEDGE-1`: refuse any training split containing a point
 /// whose `knowledge_time` exceeds `knowledge_cutoff`.
@@ -241,12 +220,20 @@ pub fn validate_asof_knowledge(
     Ok(())
 }
 
-/// Run a deterministic, leakage-free rolling-origin bitemporal forecast
-/// tournament across `SeasonalNaive`, `CrostonSba`, and `DampedHoltWinters`.
-pub fn run_bitemporal_tournament(
+struct PreparedSeries {
+    values: Vec<f64>,
+    zero_count: usize,
+    zero_fraction: f64,
+    intermittent_series: bool,
+    first_split: usize,
+    max_split: usize,
+    fold_count: usize,
+}
+
+fn prepare_series(
     series: &[BitemporalSeriesPoint],
     config: &TournamentConfig,
-) -> Result<TournamentResult, ForecastError> {
+) -> Result<PreparedSeries, ForecastError> {
     validate_config(config)?;
     for (index, pt) in series.iter().enumerate() {
         if !pt.value.is_finite() {
@@ -256,7 +243,6 @@ pub fn run_bitemporal_tournament(
             });
         }
     }
-
     let min_required = config.min_train_len.saturating_add(config.horizon);
     if series.len() < min_required {
         return Err(ForecastError::InsufficientHistory {
@@ -264,10 +250,17 @@ pub fn run_bitemporal_tournament(
             actual: series.len(),
         });
     }
-
-    let mut ordered = series.to_vec();
-    ordered.sort_by_key(|p| (p.effective_time, p.knowledge_time));
-
+    let is_sorted = series
+        .iter()
+        .zip(series.iter().skip(1))
+        .all(|(a, b)| (a.effective_time, a.knowledge_time) <= (b.effective_time, b.knowledge_time));
+    let ordered: Cow<'_, [BitemporalSeriesPoint]> = if is_sorted {
+        Cow::Borrowed(series)
+    } else {
+        let mut sorted = series.to_vec();
+        sorted.sort_by_key(|p| (p.effective_time, p.knowledge_time));
+        Cow::Owned(sorted)
+    };
     let global_cutoff = config
         .knowledge_cutoff
         .unwrap_or_else(|| ordered.last().map_or(0, |p| p.effective_time));
@@ -275,33 +268,71 @@ pub fn run_bitemporal_tournament(
 
     let n = ordered.len();
     let max_split = n.saturating_sub(config.horizon);
-    let total_possible = max_split
+    let fold_count = max_split
         .saturating_sub(config.min_train_len)
-        .saturating_add(1);
-    let fold_count = total_possible.min(config.max_origins).max(1);
+        .saturating_add(1)
+        .min(config.max_origins)
+        .max(1);
     let first_split = max_split.saturating_sub(fold_count.saturating_sub(1));
 
-    for split in first_split..=max_split {
-        if let (Some(train), Some(origin)) = (
-            ordered.get(..split),
-            split.checked_sub(1).and_then(|i| ordered.get(i)),
-        ) {
-            validate_asof_knowledge(train, origin.effective_time)?;
+    let mut running_max_knowledge = i64::MIN;
+    for (idx, pt) in ordered.iter().take(max_split).enumerate() {
+        running_max_knowledge = running_max_knowledge.max(pt.knowledge_time);
+        let split = idx.saturating_add(1);
+        if split >= first_split
+            && running_max_knowledge > pt.effective_time
+            && let Some(train) = ordered.get(..split)
+        {
+            validate_asof_knowledge(train, pt.effective_time)?;
         }
     }
-
-    let zero_count = ordered.iter().filter(|p| p.value.abs() <= 1e-12).count();
+    let mut values = Vec::with_capacity(n);
+    let mut zero_count = 0_usize;
+    let mut all_non_negative = true;
+    for pt in ordered.iter() {
+        values.push(pt.value);
+        if pt.value.abs() <= 1e-12 {
+            zero_count = zero_count.saturating_add(1);
+        }
+        if pt.value < -1e-12 {
+            all_non_negative = false;
+        }
+    }
     let zero_fraction = usize_to_f64(zero_count) / usize_to_f64(n);
-    let all_non_negative = ordered.iter().all(|p| p.value >= -1e-12);
-    let intermittent_series = all_non_negative && zero_fraction >= INTERMITTENCY_ZERO_THRESHOLD;
+    Ok(PreparedSeries {
+        values,
+        zero_count,
+        zero_fraction,
+        intermittent_series: all_non_negative && zero_fraction >= INTERMITTENCY_ZERO_THRESHOLD,
+        first_split,
+        max_split,
+        fold_count,
+    })
+}
 
-    let candidates: Vec<ForecastModelKind> = if intermittent_series {
-        vec![
+/// Run a deterministic, leakage-free rolling-origin bitemporal forecast
+/// tournament across `SeasonalNaive`, `CrostonSba`, and `DampedHoltWinters`.
+pub fn run_bitemporal_tournament(
+    series: &[BitemporalSeriesPoint],
+    config: &TournamentConfig,
+) -> Result<TournamentResult, ForecastError> {
+    let PreparedSeries {
+        values,
+        zero_count,
+        zero_fraction,
+        intermittent_series,
+        first_split,
+        max_split,
+        fold_count,
+    } = prepare_series(series, config)?;
+
+    let candidates: &[ForecastModelKind] = if intermittent_series {
+        &[
             ForecastModelKind::SeasonalNaive,
             ForecastModelKind::CrostonSba,
         ]
     } else {
-        vec![
+        &[
             ForecastModelKind::SeasonalNaive,
             ForecastModelKind::CrostonSba,
             ForecastModelKind::DampedHoltWinters,
@@ -310,18 +341,22 @@ pub fn run_bitemporal_tournament(
 
     let mut scores = Vec::with_capacity(candidates.len());
     let mut residual_map: BTreeMap<ForecastModelKind, Vec<f64>> = BTreeMap::new();
-    let mase_scale = seasonal_naive_scale(&ordered, config.season_length);
+    let mut forecast_map: BTreeMap<ForecastModelKind, Vec<f64>> = BTreeMap::new();
+    let mase_scale = seasonal_naive_scale(&values, config.season_length);
 
-    for &model in &candidates {
-        let (score, residuals) = evaluate_candidate_model(
+    for &model in candidates {
+        let (score, residuals, full_forecast) = evaluate_candidate_model(
             model,
-            &ordered,
-            first_split..=max_split,
+            &values,
+            first_split,
+            max_split,
             config,
             mase_scale,
             fold_count,
+            zero_count == 0,
         );
         residual_map.insert(model, residuals);
+        forecast_map.insert(model, full_forecast);
         scores.push(score);
     }
 
@@ -336,7 +371,9 @@ pub fn run_bitemporal_tournament(
     let winner_pinball = scores.first().map_or(f64::INFINITY, |s| s.pinball_loss);
     let beats_seasonal_naive = winner_pinball <= naive_pinball + SCORE_TIE_TOL;
 
-    let point_forecasts = fit_and_forecast(winner, &ordered, config.horizon, config.season_length)
+    let point_forecasts = forecast_map
+        .remove(&winner)
+        .unwrap_or_default()
         .into_iter()
         .map(normalize_float)
         .collect();
@@ -357,39 +394,67 @@ pub fn run_bitemporal_tournament(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal tournament fold evaluator shares precomputed series statistics"
+)]
 fn evaluate_candidate_model(
     model: ForecastModelKind,
-    ordered: &[BitemporalSeriesPoint],
-    splits: std::ops::RangeInclusive<usize>,
+    values: &[f64],
+    first_split: usize,
+    max_split: usize,
     config: &TournamentConfig,
     mase_scale: f64,
     fold_count: usize,
-) -> (ModelScore, Vec<f64>) {
+    no_zeros: bool,
+) -> (ModelScore, Vec<f64>, Vec<f64>) {
+    let mut state = RollingModel::init(
+        model,
+        values.get(..first_split).unwrap_or_default(),
+        config.season_length,
+        no_zeros,
+    );
     let mut pinball_sum = 0.0_f64;
     let mut abs_err_sum = 0.0_f64;
     let mut sq_err_sum = 0.0_f64;
     let mut abs_actual_sum = 0.0_f64;
     let mut count = 0_usize;
-    let mut residuals = Vec::new();
+    let mut residuals = Vec::with_capacity(fold_count.saturating_mul(config.horizon));
 
-    for split in splits {
-        let Some(train) = ordered.get(..split) else {
+    for split in first_split..=max_split {
+        if split > first_split
+            && let Some(train) = values.get(..split)
+            && let Some(&obs) = train.last()
+        {
+            state.advance(train, obs, config.season_length);
+        }
+        let Some(train) = values.get(..split) else {
             continue;
         };
-        let Some(test) = ordered.get(split..split.saturating_add(config.horizon)) else {
+        let Some(test) = values.get(split..split.saturating_add(config.horizon)) else {
             continue;
         };
-        let preds = fit_and_forecast(model, train, config.horizon, config.season_length);
-        for (actual_pt, &pred) in test.iter().zip(preds.iter()) {
-            let err = actual_pt.value - pred;
+        let preds = state.predict(train, config.horizon, config.season_length);
+        for (&actual, &pred) in test.iter().zip(preds.iter()) {
+            let err = actual - pred;
             residuals.push(normalize_float(err));
             pinball_sum += pinball(err, config.target_quantile);
             abs_err_sum += err.abs();
             sq_err_sum += err * err;
-            abs_actual_sum += actual_pt.value.abs();
+            abs_actual_sum += actual.abs();
             count = count.saturating_add(1);
         }
     }
+
+    if let Some(tail) = values.get(max_split..) {
+        for (offset, &obs) in tail.iter().enumerate() {
+            let len = max_split.saturating_add(offset).saturating_add(1);
+            if let Some(prefix) = values.get(..len) {
+                state.advance(prefix, obs, config.season_length);
+            }
+        }
+    }
+    let full_forecast = state.predict(values, config.horizon, config.season_length);
 
     let denom = usize_to_f64(count.max(1));
     let mean_abs_err = abs_err_sum / denom;
@@ -414,6 +479,7 @@ fn evaluate_candidate_model(
             folds_evaluated: fold_count,
         },
         residuals,
+        full_forecast,
     )
 }
 
@@ -470,19 +536,17 @@ fn compare_scores(a: &ModelScore, b: &ModelScore, intermittent: bool) -> std::cm
     a.model.tie_rank().cmp(&b.model.tie_rank())
 }
 
-fn seasonal_naive_scale(series: &[BitemporalSeriesPoint], season_length: usize) -> f64 {
-    let lag = if series.len() > season_length {
+fn seasonal_naive_scale(values: &[f64], season_length: usize) -> f64 {
+    let lag = if values.len() > season_length {
         season_length
     } else {
         1
     };
     let mut sum = 0.0_f64;
     let mut count = 0_usize;
-    for idx in lag..series.len() {
-        if let (Some(curr), Some(prev)) = (series.get(idx), series.get(idx.saturating_sub(lag))) {
-            sum += (curr.value - prev.value).abs();
-            count = count.saturating_add(1);
-        }
+    for (&curr, &prev) in values.iter().skip(lag).zip(values.iter()) {
+        sum += (curr - prev).abs();
+        count = count.saturating_add(1);
     }
     if count == 0 {
         0.0
@@ -491,17 +555,131 @@ fn seasonal_naive_scale(series: &[BitemporalSeriesPoint], season_length: usize) 
     }
 }
 
-fn fit_and_forecast(
-    model: ForecastModelKind,
-    train: &[BitemporalSeriesPoint],
-    horizon: usize,
-    season_length: usize,
-) -> Vec<f64> {
-    match model {
-        ForecastModelKind::SeasonalNaive => forecast_seasonal_naive(train, horizon, season_length),
-        ForecastModelKind::CrostonSba => forecast_croston_sba(train, horizon),
-        ForecastModelKind::DampedHoltWinters => {
-            forecast_damped_holt_winters(train, horizon, season_length)
+enum RollingModel {
+    SeasonalNaive,
+    Croston(CrostonState),
+    Ets {
+        model: Option<Box<ETS>>,
+        seasonal: bool,
+    },
+}
+
+struct CrostonState {
+    alpha: f64,
+    demand_level: Option<f64>,
+    demand_count: usize,
+    interval_level: Option<f64>,
+    zero_count: usize,
+    len: usize,
+}
+
+impl CrostonState {
+    fn new(alpha: f64, train: &[f64]) -> Self {
+        let mut state = Self {
+            alpha,
+            demand_level: None,
+            demand_count: 0,
+            interval_level: None,
+            zero_count: 0,
+            len: 0,
+        };
+        for &value in train {
+            state.step(value);
+        }
+        state
+    }
+
+    fn step(&mut self, value: f64) {
+        self.len = self.len.saturating_add(1);
+        if value > 0.0 {
+            self.demand_count = self.demand_count.saturating_add(1);
+            self.demand_level = Some(match self.demand_level {
+                None => value,
+                Some(level) => self.alpha * value + (1.0 - self.alpha) * level,
+            });
+        }
+        if value.abs() <= 0.0 {
+            self.zero_count = self.zero_count.saturating_add(1);
+        } else {
+            let interval = usize_to_f64(self.zero_count.saturating_add(1));
+            self.interval_level = Some(match self.interval_level {
+                None => interval,
+                Some(level) => self.alpha * interval + (1.0 - self.alpha) * level,
+            });
+            self.zero_count = 0;
+        }
+    }
+
+    fn predict_scalar(&self) -> f64 {
+        if self.len < 4 || self.demand_count < 2 {
+            return 0.0;
+        }
+        match (self.demand_level, self.interval_level) {
+            (Some(demand), Some(interval)) => {
+                let pred = (demand / interval.max(0.001)) * (1.0 - self.alpha / 2.0);
+                if pred.is_finite() { pred.max(0.0) } else { 0.0 }
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+impl RollingModel {
+    fn init(model: ForecastModelKind, train: &[f64], season_length: usize, no_zeros: bool) -> Self {
+        match model {
+            ForecastModelKind::SeasonalNaive => Self::SeasonalNaive,
+            ForecastModelKind::CrostonSba => {
+                let alpha = if no_zeros {
+                    0.1
+                } else {
+                    fit_croston_alpha(train).unwrap_or(0.1)
+                };
+                Self::Croston(CrostonState::new(alpha, train))
+            }
+            ForecastModelKind::DampedHoltWinters => {
+                let seasonal = season_length > 1 && train.len() >= season_length.saturating_mul(2);
+                Self::Ets {
+                    model: fit_ets(train, season_length, seasonal),
+                    seasonal,
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self, train: &[f64], observation: f64, season_length: usize) {
+        match self {
+            Self::SeasonalNaive => {}
+            Self::Croston(state) => state.step(observation),
+            Self::Ets { model, seasonal } => {
+                let wants_seasonal =
+                    season_length > 1 && train.len() >= season_length.saturating_mul(2);
+                if wants_seasonal != *seasonal {
+                    *seasonal = wants_seasonal;
+                    *model = fit_ets(train, season_length, wants_seasonal);
+                } else if let Some(ets) = model.as_deref_mut()
+                    && ets.update(&[observation]).is_err()
+                {
+                    *model = None;
+                }
+            }
+        }
+    }
+
+    fn predict(&self, train: &[f64], horizon: usize, season_length: usize) -> Vec<f64> {
+        match self {
+            Self::SeasonalNaive => forecast_seasonal_naive(train, horizon, season_length),
+            Self::Croston(state) => vec![state.predict_scalar(); horizon],
+            Self::Ets { model, .. } => {
+                if let Some(ets) = model.as_deref()
+                    && let Ok(fc) = ets.predict(horizon)
+                {
+                    let preds = fc.primary();
+                    if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
+                        return preds.to_vec();
+                    }
+                }
+                forecast_seasonal_naive(train, horizon, season_length)
+            }
         }
     }
 }
@@ -510,72 +688,45 @@ fn default_origin<T: Default>() -> T {
     T::default()
 }
 
-fn build_time_series(train: &[BitemporalSeriesPoint]) -> Option<TimeSeries> {
-    let values: Vec<f64> = train.iter().map(|pt| pt.value).collect();
-    let origin = default_origin();
-    let timestamps = generate_future_timestamps(&origin, &Frequency::Months(1), values.len());
-    TimeSeries::univariate(timestamps, values).ok()
+fn build_time_series(values: &[f64]) -> Option<TimeSeries> {
+    TimeSeries::univariate(vec![default_origin(); values.len()], values.to_vec()).ok()
 }
 
-fn forecast_seasonal_naive(
-    train: &[BitemporalSeriesPoint],
-    horizon: usize,
-    season_length: usize,
-) -> Vec<f64> {
+fn forecast_seasonal_naive(values: &[f64], horizon: usize, season_length: usize) -> Vec<f64> {
     let period = season_length.max(1);
-    if let Some(ts) = build_time_series(train) {
-        let mut model = SeasonalNaive::new(period);
-        if model.fit(&ts).is_ok()
-            && let Ok(fc) = model.predict(horizon)
-        {
-            let preds = fc.primary();
-            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
-                return preds.to_vec();
-            }
-        }
+    let n = values.len();
+    if period >= 2 && n >= period {
+        let start = n.saturating_sub(period);
+        return (0..horizon)
+            .map(|h| {
+                values
+                    .get(start.saturating_add(h.rem_euclid(period)))
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+            .collect();
     }
-    let last = train.last().map_or(0.0, |p| p.value);
+    let last = values.last().copied().unwrap_or(0.0);
     vec![last; horizon]
 }
 
-fn forecast_croston_sba(train: &[BitemporalSeriesPoint], horizon: usize) -> Vec<f64> {
-    if !train.iter().any(|p| p.value > 1e-12) {
-        return vec![0.0; horizon];
+fn fit_croston_alpha(train: &[f64]) -> Option<f64> {
+    if !train.iter().any(|&v| v > 1e-12) {
+        return None;
     }
-    if let Some(ts) = build_time_series(train) {
-        let mut model = Croston::new().sba_optimized();
-        if model.fit(&ts).is_ok()
-            && let Ok(fc) = model.predict(horizon)
-        {
-            let preds = fc.primary();
-            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
-                return preds.iter().map(|&v| v.max(0.0)).collect();
-            }
-        }
-    }
-    vec![0.0; horizon]
+    let ts = build_time_series(train)?;
+    let mut model = Croston::new().sba_optimized();
+    model.fit(&ts).ok()?;
+    Some(model.alpha())
 }
 
-fn forecast_damped_holt_winters(
-    train: &[BitemporalSeriesPoint],
-    horizon: usize,
-    season_length: usize,
-) -> Vec<f64> {
-    let use_seasonal = season_length > 1 && train.len() >= season_length.saturating_mul(2);
-    if let Some(ts) = build_time_series(train) {
-        let mut model = if use_seasonal {
-            ETS::new(ETSSpec::aada(), season_length)
-        } else {
-            ETS::new(ETSSpec::aadn(), 1)
-        };
-        if model.fit(&ts).is_ok()
-            && let Ok(fc) = model.predict(horizon)
-        {
-            let preds = fc.primary();
-            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
-                return preds.to_vec();
-            }
-        }
-    }
-    forecast_seasonal_naive(train, horizon, season_length)
+fn fit_ets(train: &[f64], season_length: usize, seasonal: bool) -> Option<Box<ETS>> {
+    let ts = build_time_series(train)?;
+    let mut model = if seasonal {
+        ETS::new(ETSSpec::aada(), season_length)
+    } else {
+        ETS::new(ETSSpec::aadn(), 1)
+    };
+    model.fit(&ts).ok()?;
+    Some(Box::new(model))
 }

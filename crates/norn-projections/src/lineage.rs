@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt;
+
+use crate::common::impl_error_display;
 
 use norn_ir::{
     FactRef, InstanceProvenance, JsonObject, LineageCommit, LineageInput, LineageObject,
@@ -145,44 +146,16 @@ pub enum LineageError {
     },
 }
 
-impl fmt::Display for LineageError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingWorld => write!(formatter, "lineage input must name one world"),
-            Self::WorldMismatch {
-                expected,
-                actual,
-                commit,
-            } => write!(
-                formatter,
-                "{commit} belongs to {actual}, not the input world {expected}"
-            ),
-            Self::UnknownFact { fact } => {
-                write!(formatter, "no commit or provenance record explains {fact}")
-            }
-            Self::UnknownObject { object } => {
-                write!(formatter, "no version of {object} is in the lineage input")
-            }
-            Self::DuplicateWriter { fact } => {
-                write!(formatter, "two commits claim to have written {fact}")
-            }
-            Self::DuplicateCommit { commit } => {
-                write!(formatter, "{commit} appears twice in the lineage input")
-            }
-            Self::DuplicateObservation { observation } => {
-                write!(
-                    formatter,
-                    "{observation} appears twice in the lineage input"
-                )
-            }
-            Self::DuplicateObject { object } => {
-                write!(formatter, "{object} appears twice in the lineage input")
-            }
-        }
-    }
-}
-
-impl std::error::Error for LineageError {}
+impl_error_display!(LineageError {
+    Self::MissingWorld => "lineage input must name one world";
+    Self::WorldMismatch { expected, actual, commit } => "{commit} belongs to {actual}, not the input world {expected}";
+    Self::UnknownFact { fact } => "no commit or provenance record explains {fact}";
+    Self::UnknownObject { object } => "no version of {object} is in the lineage input";
+    Self::DuplicateWriter { fact } => "two commits claim to have written {fact}";
+    Self::DuplicateCommit { commit } => "{commit} appears twice in the lineage input";
+    Self::DuplicateObservation { observation } => "{observation} appears twice in the lineage input";
+    Self::DuplicateObject { object } => "{object} appears twice in the lineage input";
+});
 
 struct Index<'a> {
     writers: BTreeMap<&'a FactRef, &'a LineageCommit>,
