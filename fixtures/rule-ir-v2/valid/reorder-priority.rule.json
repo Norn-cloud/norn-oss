@@ -77,6 +77,7 @@
               },
               {
                 "id": "always",
+                "isDefault": true,
                 "condition": {"params":[],"body":{"lets":[{"id":0,"ty":{"kind":"bool"},"op":{"kind":"const","value":{"kind":"bool","value":true}}}],"result":0}}
               }
             ]
