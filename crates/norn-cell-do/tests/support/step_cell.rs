@@ -518,7 +518,7 @@ pub(crate) fn admit_and_install<E: SqlEngine>(
         OPERATOR,
         &body.to_string(),
     );
-    assert_eq!(status, 200, "{admitted}");
+    assert!(status == 200 && admitted["admitted"] == true, "{admitted}");
     body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
     if let Some(version) = expected_version {
         body["expectedVersion"] = json!(version);

@@ -601,6 +601,37 @@ fn stale_pin<E: SqlEngine>(
     ))
 }
 
+/// Input preparation can fail before the target authorization check. Only
+/// expose such an error to callers allowed to see the target collection.
+fn call_refusal<E: SqlEngine>(
+    host: &DevHost<E>,
+    call: &norn_kernel::ActionCall<'_>,
+    error: &norn_kernel::ActionRefusal<norn_cell::CellError>,
+) -> Refusal {
+    if matches!(error, norn_kernel::ActionRefusal::InvalidInput { .. })
+        && let Some(
+            norn_ir::ActionEffectProgram::UpsertInputObject { object_kind, .. }
+            | norn_ir::ActionEffectProgram::FireTransition { object_kind, .. },
+        ) = &call.action.effect_program
+        && host
+            .authorizer
+            .action_read_type(&norn_kernel::ActionReadTypeAuthzRequest {
+                action: call.action,
+                scope: &call.scope,
+                actor: &call.actor,
+                input: &call.input,
+                object_type: &call
+                    .object_type
+                    .clone()
+                    .unwrap_or_else(|| norn_ir::ObjectTypeName(object_kind.clone())),
+            })
+            .is_err()
+    {
+        return action_denied();
+    }
+    kernel_refusal(host, &call.actor, &call.action.action_id, error)
+}
+
 /// The caller's view of a kernel refusal. Visibility and permission refusals
 /// are the one opaque action document: the kernel decides them per target, so
 /// a typed 404 or 403 would tell a known action from an unknown one. Laws,
@@ -748,7 +779,7 @@ fn through_gate<E: SqlEngine>(
             hold_traced(cell, &gate, &parked, timing)
         }
         Err(error) => {
-            let refusal = kernel_refusal(host, &kernel_call.actor, action_id, &error);
+            let refusal = call_refusal(host, kernel_call, &error);
             Err(crate::approvals::refused_under(
                 cell,
                 approval.as_deref(),

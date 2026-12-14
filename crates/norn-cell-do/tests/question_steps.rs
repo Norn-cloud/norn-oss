@@ -363,28 +363,24 @@ impl Cell {
             "payload": {"flow": {"id": id, "version": "1.0.0", "title": id}, "artifacts": arts}
         });
         let (st, adm) = self.post("/v1/definitions:admit", ADM, &b);
-        assert_eq!((st, adm["admitted"].as_bool()), (200, Some(true)));
+        assert_eq!((st, adm["admitted"].as_bool()), (200, Some(true)), "{adm}");
         b["signoff"] = json!({"restatementSha256": adm["restatementSha256"]});
         assert_eq!(self.post("/v1/definitions:install", ADM, &b).0, 200);
     }
 
-    fn guard(&self, inp: Option<(&str, &str, Value)>) {
-        let mut arts: Vec<Value> = serde_json::from_str(GUARD_IR).unwrap();
-        if let Some((f, e, s)) = inp {
-            let rule = &mut arts[1]["payload"];
-            let row = rule["graph"]["nodes"][1]["content"]["rules"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|r| r["_id"] == "started/start/1")
-                .unwrap();
-            row["o_commands"] = json!(format!(
-                "[{{kind: 'perform', runId: event.runId, step: 'check_question', function: 'norn.question', functionVersion: '1', idempotencyKey: event.runId + ':check_question', attempt: 1, input: {{check_question: {{question: '{QID}', {f}: {e}}}}}}}]"
+    fn guard(&self, variant: Option<&str>) {
+        let mut arts = j(GUARD_IR);
+        if let Some(key) = variant {
+            let patches = j(include_str!(
+                "../../../tools/norn-ts/fixtures/flows/question-guard.variants.json"
             ));
-            rule["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
-                ["check_question"]["properties"][f] = s;
+            let changes = patches[key].as_object().unwrap();
+            assert!(!changes.is_empty());
+            for (path, value) in changes {
+                *arts.pointer_mut(path).unwrap() = value.clone();
+            }
         }
-        self.flow(GFLOW, &arts);
+        self.flow(GFLOW, arts.as_array().unwrap());
     }
 
     fn sync(&self, cfg: &str, ms: u64, adv: bool) {
@@ -527,44 +523,36 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
         }
     });
 
-    let pschema = j(
-        r#"{"type":"object","additionalProperties":false,"required":["artifactId","version"],"properties":{"artifactId":{"type":"string"},"version":{"type":"string"},"digest":{"type":"string"},"definitionsVersion":{"type":"integer"}}}"#,
-    );
     for (id, pin, st, fail) in [
         ("marked", None, "failed_denied", j(r#"{"_tag":"Denied"}"#)),
         (
             "pin-mismatch",
-            Some("{artifactId: 'freshness.order_line_qty', version: '99'}"),
+            Some("pin"),
             "failed_refused",
             json!({"_tag": "Refused", "code": qcodes::PIN_MISMATCH}),
         ),
     ] {
         let c = Cell::open(pin.is_some(), pin.is_none());
         c.ol_q(60_000, None);
-        c.guard(pin.map(|p| ("pin", p, pschema.clone())));
+        c.guard(pin);
         if pin.is_some() {
             c.sync(ERP_CFG, T0, false);
         }
         gfail(&c, id, ADM, st, &fail);
     }
-    for (fld, expr, filt, code) in [
+    for (fld, filt, code) in [
         (
             "status",
-            "{status: 'cancelled'}",
             Some(j(
                 r#"[{"path":{"property":"status"},"operator":"eq","value":"promised"}]"#,
             )),
             qcodes::INVALID_PARAM,
         ),
-        ("unit", "{unit: 'g'}", None, qcodes::UNSUPPORTED_PARAMS),
+        ("unit", None, qcodes::UNSUPPORTED_PARAMS),
     ] {
         let c = Cell::open(true, false);
         c.ol_q(60_000, filt);
-        c.guard(Some((
-            "params",
-            expr,
-            json!({"type": "object", "additionalProperties": false, "required": [fld], "properties": {(fld): {"type": "string"}}}),
-        )));
+        c.guard(Some(fld));
         c.sync(ERP_CFG, T0, false);
         gfail(
             &c,

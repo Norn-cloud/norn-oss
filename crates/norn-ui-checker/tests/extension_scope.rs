@@ -62,7 +62,7 @@ fn base_artifacts() -> Result<Vec<ArtifactEnvelope>, Box<dyn std::error::Error>>
         "payload": {
             "actionId": "commerce.order.approve", "scopeRequired": ["orgId", "environmentId"],
             "idempotent": true, "ledgered": true, "ledgerCategory": "commerce.order",
-            "inputSchema": { "type": "object", "properties": { "orderId": { "type": "string" }, "reason": { "type": "string" } }, "required": ["orderId"], "additionalProperties": false },
+            "inputSchema": { "type": "object", "properties": { "orderId": { "type": "string" }, "reason": { "type": "string" } }, "required": ["orderId", "reason"], "additionalProperties": false },
             "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false }, "writes": []
         }
     }))?;

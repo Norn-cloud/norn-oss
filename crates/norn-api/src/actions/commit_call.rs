@@ -1,7 +1,7 @@
 use norn_cell::engine::SqlEngine;
 use norn_kernel::{ActionOutcome, TypeCatalog};
 
-use super::kernel_refusal;
+use super::call_refusal;
 use crate::{authz::KernelAuthorizer, host::DevHost, refusal::Refusal};
 
 /// Commit a call past its gate, as the caller gets it: under an approval,
@@ -36,16 +36,8 @@ pub(super) fn commit_call<E: SqlEngine>(
     let v2 = retained.as_ref().map(|(_, actions)| &actions.v2);
     let kernel_authorizer = KernelAuthorizer(host.authorizer.as_ref(), host.scope(), v2);
     let commit = |cell: &mut crate::host::ActionCell<E>| {
-        norn_kernel::commit_action(cell, catalog, kernel_call, &kernel_authorizer).map_err(
-            |error| {
-                kernel_refusal(
-                    host,
-                    &kernel_call.actor,
-                    &kernel_call.action.action_id,
-                    &error,
-                )
-            },
-        )
+        norn_kernel::commit_action(cell, catalog, kernel_call, &kernel_authorizer)
+            .map_err(|error| call_refusal(host, kernel_call, &error))
     };
     let mut events = Vec::new();
     if let Some(decision) = approval {

@@ -10,6 +10,8 @@ import { boolean, integer, text } from "../../tools/norn-ts/src/builder/schema.t
 import { lowerFlow, type FlowDef } from "../../tools/norn-ts/src/builder/index.ts"
 import { compileDefinitionFiles, compileDefinitions, compileFile } from "../../tools/norn-ts/src/native-compiler.ts"
 import ask from "../../tools/norn-ts/fixtures/flows/ask.builder.ts"
+import melt from "../../tools/norn-ts/fixtures/flows/melt.builder.ts"
+import guard, { questionGuard } from "../../tools/norn-ts/fixtures/flows/question-guard.builder.ts"
 import pinnedTimer from "../../tools/norn-ts/fixtures/flows/pinned-timer.builder.ts"
 import retryTimer from "../../tools/norn-ts/fixtures/flows/retry-timer.builder.ts"
 import route from "../../tools/norn-ts/fixtures/flows/route.builder.ts"
@@ -232,14 +234,34 @@ const FLOW_TWINS: Readonly<Record<string, FlowDef>> = {
   "route-message": routeMessage,
 }
 
+function changes(base: unknown, next: unknown, path = ""): Record<string, unknown> {
+  if (compactCanonicalJson(base) === compactCanonicalJson(next)) return {}
+  if (base && next && typeof base === "object" && typeof next === "object"
+      && Array.isArray(base) === Array.isArray(next)
+      && JSON.stringify(Object.keys(base).sort()) === JSON.stringify(Object.keys(next).sort())) {
+    const before = new Map(Object.entries(base))
+    return Object.fromEntries(Object.entries(next).flatMap(([key, value]) =>
+      Object.entries(changes(before.get(key), value, path + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1")))))
+  }
+  return { [path]: next }
+}
+
 export function refreshHostedFlows(): void {
-  for (const [name, flow] of Object.entries({ ask, "pinned-timer": pinnedTimer })) {
+  for (const [name, flow] of Object.entries({ ask, melt, "question-guard": guard, "pinned-timer": pinnedTimer })) {
     const sourcePath = `tools/norn-ts/fixtures/flows/${name}.builder.ts`
     const built = lowerFlow(flow, { scope: demoScope, sourcePath, sourceRoot: root })
     if (!built.ok) assert.fail(JSON.stringify(built.diagnostics))
     const base = join(TOOL_ROOT, "fixtures", "flows", name)
     writeFileSync(base + ".ir.json", compactCanonicalJson(built.artifacts))
-    if (name === "ask") writeFileSync(base + ".sourcemap.json", canonicalJson(built.sourceMap))
+    if (name === "question-guard") {
+      const variants = Object.fromEntries((["pin", "status", "unit"] as const).map(key => {
+        const variant = lowerFlow(questionGuard(key), { scope: demoScope, sourcePath, sourceRoot: root })
+        if (!variant.ok) assert.fail(JSON.stringify(variant.diagnostics))
+        return [key, changes(toJson(built.artifacts), toJson(variant.artifacts))]
+      }))
+      writeFileSync(base + ".variants.json", compactCanonicalJson(variants))
+    }
+    if (name !== "pinned-timer") writeFileSync(base + ".sourcemap.json", canonicalJson(built.sourceMap))
   }
 }
 

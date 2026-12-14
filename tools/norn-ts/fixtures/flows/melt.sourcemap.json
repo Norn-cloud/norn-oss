@@ -40,7 +40,7 @@
       "line": 14
     }
   },
-  "sourcePath": "tools/norn-ts/fixtures/flows/melt.flow.ts",
+  "sourcePath": "tools/norn-ts/fixtures/flows/melt.builder.ts",
   "states": {
     "awaiting_perform_ask_review": {
       "file": "fixtures/flows/melt.builder.ts",

@@ -210,8 +210,13 @@ mod tests {
         schedule.push(((false, false), false, Some(1)));
         schedule.extend(expired.then_some(((false, false), true, None)));
         schedule.extend(vec![((true, false), false, None); cursor_failures]);
-        schedule.push(((false, false), false, Some(0)));
-        for (now, (faults, late, count)) in (T0 + 2..).zip(schedule) {
+        schedule.push((
+            (false, false),
+            false,
+            Some(usize::from(cursor_failures == 0)),
+        ));
+        let last = schedule.len() - 1;
+        for (index, (now, (faults, late, count))) in (T0 + 2..).zip(schedule).enumerate() {
             cursor_fault.store(faults.0, Ordering::Release);
             ledger_fault.store(faults.1, Ordering::Release);
             let at = if late { now + RUN_LEASE_MS } else { now };
@@ -221,7 +226,7 @@ mod tests {
                 None if late => assert!(matches!(step, Err(LeaseFenced(_)))),
                 None => assert!(step.is_err()),
             }
-            let complete = count == Some(0);
+            let complete = index == last;
             assert_eq!(fallback.is_complete(), complete);
             let cursors = cursors(&host, ERP);
             assert_eq!(cursors.is_empty(), !complete);
