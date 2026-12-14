@@ -39,6 +39,12 @@
         "kind": "entity",
         "required": true,
         "version": "1.0.0"
+      },
+      {
+        "artifactId": "demo.LineageRow.interface",
+        "kind": "entity",
+        "required": true,
+        "version": "0.1.0"
       }
     ],
     "irVersion": "0.1",
@@ -299,34 +305,225 @@
           "properties": [
             {
               "property": "id",
-              "value": "input.id"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "id"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             },
             {
               "property": "input",
-              "value": "input.input"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "input"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950.335",
+                          "lo": "-79228162514264337593543950.335",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             },
             {
               "property": "recovered",
-              "value": "input.recovered"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "recovered"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950.335",
+                          "lo": "-79228162514264337593543950.335",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             },
             {
               "property": "loss",
-              "value": "input.loss"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "loss"
+                        }
+                      },
+                      "ty": {
+                        "amount": {
+                          "hi": "79228162514264337593543950.335",
+                          "lo": "-79228162514264337593543950.335",
+                          "scale": 3
+                        },
+                        "kind": "quantity",
+                        "unit": {
+                          "code": "g",
+                          "system": "ucum"
+                        }
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             },
             {
               "property": "occurred_at",
-              "value": "timestamp(input.occurred_at)"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "occurred_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             },
             {
               "property": "metal",
-              "value": "input.metal"
+              "value": {
+                "body": {
+                  "lets": [
+                    {
+                      "id": 0,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "metal"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
+                      }
+                    }
+                  ],
+                  "result": 0
+                },
+                "params": []
+              }
             }
           ],
           "source": {
             "dataset": "conversions"
           },
-          "sourceRecord": "input.source_row",
-          "subject": "input.id",
+          "sourceRecord": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "source_row"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
+          "subject": {
+            "body": {
+              "lets": [
+                {
+                  "id": 0,
+                  "op": {
+                    "kind": "read",
+                    "path": {
+                      "alias": "input",
+                      "property": "id"
+                    }
+                  },
+                  "ty": {
+                    "kind": "text",
+                    "maxBytes": 65536
+                  }
+                }
+              ],
+              "result": 0
+            },
+            "params": []
+          },
           "target": {
             "entity": "demo.Conversion.entity",
             "interface": "demo.LineageRow.interface"
