@@ -31,7 +31,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -42,13 +41,6 @@ use super::{Checkpoint, ConsistencyProof, InclusionProof, ReceiptLog};
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/transparency-dev-merkle")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _infallible = write!(out, "{byte:02x}");
-        out
-    })
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -71,12 +63,7 @@ fn go_constants(source: &str, function: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-struct Constants {
-    leaves: Vec<String>,
-    roots: Vec<Vec<u8>>,
-}
-
-fn constants() -> Constants {
+fn constants() -> (Vec<String>, Vec<Vec<u8>>) {
     let source = std::fs::read_to_string(corpus().join("testonly/constants.go"))
         .expect("vendored constants.go");
     let leaves = go_constants(&source, "LeafInputs")
@@ -87,7 +74,7 @@ fn constants() -> Constants {
     roots.extend(go_constants(&source, "RootHashes"));
     assert_eq!(leaves.len(), 8, "eight vector leaves");
     assert_eq!(roots.len(), 9, "a root for every tree size 0..=8");
-    Constants { leaves, roots }
+    (leaves, roots)
 }
 
 fn leaf_hash(leaf: &str) -> Vec<u8> {
@@ -165,12 +152,9 @@ fn probes(kind: &str) -> Vec<(String, Vec<u8>)> {
             if path.is_dir() {
                 walk(&path, root, out);
             } else if path.extension().is_some_and(|ext| ext == "json") {
-                let name = path
-                    .strip_prefix(root)
-                    .expect("under the corpus")
-                    .display()
-                    .to_string();
-                out.push((name, std::fs::read(&path).expect("probe bytes")));
+                let name = path.strip_prefix(root).expect("under the corpus");
+                let bytes = std::fs::read(&path).expect("probe bytes");
+                out.push((name.display().to_string(), bytes));
             }
         }
     }
@@ -189,11 +173,21 @@ struct Tally {
 }
 
 impl Tally {
-    fn check(&mut self, name: &str, ok: bool, detail: impl FnOnce() -> String) {
-        if ok {
+    fn want(&mut self, name: &str, desc: &str, want_err: bool, accepted: bool) {
+        if accepted == want_err {
+            let msg = format!("{name}: {desc}: wantErr {want_err} accepted={accepted}");
+            self.failed.push(msg);
+        } else {
+            self.passed += 1;
+        }
+    }
+
+    fn regen(&mut self, name: &str, got: &[u8], expected: &[u8]) {
+        if got == expected {
             self.passed += 1;
         } else {
-            self.failed.push(format!("{name}: {}", detail()));
+            let msg = format!("{name} (regenerated): log proves a different path");
+            self.failed.push(msg);
         }
     }
 
@@ -203,37 +197,28 @@ impl Tally {
 
     fn finish(self, corpus: &str, minimum: usize) {
         let skipped: usize = self.skipped.values().sum();
+        let (passed, failed) = (self.passed, self.failed.len());
         eprintln!(
-            "{corpus}: run {}, passed {}, failed {}, skipped {skipped} {:?}",
-            self.passed + self.failed.len(),
-            self.passed,
-            self.failed.len(),
+            "{corpus}: run {}, passed {passed}, failed {failed}, skipped {skipped} {:?}",
+            passed + failed,
             self.skipped
         );
-        assert_eq!(
-            self.failed.len(),
-            0,
-            "{corpus} failures:\n{}",
-            self.failed.join("\n")
-        );
-        assert!(
-            self.passed >= minimum,
-            "{corpus}: only {} vectors ran; the corpus is missing or its parser regressed",
-            self.passed
-        );
+        let joined = self.failed.join("\n");
+        assert!(self.failed.is_empty(), "{corpus} failures:\n{joined}");
+        assert!(passed >= minimum, "{corpus}: only {passed} vectors ran");
     }
 }
 
 #[test]
 fn receipt_log_roots_match_every_vector_tree_size() {
-    let vectors = constants();
-    for size in 0..=vectors.leaves.len() {
-        let log = log_of(&vectors.leaves[..size]);
+    let (leaves, roots) = constants();
+    for size in 0..=leaves.len() {
+        let log = log_of(&leaves[..size]);
         let root = log.root();
         assert_eq!(root.num_leaves(), u64::try_from(size).expect("small tree"));
         assert_eq!(
-            hex(root.as_bytes()),
-            hex(&vectors.roots[size]),
+            root.as_bytes(),
+            roots[size].as_slice(),
             "RFC 6962 root of the first {size} vector leaves"
         );
     }
@@ -241,12 +226,8 @@ fn receipt_log_roots_match_every_vector_tree_size() {
 
 #[test]
 fn inclusion_vectors_verify_and_regenerate() {
-    let vectors = constants();
-    let preimages: BTreeMap<Vec<u8>, &String> = vectors
-        .leaves
-        .iter()
-        .map(|leaf| (leaf_hash(leaf), leaf))
-        .collect();
+    let (leaves, _roots) = constants();
+    let preimages: BTreeMap<_, _> = leaves.iter().map(|l| (leaf_hash(l), l)).collect();
     let mut tally = Tally::default();
     for (name, bytes) in probes("inclusion") {
         let probe: InclusionProbe = serde_json::from_slice(&bytes).expect("inclusion probe");
@@ -264,21 +245,12 @@ fn inclusion_vectors_verify_and_regenerate() {
         };
         let accepted = InclusionProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| root.verify_inclusion(leaf, probe.leaf_idx, &proof).is_ok());
-        tally.check(&name, accepted != probe.want_err, || {
-            format!(
-                "{}: wantErr {} but Norn accepted={accepted}",
-                probe.desc, probe.want_err
-            )
-        });
+        tally.want(&name, &probe.desc, probe.want_err, accepted);
         if !probe.want_err && probe.tree_size <= 8 {
             let size = usize::try_from(probe.tree_size).expect("small tree");
             let index = usize::try_from(probe.leaf_idx).expect("small index");
-            let ours = log_of(&vectors.leaves[..size]).prove_inclusion(index);
-            tally.check(
-                &format!("{name} (regenerated)"),
-                ours.as_bytes() == path,
-                || "the production log proves a different path".to_owned(),
-            );
+            let ours = log_of(&leaves[..size]).prove_inclusion(index);
+            tally.regen(&name, ours.as_bytes(), &path);
         }
     }
     tally.finish("RFC 6962 inclusion", 30);
@@ -286,7 +258,7 @@ fn inclusion_vectors_verify_and_regenerate() {
 
 #[test]
 fn consistency_vectors_verify_and_regenerate() {
-    let vectors = constants();
+    let (leaves, _roots) = constants();
     let mut tally = Tally::default();
     for (name, bytes) in probes("consistency") {
         let probe: ConsistencyProbe = serde_json::from_slice(&bytes).expect("consistency probe");
@@ -307,21 +279,12 @@ fn consistency_vectors_verify_and_regenerate() {
         };
         let accepted = ConsistencyProof::try_from_bytes(path.clone())
             .is_ok_and(|proof| new.verify_consistency(&old, &proof).is_ok());
-        tally.check(&name, accepted != probe.want_err, || {
-            format!(
-                "{}: wantErr {} but Norn accepted={accepted}",
-                probe.desc, probe.want_err
-            )
-        });
+        tally.want(&name, &probe.desc, probe.want_err, accepted);
         if !probe.want_err && probe.size2 <= 8 {
             let size = usize::try_from(probe.size2).expect("small tree");
             let additions = usize::try_from(probe.size2 - probe.size1).expect("small tree");
-            let ours = log_of(&vectors.leaves[..size]).prove_consistency(additions);
-            tally.check(
-                &format!("{name} (regenerated)"),
-                ours.as_bytes() == path,
-                || "the production log proves a different path".to_owned(),
-            );
+            let ours = log_of(&leaves[..size]).prove_consistency(additions);
+            tally.regen(&name, ours.as_bytes(), &path);
         }
     }
     tally.finish("RFC 6962 consistency", 30);
