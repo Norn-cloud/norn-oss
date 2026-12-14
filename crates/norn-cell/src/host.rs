@@ -295,14 +295,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
     where
         E: Serialize,
     {
-        if self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?
-            .is_some()
-        {
-            return Ok(());
-        }
         let events = events
             .into_iter()
             .map(|event| to_runtime(&event))
@@ -333,18 +325,13 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         idempotency_key: &str,
         change: MarkingDeclassification,
     ) -> Result<CommitOutcome, CellError> {
-        let logical_time = self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?
-            .map_or(self.now.as_millis(), |receipt| receipt.body.logical_time);
         let write = SystemWrite::Privacy {
             idempotency_key: idempotency_key.to_owned(),
             event: change.ledger_event()?,
             declassification: Some(Box::new(change)),
         };
         self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, logical_time), write)
+            .apply_system(&at(&self.scope, MAIN_WORLD, self.now.as_millis()), write)
     }
 
     /// Append the receipt of one reveal to the ledger, at this host's clock.
@@ -372,18 +359,13 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         idempotency_key: &str,
         event: Value,
     ) -> Result<CommitOutcome, CellError> {
-        let logical_time = self
-            .store
-            .read()
-            .receipt_by_idempotency_key(MAIN_WORLD, idempotency_key)?
-            .map_or(self.now.as_millis(), |receipt| receipt.body.logical_time);
         let write = SystemWrite::Privacy {
             idempotency_key: idempotency_key.to_owned(),
             event,
             declassification: None,
         };
         self.store
-            .apply_system(&at(&self.scope, MAIN_WORLD, logical_time), write)
+            .apply_system(&at(&self.scope, MAIN_WORLD, self.now.as_millis()), write)
     }
 
     /// MANIFEST-COMMIT-1: commit `manifest` as the current dataset of its

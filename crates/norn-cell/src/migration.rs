@@ -54,13 +54,11 @@ const SQLITE_ROWID_ALIASES: [&str; 3] = ["rowid", "_rowid_", "oid"];
 /// `_norn_meta` key recording property columns under [`PROPERTY_COLUMN_PREFIX`].
 const PROPERTY_COLUMNS_KEY: &str = "property_columns";
 
-/// Rename a complete legacy raw-id layout to physical `p:` columns and record it.
-/// Other layouts are left for projection and DDL-hash checks to reject.
-/// SQLite preserves data and indexes, and longer ids go first so `p:<id>` can
-/// be reused. Logical IDs, hashes, and exports remain unchanged.
+/// Record or verify the physical `p:` property-column layout marker.
+/// Existing stores without the marker are rejected with [`CellError::SchemaMismatch`].
 pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
     engine: &E,
-    model: &Model,
+    _model: &Model,
 ) -> Result<(), CellError> {
     let meta = |key: &str| {
         engine.query_optional(
@@ -80,68 +78,10 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
         None => {}
     }
     if meta("format")?.is_some() {
-        let schema = model.schema();
-        let tables = schema
-            .object_tables
-            .iter()
-            .map(|table| (&table.table, &table.columns))
-            .chain(
-                schema
-                    .link_tables
-                    .iter()
-                    .map(|table| (&table.table, &table.columns)),
-            );
-        for (table, columns) in tables {
-            let mut renames: Vec<(&str, &str)> = columns
-                .iter()
-                .filter_map(|column| {
-                    let physical = column.column.as_deref()?;
-                    Some((column.property.as_str(), physical))
-                })
-                .collect();
-            if renames.is_empty() {
-                continue;
-            }
-            let present: BTreeSet<String> = engine
-                .query(
-                    "SELECT \"name\" FROM pragma_table_info(?1)",
-                    params![table.as_str()],
-                )?
-                .into_iter()
-                .map(|row| SqlRow(row).get::<String>(0))
-                .collect::<Result<_, _>>()?;
-            let raw = renames
-                .iter()
-                .filter(|(raw, _)| present.contains(*raw))
-                .count();
-            let generated = renames
-                .iter()
-                .filter(|(_, physical)| present.contains(*physical))
-                .count();
-            match (raw, generated) {
-                (0, 0) if present.is_empty() => continue,
-                (0, all) if all == renames.len() => continue,
-                (all, 0) if all == renames.len() => {}
-                (_raw, _generated) => {
-                    return Err(CellError::SchemaMismatch {
-                        expected: format!(
-                            "{table}: all {} property columns raw or all `{PROPERTY_COLUMN_PREFIX}`",
-                            renames.len()
-                        ),
-                        found: format!("{raw} raw and {generated} `{PROPERTY_COLUMN_PREFIX}`"),
-                    });
-                }
-            }
-            renames.sort_by_key(|(raw, _)| std::cmp::Reverse(raw.len()));
-            for (raw, physical) in renames {
-                engine.execute_batch(&format!(
-                    "ALTER TABLE {} RENAME COLUMN {} TO {}",
-                    quote_identifier(table),
-                    quote_identifier(raw),
-                    quote_identifier(physical)
-                ))?;
-            }
-        }
+        return Err(CellError::SchemaMismatch {
+            expected: format!("{PROPERTY_COLUMNS_KEY} {PROPERTY_COLUMN_PREFIX}"),
+            found: "missing property_columns marker".to_owned(),
+        });
     }
     engine.execute(
         &format!("INSERT INTO \"{META}\" (\"key\", \"value\") VALUES (?1, ?2)"),

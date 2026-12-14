@@ -236,43 +236,13 @@ pub(super) fn link_candidate_page_sql(
         }
         pages.push((
             format!(
-                "SELECT rowid, COALESCE(octet_length(\"link_table\"), 0), COALESCE(octet_length(\"source\"), 0), COALESCE(octet_length(\"target\"), 0), COALESCE(octet_length(\"link\"), 0), COALESCE(octet_length(\"source_type\"), 0), COALESCE(octet_length(\"target_type\"), 0) FROM \"{LINK_VERSIONS}\" INDEXED BY {} WHERE {where_clause} ORDER BY {order} LIMIT ?{limit_index}",
+                "SELECT rowid, COALESCE(octet_length(\"link_table\"), 0), COALESCE(octet_length(\"source\"), 0), COALESCE(octet_length(\"target\"), 0), COALESCE(octet_length(\"link\"), 0), COALESCE(octet_length(\"source_type\"), 0), COALESCE(octet_length(\"target_type\"), 0), CASE WHEN COALESCE(octet_length(\"link_table\"), 0) <= 256 THEN \"link_table\" ELSE NULL END, CASE WHEN COALESCE(octet_length(\"source\"), 0) <= 256 THEN \"source\" ELSE NULL END, CASE WHEN COALESCE(octet_length(\"target\"), 0) <= 256 THEN \"target\" ELSE NULL END FROM \"{LINK_VERSIONS}\" INDEXED BY {} WHERE {where_clause} ORDER BY {order} LIMIT ?{limit_index}",
                 quote_identifier(index),
             ),
             page_bindings,
         ));
     }
     Ok(pages)
-}
-
-fn order_link_candidate_heads<E: SqlEngine>(
-    engine: &E,
-    locators: &[u64],
-) -> Result<Vec<u64>, CellError> {
-    if locators.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut bindings = Vec::with_capacity(locators.len());
-    let mut placeholders = Vec::with_capacity(locators.len());
-    for locator in locators {
-        let index = bindings
-            .len()
-            .checked_add(1)
-            .ok_or(CellError::OutOfRange("link candidate parameter index"))?;
-        placeholders.push(format!("?{index}"));
-        bindings.push(SqlValue::from(to_i64(*locator, "link scan locator")?));
-    }
-    engine
-        .query(
-            &format!(
-                "SELECT rowid FROM \"{LINK_VERSIONS}\" WHERE rowid IN ({}) ORDER BY \"link_table\" COLLATE BINARY, \"source\" COLLATE BINARY, \"target\" COLLATE BINARY",
-                placeholders.join(", ")
-            ),
-            &bindings,
-        )?
-        .into_iter()
-        .map(|values| to_u64(SqlRow(values).get(0)?, "link scan locator"))
-        .collect()
 }
 
 pub(super) fn link_locator_endpoint_order<E: SqlEngine>(
@@ -298,46 +268,6 @@ pub(super) fn link_locator_endpoint_order<E: SqlEngine>(
         1 => Ok(Ordering::Greater),
         _other => Err(CellError::OutOfRange("link candidate order")),
     }
-}
-
-fn merge_link_candidate_metadata<E: SqlEngine>(
-    engine: &E,
-    streams: &[Vec<Vec<SqlValue>>],
-    limit: usize,
-) -> Result<Vec<Vec<SqlValue>>, CellError> {
-    let mut merged = Vec::with_capacity(limit.saturating_add(1));
-    let mut stream_indices = vec![0_usize; streams.len()];
-    while merged.len() < limit.saturating_add(1) {
-        let mut head_locators = Vec::with_capacity(streams.len());
-        for (stream, index) in streams.iter().zip(&stream_indices) {
-            if let Some(row) = stream.get(*index) {
-                head_locators.push(to_u64(SqlRow(row.clone()).get(0)?, "link scan locator")?);
-            }
-        }
-        let ordered_heads = order_link_candidate_heads(engine, &head_locators)?;
-        let Some(selected_locator) = ordered_heads.first().copied() else {
-            break;
-        };
-        let mut selected = None;
-        for (stream, index) in streams.iter().zip(&mut stream_indices) {
-            if let Some(row) = stream.get(*index)
-                && to_u64(SqlRow(row.clone()).get(0)?, "link scan locator")? == selected_locator
-            {
-                if selected.is_none() {
-                    selected = Some(row.clone());
-                }
-                *index = (*index).saturating_add(1);
-            }
-        }
-        if let Some(row) = selected {
-            merged.push(row);
-        } else {
-            return Err(CellError::Engine(
-                "link candidate merge lost its selected row".to_owned(),
-            ));
-        }
-    }
-    Ok(merged)
 }
 
 fn link_candidate_rows_by_locator<E: SqlEngine>(
@@ -901,7 +831,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 metadata_streams.push(self.conn.query(&sql, &bindings)?);
             }
         }
-        let length_rows = merge_link_candidate_metadata(self.conn, &metadata_streams, limit)?;
+        let length_rows =
+            super::pagination::merge_link_candidate_metadata(self.conn, &metadata_streams, limit)?;
         let mut candidate_bytes = 0_u64;
         for values in length_rows.iter().take(limit) {
             let row = SqlRow(values.clone());

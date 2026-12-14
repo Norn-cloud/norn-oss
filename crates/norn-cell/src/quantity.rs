@@ -14,63 +14,11 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::read::{HostReader, LedgerEntry, to_i64, to_u64};
 use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 
+mod clock;
 pub(crate) mod install;
 mod replay;
+pub(crate) use clock::{EXPIRY_TIMER_PREFIX, clock_floor, expiry_timer, expiry_timer_id};
 pub(crate) use replay::{QuantityScrub, QuantityWake, verify as verify_projections};
-
-pub(crate) const EXPIRY_TIMER_PREFIX: &str = "norn.quantity.expiry/";
-
-pub(crate) fn expiry_timer_id(
-    world: &str,
-    ledger: &str,
-    reservation: &str,
-) -> Result<String, CellError> {
-    Ok(format!(
-        "{EXPIRY_TIMER_PREFIX}{}",
-        hash_json(&(world, ledger, reservation))?
-    ))
-}
-
-pub(crate) fn expiry_timer(
-    world: &str,
-    ledger: &str,
-    reservation: &str,
-    due: u64,
-) -> Result<norn_ir::RuntimeValue, CellError> {
-    norn_ir::runtime::encode(&serde_json::json!({
-        "world":world, "ledger":ledger, "reservation":reservation, "due":due,
-    }))
-    .map_err(CellError::Encoding)
-}
-
-/// Verify and read the cell-wide clock projection against the latest receipt.
-///
-/// # Errors
-/// Projection loss, mismatch or storage errors.
-pub(crate) fn clock_floor<S: SqlEngine>(engine: &S) -> Result<u64, CellError> {
-    let floor = engine.query_optional(
-        r#"SELECT c.logical_time,c.commit_seq,c.receipt_hash,r.world,r.commit_seq,r.receipt_hash,r.receipt
-        FROM "_norn_clock" AS c LEFT JOIN "_norn_receipt" AS r
-          ON r.commit_seq=(SELECT MAX(commit_seq) FROM "_norn_receipt") WHERE c.id=1"#,
-        &[], |row| {
-            let projected = (to_u64(row.get(0)?, "cell clock")?, to_u64(row.get(1)?, "clock commit")?, row.get::<String>(2)?);
-            let Some(record) = row.get::<Option<String>>(6)? else {
-                if projected != (0,0,String::new()) { return Err(QuantityError::Corrupt.into()); }
-                return Ok(0);
-            };
-            let body: ReceiptBody = serde_json::from_str(&record)?;
-            let world: String = row.get(3)?;
-            let seq = to_u64(row.get(4)?, "clock receipt")?;
-            let hash: String = row.get(5)?;
-            if body.world != world || body.commit_seq != seq || hash_json(&body)? != hash
-                || projected != (body.logical_time, seq, hash) {
-                return Err(QuantityError::Corrupt.into());
-            }
-            Ok(projected.0)
-        },
-    )?;
-    floor.ok_or_else(|| QuantityError::Corrupt.into())
-}
 
 /// First reserved quantity event sequence and its establishing commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -89,10 +37,10 @@ fn boundary_event(boundary: FormatBoundary) -> Result<norn_ir::RuntimeValue, Cel
 
 const BOUNDARY_SQL: &str = r#"SELECT * FROM (
     SELECT json_extract("receipt", '$.firstEventSeq') AS first_seq, "commit_seq" FROM "_norn_receipt"
-    WHERE json_extract("receipt", '$.quantity.version')='norn.quantity.commit/2'
+    WHERE ("receipt_kind" & 1) != 0
     UNION ALL
     SELECT json_extract("receipt", '$.firstEventSeq'), "commit_seq" FROM "_norn_receipt"
-    WHERE json_type("receipt", '$.quantity')='array'
+    WHERE ("receipt_kind" & 2) != 0
     ) WHERE first_seq>0 ORDER BY first_seq LIMIT 1"#;
 
 pub(crate) fn boundary_marker(
@@ -188,7 +136,15 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
     let evidence = engine.query_optional(
         r#"SELECT "world", "event", "prev_hash", "hash", "commit_seq" FROM "_norn_ledger" WHERE "seq"=?1"#,
         params![to_i64(boundary.seq, "quantity boundary")?],
-        |row| Ok((row.get::<String>(0)?, row.get::<String>(1)?, row.get::<String>(2)?, row.get::<String>(3)?, row.get::<i64>(4)?)),
+        |row| {
+            Ok((
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                crate::codec::decode_ledger_hash(row, 2)?,
+                crate::codec::decode_ledger_hash(row, 3)?,
+                row.get::<i64>(4)?,
+            ))
+        },
     )?.ok_or(QuantityError::Corrupt)?;
     let event = norn_ir::RuntimeValue::from_json_text(&evidence.1)?;
     let receipt = receipt_evidence(engine, &evidence.0, boundary.commit_seq)?;
@@ -277,13 +233,13 @@ pub(crate) fn retry_identity(
     crate::codec::hash_json(&("norn.quantity.retry/2", definitions_version, input))
 }
 
-pub(crate) fn admit_events<S: SqlEngine>(
+pub(crate) fn admit_events<'a, S: SqlEngine>(
     engine: &S,
     model: &Model,
-    batch: &CommitBatch,
+    mut batch: std::borrow::Cow<'a, CommitBatch>,
     boundary: Option<FormatBoundary>,
     prior: Option<&Receipt>,
-) -> Result<(CommitBatch, Option<FormatBoundary>), CellError> {
+) -> Result<(std::borrow::Cow<'a, CommitBatch>, Option<FormatBoundary>), CellError> {
     let internal = |event: &norn_ir::RuntimeValue| {
         event.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some("quantity.transition")
     };
@@ -291,25 +247,24 @@ pub(crate) fn admit_events<S: SqlEngine>(
         event.get("type").and_then(norn_ir::RuntimeValue::as_str)
             == Some(crate::system::STORE_FORMAT)
     };
-    let mut candidate = batch.clone();
-    check_expiry_timer_effects(batch)?;
-    let Some(requests) = &batch.quantity else {
+    check_expiry_timer_effects(&batch)?;
+    let Some(requests) = batch.quantity.clone() else {
         if batch.quantity_intent.is_some() {
             return Err(QuantityError::InvalidContract.into());
         }
-        if candidate
+        if batch
             .events
             .iter()
             .any(|event| internal(event) || marker(event))
         {
             return Err(QuantityError::InvalidContract.into());
         }
-        return Ok((candidate, None));
+        return Ok((batch, None));
     };
     let mut ledgers = BTreeSet::new();
     if requests.is_empty()
         || requests.len() > 100
-        || canonical_json(requests)?.len() > MAX_RECORD_BYTES
+        || canonical_json(&requests)?.len() > MAX_RECORD_BYTES
     {
         return Err(QuantityError::InvalidContract.into());
     }
@@ -317,7 +272,7 @@ pub(crate) fn admit_events<S: SqlEngine>(
         if !ledgers.insert(&request.ledger_id) {
             return Err(QuantityError::InvalidContract.into());
         }
-        check_request(engine, batch, request)?;
+        check_request(engine, &batch, request)?;
     }
     let new_boundary = if boundary.is_none() {
         let reader = HostReader::new(engine, model);
@@ -341,6 +296,7 @@ pub(crate) fn admit_events<S: SqlEngine>(
         .iter()
         .map(transition_event)
         .collect::<Result<Vec<_>, _>>()?;
+    let candidate = batch.to_mut();
     let supplied = candidate.events.iter().any(internal);
     if supplied
         && (!candidate.events.ends_with(&events)
@@ -371,7 +327,7 @@ pub(crate) fn admit_events<S: SqlEngine>(
     if !supplied {
         candidate.events.extend(events);
     }
-    Ok((candidate, new_boundary))
+    Ok((batch, new_boundary))
 }
 
 pub(crate) fn transition_event(
@@ -403,7 +359,7 @@ const MAX_RECORD_BYTES: usize = norn_kernel::quantity::MAX_QUANTITY_RECORD_BYTES
 const REVERSAL_PROJECTION_SQL: &str = r#"SELECT "id" FROM "_norn_quantity_posting" WHERE "world"=?1 AND "ledger"=?2 AND "reverses"=?3"#;
 const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1
     AND json_extract("event", '$.request.ledgerId')=?2
-    AND json_extract("event", '$.type')='quantity.transition'
+    AND ("event_kind" & 2) != 0
     AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq"
       AND json_type(r."receipt", '$.quantity') IN ('object','array'))
     AND "seq">?3
@@ -411,8 +367,7 @@ const LATEST_TRANSITION_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" W
 const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" WHERE "world"=?1
     AND json_extract("event", '$.request.ledgerId')=?2
     AND json_extract("event", '$.request.operation.original_id')=?3
-    AND json_extract("event", '$.type')='quantity.transition'
-    AND json_extract("event", '$.request.operation.kind')='reverse' AND "seq">?4
+    AND ("event_kind" & 4) != 0 AND "seq">?4
     AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq"
       AND json_type(r."receipt", '$.quantity') IN ('object','array')) LIMIT 2"#;
 
@@ -1123,7 +1078,13 @@ fn transition_requests<S: SqlEngine>(
         let (event, prev, hash): (String, String, String) = engine.query_optional(
             r#"SELECT "event", "prev_hash", "hash" FROM "_norn_ledger" WHERE "seq"=?1 AND "commit_seq"=?2 AND "world"=?3"#,
             params![to_i64(seq, "quantity transition seq")?, commit_seq, world],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    crate::codec::decode_ledger_hash(row, 1)?,
+                    crate::codec::decode_ledger_hash(row, 2)?,
+                ))
+            },
         )?.ok_or(QuantityError::Corrupt)?;
         let event = norn_ir::RuntimeValue::from_json_text(&event)?;
         if event != transition_event(request)?

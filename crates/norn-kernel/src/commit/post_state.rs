@@ -321,6 +321,16 @@ impl<'c, 'a, V: CommitView + ?Sized> Projection<'c, 'a, V> {
     pub(crate) fn model(&self) -> CommitModel<'c, 'a> {
         self.model
     }
+    /// Already-materialized effective values for a `Put` write in this commit,
+    /// avoiding repeated `TypeCatalog::effective_object_values` calls.
+    pub(crate) fn put_values(&self, key: &FactKey) -> Option<&JsonObject> {
+        match self.rows.get(&Canon::of(self.model, key)) {
+            Some(RowChange::Put { slot, .. }) => {
+                self.puts.get(*slot).map(|row| row.values.as_ref())
+            }
+            Some(RowChange::Delete { .. }) | None => None,
+        }
+    }
     fn source(&self, key: &Canon) -> Result<RowSource<'_, PutRow<'c>>, CommitError<V::Error>> {
         resolve(&self.puts, self.rows.get(key).copied()).ok_or(CommitError::Overflow)
     }

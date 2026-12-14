@@ -396,7 +396,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             &format!(
                 "SELECT \"commit_seq\" FROM \"{}\" \
                  WHERE \"world\" = ?1 \
-                   AND json_extract(\"event\", '$.op') = 'dispute_resolved' \
+                   AND (\"event_kind\" & 16) != 0 \
                    AND json_extract(\"event\", '$.disputeId') = ?2",
                 crate::system::LEDGER
             ),

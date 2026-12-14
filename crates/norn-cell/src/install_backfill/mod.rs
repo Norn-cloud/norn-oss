@@ -465,6 +465,10 @@ fn check_fork_precondition<S: SqlEngine>(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequences install validation, quantity admission, ledger write, and journal commit atomically"
+)]
 fn write_definition_install_commit<S: SqlEngine>(
     cell: &SqliteCell<FactEvent, JsonObject, JsonObject, S>,
     candidate_model: &Model,
@@ -483,15 +487,13 @@ fn write_definition_install_commit<S: SqlEngine>(
         ));
     }
     let commit_seq = reader.next_commit_seq()?;
-    let atomic_through = if backfill_count > 0 {
-        Some(
+    let atomic_through = (backfill_count > 0)
+        .then(|| {
             commit_seq
                 .checked_add(backfill_count)
-                .ok_or(CellError::OutOfRange("commit sequence"))?,
-        )
-    } else {
-        None
-    };
+                .ok_or(CellError::OutOfRange("commit sequence"))
+        })
+        .transpose()?;
     installed.commit_seq = commit_seq;
     let version = installed.version;
     let def_event = definition_event(
@@ -515,8 +517,14 @@ fn write_definition_install_commit<S: SqlEngine>(
         &cell.store.conn,
         cell.store.quantity_boundary_cached(),
     )?;
-    let (batch, new_boundary) =
-        crate::quantity::admit_events(&cell.store.conn, candidate_model, &batch, boundary, None)?;
+    let (admitted, new_boundary) = crate::quantity::admit_events(
+        &cell.store.conn,
+        candidate_model,
+        std::borrow::Cow::Owned(batch),
+        boundary,
+        None,
+    )?;
+    let batch = admitted.into_owned();
     let request_hash = hash_json(&batch)?;
     persist_definition_rows(&cell.store.conn, candidate_model, &installed)?;
     let mut writer = Writer::new(&cell.store.conn, candidate_model, &batch, commit_seq);
@@ -542,7 +550,8 @@ fn write_definition_install_commit<S: SqlEngine>(
         true,
     )?;
     let quantity_result = writer.apply_quantity()?;
-    let (first_event_seq, ledger_head, entries) = writer.append_events(cell.store.fork.as_ref())?;
+    let (first_event_seq, ledger_head, entries) =
+        writer.append_events(cell.store.fork.as_ref(), None, None)?;
     if let Some(boundary) = new_boundary {
         crate::quantity::establish_boundary(&cell.store.conn, boundary)?;
     }
@@ -556,7 +565,7 @@ fn write_definition_install_commit<S: SqlEngine>(
     body.quantity_result = crate::store::ReceiptQuantityResults::from_option(quantity_result);
     body.event_count =
         u64::try_from(entries.len()).map_err(|_range| CellError::OutOfRange("install events"))?;
-    let receipt = writer.write_receipt(body)?;
+    let (receipt, _) = writer.write_receipt(body)?;
     let install_record = DefinitionInstallRecord {
         installed: installed.clone(),
         model: candidate_model.definitions_snapshot(),
@@ -719,7 +728,9 @@ pub(super) fn update_clock_and_journal<S: SqlEngine>(
         Some(crate::engine_release::STORAGE_VERSION),
         automation,
         entries,
-    )
+        None,
+    )?;
+    Ok(())
 }
 
 fn load_backfill_rules(

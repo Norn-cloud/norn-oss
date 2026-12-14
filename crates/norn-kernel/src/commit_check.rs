@@ -669,10 +669,6 @@ fn evaluate_integrity_invariants(
     )
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one cumulative evaluator preserves the same fuel and failure ordering for both admission modes"
-)]
 fn evaluate_invariants_for_class(
     catalog: &TypeCatalog<'_>,
     key: &FactKey,
@@ -684,6 +680,21 @@ fn evaluate_invariants_for_class(
     let values = catalog
         .effective_object_values(&key.object_type, values)
         .map_err(InvariantEvaluationError::InvalidEffectiveValues)?;
+    evaluate_invariants_materialized(catalog, key, &values, remaining, class, selected)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one cumulative evaluator preserves the same fuel and failure ordering for both admission modes"
+)]
+fn evaluate_invariants_materialized(
+    catalog: &TypeCatalog<'_>,
+    key: &FactKey,
+    values: &crate::cell_host::JsonObject,
+    remaining: &mut TurnFuel,
+    class: Option<ConstraintClass>,
+    selected: Option<&str>,
+) -> Result<Vec<InvariantFailure>, InvariantEvaluationError> {
     let mut invariants = catalog.invariants(&key.object_type).map_err(|missing| {
         InvariantEvaluationError::MissingInterface(missing.as_str().to_owned())
     })?;
@@ -695,7 +706,7 @@ fn evaluate_invariants_for_class(
     }
 
     let mut failures = if selected.is_none() {
-        evaluate_typed_properties(catalog, key, &values, remaining)?
+        evaluate_typed_properties(catalog, key, values, remaining)?
     } else {
         Vec::new()
     };
@@ -706,7 +717,7 @@ fn evaluate_invariants_for_class(
         if remaining.charge(1).is_err() {
             return Err(InvariantEvaluationError::BudgetExceeded);
         }
-        let outcome = core_invariant::evaluate(&effective, &values, remaining);
+        let outcome = core_invariant::evaluate(&effective, values, remaining);
         match outcome {
             core_invariant::CoreInvariantOutcome::Satisfied => {}
             core_invariant::CoreInvariantOutcome::Violated => failures.push(InvariantFailure {
@@ -922,17 +933,21 @@ pub(crate) fn observed_invariant_failures(
     values: &crate::cell_host::JsonObject,
     remaining: &mut TurnFuel,
 ) -> Option<Vec<InvariantFailure>> {
-    evaluate_commit_invariants(catalog, key, values, remaining, true).ok()
+    evaluate_commit_invariants(catalog, key, values, false, remaining, true).ok()
 }
 
 fn evaluate_commit_invariants(
     catalog: &TypeCatalog<'_>,
     key: &FactKey,
     values: &crate::cell_host::JsonObject,
+    materialized: bool,
     remaining: &mut TurnFuel,
     include_quality: bool,
 ) -> Result<Vec<InvariantFailure>, InvariantAdmissionError> {
-    let result = if include_quality {
+    let result = if materialized {
+        let class = (!include_quality).then_some(ConstraintClass::Integrity);
+        evaluate_invariants_materialized(catalog, key, values, remaining, class, None)
+    } else if include_quality {
         evaluate_invariants(catalog, key, values, remaining)
     } else {
         evaluate_integrity_invariants(catalog, key, values, remaining)
@@ -973,10 +988,12 @@ pub(crate) fn check_invariants<E, C, T, V: CommitView + ?Sized>(
         let has_observation_authority = authorized
             .as_ref()
             .is_some_and(|index| index.authorizes(write));
+        let pre_materialized = post.put_values(&write.key);
         let failures = evaluate_commit_invariants(
             catalog,
             &write.key,
-            values,
+            pre_materialized.unwrap_or(values),
+            pre_materialized.is_some(),
             &mut remaining,
             has_observation_authority,
         )?;
@@ -1068,6 +1085,7 @@ fn check_read_findings<V: CommitView + ?Sized>(
                 catalog,
                 &authorized.key,
                 &authorized.values,
+                false,
                 remaining,
                 true,
             )?;

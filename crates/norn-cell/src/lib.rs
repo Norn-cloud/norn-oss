@@ -99,7 +99,6 @@ mod open_checkpoint;
 pub use open_checkpoint::CheckpointKey;
 mod outbox_generations;
 pub(crate) mod outbox_ledger;
-mod outbox_ledger_migrate;
 pub mod provision;
 mod reveal_policy;
 pub use observation_quality::AuthoritativePage;

@@ -345,7 +345,7 @@ impl<E: SqlEngine> HostStore<E> {
         reader.check_history("analytics quarantine findings")?;
         let mut candidates = BTreeSet::new();
         let rows = self.conn.query(
-            &format!("SELECT DISTINCT json_extract(event, '$.fact.subjects[0].objectType'), json_extract(event, '$.fact.subjects[0].key') FROM {LEDGER} WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding'"),
+            &format!("SELECT DISTINCT json_extract(event, '$.fact.subjects[0].objectType'), json_extract(event, '$.fact.subjects[0].key') FROM {LEDGER} WHERE world = ?1 AND (\"event_kind\" & 1) != 0"),
             params![world],
         )?;
         for row in rows {

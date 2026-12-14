@@ -83,7 +83,7 @@ fn quarantine_evidence_sql(prefetch: usize) -> String {
         )
         SELECT q.position, f.snapshot, f.hash, f.commit_seq, EXISTS (
             SELECT 1 FROM {LEDGER}
-            WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding'
+            WHERE world = ?1 AND (event_kind & 1) != 0
             AND json_extract(event, '$.fact.subjects[0].objectType') IN (SELECT value FROM json_each(q.lineage))
             AND json_extract(event, '$.fact.subjects[0].key') = q.id AND seq > 0
         ), NULL, NULL
@@ -121,9 +121,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if receipt.body.event_count == 0 {
             return Ok(keys);
         }
+        let start_seq = to_i64(receipt.body.first_event_seq, "finding first seq")?;
+        let end_seq = to_i64(
+            receipt
+                .body
+                .first_event_seq
+                .saturating_add(receipt.body.event_count),
+            "finding end seq",
+        )?;
         let rows = self.conn.query(
-            &format!("SELECT json_extract(event, '$.fact.subjects[0].key') FROM {LEDGER} WHERE commit_seq = ?1 AND world = ?2 AND json_extract(event, '$.op') = 'data_quality_finding' ORDER BY seq"),
-            params![to_i64(receipt.body.commit_seq, "finding receipt")?, &receipt.body.world],
+            &format!("SELECT json_extract(event, '$.fact.subjects[0].key') FROM {LEDGER} WHERE seq >= ?1 AND seq < ?2 AND commit_seq = ?3 AND world = ?4 AND (\"event_kind\" & 1) != 0 ORDER BY seq"),
+            params![start_seq, end_seq, to_i64(receipt.body.commit_seq, "finding receipt")?, &receipt.body.world],
         )?;
         for mut row in rows {
             if let Some(SqlValue::Text(key)) = row.pop() {
@@ -628,7 +636,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 first
             } else {
                 self.conn.query(
-                    &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding' AND json_extract(event, '$.fact.subjects[0].objectType') IN (SELECT value FROM json_each(?2)) AND json_extract(event, '$.fact.subjects[0].key') = ?3 AND seq > ?4 AND (?5 IS NULL OR commit_seq <= ?5) ORDER BY seq LIMIT {FINDING_PAGE}"),
+                    &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND (\"event_kind\" & 1) != 0 AND json_extract(event, '$.fact.subjects[0].objectType') IN (SELECT value FROM json_each(?2)) AND json_extract(event, '$.fact.subjects[0].key') = ?3 AND seq > ?4 AND (?5 IS NULL OR commit_seq <= ?5) ORDER BY seq LIMIT {FINDING_PAGE}"),
                     params![world, &subject_types, key, after, frontier.map(|f| to_i64(f, "finding frontier")).transpose()?],
                 )?.into_iter().map(|row| SqlRow(row).get(0)).collect::<Result<Vec<_>, _>>()?
             };
@@ -852,7 +860,7 @@ pub(crate) fn deduplicate<E: SqlEngine>(
             let mut after = 0i64;
             loop {
                 let rows = reader.conn.query(
-                    &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding' AND json_extract(event, '$.fact.id') = ?2 AND commit_seq < ?3 AND seq > ?4 ORDER BY seq LIMIT 64"),
+                    &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND (\"event_kind\" & 1) != 0 AND json_extract(event, '$.fact.id') = ?2 AND commit_seq < ?3 AND seq > ?4 ORDER BY seq LIMIT 64"),
                     params![&batch.world, &finding.id, to_i64(before_commit, "finding cutoff")?, after],
                 )?;
                 if rows.is_empty() {

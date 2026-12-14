@@ -391,18 +391,11 @@ pub(crate) fn load_dispatch_proof<E: SqlEngine>(
 }
 
 /// Validate and append an [`OutboxRecordKind::Requested`] record for `command`.
-///
-/// When `legacy_outbox` is `true` (replaying an already-committed pre-v11 export
-/// record), pre-v11 same-generation payload divergence degrades to a no-op and
-/// pre-v11 unreconciled reissues over a claimed or locally-succeeded prior
-/// generation record a replay-time `AuthorizeReissue` transition so the
-/// reconstructed ledger still satisfies every [`OperationLedger`] invariant.
 pub(crate) fn record_enqueue<E: SqlEngine>(
     conn: &E,
     command: &OutboxCommand,
     queue: Queue,
     commit_seq: u64,
-    legacy_outbox: bool,
 ) -> Result<EnqueueAction, CellError> {
     let op = operation_key(conn, &command.command_id)?;
     let digest = payload_digest(&command.command)?;
@@ -433,7 +426,6 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
         &record,
         &command.command_id,
         command.generation,
-        legacy_outbox,
     )? {
         return Ok(action);
     }
@@ -446,7 +438,7 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
         return Ok(EnqueueAction::Noop);
     }
     if ledger.active().consumed_commit_seq().is_some() && ledger.compensation().is_none() {
-        if queue != ledger.queue() && !legacy_outbox {
+        if queue != ledger.queue() {
             return Err(refused(OutboxLedgerRefusal::QueueChanged.to_string()));
         }
         let next_epoch = last_epoch
@@ -462,29 +454,6 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
             Ok(EnqueueAction::ReplaceInPlace)
         }
         Ok(ApplyStatus::IdempotentDuplicate) => Ok(EnqueueAction::Noop),
-        Err(
-            OutboxLedgerRefusal::QueueChanged
-            | OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { .. },
-        ) if legacy_outbox => {
-            let legacy_record = OutboxRecord {
-                operation: op,
-                generation: command.generation,
-                kind: OutboxRecordKind::Requested {
-                    queue: ledger.queue(),
-                    payload_digest: digest,
-                    dedup_contract: dedup,
-                    commit_seq,
-                },
-            };
-            crate::outbox_ledger_migrate::apply_legacy_replacement(
-                conn,
-                &mut ledger,
-                *last_epoch,
-                &command.command_id,
-                &legacy_record,
-                commit_seq,
-            )
-        }
         Err(error) => Err(refused(error.to_string())),
     }
 }
@@ -494,7 +463,6 @@ fn check_existing_generation_replays(
     record: &OutboxRecord,
     command_id: &str,
     generation: u64,
-    legacy_outbox: bool,
 ) -> Result<Option<EnqueueAction>, CellError> {
     let refused = |reason: String| CellError::OutboxReissueRefused {
         command_id: command_id.to_owned(),
@@ -506,11 +474,6 @@ fn check_existing_generation_replays(
         if ledger.generation(generation).is_some() {
             return match ledger.apply(record) {
                 Ok(ApplyStatus::IdempotentDuplicate) => Ok(Some(EnqueueAction::Noop)),
-                Err(OutboxLedgerRefusal::PayloadDiverged | OutboxLedgerRefusal::QueueChanged)
-                    if legacy_outbox =>
-                {
-                    Ok(Some(EnqueueAction::Noop))
-                }
                 Ok(ApplyStatus::Applied) => Err(refused("unexpected duplicate state".to_owned())),
                 Err(error) => Err(refused(error.to_string())),
             };
