@@ -372,8 +372,10 @@ impl Split {
         }
     }
     fn record(receipts: &mut BTreeMap<u64, ActorReceipt>, key: u64, rec: ActorReceipt) {
-        if let Some(prev) = receipts.insert(key, rec.clone()) {
-            assert_eq!(rec, prev);
+        if let Some(prev) = receipts.get(&key) {
+            assert_eq!(&rec, prev);
+        } else {
+            receipts.insert(key, rec);
         }
     }
     fn spend(&mut self, on_dest: bool, stale: bool, key: u64) -> TestResult {
