@@ -46,14 +46,14 @@ struct FixtureLeg {
     layer: String,
     amount: i128,
 }
-fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr {
+pub(super) fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr {
     LedgerAccountIr {
         funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
         account_id: id.into(),
         allowed_unit_ids: units.into_iter().collect(),
     }
 }
-fn layer(id: &str) -> LedgerLayerIr {
+pub(super) fn layer(id: &str) -> LedgerLayerIr {
     let layer_id = id.into();
     LedgerLayerIr { layer_id }
 }
@@ -88,7 +88,7 @@ fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
         }],
     }
 }
-fn parameter(id: &str, scale: u8, min: &str, max: &str) -> LedgerParameterIr {
+pub(super) fn parameter(id: &str, scale: u8, min: &str, max: &str) -> LedgerParameterIr {
     LedgerParameterIr {
         parameter_id: id.into(),
         scale,
