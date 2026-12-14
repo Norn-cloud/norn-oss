@@ -36,10 +36,10 @@ pub(crate) const PLATFORM_TOOLS: &[&str] = &[
 ];
 
 /// Plain-language guidance returned by `initialize`.
-pub(crate) const MCP_INSTRUCTIONS: &str = "Norn authoring loop: norn.check a source (pass base [\"std\"] for foundation packs), norn.test its scenarios, norn.explain any diagnostic code.\nOutputs default to detail \"summary\"; pass detail \"full\" for receipts or raw IR.";
+pub(crate) const MCP_INSTRUCTIONS: &str = r#"Run norn.check on source with base ["std"] if needed, norn.explain on diagnostic codes, and norn.test on scenarios. For check, compile and explain, detail defaults to "summary". Request "full" for complete results."#;
 
 /// Plain-language guidance returned by `initialize` when `--explore` is enabled.
-pub(crate) const MCP_EXPLORE_INSTRUCTIONS: &str = "Norn authoring loop: norn.check a source (pass base [\"std\"] for foundation packs), norn.test its scenarios, norn.explain any diagnostic code.\nUse norn.explore_open/step/inspect/search for bounded in-memory scenario exploration.\nOutputs default to detail \"summary\"; pass detail \"full\" for receipts or raw IR.";
+pub(crate) const MCP_EXPLORE_INSTRUCTIONS: &str = r#"Run norn.check on source with base ["std"] if needed, norn.explain on diagnostic codes, and norn.test on scenarios. For check, compile and explain, detail defaults to "summary". Request "full" for complete results. Use norn.explore_open to start an in-memory session."#;
 
 /// JSON type of one advertised argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

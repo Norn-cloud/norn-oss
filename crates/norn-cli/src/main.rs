@@ -173,7 +173,7 @@ pub(crate) enum Command {
     Mcp(McpArgs),
     /// Discover and invoke a remote server's live MCP catalog.
     Remote(remote::RemoteArgs),
-    /// Plan, apply, back up, restore, and verify proofs on hosted or local cells.
+    /// Plan and apply hosted packs, back up or restore local SQLite cells, and verify proofs.
     Cell(cell::CellArgs),
     /// Plan a declarative config-as-code manifest against a live snapshot as governed action calls.
     Apply(apply::ApplyArgs),
@@ -224,7 +224,7 @@ pub(crate) enum Command {
     },
     /// Check a JSON artifact array or native authoring source using the shared checker and resource limits.
     #[command(
-        long_about = "Check a JSON artifact array or native TypeScript (@norn/authoring or @norn/authoring/v2 typed Core) source using the shared checker and resource limits. Pass --artifacts <FILE|DIR> with --org <ID> --env <ID> (or norn.json scope, or --context <FILE>) for compiled IR, or --source <PATH> [--org <ID> --env <ID>] to compile and check in-process (omit both to use norn.json scope). Add --foundation (or --base) for base packs, --prove for Z3 proof discharge, and --lockfile to refuse data-path widening. Output is concise text by default; --format compact prints minimal JSON and --format json (or --json) the lossless checker report. A refused report retains diagnostic codes, source locations, remediation and receipt/profile pins. Checking never installs definitions."
+        long_about = "Check typed TypeScript (--source) or compiled JSON (--artifacts) without installing it. Set --org and --env together or use norn.json scope. Compiled artifacts also accept --context. Add --foundation or --base for dependencies, --prove for SMT checks, and --lockfile to reject wider access. Use --format compact for concise JSON or --json for the full report."
     )]
     Check(CheckArgs),
     /// Evaluate an admitted decision, with its sub-decision closure, over
