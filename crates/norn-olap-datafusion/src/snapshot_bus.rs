@@ -4,14 +4,15 @@
 //! footprint)`. A bus is bound to one scope and refuses a read on behalf of
 //! another, so no cached slice crosses a scope or a clearance.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, StringArray,
-    StringViewArray, TimestampMillisecondArray,
+    Array, ArrayRef, BooleanBuilder, Decimal128Array, Float64Array, Int64Array, NullBufferBuilder,
+    StringArray, StringViewArray, StringViewBuilder, TimestampMillisecondArray,
 };
+use datafusion::arrow::buffer::ScalarBuffer;
 use datafusion::arrow::compute::filter_record_batch;
 use datafusion::arrow::datatypes::{Field, Schema};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
@@ -19,6 +20,13 @@ use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Footprint, ReadPath};
 use norn_ir::v2::label::LabelSet;
 use transparency_sha2::{Digest as _, Sha256};
+
+/// SHA-256 of the canonical encoding of a bottom clearance (`level=0`,
+/// `local_only=false`, `bits=0`, empty `overflow`).
+const BOTTOM_DIGEST: [u8; 32] = [
+    1, 212, 72, 175, 217, 40, 6, 84, 88, 207, 103, 11, 96, 245, 165, 148, 215, 53, 175, 1, 114,
+    200, 214, 127, 34, 168, 22, 128, 19, 38, 129, 202,
+];
 
 /// Field metadata key holding a column's JSON [`LabelSet`].
 pub const LABEL_METADATA_KEY: &str = "norn.label";
@@ -60,37 +68,61 @@ impl ColumnValues {
                 scale,
                 values,
             } => {
-                for value in values.iter().flatten() {
-                    if !fits_decimal_precision(*value, *precision) {
-                        return Err(BusError::Arrow(format!(
-                            "decimal value {value} exceeds precision {precision}"
-                        )));
+                let max_abs = decimal_max_abs(*precision);
+                let mut raw = Vec::with_capacity(values.len());
+                let mut nulls = NullBufferBuilder::new(values.len());
+                for value in values {
+                    if let Some(v) = *value {
+                        if max_abs.is_none_or(|limit| v.unsigned_abs() > limit) {
+                            return Err(BusError::Arrow(format!(
+                                "decimal value {v} exceeds precision {precision}"
+                            )));
+                        }
+                        raw.push(v);
+                        nulls.append_non_null();
+                    } else {
+                        raw.push(0);
+                        nulls.append_null();
                     }
                 }
                 Arc::new(
-                    values
-                        .iter()
-                        .copied()
-                        .collect::<Decimal128Array>()
+                    Decimal128Array::new(ScalarBuffer::from(raw), nulls.finish())
                         .with_precision_and_scale(*precision, *scale)
                         .map_err(|err| BusError::Arrow(err.to_string()))?,
                 )
             }
-            Self::Text(values) => Arc::new(
-                values
-                    .iter()
-                    .map(Option::as_deref)
-                    .collect::<StringViewArray>(),
-            ),
-            Self::Int(values) => Arc::new(values.iter().copied().collect::<Int64Array>()),
-            Self::Float(values) => Arc::new(values.iter().copied().collect::<Float64Array>()),
-            Self::Bool(values) => Arc::new(values.iter().copied().collect::<BooleanArray>()),
-            Self::TimestampMs(values) => Arc::new(
-                values
-                    .iter()
-                    .copied()
-                    .collect::<TimestampMillisecondArray>(),
-            ),
+            Self::Text(values) => {
+                let mut builder = StringViewBuilder::with_capacity(values.len());
+                for value in values {
+                    match value.as_deref() {
+                        Some(text) => builder.append_value(text),
+                        None => builder.append_null(),
+                    }
+                }
+                Arc::new(builder.finish())
+            }
+            Self::Int(values) => {
+                let (buf, nulls) = build_primitive_buffers(values, 0_i64);
+                Arc::new(Int64Array::new(buf, nulls))
+            }
+            Self::Float(values) => {
+                let (buf, nulls) = build_primitive_buffers(values, 0.0_f64);
+                Arc::new(Float64Array::new(buf, nulls))
+            }
+            Self::Bool(values) => {
+                let mut builder = BooleanBuilder::with_capacity(values.len());
+                for value in values {
+                    match *value {
+                        Some(flag) => builder.append_value(flag),
+                        None => builder.append_null(),
+                    }
+                }
+                Arc::new(builder.finish())
+            }
+            Self::TimestampMs(values) => {
+                let (buf, nulls) = build_primitive_buffers(values, 0_i64);
+                Arc::new(TimestampMillisecondArray::new(buf, nulls))
+            }
         };
         Ok(array)
     }
@@ -217,7 +249,14 @@ impl GovernedSlice {
     }
 }
 
-type CacheKey = (Arc<str>, u64, [u8; 32], BTreeSet<ReadPath>);
+type CacheKey = (u64, [u8; 32], u128);
+
+#[derive(Debug)]
+struct CacheEntry {
+    slice: Arc<GovernedSlice>,
+    paths: BTreeSet<ReadPath>,
+    aliases: BTreeSet<String>,
+}
 
 #[derive(Debug)]
 struct ExtractedTable {
@@ -229,7 +268,7 @@ struct ExtractedTable {
 #[derive(Debug, Default)]
 struct BusState {
     tables: BTreeMap<String, Arc<ExtractedTable>>,
-    cache: BTreeMap<CacheKey, GovernedSlice>,
+    cache: HashMap<CacheKey, CacheEntry>,
     stats: BusStats,
 }
 
@@ -288,11 +327,10 @@ impl ArrowSnapshotBus {
         }
         let touched: BTreeSet<String> = extracted.keys().cloned().collect();
         let old = std::mem::take(&mut state.cache);
-        for ((scope, _, digest, paths), mut slice) in old {
-            let read: BTreeSet<String> = paths.iter().map(|path| path.alias.clone()).collect();
-            if read.is_disjoint(&touched) {
-                slice.version = version;
-                state.cache.insert((scope, version, digest, paths), slice);
+        for ((_, digest, fp), mut entry) in old {
+            if entry.aliases.is_disjoint(&touched) {
+                Arc::make_mut(&mut entry.slice).version = version;
+                state.cache.insert((version, digest, fp), entry);
                 state.stats.carried_forward = state.stats.carried_forward.saturating_add(1);
             }
         }
@@ -327,27 +365,57 @@ impl ArrowSnapshotBus {
                 requested: scope_key.to_owned(),
             });
         }
-        let paths: BTreeSet<ReadPath> = footprint.reads.union(&footprint.exists).cloned().collect();
-        if let Some(path) = paths.iter().find(|path| !path.hops.is_empty()) {
+        if let Some(path) = footprint
+            .reads
+            .iter()
+            .chain(&footprint.exists)
+            .find(|path| !path.hops.is_empty())
+        {
             return Err(BusError::HopUnsupported(path.clone()));
         }
+        let fp = footprint_fingerprint(footprint);
         let digest = clearance_digest(clearance);
         let mut state = self.state.lock().map_err(|_poisoned| BusError::Poisoned)?;
         let version = state.stats.version.ok_or(BusError::NotPublished)?;
-        let key = (Arc::clone(&self.scope_key), version, digest, paths);
-        if let Some(hit) = state.cache.get(&key).cloned() {
+        let key = (version, digest, fp);
+        if let Some(entry) = state.cache.get(&key)
+            && entry
+                .paths
+                .iter()
+                .eq(footprint.reads.union(&footprint.exists))
+        {
+            let hit = Arc::clone(&entry.slice);
             state.stats.cache_hits = state.stats.cache_hits.saturating_add(1);
-            return Ok(hit);
+            drop(state);
+            return Ok(hit.as_ref().clone());
         }
-        let slice = project(&state.tables, &key, clearance)?;
+        let slice = Arc::new(project(
+            &state.tables,
+            &self.scope_key,
+            version,
+            digest,
+            footprint.reads.union(&footprint.exists),
+            clearance,
+        )?);
         state.stats.cache_misses = state.stats.cache_misses.saturating_add(1);
         if state.cache.len() >= self.max_cache_entries {
             state.cache.clear();
         }
         if self.max_cache_entries > 0 {
-            state.cache.insert(key, slice.clone());
+            let paths: BTreeSet<ReadPath> =
+                footprint.reads.union(&footprint.exists).cloned().collect();
+            let aliases = paths.iter().map(|path| path.alias.clone()).collect();
+            state.cache.insert(
+                key,
+                CacheEntry {
+                    slice: Arc::clone(&slice),
+                    paths,
+                    aliases,
+                },
+            );
         }
-        Ok(slice)
+        drop(state);
+        Ok(Arc::try_unwrap(slice).unwrap_or_else(|shared| shared.as_ref().clone()))
     }
 
     /// Current counters.
@@ -416,11 +484,36 @@ pub fn label_flows_to(label: &LabelSet, clearance: &LabelSet) -> bool {
         && (!label.local_only || clearance.local_only)
 }
 
+pub(crate) fn bottom_label_json() -> &'static str {
+    static BOTTOM: OnceLock<String> = OnceLock::new();
+    BOTTOM.get_or_init(|| {
+        serde_json::to_string(&LabelSet::default()).unwrap_or_else(|_| "{}".to_owned())
+    })
+}
+
+fn is_bottom_label(label: &LabelSet) -> bool {
+    label.level == 0
+        && label.bits == 0
+        && !label.local_only
+        && label.overflow.is_empty()
+        && label.integrity == norn_ir::v2::integrity::IntegrityLevel::default()
+}
+
 pub(crate) fn label_json(label: &LabelSet) -> Result<String, String> {
+    if is_bottom_label(label) {
+        return Ok(bottom_label_json().to_owned());
+    }
     serde_json::to_string(label).map_err(|err| err.to_string())
 }
 
 fn clearance_digest(clearance: &LabelSet) -> [u8; 32] {
+    if clearance.level == 0
+        && !clearance.local_only
+        && clearance.bits == 0
+        && clearance.overflow.is_empty()
+    {
+        return BOTTOM_DIGEST;
+    }
     let mut hasher = Sha256::new();
     hasher.update([clearance.level, u8::from(clearance.local_only)]);
     hasher.update(clearance.bits.to_le_bytes());
@@ -432,6 +525,52 @@ fn clearance_digest(clearance: &LabelSet) -> [u8; 32] {
     let mut digest = [0_u8; 32];
     digest.copy_from_slice(&hasher.finalize());
     digest
+}
+
+fn footprint_fingerprint(footprint: &Footprint) -> u128 {
+    let mut lo: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hi: u64 = 0x8422_2325_cbf2_9ce4;
+    let mix = |state: &mut u64, prime: u64, bytes: &[u8]| {
+        for &byte in bytes {
+            *state ^= u64::from(byte);
+            *state = state.wrapping_mul(prime);
+        }
+    };
+    for path in footprint.reads.union(&footprint.exists) {
+        let alias = path.alias.as_bytes();
+        let prop = path.property.as_str().as_bytes();
+        let sep = [0xff_u8];
+        mix(&mut lo, 0x0000_0100_0000_01b3, alias);
+        mix(&mut lo, 0x0000_0100_0000_01b3, &sep);
+        mix(&mut lo, 0x0000_0100_0000_01b3, prop);
+        mix(&mut lo, 0x0000_0100_0000_01b3, &sep);
+        mix(&mut hi, 0x9e37_79b9_7f4a_7c15, prop);
+        mix(&mut hi, 0x9e37_79b9_7f4a_7c15, &sep);
+        mix(&mut hi, 0x9e37_79b9_7f4a_7c15, alias);
+        mix(&mut hi, 0x9e37_79b9_7f4a_7c15, &sep);
+    }
+    u128::from(hi).wrapping_shl(64) | u128::from(lo)
+}
+
+fn build_primitive_buffers<T: datafusion::arrow::datatypes::ArrowNativeType>(
+    values: &[Option<T>],
+    default: T,
+) -> (
+    ScalarBuffer<T>,
+    Option<datafusion::arrow::buffer::NullBuffer>,
+) {
+    let mut raw = Vec::with_capacity(values.len());
+    let mut nulls = NullBufferBuilder::new(values.len());
+    for value in values {
+        if let Some(v) = *value {
+            raw.push(v);
+            nulls.append_non_null();
+        } else {
+            raw.push(default);
+            nulls.append_null();
+        }
+    }
+    (ScalarBuffer::from(raw), nulls.finish())
 }
 
 fn extract(table: &SnapshotTable) -> Result<ExtractedTable, BusError> {
@@ -473,9 +612,12 @@ fn extract(table: &SnapshotTable) -> Result<ExtractedTable, BusError> {
     })
 }
 
-fn project(
+fn project<'a>(
     tables: &BTreeMap<String, Arc<ExtractedTable>>,
-    (scope_key, version, clearance_digest, paths): &CacheKey,
+    scope_key: &Arc<str>,
+    version: u64,
+    clearance_digest: [u8; 32],
+    paths: impl Iterator<Item = &'a ReadPath>,
     clearance: &LabelSet,
 ) -> Result<GovernedSlice, BusError> {
     let mut by_alias: BTreeMap<&str, Vec<&ReadPath>> = BTreeMap::new();
@@ -484,8 +626,8 @@ fn project(
     }
     let mut slice = GovernedSlice {
         scope_key: Arc::clone(scope_key),
-        version: *version,
-        clearance_digest: *clearance_digest,
+        version,
+        clearance_digest,
         batches: Arc::default(),
         label: LabelSet::default(),
         withheld_columns: BTreeSet::new(),
@@ -538,20 +680,22 @@ fn project_table(
         .map_err(|err| BusError::Arrow(err.to_string()))?;
     let mut rows_label = LabelSet::default();
     if !table.row_labels.is_empty() {
-        let keep: BooleanArray = table
-            .row_labels
-            .iter()
-            .map(|row| Some(label_flows_to(row, clearance)))
-            .collect();
-        for row in table
-            .row_labels
-            .iter()
-            .filter(|row| label_flows_to(row, clearance))
-        {
-            rows_label = label_join(&rows_label, row);
+        let mut keep = BooleanBuilder::with_capacity(table.row_labels.len());
+        let mut all_kept = true;
+        for row in &table.row_labels {
+            let allowed = label_flows_to(row, clearance);
+            keep.append_value(allowed);
+            if allowed {
+                rows_label = label_join(&rows_label, row);
+            } else {
+                all_kept = false;
+            }
         }
-        batch =
-            filter_record_batch(&batch, &keep).map_err(|err| BusError::Arrow(err.to_string()))?;
+        if !all_kept {
+            let mask = keep.finish();
+            batch = filter_record_batch(&batch, &mask)
+                .map_err(|err| BusError::Arrow(err.to_string()))?;
+        }
     }
     slice.label = label_join(&slice.label, &rows_label);
     let rows_json = label_json(&rows_label).map_err(BusError::Encode)?;
@@ -561,18 +705,15 @@ fn project_table(
     Ok(batch)
 }
 
-fn fits_decimal_precision(value: i128, precision: u8) -> bool {
+fn decimal_max_abs(precision: u8) -> Option<u128> {
     const MAX_38: u128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
-    if precision == 0 || precision > 38 {
-        return false;
+    match precision {
+        0 | 39.. => None,
+        38 => Some(MAX_38),
+        1..=37 => 10_u128
+            .checked_pow(u32::from(precision))
+            .map(|limit| limit.saturating_sub(1)),
     }
-    let abs = value.unsigned_abs();
-    if precision == 38 {
-        return abs <= MAX_38;
-    }
-    10_u128
-        .checked_pow(u32::from(precision))
-        .is_some_and(|limit| abs < limit)
 }
 
 fn typed<'a, T: Array + 'static>(

@@ -1,7 +1,9 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::table::{ColumnIndex, PackedRows, PackedTable, RowHashSet, as_usize, to_u32};
 use crate::validate::{constant_texts, refusal};
 use crate::{
     Atom, Budget, Code, Diagnostic, Literal, Program, RelationKind, Rule, Term, Value, validate,
@@ -69,35 +71,47 @@ impl Evaluation {
     }
 }
 
-type Row = Vec<u32>;
-type Table = BTreeSet<Row>;
-type Buckets = BTreeMap<Row, Table>;
+#[derive(Clone, Copy)]
+struct OrdValue<'a>(&'a Value);
 
-#[derive(Clone, Default)]
-struct IndexedTable {
-    rows: Table,
-    indexes: BTreeMap<Vec<usize>, Buckets>,
+impl PartialEq for OrdValue<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
 }
 
-impl IndexedTable {
-    fn index(&mut self, row: &[u32], meter: &mut Meter) -> Result<(), Diagnostic> {
-        for (columns, buckets) in &mut self.indexes {
-            meter.work(columns.len().saturating_add(row.len()), None)?;
-            let key = columns
-                .iter()
-                .map(|&i| row.get(i).copied().ok_or_else(broken))
-                .collect::<Result<Row, _>>()?;
-            buckets.entry(key).or_default().insert(row.to_vec());
-        }
-        Ok(())
-    }
+impl Eq for OrdValue<'_> {}
 
-    fn extend(&mut self, rows: &Table, meter: &mut Meter) -> Result<(), Diagnostic> {
-        for row in rows {
-            self.index(row, meter)?;
-            self.rows.insert(row.clone());
+impl PartialOrd for OrdValue<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrdValue<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.0, other.0) {
+            (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+            (Value::Bool(_), Value::Scope(_) | Value::Text(_))
+            | (Value::Scope(_), Value::Text(_)) => Ordering::Less,
+            (Value::Scope(_) | Value::Text(_), Value::Bool(_))
+            | (Value::Text(_), Value::Scope(_)) => Ordering::Greater,
+            (Value::Scope(a), Value::Scope(b)) => [
+                &a.org_id,
+                &a.tenant_id,
+                &a.workspace_id,
+                &a.environment_id,
+                &a.business_unit_id,
+            ]
+            .cmp(&[
+                &b.org_id,
+                &b.tenant_id,
+                &b.workspace_id,
+                &b.environment_id,
+                &b.business_unit_id,
+            ]),
+            (Value::Text(a), Value::Text(b)) => a.cmp(b),
         }
-        Ok(())
     }
 }
 
@@ -136,31 +150,25 @@ impl Meter {
 
     fn derived(&mut self, rule: &str, width: usize, bytes: usize) -> Result<(), Diagnostic> {
         let budget = self.budget;
-        let usage = &mut self.usage;
         add(
-            &mut usage.derived_facts,
+            &mut self.usage.derived_facts,
             1,
             budget.max_derived_facts,
             Some(rule),
         )?;
         add(
-            &mut usage.derived_values,
+            &mut self.usage.derived_values,
             width,
             budget.max_derived_values,
             Some(rule),
         )?;
         add(
-            &mut usage.result_bytes,
+            &mut self.usage.result_bytes,
             bytes,
             budget.max_result_bytes,
             Some(rule),
         )
     }
-}
-
-fn key(value: &Value) -> Result<Vec<u8>, Diagnostic> {
-    norn_canonical::canonical_json_of(value)
-        .map_err(|_unencodable| refusal(Code::UnencodableValue, None, None))
 }
 
 enum Slot {
@@ -172,6 +180,7 @@ struct CompiledAtom {
     relation: usize,
     slots: Vec<Slot>,
     lookup: Vec<usize>,
+    index_id: Option<usize>,
 }
 
 struct CompiledRule<'a> {
@@ -185,24 +194,25 @@ struct CompiledRule<'a> {
 
 struct Domain<'a> {
     relations: BTreeMap<&'a str, usize>,
-    numbers: BTreeMap<Vec<u8>, u32>,
+    arities: Vec<usize>,
+    numbers: BTreeMap<OrdValue<'a>, u32>,
     values: Vec<Value>,
     sizes: Vec<usize>,
 }
 
 impl Domain<'_> {
-    fn number(&self, key: &[u8]) -> Result<u32, Diagnostic> {
-        self.numbers.get(key).copied().ok_or_else(broken)
+    fn number(&self, value: &Value) -> Result<u32, Diagnostic> {
+        self.numbers
+            .get(&OrdValue(value))
+            .copied()
+            .ok_or_else(broken)
     }
 
     fn bytes(&self, row: &[u32]) -> Result<usize, Diagnostic> {
-        let mut total = 0_usize;
-        for number in row {
-            let index = usize::try_from(*number).map_err(|_overflow| broken())?;
-            let size = *self.sizes.get(index).ok_or_else(broken)?;
-            total = total.checked_add(size).ok_or_else(broken)?;
-        }
-        Ok(total)
+        row.iter().try_fold(0_usize, |total, &number| {
+            let size = *self.sizes.get(as_usize(number)).ok_or_else(broken)?;
+            total.checked_add(size).ok_or_else(broken)
+        })
     }
 
     fn atom(
@@ -214,23 +224,25 @@ impl Domain<'_> {
             .relations
             .get(atom.predicate.as_str())
             .ok_or_else(broken)?;
-        let mut slots = Vec::with_capacity(atom.terms.len());
-        for term in &atom.terms {
-            slots.push(match term {
+        let slots = atom
+            .terms
+            .iter()
+            .map(|term| match term {
                 Term::Variable(name) => {
                     let next = variables.len();
-                    Slot::Variable(*variables.entry(name.clone()).or_insert(next))
+                    Ok(Slot::Variable(
+                        *variables.entry(name.clone()).or_insert(next),
+                    ))
                 }
-                Term::Constant(value) => Slot::Constant(self.number(&key(value)?)?),
-                Term::Aggregate(_) => {
-                    return Err(refusal(Code::AggregateNotAdmitted, None, None));
-                }
-            });
-        }
+                Term::Constant(value) => Ok(Slot::Constant(self.number(value)?)),
+                Term::Aggregate(_) => Err(refusal(Code::AggregateNotAdmitted, None, None)),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(CompiledAtom {
             relation,
             slots,
             lookup: Vec::new(),
+            index_id: None,
         })
     }
 
@@ -281,17 +293,12 @@ impl Domain<'_> {
     }
 }
 
-type Inputs<'f> = (
-    BTreeMap<String, BTreeSet<Vec<Vec<u8>>>>,
-    BTreeMap<Vec<u8>, &'f Value>,
-);
-
-fn inputs<'f>(
+fn validate_inputs<'f>(
     program: &Program,
     facts: &'f Facts,
     budget: ExecBudget,
     usage: &mut Usage,
-) -> Result<Inputs<'f>, Diagnostic> {
+) -> Result<BTreeSet<OrdValue<'f>>, Diagnostic> {
     let supplied = facts
         .values()
         .try_fold(0_usize, |total, tuples| total.checked_add(tuples.len()))
@@ -303,9 +310,10 @@ fn inputs<'f>(
     let signatures: BTreeMap<&str, &crate::Predicate> = program
         .predicates
         .iter()
-        .map(|predicate| (predicate.name.as_str(), predicate))
+        .map(|p| (p.name.as_str(), p))
         .collect();
     let mut text = 0_usize;
+    let mut constants = BTreeSet::new();
     for (name, tuples) in facts {
         let signature = signatures
             .get(name.as_str())
@@ -316,45 +324,28 @@ fn inputs<'f>(
         if tuples.iter().any(|tuple| tuple.len() != signature.arity) {
             return Err(refusal(Code::ArityMismatch, None, Some(name)));
         }
-        for text_value in tuples.iter().flatten().flat_map(constant_texts) {
-            add(&mut text, text_value.len(), budget.max_text_bytes, None)?;
-        }
-    }
-    let mut distinct = BTreeMap::new();
-    let mut constants = BTreeMap::new();
-    for (name, tuples) in facts {
-        if tuples
-            .iter()
-            .flatten()
-            .flat_map(constant_texts)
-            .any(|text_value| norn_canonical::nfc(text_value) != text_value)
-        {
-            return Err(refusal(Code::NoncanonicalConstant, None, Some(name)));
-        }
-        let mut rows = BTreeSet::new();
-        for tuple in tuples {
-            let mut row = Vec::with_capacity(tuple.len());
-            for value in tuple {
-                let encoded = key(value)?;
-                constants.entry(encoded.clone()).or_insert(value);
-                row.push(encoded);
+        for value in tuples.iter().flatten() {
+            for t in constant_texts(value) {
+                add(&mut text, t.len(), budget.max_text_bytes, None)?;
+                if !t.is_ascii() && norn_canonical::nfc(t) != t {
+                    return Err(refusal(Code::NoncanonicalConstant, None, Some(name)));
+                }
             }
-            rows.insert(row);
+            constants.insert(OrdValue(value));
         }
-        distinct.insert(name.clone(), rows);
     }
-    Ok((distinct, constants))
+    Ok(constants)
 }
 
-fn domain<'a>(
+fn build_domain<'a>(
     program: &'a Program,
-    mut constants: BTreeMap<Vec<u8>, &'a Value>,
+    mut constants: BTreeSet<OrdValue<'a>>,
 ) -> Result<Domain<'a>, Diagnostic> {
     for rule in &program.rules {
         for atom in std::iter::once(&rule.head).chain(rule.body.iter().map(Literal::atom)) {
             for term in &atom.terms {
                 if let Term::Constant(value) = term {
-                    constants.entry(key(value)?).or_insert(value);
+                    constants.insert(OrdValue(value));
                 }
             }
         }
@@ -362,19 +353,29 @@ fn domain<'a>(
     let mut numbers = BTreeMap::new();
     let mut values = Vec::with_capacity(constants.len());
     let mut sizes = Vec::with_capacity(constants.len());
-    for (encoded, value) in constants {
-        let number = u32::try_from(values.len()).map_err(|_overflow| exhausted(None))?;
-        sizes.push(encoded.len());
-        numbers.insert(encoded, number);
-        values.push(value.clone());
+    for ord_value in constants {
+        let encoded_len = norn_canonical::canonical_json_of(ord_value.0)
+            .map_err(|_unencodable| refusal(Code::UnencodableValue, None, None))?
+            .len();
+        let number = to_u32(values.len())?;
+        sizes.push(encoded_len);
+        numbers.insert(ord_value, number);
+        values.push(ord_value.0.clone());
     }
-    let names: BTreeSet<&str> = program
+    let by_name: BTreeMap<&str, usize> = program
         .predicates
         .iter()
-        .map(|predicate| predicate.name.as_str())
+        .map(|p| (p.name.as_str(), p.arity))
         .collect();
+    let mut relations = BTreeMap::new();
+    let mut arities = Vec::with_capacity(by_name.len());
+    for (name, arity) in by_name {
+        relations.insert(name, arities.len());
+        arities.push(arity);
+    }
     Ok(Domain {
-        relations: names.into_iter().zip(0..).collect(),
+        relations,
+        arities,
         numbers,
         values,
         sizes,
@@ -382,226 +383,297 @@ fn domain<'a>(
 }
 
 fn load(
-    keyed: &BTreeMap<String, BTreeSet<Vec<Vec<u8>>>>,
+    facts: &Facts,
     domain: &Domain<'_>,
-    rules: &[CompiledRule<'_>],
+    rules: &mut [CompiledRule<'_>],
     meter: &mut Meter,
-) -> Result<Vec<IndexedTable>, Diagnostic> {
-    let mut tables = vec![IndexedTable::default(); domain.relations.len()];
-    for atom in rules
+) -> Result<Vec<PackedTable>, Diagnostic> {
+    let mut tables: Vec<PackedTable> = domain
+        .arities
         .iter()
-        .flat_map(|rule| &rule.positive)
-        .filter(|atom| !atom.lookup.is_empty())
+        .map(|&a| PackedTable::new(a))
+        .collect();
+    for atom in rules
+        .iter_mut()
+        .flat_map(|r| &mut r.positive)
+        .filter(|a| !a.lookup.is_empty())
     {
-        tables
-            .get_mut(atom.relation)
-            .ok_or_else(broken)?
-            .indexes
-            .entry(atom.lookup.clone())
-            .or_default();
+        atom.index_id = Some(
+            tables
+                .get_mut(atom.relation)
+                .ok_or_else(broken)?
+                .ensure_index(&atom.lookup),
+        );
     }
-    for (name, rows) in keyed {
+    let mut row_buf = Vec::new();
+    for (name, tuples) in facts {
         let relation = *domain.relations.get(name.as_str()).ok_or_else(broken)?;
         let table = tables.get_mut(relation).ok_or_else(broken)?;
-        for encoded in rows {
-            meter.work(encoded.len().max(1), None)?;
-            meter.usage.input_facts = meter.usage.input_facts.saturating_add(1);
-            let row = encoded
-                .iter()
-                .map(|value| domain.number(value))
-                .collect::<Result<Row, _>>()?;
-            table.index(&row, meter)?;
-            table.rows.insert(row);
+        for tuple in tuples {
+            row_buf.clear();
+            for value in tuple {
+                row_buf.push(domain.number(value)?);
+            }
+            table.rows.push(&row_buf);
         }
+        table.rows.sort_and_dedup();
+        let load_work = table
+            .rows
+            .count
+            .checked_mul(table.rows.arity.max(1))
+            .ok_or_else(|| exhausted(None))?;
+        meter.work(load_work, None)?;
+        meter.usage.input_facts = meter.usage.input_facts.saturating_add(table.rows.count);
+        let idx_work = table
+            .index_cost(table.rows.count)
+            .ok_or_else(|| exhausted(None))?;
+        meter.work(idx_work, None)?;
+        table.rebuild_indexes()?;
     }
     Ok(tables)
 }
 
-fn prefix(atom: &CompiledAtom, binding: &[Option<u32>]) -> Row {
-    let mut prefix = Row::new();
-    for slot in &atom.slots {
-        let fixed = match slot {
-            Slot::Constant(value) => Some(*value),
-            Slot::Variable(index) => binding.get(*index).copied().flatten(),
-        };
-        let Some(value) = fixed else { break };
-        prefix.push(value);
-    }
-    prefix
+#[derive(Default)]
+struct Scratch {
+    values: Vec<u32>,
+    bound: Vec<usize>,
 }
 
-fn unify(atom: &CompiledAtom, row: &[u32], binding: &mut [Option<u32>]) -> Option<Vec<usize>> {
-    let mut bound = Vec::new();
+fn unify(
+    atom: &CompiledAtom,
+    row: &[u32],
+    binding: &mut [Option<u32>],
+    bound_stack: &mut Vec<usize>,
+) -> bool {
+    let mark = bound_stack.len();
     for (slot, value) in atom.slots.iter().zip(row) {
         let agrees = match slot {
-            Slot::Constant(constant) => constant == value,
-            Slot::Variable(index) => match binding.get_mut(*index) {
-                Some(Some(current)) => *current == *value,
+            Slot::Constant(c) => c == value,
+            Slot::Variable(i) => match binding.get_mut(*i) {
+                Some(Some(cur)) => *cur == *value,
                 Some(unbound @ None) => {
                     *unbound = Some(*value);
-                    bound.push(*index);
+                    bound_stack.push(*i);
                     true
                 }
                 None => false,
             },
         };
         if !agrees {
-            release(binding, &bound);
-            return None;
+            release_since(binding, bound_stack, mark);
+            return false;
         }
     }
-    Some(bound)
+    true
 }
 
-fn release(binding: &mut [Option<u32>], bound: &[usize]) {
-    for index in bound {
-        if let Some(slot) = binding.get_mut(*index) {
+fn release_since(binding: &mut [Option<u32>], bound_stack: &mut Vec<usize>, mark: usize) {
+    while bound_stack.len() > mark {
+        if let Some(i) = bound_stack.pop()
+            && let Some(slot) = binding.get_mut(i)
+        {
             *slot = None;
         }
     }
 }
 
-fn ground(atom: &CompiledAtom, binding: &[Option<u32>]) -> Result<Row, Diagnostic> {
-    atom.slots
-        .iter()
-        .map(|slot| match slot {
-            Slot::Constant(value) => Ok(*value),
-            Slot::Variable(index) => binding.get(*index).copied().flatten().ok_or_else(broken),
-        })
-        .collect()
+fn ground_into(
+    atom: &CompiledAtom,
+    binding: &[Option<u32>],
+    buf: &mut Vec<u32>,
+) -> Result<(), Diagnostic> {
+    for slot in &atom.slots {
+        buf.push(match slot {
+            Slot::Constant(v) => *v,
+            Slot::Variable(i) => binding.get(*i).copied().flatten().ok_or_else(broken)?,
+        });
+    }
+    Ok(())
+}
+
+struct Pending {
+    relations: Vec<(PackedRows, RowHashSet)>,
+    values: usize,
+}
+
+struct EvalState<'a> {
+    binding: &'a mut [Option<u32>],
+    scratch: &'a mut Scratch,
+    domain: &'a Domain<'a>,
+    pending: &'a mut Pending,
+    meter: &'a mut Meter,
 }
 
 struct Pass<'s, 'r> {
     rule: &'s CompiledRule<'r>,
-    full: &'s [IndexedTable],
-    delta: Option<(usize, &'s BTreeMap<usize, IndexedTable>)>,
-}
-
-struct Pending {
-    rows: Vec<Table>,
-    values: usize,
+    full: &'s [PackedTable],
+    delta: Option<(usize, &'s BTreeMap<usize, PackedTable>)>,
 }
 
 impl Pass<'_, '_> {
-    fn join(
+    fn step_row(
         &self,
+        atom: &CompiledAtom,
         position: usize,
-        binding: &mut [Option<u32>],
-        domain: &Domain<'_>,
-        pending: &mut Pending,
-        meter: &mut Meter,
+        row: &[u32],
+        state: &mut EvalState<'_>,
     ) -> Result<(), Diagnostic> {
-        let rule = self.rule;
-        let Some(atom) = rule.positive.get(position) else {
-            return self.head(binding, domain, pending, meter);
+        state
+            .meter
+            .work(row.len().saturating_add(1), Some(self.rule.id))?;
+        let mark = state.scratch.bound.len();
+        if unify(atom, row, state.binding, &mut state.scratch.bound) {
+            let result = self.join(position.saturating_add(1), state);
+            release_since(state.binding, &mut state.scratch.bound, mark);
+            result?;
+        }
+        Ok(())
+    }
+
+    fn join(&self, position: usize, state: &mut EvalState<'_>) -> Result<(), Diagnostic> {
+        let Some(atom) = self.rule.positive.get(position) else {
+            return self.head(state);
         };
-        let empty = IndexedTable::default();
         let table = match self.delta {
-            Some((at, recent)) if at == position => recent.get(&atom.relation).unwrap_or(&empty),
+            Some((at, recent)) if at == position => {
+                let Some(t) = recent.get(&atom.relation) else {
+                    return Ok(());
+                };
+                t
+            }
             Some(_) | None => self.full.get(atom.relation).ok_or_else(broken)?,
         };
-        let (rows, leading) = if atom.lookup.is_empty() {
-            (&table.rows, prefix(atom, binding))
+        if table.rows.count == 0 {
+            return Ok(());
+        }
+        let mark = state.scratch.values.len();
+        if let Some(index_id) = atom.index_id {
+            for &col in &atom.lookup {
+                let val = match atom.slots.get(col) {
+                    Some(Slot::Constant(v)) => *v,
+                    Some(Slot::Variable(i)) => state
+                        .binding
+                        .get(*i)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(broken)?,
+                    None => return Err(broken()),
+                };
+                state.scratch.values.push(val);
+            }
+            let key = state.scratch.values.get(mark..).unwrap_or(&[]);
+            state.meter.work(key.len(), Some(self.rule.id))?;
+            let index = table.indexes.get(index_id).ok_or_else(broken)?;
+            let range = index.lookup_range(&table.rows, key);
+            state.scratch.values.truncate(mark);
+            for &row_id in index.order.get(range).unwrap_or(&[]) {
+                let row = table.rows.row(as_usize(row_id));
+                self.step_row(atom, position, row, state)?;
+            }
         } else {
-            let key = atom
-                .lookup
-                .iter()
-                .map(|&i| match atom.slots.get(i) {
-                    Some(Slot::Constant(value)) => Ok(*value),
-                    Some(Slot::Variable(index)) => {
-                        binding.get(*index).copied().flatten().ok_or_else(broken)
-                    }
-                    None => Err(broken()),
-                })
-                .collect::<Result<Row, _>>()?;
-            meter.work(key.len(), Some(rule.id))?;
-            let Some(bucket) = table
-                .indexes
-                .get(&atom.lookup)
-                .ok_or_else(broken)?
-                .get(&key)
-            else {
-                return Ok(());
-            };
-            (bucket, Row::new())
-        };
-        for row in rows
-            .range(leading.clone()..)
-            .take_while(|row| row.starts_with(&leading))
-        {
-            meter.work(row.len().saturating_add(1), Some(rule.id))?;
-            if let Some(bound) = unify(atom, row, binding) {
-                let result = self.join(position.saturating_add(1), binding, domain, pending, meter);
-                release(binding, &bound);
-                result?;
+            for slot in &atom.slots {
+                let fixed = match slot {
+                    Slot::Constant(v) => Some(*v),
+                    Slot::Variable(i) => state.binding.get(*i).copied().flatten(),
+                };
+                let Some(v) = fixed else { break };
+                state.scratch.values.push(v);
+            }
+            let range = table
+                .rows
+                .prefix_range(state.scratch.values.get(mark..).unwrap_or(&[]));
+            state.scratch.values.truncate(mark);
+            for row_idx in range {
+                let row = table.rows.row(row_idx);
+                self.step_row(atom, position, row, state)?;
             }
         }
         Ok(())
     }
 
-    fn head(
-        &self,
-        binding: &[Option<u32>],
-        domain: &Domain<'_>,
-        pending: &mut Pending,
-        meter: &mut Meter,
-    ) -> Result<(), Diagnostic> {
+    fn head(&self, state: &mut EvalState<'_>) -> Result<(), Diagnostic> {
         let rule = self.rule;
+        let mark = state.scratch.values.len();
         for atom in &rule.negative {
-            meter.work(atom.slots.len().saturating_add(1), Some(rule.id))?;
+            state
+                .meter
+                .work(atom.slots.len().saturating_add(1), Some(rule.id))?;
             let table = self.full.get(atom.relation).ok_or_else(broken)?;
-            if table.rows.contains(&ground(atom, binding)?) {
+            state.scratch.values.truncate(mark);
+            ground_into(atom, state.binding, &mut state.scratch.values)?;
+            if table
+                .lookup_set
+                .contains(&table.rows, state.scratch.values.get(mark..).unwrap_or(&[]))
+            {
+                state.scratch.values.truncate(mark);
                 return Ok(());
             }
         }
-        meter.work(rule.head.slots.len().saturating_add(1), Some(rule.id))?;
-        let row = ground(&rule.head, binding)?;
-        let known = self
-            .full
-            .get(rule.head.relation)
-            .ok_or_else(broken)?
-            .rows
-            .contains(&row);
-        let queue = pending
-            .rows
+        state
+            .meter
+            .work(rule.head.slots.len().saturating_add(1), Some(rule.id))?;
+        state.scratch.values.truncate(mark);
+        ground_into(&rule.head, state.binding, &mut state.scratch.values)?;
+        let row = state.scratch.values.get(mark..).unwrap_or(&[]);
+        let full_table = self.full.get(rule.head.relation).ok_or_else(broken)?;
+        let (rows, seen) = state
+            .pending
+            .relations
             .get_mut(rule.head.relation)
             .ok_or_else(broken)?;
-        if known || queue.contains(&row) {
+        if full_table.lookup_set.contains(&full_table.rows, row) || seen.contains(rows, row) {
+            state.scratch.values.truncate(mark);
             return Ok(());
         }
-        meter.derived(rule.id, row.len(), domain.bytes(&row)?)?;
-        pending.values = pending.values.saturating_add(row.len());
-        meter.usage.peak_pending_values = meter.usage.peak_pending_values.max(pending.values);
-        queue.insert(row);
+        state
+            .meter
+            .derived(rule.id, row.len(), state.domain.bytes(row)?)?;
+        state.pending.values = state.pending.values.saturating_add(row.len());
+        state.meter.usage.peak_pending_values = state
+            .meter
+            .usage
+            .peak_pending_values
+            .max(state.pending.values);
+        let _inserted = seen.insert(rows, row)?;
+        state.scratch.values.truncate(mark);
         Ok(())
     }
 }
 
 fn absorb(
     pending: Pending,
-    full: &mut [IndexedTable],
+    full: &mut [PackedTable],
     meter: &mut Meter,
-) -> Result<BTreeMap<usize, IndexedTable>, Diagnostic> {
+) -> Result<BTreeMap<usize, PackedTable>, Diagnostic> {
     let mut delta = BTreeMap::new();
-    for (relation, rows) in pending.rows.into_iter().enumerate() {
-        if rows.is_empty() {
+    for (relation, (mut rows, _)) in pending.relations.into_iter().enumerate() {
+        if rows.count == 0 {
             continue;
         }
+        rows.sort_and_dedup();
         let table = full.get_mut(relation).ok_or_else(broken)?;
-        table.extend(&rows, meter)?;
-        let mut recent = IndexedTable {
-            rows: Table::new(),
+        let merge_work = table
+            .index_cost(rows.count)
+            .ok_or_else(|| exhausted(None))?;
+        meter.work(merge_work, None)?;
+        table.merge(&rows)?;
+        let mut recent = PackedTable {
+            rows,
+            lookup_set: RowHashSet::default(),
             indexes: table
                 .indexes
-                .keys()
-                .cloned()
-                .map(|columns| (columns, Buckets::new()))
+                .iter()
+                .map(|idx| ColumnIndex {
+                    columns: idx.columns.clone(),
+                    order: Vec::new(),
+                })
                 .collect(),
         };
-        for row in &rows {
-            recent.index(row, meter)?;
-        }
-        recent.rows = rows;
+        let recent_work = recent
+            .index_cost(recent.rows.count)
+            .ok_or_else(|| exhausted(None))?;
+        meter.work(recent_work, None)?;
+        recent.rebuild_indexes()?;
         delta.insert(relation, recent);
     }
     Ok(delta)
@@ -609,7 +681,7 @@ fn absorb(
 
 fn saturate(
     rules: &[&CompiledRule<'_>],
-    full: &mut [IndexedTable],
+    full: &mut [PackedTable],
     domain: &Domain<'_>,
     meter: &mut Meter,
 ) -> Result<(), Diagnostic> {
@@ -620,23 +692,35 @@ fn saturate(
             .saturating_add(rule.positive.len())
             .saturating_add(rule.negative.len())
     });
-    let mut delta: Option<BTreeMap<usize, IndexedTable>> = None;
+    let mut delta: Option<BTreeMap<usize, PackedTable>> = None;
+    let mut scratch = Scratch::default();
     loop {
         meter.work(overhead, None)?;
         meter.usage.rounds = meter.usage.rounds.saturating_add(1);
         let mut pending = Pending {
-            rows: vec![Table::new(); full.len()],
+            relations: domain
+                .arities
+                .iter()
+                .map(|&a| (PackedRows::new(a), RowHashSet::default()))
+                .collect(),
             values: 0,
         };
         for rule in rules {
             let mut binding = vec![None; rule.variables];
+            let mut state = EvalState {
+                binding: &mut binding,
+                scratch: &mut scratch,
+                domain,
+                pending: &mut pending,
+                meter,
+            };
             match &delta {
                 None => Pass {
                     rule,
                     full: &*full,
                     delta: None,
                 }
-                .join(0, &mut binding, domain, &mut pending, meter)?,
+                .join(0, &mut state)?,
                 Some(recent) => {
                     for (position, atom) in rule.positive.iter().enumerate() {
                         if own.contains(&atom.relation) && recent.contains_key(&atom.relation) {
@@ -645,13 +729,7 @@ fn saturate(
                                 full: &*full,
                                 delta: Some((position, recent)),
                             }
-                            .join(
-                                0,
-                                &mut binding,
-                                domain,
-                                &mut pending,
-                                meter,
-                            )?;
+                            .join(0, &mut state)?;
                         }
                     }
                 }
@@ -668,25 +746,32 @@ fn saturate(
 fn render(
     program: &Program,
     domain: &Domain<'_>,
-    full: &[IndexedTable],
+    full: &[PackedTable],
 ) -> Result<Vec<Relation>, Diagnostic> {
     let derived: BTreeSet<&str> = program
         .predicates
         .iter()
-        .filter(|predicate| predicate.kind == RelationKind::Derived)
-        .map(|predicate| predicate.name.as_str())
+        .filter(|p| p.kind == RelationKind::Derived)
+        .map(|p| p.name.as_str())
         .collect();
     let mut relations = Vec::with_capacity(derived.len());
     for (name, relation) in &domain.relations {
         if !derived.contains(name) {
             continue;
         }
-        let mut tuples = Vec::new();
-        for row in &full.get(*relation).ok_or_else(broken)?.rows {
+        let table = full.get(*relation).ok_or_else(broken)?;
+        let mut tuples = Vec::with_capacity(table.rows.count);
+        for row_idx in 0..table.rows.count {
+            let row = table.rows.row(row_idx);
             let mut tuple = Tuple::with_capacity(row.len());
-            for number in row {
-                let index = usize::try_from(*number).map_err(|_overflow| broken())?;
-                tuple.push(domain.values.get(index).ok_or_else(broken)?.clone());
+            for &number in row {
+                tuple.push(
+                    domain
+                        .values
+                        .get(as_usize(number))
+                        .ok_or_else(broken)?
+                        .clone(),
+                );
             }
             tuples.push(tuple);
         }
@@ -709,28 +794,23 @@ pub fn evaluate(
         budget,
         usage: Usage::default(),
     };
-    let (keyed, constants) = inputs(program, facts, budget, &mut meter.usage)?;
-    let domain = domain(program, constants)?;
+    let constants = validate_inputs(program, facts, budget, &mut meter.usage)?;
+    let domain = build_domain(program, constants)?;
     let strata: BTreeMap<&str, usize> = plan
         .groups
         .iter()
-        .flat_map(|group| {
-            group
-                .predicates
-                .iter()
-                .map(|name| (name.as_str(), group.stratum))
-        })
+        .flat_map(|g| g.predicates.iter().map(|n| (n.as_str(), g.stratum)))
         .collect();
-    let mut rules = Vec::with_capacity(program.rules.len());
-    for rule in &program.rules {
-        rules.push(domain.rule(rule, &strata)?);
-    }
+    let mut rules: Vec<_> = program
+        .rules
+        .iter()
+        .map(|r| domain.rule(r, &strata))
+        .collect::<Result<_, _>>()?;
     rules.sort_by(|left, right| left.id.cmp(right.id));
-    let mut full = load(&keyed, &domain, &rules, &mut meter)?;
-    let levels: BTreeSet<usize> = rules.iter().map(|rule| rule.stratum).collect();
+    let mut full = load(facts, &domain, &mut rules, &mut meter)?;
+    let levels: BTreeSet<usize> = rules.iter().map(|r| r.stratum).collect();
     for level in levels {
-        let stratum: Vec<&CompiledRule<'_>> =
-            rules.iter().filter(|rule| rule.stratum == level).collect();
+        let stratum: Vec<&CompiledRule<'_>> = rules.iter().filter(|r| r.stratum == level).collect();
         saturate(&stratum, &mut full, &domain, &mut meter)?;
     }
     Ok(Evaluation {

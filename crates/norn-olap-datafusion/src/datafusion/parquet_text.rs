@@ -4,16 +4,14 @@
 //! `+00`), and every other type refused.
 
 use datafusion::arrow::array::{
-    Array, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array, Int8Array,
-    Int16Array, Int32Array, Int64Array, TimestampMicrosecondArray, TimestampMillisecondArray,
-    TimestampNanosecondArray, TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array,
-    UInt64Array,
+    Array, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray,
 };
 use datafusion::arrow::datatypes::DataType;
 
-use super::columnar::text_at;
 use super::values::{Dec, format_day, format_second};
 use super::{Outcome, engine_error, refusal};
+use crate::arrow_conv::TypedArray;
 use norn_cell::analytics::ColumnKind;
 
 /// How a Parquet field's values become text.
@@ -79,141 +77,74 @@ pub(super) fn parquet_text(
 /// this load reads, decided from the file's schema before anything is
 /// decoded; [`plain_text`] refuses the same types if one is ever reached.
 pub(super) const fn plain_readable(kind: &DataType) -> bool {
-    match kind {
+    matches!(
+        kind,
         DataType::Utf8
-        | DataType::LargeUtf8
-        | DataType::Utf8View
-        | DataType::Boolean
-        | DataType::Int8
-        | DataType::Int16
-        | DataType::Int32
-        | DataType::Int64
-        | DataType::UInt8
-        | DataType::UInt16
-        | DataType::UInt32
-        | DataType::UInt64
-        | DataType::Float32
-        | DataType::Float64
-        | DataType::Decimal128(..)
-        | DataType::Date32
-        | DataType::Timestamp(..) => true,
-        DataType::Null
-        | DataType::Float16
-        | DataType::Date64
-        | DataType::Time32(_)
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_)
-        | DataType::Binary
-        | DataType::FixedSizeBinary(_)
-        | DataType::LargeBinary
-        | DataType::BinaryView
-        | DataType::List(_)
-        | DataType::ListView(_)
-        | DataType::FixedSizeList(..)
-        | DataType::LargeList(_)
-        | DataType::LargeListView(_)
-        | DataType::Struct(_)
-        | DataType::Union(..)
-        | DataType::Dictionary(..)
-        | DataType::Decimal32(..)
-        | DataType::Decimal64(..)
-        | DataType::Decimal256(..)
-        | DataType::Map(..)
-        | DataType::RunEndEncoded(..) => false,
-    }
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+            | DataType::Boolean
+            | DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+            | DataType::Decimal128(..)
+            | DataType::Date32
+            | DataType::Timestamp(..)
+    )
 }
 
 /// A non-instant Parquet value as its text cast.
 fn plain_text(array: &dyn Array, row: usize, kind: ColumnKind) -> Outcome<Option<String>> {
-    let any = array.as_any();
-    let text = match array.data_type() {
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => text_at(array, row),
-        DataType::Boolean => any
-            .downcast_ref::<BooleanArray>()
-            .map(|a| a.value(row).to_string()),
-        DataType::Int8 => any
-            .downcast_ref::<Int8Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::Int16 => any
-            .downcast_ref::<Int16Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::Int32 => any
-            .downcast_ref::<Int32Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::Int64 => any
-            .downcast_ref::<Int64Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::UInt8 => any
-            .downcast_ref::<UInt8Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::UInt16 => any
-            .downcast_ref::<UInt16Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::UInt32 => any
-            .downcast_ref::<UInt32Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::UInt64 => any
-            .downcast_ref::<UInt64Array>()
-            .map(|a| a.value(row).to_string()),
-        DataType::Float32 => any
-            .downcast_ref::<Float32Array>()
-            .map(|a| float_text(a.value(row))),
-        DataType::Float64 => any
-            .downcast_ref::<Float64Array>()
-            .map(|a| float_text(a.value(row))),
-        DataType::Decimal128(_, scale) => any.downcast_ref::<Decimal128Array>().map(|a| {
+    let text = match TypedArray::from_array(array) {
+        Some(t @ (TypedArray::Utf8(_) | TypedArray::LargeUtf8(_) | TypedArray::Utf8View(_))) => {
+            t.str_value(row).map(str::to_owned)
+        }
+        Some(TypedArray::Bool(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::Int8(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::Int16(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::Int32(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::Int64(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::UInt8(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::UInt16(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::UInt32(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::UInt64(a)) => Some(a.value(row).to_string()),
+        Some(TypedArray::Float32(a)) => Some(float_text(a.value(row))),
+        Some(TypedArray::Float64(a)) => Some(float_text(a.value(row))),
+        Some(TypedArray::Decimal128(a)) => Some(
             Dec {
                 m: a.value(row),
-                s: u32::try_from(*scale).unwrap_or(0),
+                s: u32::try_from(a.scale()).unwrap_or(0),
             }
-            .text()
-        }),
-        DataType::Date32 => any
-            .downcast_ref::<Date32Array>()
-            .map(|a| format_day(i64::from(a.value(row)))),
-        DataType::Timestamp(_, zone) if kind != ColumnKind::Timestamp => {
-            let offset = if zone.is_some() { "+00" } else { "" };
-            instant_of(array, row).map(|(secs, nanos)| {
-                let micros = nanos.div_euclid(1000);
-                let base = format_second(secs).replacen('T', " ", 1);
-                if micros == 0 {
-                    format!("{base}{offset}")
-                } else {
-                    let fraction = format!("{micros:06}");
-                    format!("{base}.{}{offset}", fraction.trim_end_matches('0'))
-                }
-            })
-        }
-        DataType::Null
-        | DataType::Float16
-        | DataType::Timestamp(..)
-        | DataType::Date64
-        | DataType::Time32(_)
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_)
-        | DataType::Binary
-        | DataType::FixedSizeBinary(_)
-        | DataType::LargeBinary
-        | DataType::BinaryView
-        | DataType::List(_)
-        | DataType::ListView(_)
-        | DataType::FixedSizeList(..)
-        | DataType::LargeList(_)
-        | DataType::LargeListView(_)
-        | DataType::Struct(_)
-        | DataType::Union(..)
-        | DataType::Dictionary(..)
-        | DataType::Decimal32(..)
-        | DataType::Decimal64(..)
-        | DataType::Decimal256(..)
-        | DataType::Map(..)
-        | DataType::RunEndEncoded(..) => {
-            return Err(refusal(
-                "bulk.unsupported_encoding",
-                "a field of a type this load does not read",
-            ));
+            .text(),
+        ),
+        Some(TypedArray::Date32(a)) => Some(format_day(i64::from(a.value(row)))),
+        None => {
+            if let DataType::Timestamp(_, zone) = array.data_type()
+                && kind != ColumnKind::Timestamp
+            {
+                let offset = if zone.is_some() { "+00" } else { "" };
+                instant_of(array, row).map(|(secs, nanos)| {
+                    let micros = nanos.div_euclid(1000);
+                    let base = format_second(secs).replacen('T', " ", 1);
+                    if micros == 0 {
+                        format!("{base}{offset}")
+                    } else {
+                        let fraction = format!("{micros:06}");
+                        format!("{base}.{}{offset}", fraction.trim_end_matches('0'))
+                    }
+                })
+            } else {
+                return Err(refusal(
+                    "bulk.unsupported_encoding",
+                    "a field of a type this load does not read",
+                ));
+            }
         }
     };
     text.map(Some)

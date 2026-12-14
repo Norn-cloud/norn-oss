@@ -9,8 +9,7 @@ use redb::{
 };
 use serde::Deserialize;
 
-use super::Outcome;
-use super::{Edge, Segment, engine_error};
+use super::{Edge, Outcome, Segment, engine_error};
 
 pub(in super::super) const FILE_NAME: &str = "catalog.redb";
 const META: TableDefinition<'static, &str, &str> = TableDefinition::new("meta");
@@ -45,11 +44,17 @@ impl CatalogTx<'_> {
     }
 }
 
-macro_rules! read_table {
-    ($tx:expr, $table:expr, $read:ident $(, $arg:expr)*) => {
+macro_rules! with_table {
+    ($tx:expr, $table:expr, |$t:ident| $body:expr) => {
         match $tx {
-            CatalogTx::Read(tx) => $read(&db(tx.open_table($table))? $(, $arg)*),
-            CatalogTx::Write { tx, .. } => $read(&db(tx.open_table($table))? $(, $arg)*),
+            CatalogTx::Read(tx) => {
+                let $t = db(tx.open_table($table))?;
+                $body
+            }
+            CatalogTx::Write { tx, .. } => {
+                let $t = db(tx.open_table($table))?;
+                $body
+            }
         }
     };
 }
@@ -113,38 +118,32 @@ impl Catalog {
 
     pub(in super::super) fn edges(&self, link: &str, world: &str) -> Outcome<Vec<Edge>> {
         self.read(|tx| {
-            let mut out = Vec::new();
-            let CatalogTx::Read(read) = tx else {
-                return Err(engine_error("expected a read transaction"));
-            };
-            let data = db(read.open_table(EDGES))?;
-            for row in db(data.range((link, world, "", "")..))? {
-                let (key, value) = db(row)?;
-                let (row_link, row_world, source, target) = key.value();
-                if (row_link, row_world) != (link, world) {
-                    break;
+            with_table!(tx, EDGES, |data| {
+                let mut out = Vec::new();
+                for row in db(data.range((link, world, "", "")..))? {
+                    let (key, value) = db(row)?;
+                    let (row_link, row_world, source, target) = key.value();
+                    if (row_link, row_world) != (link, world) {
+                        break;
+                    }
+                    let (live, commit) = value.value();
+                    out.push(Edge {
+                        source: source.to_owned(),
+                        target: target.to_owned(),
+                        live,
+                        commit,
+                    });
                 }
-                let (live, commit) = value.value();
-                out.push(Edge {
-                    source: source.to_owned(),
-                    target: target.to_owned(),
-                    live,
-                    commit,
-                });
-            }
-            Ok(out)
+                Ok(out)
+            })
         })
     }
 }
 
 pub(in super::super) fn get(tx: &CatalogTx<'_>, key: &str) -> Outcome<Option<String>> {
-    fn lookup(
-        table: &impl ReadableTable<&'static str, &'static str>,
-        key: &str,
-    ) -> Outcome<Option<String>> {
-        Ok(db(table.get(key))?.map(|entry| entry.value().to_owned()))
-    }
-    read_table!(tx, META, lookup, key)
+    with_table!(tx, META, |table| Ok(
+        db(table.get(key))?.map(|entry| entry.value().to_owned())
+    ))
 }
 
 pub(in super::super) fn set(tx: &CatalogTx<'_>, key: &str, value: &str) -> Outcome<()> {
@@ -165,40 +164,29 @@ pub(in super::super) fn segments(
     table: &str,
     world: &str,
 ) -> Outcome<Vec<Segment>> {
-    fn list(
-        data: &impl ReadableTable<SegmentKey<'static>, SegmentValue<'static>>,
-        table: &str,
-        world: &str,
-    ) -> Outcome<Vec<Segment>> {
+    with_table!(tx, SEGMENTS, |data| {
         db(data.range((table, world, 0)..=(table, world, u64::MAX)))?
             .map(|entry| {
                 let (key, value) = db(entry)?;
-                let (_, _, seq) = key.value();
                 let (path, sha256) = value.value();
                 Ok(Segment {
-                    seq,
+                    seq: key.value().2,
                     path: PathBuf::from(path),
                     sha256: sha256.to_owned(),
                 })
             })
             .collect()
-    }
-    read_table!(tx, SEGMENTS, list, table, world)
+    })
 }
 
 pub(in super::super) fn next_segment(tx: &CatalogTx<'_>, table: &str, world: &str) -> Outcome<u64> {
-    fn next(
-        data: &impl ReadableTable<SegmentKey<'static>, SegmentValue<'static>>,
-        table: &str,
-        world: &str,
-    ) -> Outcome<u64> {
+    with_table!(tx, SEGMENTS, |data| {
         let last = db(data.range((table, world, 0)..=(table, world, u64::MAX)))?
             .next_back()
             .transpose()
             .map_err(|error| engine_error(error.to_string()))?;
         Ok(last.map_or(1, |(key, _)| key.value().2.saturating_add(1)))
-    }
-    read_table!(tx, SEGMENTS, next, table, world)
+    })
 }
 
 pub(in super::super) fn add_segment(
@@ -207,10 +195,14 @@ pub(in super::super) fn add_segment(
     world: &str,
     segment: &Segment,
 ) -> Outcome<()> {
-    let mut segments = db(tx.writer()?.open_table(SEGMENTS))?;
-    let key = (table, world, segment.seq);
+    let mut table_ref = db(tx.writer()?.open_table(SEGMENTS))?;
     let path = segment.path.to_string_lossy();
-    if db(segments.insert(key, (path.as_ref(), segment.sha256.as_str())))?.is_some() {
+    if db(table_ref.insert(
+        (table, world, segment.seq),
+        (path.as_ref(), segment.sha256.as_str()),
+    ))?
+    .is_some()
+    {
         return Err(engine_error("duplicate segment sequence"));
     }
     Ok(())
@@ -255,34 +247,27 @@ pub(in super::super) fn put_edge(
 }
 
 pub(in super::super) fn named(tx: &CatalogTx<'_>, path: &Path) -> Outcome<bool> {
-    fn segment_exists(
-        data: &impl ReadableTable<SegmentKey<'static>, SegmentValue<'static>>,
-        path: &str,
-    ) -> Outcome<bool> {
-        for entry in db(data.iter())? {
-            if db(entry)?.1.value().0 == path {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    fn meta_exists(
-        data: &impl ReadableTable<&'static str, &'static str>,
-        path: &str,
-    ) -> Outcome<bool> {
-        for entry in db(data.iter())? {
-            // norn-guard: allow-perf-antipattern — substring match on a single catalog JSON record
-            if db(entry)?.1.value().contains(path) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
     let path = path.to_string_lossy();
-    if read_table!(tx, SEGMENTS, segment_exists, &path)? {
+    let in_segments = with_table!(tx, SEGMENTS, |data| {
+        for entry in db(data.iter())? {
+            if db(entry)?.1.value().0 == path.as_ref() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?;
+    if in_segments {
         return Ok(true);
     }
-    read_table!(tx, META, meta_exists, &path)
+    with_table!(tx, META, |data| {
+        for entry in db(data.iter())? {
+            // norn-guard: allow-perf-antipattern — substring match on a single catalog JSON record
+            if db(entry)?.1.value().contains(path.as_ref()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
 }
 
 #[derive(Deserialize)]
@@ -320,15 +305,15 @@ fn migrate(tx: &CatalogTx<'_>, path: &Path) -> Outcome<()> {
     }
     for (table, worlds) in legacy.segments {
         for (world, rows) in worlds {
-            for (seq, segment) in rows {
+            for (seq, seg) in rows {
                 add_segment(
                     tx,
                     &table,
                     &world,
                     &Segment {
                         seq,
-                        path: segment.path,
-                        sha256: segment.sha256,
+                        path: seg.path,
+                        sha256: seg.sha256,
                     },
                 )?;
             }

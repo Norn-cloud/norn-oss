@@ -3,8 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, LargeStringArray,
-    StringArray, StringViewArray, UInt64Array,
+    Array, ArrayRef, BooleanArray, Decimal128Array, Int32Array, Int64Array, StringArray,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
@@ -122,6 +121,23 @@ pub(super) fn column_arrays(column: &Column, cells: &[&Cell]) -> Outcome<Vec<Arr
     Ok(arrays)
 }
 
+/// Append storage arrays for every column of `table` from row cell slices.
+pub(super) fn extend_table_arrays<R>(
+    arrays: &mut Vec<ArrayRef>,
+    table: &TableSchema,
+    rows: &[R],
+    cells_of: impl Fn(&R) -> &[Cell],
+) -> Outcome<()> {
+    for (index, column) in table.columns.iter().enumerate() {
+        let cells: Vec<&Cell> = rows
+            .iter()
+            .map(|row| cells_of(row).get(index).unwrap_or(&Cell::Null))
+            .collect();
+        arrays.extend(column_arrays(column, &cells)?);
+    }
+    Ok(())
+}
+
 /// One batch of `schema` from its arrays.
 pub(super) fn batch(schema: &SchemaRef, arrays: Vec<ArrayRef>) -> Outcome<RecordBatch> {
     RecordBatch::try_new(Arc::clone(schema), arrays).map_err(|e| engine_error(e.to_string()))
@@ -143,21 +159,12 @@ pub(super) fn write_parquet(
     schema: &SchemaRef,
     batches: &[RecordBatch],
 ) -> Outcome<()> {
-    let file = super::catalog::create_new(path)?;
-    let properties = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
-        .build();
-    let written = (|| -> Result<File, parquet::errors::ParquetError> {
-        let mut writer = ArrowWriter::try_new(file, Arc::clone(schema), Some(properties))?;
-        for batch in batches {
-            writer.write(batch)?;
-        }
-        writer.into_inner()
-    })();
-    let file = written.map_err(|error| engine_error(error.to_string()))?;
-    file.sync_all()
-        .map_err(|error| engine_error(error.to_string()))
+    let mut sink = Sink::create(path, schema)?;
+    for batch in batches {
+        sink.write(batch)?;
+    }
+    let _rows = sink.finish()?;
+    Ok(())
 }
 
 /// The largest row group a sink buffers before it is written out.
@@ -252,65 +259,7 @@ fn named<'b>(batch: &'b RecordBatch, name: &str) -> Outcome<&'b ArrayRef> {
         .ok_or_else(|| engine_error(format!("a stored file has no column {name}")))
 }
 
-/// Text at `row` of a string column of any Arrow string encoding.
-pub(super) fn text_at(array: &dyn Array, row: usize) -> Option<String> {
-    if array.is_null(row) {
-        return None;
-    }
-    let any = array.as_any();
-    if let Some(strings) = any.downcast_ref::<StringArray>() {
-        return Some(strings.value(row).to_owned());
-    }
-    if let Some(strings) = any.downcast_ref::<StringViewArray>() {
-        return Some(strings.value(row).to_owned());
-    }
-    any.downcast_ref::<LargeStringArray>()
-        .map(|strings| strings.value(row).to_owned())
-}
-
-/// An unsigned count at `row` (`UBIGINT`, or a signed 64-bit one).
-pub(super) fn u64_at(array: &dyn Array, row: usize) -> Option<u64> {
-    if array.is_null(row) {
-        return None;
-    }
-    let any = array.as_any();
-    if let Some(values) = any.downcast_ref::<UInt64Array>() {
-        return Some(values.value(row));
-    }
-    any.downcast_ref::<Int64Array>()
-        .and_then(|values| u64::try_from(values.value(row)).ok())
-}
-
-/// A Boolean at `row`.
-pub(super) fn bool_at(array: &dyn Array, row: usize) -> Option<bool> {
-    if array.is_null(row) {
-        return None;
-    }
-    array
-        .as_any()
-        .downcast_ref::<BooleanArray>()
-        .map(|values| values.value(row))
-}
-
-fn i64_at(array: &dyn Array, row: usize) -> Option<i64> {
-    if array.is_null(row) {
-        return None;
-    }
-    array
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .map(|values| values.value(row))
-}
-
-fn i32_at(array: &dyn Array, row: usize) -> Option<i32> {
-    if array.is_null(row) {
-        return None;
-    }
-    array
-        .as_any()
-        .downcast_ref::<Int32Array>()
-        .map(|values| values.value(row))
-}
+pub(super) use crate::arrow_conv::{bool_at, i32_at, i64_at, text_at, u64_at};
 
 /// The system column `name` of a batch, as `read` decodes each row.
 pub(super) fn system<T>(
