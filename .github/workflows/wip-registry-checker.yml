@@ -1,0 +1,50 @@
+name: registry-checker
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-registry-checker]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
+        with:
+          tool: wasm-bindgen@0.2.129
+          fallback: none
+      - name: Replay registry packs with required checker
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          export NORN_BIN="$PWD/target/debug/norn" CARGO_PROFILE_WASM_RELEASE_LTO=off CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS=16 NORN_WASM_OPT=0
+          export NORN_CHECKER_WASM_PKG="$PWD/target/norn-checker-wasm/pkg"
+          bun crates/norn-checker-wasm/scripts/build-pkg.ts
+          cargo build --locked -p norn-cli --bin norn
+          cd tools/norn-ts
+          bun test --timeout 120000 test/registry-packs.test.ts 2>&1 | tee "$RUNNER_TEMP/packs.log"
+          grep 'pass.*Rust checker admits' "$RUNNER_TEMP/packs.log"
