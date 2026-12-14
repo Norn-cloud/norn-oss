@@ -1,5 +1,4 @@
 import { environment } from "../src/environment.ts"
-const settings = environment("NORN_PACKS_UPDATE")
 import { beforeAll, describe, test } from "bun:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "../src/file-system.ts"
@@ -13,7 +12,8 @@ import { checker } from "./checker.ts"
 import { Effect, checkContract, checkOracle } from "./property.ts"
 const REPO = join(TOOL_ROOT, "../..")
 const PACK_ROOTS = [join(REPO, "registry/packs"), join(REPO, "fixtures/packs")]
-const update = settings.NORN_PACKS_UPDATE === "1"
+const { CI, NORN_PACKS_UPDATE } = environment("CI", "NORN_PACKS_UPDATE")
+if (CI && !checker) assert.fail("Registry admission requires the built WASM checker")
 type Artifact = Json & { artifactId: string; kind: string }
 function compiledPack(dir: string): { readonly artifacts: Artifact[]; readonly examples: CompiledExample[] } {
   const files = readdirSync(dir).filter(f => f.endsWith(".ts")).sort().map(f => join(dir, f))
@@ -55,7 +55,7 @@ describe("compile registry and fixture packs", () => {
     {
       oracle: ({ artifacts }) => Effect.succeed(Object.fromEntries(artifacts.map(artifact => [`${artifact.artifactId}.json`, artifact]))),
       subject: ({ out, artifacts }) => Effect.sync(() => {
-        if (update) {
+        if (NORN_PACKS_UPDATE === "1") {
           mkdirSync(out, { recursive: true })
           for (const file of readdirSync(out)) if (!file.endsWith(".profile.json")) rmSync(join(out, file), { force: true })
           for (const artifact of artifacts) writeFileSync(join(out, `${artifact.artifactId}.json`), `${JSON.stringify(artifact, null, 2)}\n`)
