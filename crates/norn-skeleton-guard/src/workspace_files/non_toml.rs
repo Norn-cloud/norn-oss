@@ -1,6 +1,5 @@
 pub(crate) const PATHS: &[&str] = &[
     ".github/name-gate.json",
-    "crates/norn-checker/tests/golden/check-receipt.retail.json",
     "crates/norn-cli/cli.contract.json",
     "crates/norn-cli/examples/shift-roster/roster.scenario.json",
     "crates/norn-expr/tests/golden/retail_env.json",

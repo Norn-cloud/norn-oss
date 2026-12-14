@@ -3,15 +3,10 @@ use norn_checker::metric::restate::{restate_question, restatement_sha256};
 use norn_ir::{MetricDefinition, QuestionIR};
 use norn_testkit::hegel::generators as gs;
 use serde_json::Value;
-fn fixtures() -> (Value, Vec<MetricDefinition>) {
+fn metrics() -> Vec<MetricDefinition> {
     use crate::core_preservation_fixtures::{read_json, repo_root};
-    let root = repo_root();
-    let cases = read_json(&root.join("fixtures/restatement/cases.json"));
-    let metrics = read_json(&root.join(cases["metrics"].as_str().expect("metrics path")));
-    (
-        cases,
-        serde_json::from_value(metrics).expect("metric declarations"),
-    )
+    let path = repo_root().join("fixtures/demo/answers/scrap-yield.metrics.json");
+    serde_json::from_value(read_json(&path)).expect("metric declarations")
 }
 mod semantic {
     use norn_testkit::hegel::TestCase;
@@ -147,11 +142,11 @@ fn meaning(question: &QuestionIR) -> QuestionIR {
 }
 #[test]
 fn a_change_in_meaning_changes_the_words_and_the_hash() {
+    let metrics = metrics();
     crate::checker_fixture::hegel(1024, |tc| {
         let base = semantic::question(&tc);
         let other = semantic::question(&tc);
         let field = tc.draw(gs::sampled_from(semantic::FIELDS.to_vec()));
-        let (_, metrics) = fixtures();
         let mut changed = base.clone();
         match other.get(field) {
             Some(value) => {

@@ -158,7 +158,6 @@ const shared: Record<string, string> = {
 }
 
 export function refreshBundles(): void {
-  refresh("crates/norn-cell/tests/fixtures/mapping-bundle-main-definitions.json", shared)
   refresh("fixtures/demo/explorer/three-systems.definitions.json", {
     ...shared,
     "core.profile": "core",

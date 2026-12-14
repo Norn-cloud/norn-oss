@@ -695,27 +695,30 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             );
         }
     }
-    for case in invariant_fixtures()["malformed_laws"].as_array().unwrap() {
-        let (fld, val, code) = (
-            case["pointer"].as_str().unwrap(),
-            &case["value"],
-            case["code"].as_str().unwrap(),
-        );
+    let mut tr = json!({"kind": "transition", "objectType": ITEM, "property": "status"});
+    tr["transitionId"] = json!("approve");
+    let s = "core.laws.unsupported_semantics";
+    let u = "core.laws.unresolved_scope";
+    for (rel, val, code) in [
+        ("response/objectType", json!("invariant.Other"), u),
+        ("response/invariantId", json!("missing"), u),
+        ("modality", json!({"kind": "never"}), s),
+        ("condition", Value::Null, s),
+        ("response", j(r#"{"kind":"action","artifactId":"a"}"#), s),
+        ("response", tr, s),
+    ] {
         let mut l = serde_json::to_value(inv_law())?;
-        if matches!(fld, "/payload/response" | "/payload/condition") {
+        if matches!(rel, "response" | "condition") {
             l["payload"]["condition"] = json!(flag(false));
         }
-        if fld != "/payload/condition" {
-            *l.pointer_mut(fld).unwrap() = val.clone();
+        if rel != "condition" {
+            *l.pointer_mut(&format!("/payload/{rel}")).unwrap() = val;
         }
-        let ls: [ArtifactEnvelope; 1] = [jv(l)];
+        let ls = [jv::<ArtifactEnvelope>(l)];
         let (k, v) = (fk(ITEM, "v"), j(r#"{"item_id":"v","amount":1}"#));
-        let evaluated = ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v);
-        let committed = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
-        assert_eq!(
-            (evaluated.unwrap_err().code(), committed.unwrap_err().code()),
-            (code, code)
-        );
+        let e = ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v).unwrap_err();
+        let c = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
+        assert_eq!((e.code(), c.unwrap_err().code()), (code, code));
     }
     let (mut ts, mut ifs) = defs();
     ts[0].invariants.clear();
@@ -731,12 +734,8 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         j(r#"{"item_id":"","amount":1}"#)
     )));
     let c_qt = TypeCatalog::new([&qt]).with_governing_laws(&ilaw);
-    let nf = governing_laws::evaluate(
-        &c_qt,
-        &fk(ITEM, "nf"),
-        &j(r#"{"item_id":"v","amount":1}"#),
-        &mut TurnFuel::new(0),
-    );
+    let (nk, nv) = (fk(ITEM, "nf"), j(r#"{"item_id":"v","amount":1}"#));
+    let nf = governing_laws::evaluate(&c_qt, &nk, &nv, &mut TurnFuel::new(0));
     assert_eq!(nf, Err(LEE::BudgetExceeded));
     for act in [false, true] {
         let (ts, ifs) = defs();

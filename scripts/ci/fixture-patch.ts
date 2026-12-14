@@ -5,7 +5,7 @@ import {
   writeLine,
 } from "./lib/runtime.ts"
 
-const artifact = /^(?:(?:registry\/core|(?:registry|fixtures)\/packs\/[\w.-]+)\/artifacts\/[\w.-]+|fixtures\/stress\/purchase(?:-mutant)?|fixtures\/demo\/explorer\/three-systems\.definitions|crates\/norn-cell\/tests\/fixtures\/(?:mapping-bundle-main-definitions|rea-inventory))\.json$/
+const artifact = /^(?:(?:registry\/core|(?:registry|fixtures)\/packs\/[\w.-]+)\/artifacts\/[\w.-]+|fixtures\/stress\/purchase(?:-mutant)?|fixtures\/demo\/explorer\/three-systems\.definitions|crates\/norn-cell\/tests\/fixtures\/rea-inventory)\.json$/
 const schema = /^crates\/norn-ir\/schema\/[\w.-]+\.schema\.json$/
 const fail = (message: string) => Effect.fail(new ScriptError({ message, exitCode: 1 }))
 

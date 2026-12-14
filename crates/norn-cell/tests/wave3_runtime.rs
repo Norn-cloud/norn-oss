@@ -27,9 +27,8 @@ fn dec<T: DeserializeOwned>(v: &Json) -> Result<T, serde_json::Error> {
 fn put(ty: &str, id: &str, v: &Json) -> Result<Commit, serde_json::Error> {
     let mut c = CellCommit::empty();
     let mutation = FactMutation::Put { values: dec(v)? };
-    let key = FactKey::new(ty, id);
     c.writes.push(FactWrite {
-        key,
+        key: FactKey::new(ty, id),
         expected: FactVersion(0),
         mutation,
     });
@@ -42,7 +41,7 @@ fn open(m: Model) -> Result<Cell, Box<dyn std::error::Error>> {
 }
 
 #[allow(clippy::indexing_slicing, clippy::expect_used, reason = "test helper")]
-fn law_and_lint_cases(root: &Json, defs: &[ObjectTypeDef], id_ambiguous: &str) -> TestResult {
+fn law_and_lint_cases(root: &Json, defs: &[ObjectTypeDef], tc: &TestCase) -> TestResult {
     let sets: Vec<ArtifactEnvelope> = dec(&root["settings"])?;
     let [s25, s26, sdup] = sets.as_slice() else {
         return Err("3 settings".into());
@@ -54,29 +53,49 @@ fn law_and_lint_cases(root: &Json, defs: &[ObjectTypeDef], id_ambiguous: &str) -
         .map(|d| {
             let mut e = law_raw.clone();
             e["artifactId"] = json!(format!("{}.entity", d.name.as_str()));
-            e["kind"] = json!("entity");
-            e["name"] = json!(d.name.as_str());
+            (e["kind"], e["name"]) = (json!("entity"), json!(d.name.as_str()));
             e["payload"] = json!({"entityVersion": "2.0", "objectType": d});
             dec(&e)
         })
         .collect::<Result<_, _>>()?;
-
     let all = [ents.clone(), vec![s25.clone(), s26.clone(), law.clone()]].concat();
     let model = Model::from_definitions(defs, &[])?.with_governing_laws(&all)?;
     assert_eq!(model.setting_artifacts().len(), 2);
     let mut cell = open(model)?;
-    for (id, d, r, ok) in dec::<Vec<(String, String, Json, bool)>>(&root["lawCases"])? {
-        let row = json!({"id": id, "status": "draft", "effective_date": d, "rate": r});
-        assert_eq!(cell.commit(put("w3.Order", &id, &row)?).is_ok(), ok, "{id}");
+    let (low, mid, high) = (draw(tc, 0u8..=20), draw(tc, 21u8..=30), draw(tc, 31u8..=45));
+    let rate = |c: u8| serde_json::from_str::<Json>(&format!("0.{c:02}"));
+    for (id, d, c, ok) in [
+        ("low_2025", "2025-06-15", low, true),
+        ("mid_2025", "2025-06-15", mid, false),
+        ("mid_2026", "2026-06-15", mid, true),
+        ("high_2026", "2026-06-15", high, false),
+        ("missing_2024", "2024-06-15", low, false),
+    ] {
+        let row = json!({"id": id, "status": "draft", "effective_date": d, "rate": rate(c)?});
+        assert_eq!(cell.commit(put("w3.Order", id, &row)?).is_ok(), ok, "{id}");
     }
+    let amb = draw(tc, "ambig-[a-z]{1,16}");
     let ambig = [ents.clone(), vec![s26.clone(), sdup.clone(), law]].concat();
     let mut c2 = open(Model::from_definitions(defs, &[])?.with_governing_laws(&ambig)?)?;
-    let r = json!({"id": id_ambiguous, "status": "draft", "effective_date": "2026-06-15", "rate": 0.10});
+    let r = json!({"id": &amb, "status": "draft", "effective_date": "2026-06-15", "rate": 0.10});
     assert!(matches!(
-        c2.commit(put("w3.Order", id_ambiguous, &r)?),
+        c2.commit(put("w3.Order", &amb, &r)?),
         Err(CommitError::Law { .. })
     ));
-    for (with_s, expr, warn) in dec::<Vec<(bool, Json, bool)>>(&root["lintCases"])? {
+    let base = &law_raw["payload"]["response"]["expression"];
+    let mk = |v: &str, op: &str| {
+        let mut e = base.clone();
+        e["body"]["lets"][1] = json!({"id":1,"ty":{"kind":"decimal","scale":2,"lo":v,"hi":v},"op":{"kind":"const","value":{"kind":"decimal","value":v}}});
+        e["body"]["lets"][2]["op"]["fun"] = json!(op);
+        e
+    };
+    let interior = format!("0.{:02}", draw(tc, 1u8..=99));
+    for (with_s, expr, warn) in [
+        (false, mk(&interior, "le"), true),
+        (false, mk("0.00", "ge"), false),
+        (false, mk("100.00", "le"), false),
+        (true, base.clone(), false),
+    ] {
         let mut raw = law_raw.clone();
         raw["payload"]["response"]["expression"] = expr.clone();
         if !with_s {
@@ -101,7 +120,7 @@ fn law_and_lint_cases(root: &Json, defs: &[ObjectTypeDef], id_ambiguous: &str) -
 }
 
 #[allow(clippy::indexing_slicing, clippy::expect_used, reason = "test helper")]
-fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
+fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>, tc: &TestCase) -> TestResult {
     defs.push(action_call_object_type());
     let mut cell = open(Model::from_definitions(&defs, &[])?)?;
     let catalog = TypeCatalog::new(&defs);
@@ -109,13 +128,14 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
         cell.commit(put(&ty, &id, &v)?)?;
     }
     let run = |c: &mut Cell, a: &ActionRoot, aid: &str, k: &str, ms: u64, v: &Json| {
+        let t = LogicalTime::from_millis(ms);
         let req = action_request(
             a,
             (aid, "1.0.0"),
             ("u1", "org_demo/dev"),
             k,
-            LogicalTime::from_millis(ms),
-            dec(v).expect("inp"),
+            t,
+            dec(v).expect("i"),
         );
         commit_action(c, &catalog, &req, &AllowAll).map_err(|err| format!("{err:?}"))
     };
@@ -127,11 +147,8 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
         ("o2", "tag-over", over, false, 0),
     ] {
         let inp = json!({"order_id": oid, "primary_tag": "t1", "extra_tags": ex});
-        assert_eq!(
-            run(&mut cell, &tag_act, "w3.order.tag.action", k, 1_000, &inp).is_ok(),
-            ok,
-            "{k}"
-        );
+        let res = run(&mut cell, &tag_act, "w3.order.tag.action", k, 1_000, &inp);
+        assert_eq!(res.is_ok(), ok, "{k}");
         if ok {
             let ls = cell.owner().read().links("main", "w3.Order", "tags", oid)?;
             assert_eq!(ls.len(), n);
@@ -149,9 +166,17 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
     }
     let occ: ActionRoot = dec(&root["autoOccAction"])?;
     let pid_act = "w3.order.create_and_post.action";
-    for (id, k, q, rep) in dec::<Vec<(String, String, String, bool)>>(&root["occSteps"])? {
+    let (qa, qb) = (
+        draw(tc, 1u8..=20).to_string(),
+        draw(tc, 1u8..=20).to_string(),
+    );
+    for (id, k, q, rep) in [
+        ("ord-1", "k-1", qa.as_str(), false),
+        ("ord-1", "k-1", qa.as_str(), true),
+        ("ord-2", "k-2", qb.as_str(), false),
+    ] {
         let inp = json!({"id": id, "status": "draft", "effective_date": "2026-06-01", "rate": "0.10", "qty": q});
-        let out = run(&mut cell, &occ, pid_act, &k, 2_000, &inp)?;
+        let out = run(&mut cell, &occ, pid_act, k, 2_000, &inp)?;
         assert_eq!(matches!(out, ActionOutcome::Replayed { .. }), rep, "{k}");
     }
     for (id, k, r, exp_bv) in [
@@ -195,12 +220,11 @@ fn action_cases(root: &Json, mut defs: Vec<ObjectTypeDef>) -> TestResult {
 
 #[hegel::test(cases(6))]
 fn wave3_spec_eq_app_runtime_end_to_end(tc: TestCase) {
-    let id_ambiguous = draw(&tc, "ambig-[a-z]{1,16}");
     let run = || -> TestResult {
         let root: Json = serde_json::from_str(FIXTURE)?;
         let defs: Vec<ObjectTypeDef> = dec(&root["objectTypes"])?;
-        law_and_lint_cases(&root, &defs, &id_ambiguous)?;
-        action_cases(&root, defs)
+        law_and_lint_cases(&root, &defs, &tc)?;
+        action_cases(&root, defs, &tc)
     };
     run().unwrap_or_else(|error| panic!("{error}"));
 }

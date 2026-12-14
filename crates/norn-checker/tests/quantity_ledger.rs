@@ -32,20 +32,9 @@ fn ledger_unit(unit_id: String, precision: u8) -> LedgerUnitIr {
         precision,
     }
 }
-use serde::Deserialize;
-const SHARED_FIXTURES: &str = include_str!("fixtures/quantity-ledger.json");
-#[derive(Debug, Deserialize)]
-struct FixtureCase {
-    id: String,
-    legs: Vec<FixtureLeg>,
-}
-#[derive(Debug, Deserialize)]
-struct FixtureLeg {
-    account: String,
-    unit_id: String,
-    layer: String,
-    amount: i128,
-}
+use crate::checker_fixture::{hegel, ints};
+use norn_testkit::hegel::generators as gs;
+type Leg = (&'static str, &'static str, &'static str, i128);
 pub(super) fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr {
     LedgerAccountIr {
         funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
@@ -57,34 +46,34 @@ pub(super) fn layer(id: &str) -> LedgerLayerIr {
     let layer_id = id.into();
     LedgerLayerIr { layer_id }
 }
-fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
+fn fixture_pack(legs: &[Leg]) -> LedgerPackIr {
     let mut account_units = BTreeMap::<&str, BTreeSet<String>>::new();
-    let (mut units, mut layers, mut legs) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    for (index, leg) in case.legs.iter().enumerate() {
-        let allowed = account_units.entry(&leg.account).or_default();
-        allowed.insert(leg.unit_id.clone());
-        units.insert(leg.unit_id.clone());
-        layers.insert(leg.layer.as_str());
-        legs.push(LedgerLegIr {
+    let (mut units, mut layers, mut out) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    for (index, &(acct, unit, lyr, amt)) in legs.iter().enumerate() {
+        account_units.entry(acct).or_default().insert(unit.into());
+        units.insert(unit);
+        layers.insert(lyr);
+        out.push(LedgerLegIr {
             leg_id: format!("leg-{index}"),
-            account_id: leg.account.clone(),
-            unit_id: leg.unit_id.clone(),
-            layer: leg.layer.clone(),
-            amount: amount(0, leg.amount.to_string(), Vec::new()),
+            account_id: acct.into(),
+            unit_id: unit.into(),
+            layer: lyr.into(),
+            amount: amount(0, amt.to_string(), Vec::new()),
         });
     }
     let accounts = account_units.into_iter().map(|(id, set)| account(id, set));
+    let units = units.into_iter().map(|id| ledger_unit(id.into(), 0));
     LedgerPackIr {
         ir_version: LEDGER_PACK_IR_VERSION.into(),
-        pack_id: format!("fixture.{}", case.id),
+        pack_id: "property.partitioning".into(),
         ontology_artifact: ontology_pin(),
-        units: units.into_iter().map(|id| ledger_unit(id, 0)).collect(),
+        units: units.collect(),
         accounts: accounts.collect(),
         layers: layers.into_iter().map(layer).collect(),
         templates: vec![LedgerTemplateIr {
-            template_id: case.id.clone(),
+            template_id: "partitioning".into(),
             parameters: Vec::new(),
-            legs,
+            legs: out,
         }],
     }
 }
@@ -146,20 +135,35 @@ pub(super) fn two_leg_pack(
         }],
     }
 }
+fn totals(legs: &[Leg]) -> BTreeMap<(&'static str, &'static str), i128> {
+    legs.iter().fold(BTreeMap::new(), |mut out, &(_, u, l, a)| {
+        let s = out.entry((u, l)).or_insert(0i128);
+        *s = s.checked_add(a).expect("bounded");
+        out
+    })
+}
 #[test]
 fn shared_fixture_cases_enforce_unit_and_layer_partitioning() {
-    let corpus: serde_json::Value = serde_json::from_str(SHARED_FIXTURES).expect("corpus");
-    let cases: Vec<FixtureCase> = serde_json::from_value(corpus["cases"].clone()).expect("cases");
-    norn_testkit::finite::check_property(&cases, |case| {
-        let mut totals = BTreeMap::new();
-        for leg in &case.legs {
-            let total = totals.entry((&leg.unit_id, &leg.layer)).or_insert(0i128);
-            *total = total.checked_add(leg.amount).expect("bounded amounts");
+    let accts = ["source", "target", "conversion", "rounding"];
+    let units = ["USD-cent", "EUR-cent", "kg-mg", "item-each", "hour-ms"];
+    let layers = ["posted", "pending"];
+    hegel(128, |tc| {
+        let p = |xs: &[&'static str]| tc.draw(gs::sampled_from(xs.to_vec()));
+        let amt = || i128::from(tc.draw(ints::<i16>(-10_000, 10_000)));
+        let n = tc.draw(ints::<usize>(2, 4));
+        let mut legs: Vec<Leg> = (0..n)
+            .map(|_| (p(&accts), p(&units), p(&layers), amt()))
+            .collect();
+        if tc.draw(gs::booleans()) {
+            let close = totals(&legs).into_iter().filter(|&(_, s)| s != 0);
+            legs.extend(close.map(|((u, l), s)| ("closing", u, l, s.checked_neg().expect("neg"))));
         }
-        let balanced = totals.values().all(|v| *v == 0);
-        let validation = validate_ledger_pack(&fixture_pack(case));
-        assert_eq!(validation.ok, balanced, "{}", case.id);
-        assert_eq!(validation.certificates.is_empty(), !balanced);
+        if tc.draw(gs::booleans()) {
+            legs.push(("rounding", p(&units), p(&layers), 0));
+        }
+        let ok = totals(&legs).values().all(|v| *v == 0);
+        let r = validate_ledger_pack(&fixture_pack(&legs));
+        assert_eq!((r.ok, r.certificates.is_empty()), (ok, !ok), "{legs:?}");
     });
 }
 type LegTerms<'a> = (&'a str, &'a [(&'a str, i128)]);
