@@ -1,0 +1,51 @@
+name: script-replay
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-script-replay]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - working-directory: tools/norn-ts
+        run: bun install --frozen-lockfile --ignore-scripts --backend copyfile
+      - name: Typecheck all repository TypeScript tools with their existing strict options
+        run: |
+          set -euo pipefail
+          node -e 'const fs=require("node:fs");const files=require("./tsconfig.json").files.filter(p=>p.endsWith(".ts")&&/^(scripts\/|verification\/ontology\/scripts\/|crates\/[^/]+\/scripts\/)/.test(p)); console.log(files.length);fs.writeFileSync("tsconfig.tools.json",JSON.stringify({extends:"./tsconfig.json",files}))'
+          tools/norn-ts/node_modules/.bin/tsrs --noEmit -p tsconfig.tools.json
+          rm tsconfig.tools.json
+          tools/norn-ts/node_modules/.bin/tsrs --noEmit -p tools/norn-ts
+          tools/norn-ts/node_modules/.bin/tsrs --noEmit -p tsconfig.fixtures.json
+      - name: Replay the CI selection and gate controls
+        if: always()
+        run: |
+          rm -f tsconfig.tools.json
+          bun test scripts/ci/affected.test.ts scripts/ci/name-gate.test.ts
+          cargo build --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-gate
+          export NORN_GATE_BIN="$PWD/crates/norn-skeleton-guard/target/debug/norn-gate"
+          bun scripts/ci/guard-suite.ts --replay
