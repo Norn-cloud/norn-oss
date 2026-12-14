@@ -87,6 +87,26 @@ fn null_test(expr: &RowExpr, cmp: RowComparison, budget: &mut usize) -> Option<R
     ))
 }
 
+fn project_unary(
+    fun: UnOp,
+    arg: ValueId,
+    env: &BTreeMap<ValueId, Binding>,
+    budget: &mut usize,
+) -> Option<Binding> {
+    Some(match fun {
+        UnOp::Not => Binding::Expr(match env.get(&arg)? {
+            Binding::IsSome { expr, .. } => null_test(expr, RowComparison::Equal, budget)?,
+            Binding::Expr(_) => RowExpr::Not(Box::new(expr_of(env, arg, budget)?)),
+        }),
+        UnOp::Neg => Binding::Expr(RowExpr::Negate(Box::new(expr_of(env, arg, budget)?))),
+        UnOp::IsSome => Binding::IsSome {
+            source: arg,
+            expr: expr_of(env, arg, budget)?,
+        },
+        UnOp::Abs | UnOp::Len | UnOp::Trim => return None,
+    })
+}
+
 fn project_block(
     block: &Block,
     root: &str,
@@ -109,18 +129,7 @@ fn project_block(
                 }
                 Binding::Expr(RowExpr::Column(path.property.0.clone()))
             }
-            Op::Un { fun, arg } => match fun {
-                UnOp::Not => Binding::Expr(match env.get(arg)? {
-                    Binding::IsSome { expr, .. } => null_test(expr, RowComparison::Equal, budget)?,
-                    Binding::Expr(_) => RowExpr::Not(Box::new(expr_of(env, *arg, budget)?)),
-                }),
-                UnOp::Neg => Binding::Expr(RowExpr::Negate(Box::new(expr_of(env, *arg, budget)?))),
-                UnOp::IsSome => {
-                    let expr = expr_of(env, *arg, budget)?;
-                    Binding::IsSome { source: *arg, expr }
-                }
-                UnOp::Abs | UnOp::Len | UnOp::Trim => return None,
-            },
+            Op::Un { fun, arg } => project_unary(*fun, *arg, env, budget)?,
             Op::ScaledBinary {
                 fun: ScaledOp::Multiply,
                 lhs,
