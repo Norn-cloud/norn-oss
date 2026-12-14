@@ -1,3 +1,4 @@
+mod constitution;
 mod solver;
 
 use serde::Deserialize;
@@ -208,6 +209,7 @@ impl Run<'_> {
                 result == digest(&report)? && digest(&model)? == sha,
                 "solver output or model changed",
             )?;
+            constitution::check(job, &serde_json::from_slice(&fs::read(&report)?)?)?;
             results[key] =
                 json!({"challenge":hash(job,"challenge")?,"modelSha":sha,"resultSha":result});
         }
