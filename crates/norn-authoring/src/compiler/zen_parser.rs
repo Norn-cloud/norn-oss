@@ -30,6 +30,75 @@ pub(super) fn expect_bool(ty: &CoreType) -> Result<(), ExprError> {
     }
 }
 
+pub(super) fn optional_equality<'a>(
+    op: CompareOp,
+    lhs: &'a Lowered,
+    rhs: &'a Lowered,
+) -> Option<(ValueId, &'a CoreType, ValueId)> {
+    if !matches!(op, CompareOp::Eq | CompareOp::Ne) {
+        return None;
+    }
+    match (&lhs.1, &rhs.1) {
+        (CoreType::Option { .. }, CoreType::Option { .. }) => None,
+        (CoreType::Option { inner }, _) => Some((lhs.0, inner, rhs.0)),
+        (_, CoreType::Option { inner }) => Some((rhs.0, inner, lhs.0)),
+        _ => None,
+    }
+}
+
+/// Both operands have already been evaluated. Unwrap only on the present arm.
+pub(super) fn present_comparison(
+    op: CompareOp,
+    cond: ValueId,
+    value: ValueId,
+    inner: &CoreType,
+    other: ValueId,
+    mut fresh: impl FnMut() -> Result<ValueId, ExprError>,
+) -> Result<Op, ExprError> {
+    let lhs = fresh()?;
+    let result = fresh()?;
+    let absent = fresh()?;
+    let fun = if op == CompareOp::Eq {
+        BinOp::Eq
+    } else {
+        BinOp::Ne
+    };
+    let then = Block {
+        lets: vec![
+            Let {
+                id: lhs,
+                ty: inner.clone(),
+                op: Op::Unwrap { value },
+            },
+            Let {
+                id: result,
+                ty: CoreType::Bool,
+                op: Op::Bin {
+                    fun,
+                    lhs,
+                    rhs: other,
+                },
+            },
+        ],
+        result,
+    };
+    let otherwise = Block {
+        lets: vec![Let {
+            id: absent,
+            ty: CoreType::Bool,
+            op: Op::Const {
+                value: Literal::Bool(op == CompareOp::Ne),
+            },
+        }],
+        result: absent,
+    };
+    Ok(Op::If {
+        cond,
+        then,
+        otherwise,
+    })
+}
+
 impl CoreLowerer {
     pub(super) fn lower_logical(
         &mut self,
@@ -123,6 +192,20 @@ impl CoreLowerer {
         let lhs = self.lower(left, scope, depth)?;
         let rhs = self.lower(right, scope, depth)?;
         let (lhs, rhs) = self.align_operands(lhs, rhs)?;
+        if let Some((value, inner, other)) = optional_equality(op, &lhs, &rhs) {
+            let _ = retype_in(&mut self.lets, other, inner)?;
+            let cond = self
+                .bind(
+                    CoreType::Bool,
+                    Op::Un {
+                        fun: UnOp::IsSome,
+                        arg: value,
+                    },
+                )?
+                .0;
+            let branch = present_comparison(op, cond, value, inner, other, || self.fresh())?;
+            return self.bind(CoreType::Bool, branch);
+        }
         let fun = match op {
             CompareOp::Eq => BinOp::Eq,
             CompareOp::Ne => BinOp::Ne,

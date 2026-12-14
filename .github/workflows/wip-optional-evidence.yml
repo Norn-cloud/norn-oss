@@ -1,0 +1,52 @@
+name: optional-evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-optional-evidence]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: regenerate typed-core fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Compile registry and lineage definitions
+        run: |
+          set -euo pipefail
+          cargo build --locked -p norn-cli --bin norn
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts)
+          export NORN_BIN="$PWD/target/debug/norn"
+          status=0
+          bun -e 'import {refreshFlowGoldens} from "./scripts/dev/fixture-producers.ts";refreshFlowGoldens()' || status=1
+          bun -e 'import {refreshIdentityFixtures} from "./scripts/dev/refresh-core-fixtures.ts";refreshIdentityFixtures()' || status=1
+          bun -e 'import {refreshPacks} from "./scripts/dev/fixture-producers.ts";refreshPacks()' || status=1
+          exit "$status"
+      - name: Collect candidates
+        if: always()
+        run: git diff --binary HEAD -- tools/norn-ts/fixtures/flows tools/norn-ts/fixtures/vertical registry/packs crates/norn-{cell,kernel,expr}/tests/fixtures > "$RUNNER_TEMP/generated.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: optional-generated
+          path: ${{ runner.temp }}/generated.patch

@@ -106,6 +106,23 @@ impl LawLowerer<'_> {
         rhs: Lowered,
     ) -> Result<Lowered, ExprError> {
         let (lhs, rhs) = self.align_operands(lhs, rhs)?;
+        if let Some((value, inner, other)) = super::zen_parser::optional_equality(op, &lhs, &rhs) {
+            let _ = retype_in(&mut self.lets, other, inner)?;
+            let cond = self
+                .bind(
+                    CoreType::Bool,
+                    Op::Un {
+                        fun: norn_ir::v2::core::UnOp::IsSome,
+                        arg: value,
+                    },
+                )?
+                .0;
+            let branch =
+                super::zen_parser::present_comparison(op, cond, value, inner, other, || {
+                    self.fresh()
+                })?;
+            return self.bind(CoreType::Bool, branch);
+        }
         let fun = match op {
             CompareOp::Eq => BinOp::Eq,
             CompareOp::Ne => BinOp::Ne,
