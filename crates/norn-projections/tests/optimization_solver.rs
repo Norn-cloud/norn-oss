@@ -142,14 +142,9 @@ fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() 
         let prof_v = val(&out.solution, "dept.profit");
         close(prof_v, f64::from(profit), "profit");
         let r = R::from_lexicographic_outcome(&lex_p, &out, None, Vec::new()).expect("receipt");
-        assert_eq!(
-            (
-                r.stages.len(),
-                r.receipt_sha256.len(),
-                r.solver_version.as_str()
-            ),
-            (2, 64, SOLVER_VERSION)
-        );
+        assert_eq!(r.stages.len(), 2);
+        assert_eq!(r.receipt_sha256.len(), 64);
+        assert_eq!(r.solver_version, SOLVER_VERSION);
     });
 }
 fn economics(cs: [Option<f64>; 4], sf: Option<(T, f64)>) -> Result<(f64, Option<f64>), u8> {
@@ -261,7 +256,10 @@ fn fail_closed_statuses_and_deterministic_receipt_commitments() {
         let ints = vec![V::integer("x", 0.0, 3.0), V::integer("y", 0.0, 3.0)];
         let cons = vec![C::le("c", [("x", 2.0), ("y", 2.0)], cap)];
         let prob: MilpProblem = lp(ints, cons, O::maximize([("x", 3.0), ("y", 2.0)])).into();
-        let exh = np::solve_milp(&prob, &cfg_with(|c| c.max_bnb_nodes = 1)).expect("budget");
+        let mixed = vec![V::integer("x", 0.0, 10.0), V::continuous("y", 0.0, 3.0)];
+        let limit = C::le("limit", [("x", 1.0), ("y", 1.0)], f64::from(pairs) + 3.5);
+        let branch = lp(mixed, vec![limit], O::maximize([("x", 1.0), ("y", 2.0)])).into();
+        let exh = np::solve_milp(&branch, &cfg_with(|c| c.max_bnb_nodes = 1)).expect("budget");
         assert!(exh.status == S::WorkBudgetExhausted && exh.solution.is_empty());
         let c0 = vec![C::le("c", [("x", 1.0)], 5.0)];
         let lp0 = lp(var_x(10.0), c0, O::maximize([("x", 1.0)]));

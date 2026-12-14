@@ -309,7 +309,11 @@ fn quantities_grouped_by_unit_and_currency_lower_identically(tc: TestCase) {
             r.values["weight_unit"] == V::from("kg") && r.values["currency"] == V::from("USD")
         })
         .expect("kg in USD");
-    assert_eq!(kg_usd.values["w"], amt("2.250"));
+    let grams = 1750_u16.saturating_add(milli);
+    assert_eq!(
+        kg_usd.values["w"],
+        amt(&format!("{}.{:03}", grams / 1000, grams % 1000))
+    );
     assert_eq!(kg_usd.values["p"], amt("13.25"));
     assert_eq!(exact.rows.len(), 3);
 }

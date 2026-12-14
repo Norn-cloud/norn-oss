@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, UnOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ScaledOp, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::row::{RowArithmetic, RowComparison, RowExpr};
 use norn_ir::v2::ty::CoreType;
@@ -93,8 +93,14 @@ fn project_block(
     env: &mut BTreeMap<ValueId, Binding>,
     budget: &mut usize,
 ) -> Option<RowExpr> {
+    let mut scales = BTreeMap::<ValueId, u8>::new();
     for binding in &block.lets {
         spend(budget, 1)?;
+        if let CoreType::Decimal(decimal) = &binding.ty {
+            scales.insert(binding.id, decimal.scale);
+        } else if matches!(binding.ty, CoreType::Int(_)) {
+            scales.insert(binding.id, 0);
+        }
         let projected = match &binding.op {
             Op::Const { value } => Binding::Expr(project_literal(value)?),
             Op::Read { path } => {
@@ -115,6 +121,21 @@ fn project_block(
                 }
                 UnOp::Abs | UnOp::Len | UnOp::Trim => return None,
             },
+            Op::ScaledBinary {
+                fun: ScaledOp::Multiply,
+                lhs,
+                rhs,
+                scale,
+                ..
+            } if scales.get(lhs)?.checked_add(*scales.get(rhs)?)? == *scale
+                && scales.get(&binding.id) == Some(scale) =>
+            {
+                Binding::Expr(RowExpr::Arithmetic(
+                    RowArithmetic::Multiply,
+                    Box::new(expr_of(env, *lhs, budget)?),
+                    Box::new(expr_of(env, *rhs, budget)?),
+                ))
+            }
             Op::Bin { fun, lhs, rhs } => {
                 let left = Box::new(expr_of(env, *lhs, budget)?);
                 let right = Box::new(expr_of(env, *rhs, budget)?);

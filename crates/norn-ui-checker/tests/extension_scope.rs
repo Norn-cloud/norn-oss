@@ -162,7 +162,12 @@ fn widget_cannot_bind_out_of_scope_extension_property(
                 })
                 .collect())
         };
-        assert_eq!(check(scope.clone())?.is_empty(), reader == Some(owner));
+        let errors = check(scope.clone())?;
+        assert_eq!(
+            errors.is_empty(),
+            reader == Some(owner),
+            "{scope}: {errors:?}"
+        );
     }
     Ok(())
 }

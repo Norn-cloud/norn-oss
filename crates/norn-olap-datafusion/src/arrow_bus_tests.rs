@@ -157,7 +157,8 @@ fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for() {
             return;
         }
         let mut model = std::collections::BTreeMap::<String, (i128, i64)>::new();
-        for (region, _, amount, _) in rows.iter().filter(|r| r.1 && r.3 <= clearance) {
+        let visible = rows.iter().filter(|r| r.3 <= clearance);
+        for (region, _, amount, _) in visible.clone().filter(|r| r.1) {
             let entry = model.entry((*region).to_owned()).or_default();
             entry.0 = entry
                 .0
@@ -166,21 +167,18 @@ fn views_aggregate_only_the_rows_and_columns_the_caller_is_cleared_for() {
         }
         let answer = answer.unwrap();
         let batch = &answer.batch;
+        let totals = as_decimal128_slice(batch, "total").unwrap();
         let mut actual = as_str_iter(batch, "region")
             .unwrap()
             .map(|r| r.unwrap().to_owned())
-            .zip(
-                as_decimal128_slice(batch, "total")
-                    .unwrap()
-                    .values
-                    .iter()
-                    .copied(),
-            )
+            .zip(totals.values.iter().copied())
             .zip(as_i64_slice(batch, "orders").unwrap().iter().copied())
             .map(|((r, t), n)| (r, (t, n)))
             .collect::<Vec<_>>();
         actual.sort();
         assert_eq!(actual, model.into_iter().collect::<Vec<_>>());
-        assert_eq!((answer.version, answer.label), (1, level(clearance)));
+        let column = if measure == "margin" { 2 } else { 0 };
+        let observed = visible.map(|r| r.3).fold(column, u8::max);
+        assert_eq!((answer.version, answer.label), (1, level(observed)));
     });
 }
