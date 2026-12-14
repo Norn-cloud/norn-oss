@@ -89,6 +89,37 @@ fn named_entry<'a>(array: &'a mut [Value], field: &str, name: &str) -> &'a mut V
 }
 
 fn many_holding(arts: &mut [ArtifactEnvelope]) {
+    use norn_ir::v2::{
+        core::{BinOp, Block, Literal, Op},
+        ty::CoreType,
+    };
+    let key = norn_testkit::core_program::Program::build(|p| {
+        let text = crate::core_builders::text_ty();
+        let owner = p.read(text.clone(), "input", &[], "owner_ref");
+        let clear = p.text("clear");
+        let cond = p.binary(CoreType::Bool, BinOp::Eq, owner, clear);
+        let nullable = CoreType::Option {
+            inner: Box::new(text),
+        };
+        let none = p.bind(
+            nullable.clone(),
+            Op::Const {
+                value: Literal::None,
+            },
+        );
+        let result = |result| Block {
+            lets: Vec::new(),
+            result,
+        };
+        p.bind(
+            nullable,
+            Op::If {
+                cond,
+                then: result(none),
+                otherwise: result(owner),
+            },
+        )
+    });
     edit_artifact(arts, "canon.Holding.entity", |a| {
         entries(&mut a["payload"]["objectType"], "links").push(
             json!({"id":"peers","target":"canon.Party","cardinality":{"to":"many","from":"many"}}),
@@ -99,7 +130,7 @@ fn many_holding(arts: &mut [ArtifactEnvelope]) {
             let map = named_entry(entries(&mut a["payload"], "maps"), "id", "holding");
             let l = named_entry(entries(map, "links"), "link", "owner");
             l["link"] = json!("peers");
-            l["key"] = json!("input.owner_ref == 'clear' ? null : input.owner_ref");
+            l["key"] = json!(key);
         });
     }
 }

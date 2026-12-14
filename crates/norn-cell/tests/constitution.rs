@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
 use norn_ir::canonical::canonical_json_pretty_of;
 use norn_ir::function::Digest;
+use norn_ir::v2::{
+    core::{Literal, Op},
+    ty::{CoreType, IntRange},
+};
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, RuntimeValue};
 use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
 use norn_kernel::cell_host::JsonObject;
@@ -26,12 +30,12 @@ use norn_kernel::{
     CellCommit, CellHost, Command, CommitError, FactKey, FactMutation, FactVersion, FactWrite,
     LogicalTime,
 };
-use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::{cell_host::MemoryCell, core_program::Program};
 use serde_json::{Value, json};
 
 const MARKINGS_JSON: &str = r#"{"irVersion":"0.1","artifactId":"constitution.markings.entity","kind":"entity","namespace":"constitution","name":"Constitution markings","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.financial","label":"Financial PII","severity":"high","category":"pii.financial","mask":{"kind":"redacted"}},{"id":"pii.personal","label":"Personal PII","severity":"high","category":"pii.personal","mask":{"kind":"redacted"}},{"id":"pii.health","label":"Health PII","severity":"high","category":"pii.health","mask":{"kind":"redacted"}},{"id":"confidential.finance","label":"Confidential finance","severity":"high","category":"confidential.finance","mask":{"kind":"redacted"}}]}}"#;
-const BYPASS_DUALITY_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bypass_duality.law","kind":"law","namespace":"witness","name":"Bypass duality","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"lawVersion":"0.1","id":"witness.bypass_duality","owner":"witness","severity":"error","rationale":"attempt to except pinned REA duality law","provenance":{"source":"authoring_sdk","sourcePath":"witness.ts"},"subject":"core.DualityExchange","scope":{"root":{"kind":"entity","id":"core.DualityExchange"},"objectTypes":["core.DualityExchange"]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":"true"},"exceptions":[{"id":"witness.skip_duality","overrides":"core.DualityExchange.duality_transfers","condition":"true","rationale":"defeat attempt","source":{"artifactId":"witness.bypass_duality.law","pointer":"/payload/exceptions/0"}}]}}"#;
-const BAD_SITE_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bad_site.action","kind":"action","namespace":"witness","name":"Create invalid site","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"witness.bad_site","title":"Create invalid site","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"},"display_name":{"type":"string"},"latitude":{"type":"number"},"longitude":{"type":"number"},"accuracy_m":{"type":"number"}},"required":["site_code","display_name"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"}},"required":["site_code"]},"writes":[{"entityKind":"location.Site","change":"created"}],"derive":[{"field":"latitude","expression":"95","inputRequired":false},{"field":"longitude","expression":"31","inputRequired":false},{"field":"accuracy_m","expression":"5","inputRequired":false}],"effectProgram":{"kind":"upsert_input_object","objectKind":"location.Site","entityArtifactId":"location.Site.entity","entityArtifactVersion":"0.1.0","objectIdField":"site_code","writeMode":{"kind":"create_only"}}}}"#;
+const BYPASS_DUALITY_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bypass_duality.law","kind":"law","namespace":"witness","name":"Bypass duality","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"lawVersion":"0.1","id":"witness.bypass_duality","owner":"witness","severity":"error","rationale":"attempt to except pinned REA duality law","provenance":{"source":"authoring_sdk","sourcePath":"witness.ts"},"subject":"core.DualityExchange","scope":{"root":{"kind":"entity","id":"core.DualityExchange"},"objectTypes":["core.DualityExchange"]},"modality":{"kind":"always"},"response":{"kind":"predicate"},"exceptions":[{"id":"witness.skip_duality","overrides":"core.DualityExchange.duality_transfers","rationale":"defeat attempt","source":{"artifactId":"witness.bypass_duality.law","pointer":"/payload/exceptions/0"}}]}}"#;
+const BAD_SITE_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bad_site.action","kind":"action","namespace":"witness","name":"Create invalid site","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"witness.bad_site","title":"Create invalid site","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"},"display_name":{"type":"string"},"latitude":{"type":"number"},"longitude":{"type":"number"},"accuracy_m":{"type":"number"}},"required":["site_code","display_name"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"}},"required":["site_code"]},"writes":[{"entityKind":"location.Site","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"location.Site","entityArtifactId":"location.Site.entity","entityArtifactVersion":"0.1.0","objectIdField":"site_code","writeMode":{"kind":"create_only"}}}}"#;
 const MEMBERSHIP_TMPL: &str = r#"{"irVersion":"0.1","artifactId":"witness.membership.record.action","kind":"action","namespace":"witness","name":"Record membership","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"witness.membership.record","title":"Record membership","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"role":{"type":"string"},"valid_from":{"type":"string"},"valid_to":{"type":"string"}},"required":["id","role"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"org.Membership","change":"created"},{"entityKind":"org.Membership","change":"modified"}],"derive":[],"effectProgram":{"kind":"upsert_input_object","objectKind":"org.Membership","entityArtifactId":"org.Membership.entity","entityArtifactVersion":"0.1.0","objectIdField":"id"}}}"#;
 const OBS_PROPS_JSON: &str = r#"[{"id":"observation_id","type":{"kind":"text"}},{"id":"source_system","type":{"kind":"text"}},{"id":"source_record","type":{"kind":"text"}},{"id":"phenomenon_time","type":{"kind":"json-ext"},"constraints":{"nullable":true}},{"id":"result_time","type":{"kind":"integer"},"constraints":{"nullable":true}},{"id":"knowledge_frontier","type":{"kind":"integer"},"constraints":{"nullable":true}}]"#;
 const CHANGE_PROPS_JSON: &str = r#"[{"id":"key","type":{"kind":"json-ext"}},{"id":"expected","type":{"kind":"integer"}},{"id":"mutation","type":{"kind":"json-ext"}}]"#;
@@ -57,6 +61,10 @@ fn privacy_dir() -> PathBuf {
 #[track_caller]
 fn ok<T, E: std::fmt::Debug>(res: Result<T, E>) -> T {
     res.unwrap_or_else(|e| unreachable!("{e:?}"))
+}
+fn text_derivation(field: &str, value: &str) -> Value {
+    let expression = Program::build(|p| p.text(value));
+    json!({"field":field,"expression":expression,"inputRequired":false})
 }
 fn parse(raw: &str) -> Value {
     ok(serde_json::from_str(raw))
@@ -434,7 +442,18 @@ fn rea_profile_enforces_duality_participation_and_conversion(tc: TestCase) {
         check(offset, base.clone(), vec![exchange, conversion]),
         Vec::<String>::new()
     );
-    let refused = check(offset, base, vec![parse(BYPASS_DUALITY_JSON)]);
+    let mut bypass = parse(BYPASS_DUALITY_JSON);
+    let truth = Program::build(|p| {
+        p.bind(
+            CoreType::Bool,
+            Op::Const {
+                value: Literal::Bool(true),
+            },
+        )
+    });
+    bypass["payload"]["response"]["expression"] = json!(truth);
+    bypass["payload"]["exceptions"][0]["condition"] = json!(truth);
+    let refused = check(offset, base, vec![bypass]);
     let defeat = norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
     assert!(
         refused.iter().any(|l| l.starts_with(defeat)),
@@ -452,11 +471,21 @@ fn place_profile_admits_over_core_and_enforces_wgs84_bounds(tc: TestCase) {
         Vec::<String>::new()
     );
     base.extend(place);
-    assert!(refused_as_violation(&check(
-        offset,
-        base,
-        vec![parse(BAD_SITE_JSON)]
-    )));
+    let mut site = parse(BAD_SITE_JSON);
+    site["payload"]["derive"] = json!(
+        [("latitude", 95), ("longitude", 31), ("accuracy_m", 5)].map(|(field, n)| {
+            let expression = Program::build(|p| {
+                p.bind(
+                    CoreType::Int(IntRange { lo: n, hi: n }),
+                    Op::Const {
+                        value: Literal::Int(n),
+                    },
+                )
+            });
+            json!({"field":field,"expression":expression,"inputRequired":false})
+        })
+    );
+    assert!(refused_as_violation(&check(offset, base, vec![site])));
 }
 
 #[hegel::test(cases(5))]
@@ -485,8 +514,7 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings(tc: TestCase) 
         if let Some(req) = payload["inputSchema"]["required"].as_array_mut() {
             req.retain(|field| field != "offending_path");
         }
-        payload["derive"] =
-            parse(r#"[{"field":"offending_path","expression":"''","inputRequired":false}]"#);
+        payload["derive"] = json!([text_derivation("offending_path", "")]);
     });
     let refused = check(offset, base, vec![breaks]);
     assert!(refused_as_violation(&refused), "{refused:#?}");
@@ -506,17 +534,17 @@ fn roles_profile_admits_over_core_and_enforces_membership_dates(tc: TestCase) {
     let membership = |from: &str, to: &str| {
         let mut doc = parse(MEMBERSHIP_TMPL);
         doc["payload"]["derive"] = json!([
-            {"field": "valid_from", "expression": from, "inputRequired": false},
-            {"field": "valid_to", "expression": to, "inputRequired": false}
+            text_derivation("valid_from", from),
+            text_derivation("valid_to", to)
         ]);
         doc
     };
-    let ordered = membership("'2026-01-01'", "'2026-12-31'");
+    let ordered = membership("2026-01-01", "2026-12-31");
     assert_eq!(
         check(offset, base.clone(), vec![ordered]),
         Vec::<String>::new()
     );
-    let reversed = membership("'2026-12-31'", "'2026-01-01'");
+    let reversed = membership("2026-12-31", "2026-01-01");
     assert!(refused_as_violation(&check(offset, base, vec![reversed])));
 }
 
