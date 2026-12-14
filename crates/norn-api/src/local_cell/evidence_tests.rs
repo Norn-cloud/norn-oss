@@ -6,7 +6,10 @@ use crate::local_cell::evidence::{Evidence, OriginalBinding as B, OriginalReceip
 use crate::source_acl::SourceAclMirror;
 use hegel::generators as gs;
 use norn_cell::engine::{NativeEngine, SqlEngine as _};
-use norn_checker::completeness::compare;
+use norn_checker::completeness::{
+    AccessExpectation, ClientComparison, ClientExercise, ClientOutcome, ClientSurface,
+    ParityVerdict, compare_clients,
+};
 use norn_ir::completeness::{Grade, Origin, Reason, Report, Verdict};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -95,12 +98,11 @@ fn check_finding(
     if matches!(out.0, Verdict::Satisfied | Verdict::ProvenAbsence) {
         want.insert((wref, Grade::Structural, Origin::Synthetic));
     }
-    let got: BTreeSet<_> = hit
+    let citations = hit
         .evidence
         .iter()
-        .map(|x| (x.reference.as_str(), x.grade, x.origin))
-        .collect();
-    assert_eq!(got, want);
+        .map(|x| (x.reference.as_str(), x.grade, x.origin));
+    assert_eq!(citations.collect::<BTreeSet<_>>(), want);
     Ok(())
 }
 
@@ -109,6 +111,8 @@ fn check_oracle(
     c: &Case,
     (oa, ob, ra): (&OriginalReceipt, &OriginalReceipt, Option<&OriginalReceipt>),
 ) -> TestResult {
+    use ClientSurface::{Cli, Hosted, Native, Web};
+    use ParityVerdict::{Match, Unknown};
     use Reason::{CompleteWindow as Cw, IncompleteWindow as Iw, KeyMismatch as Km};
     use Reason::{Matched, UnlinkedEffect as Ue};
     use Verdict::{
@@ -117,22 +121,16 @@ fn check_oracle(
     let (fa, fb) = (oa.facts.first().ok_or("fa")?, ob.facts.first().ok_or("fb")?);
     let b = B::new;
     let (ba, bb) = (b(REQ, "req-a", fa, None), b(REQ, "req-b", fb, None));
-    assert!(run.original_batch(&[b(REQ, "req-a", fb, None)]).is_none());
-    assert!(
-        run.original_batch(&[b(REQ, "req-a", fa, Some(fb))])
-            .is_none()
-    );
+    for invalid in [b(REQ, "req-a", fb, None), b(REQ, "req-a", fa, Some(fb))] {
+        assert!(run.original_batch(&[invalid]).is_none());
+    }
+    let absent = Some((Pa, Cw));
     let (binds, win, ea, eb) = if let Some(rel) = ra {
         let rf = rel.facts.first().ok_or("rf")?;
         let (ed, un) = (b(REL, "rel-a", rf, Some(fa)), b(REL, "rel-a", rf, None));
         assert!(run.original_batch(&[ba, bb, ed, un]).is_none());
         match c.mut_kind {
-            0 => (
-                vec![ba, bb, ed, ed],
-                true,
-                (Sat, Matched, true),
-                Some((Pa, Cw)),
-            ),
+            0 => (vec![ba, bb, ed, ed], true, (Sat, Matched, true), absent),
             1 => (vec![ba, ed], false, (Me, Iw, true), None),
             2 => (vec![ba, bb, un], false, (Me, Ue, false), Some((Me, Ue))),
             _ => {
@@ -141,24 +139,36 @@ fn check_oracle(
             }
         }
     } else if matches!(c.mut_kind, 0 | 2) {
-        (vec![ba, bb], true, (Pa, Cw, false), Some((Pa, Cw)))
+        (vec![ba, bb], true, (Pa, Cw, false), absent)
     } else {
         (vec![ba], false, (Me, Ue, false), None)
     };
-    let mut probe = run.original_probe(&binds).ok_or("probe")?;
-    let rep = compare(&probe)?;
-    let batch = probe.evidence.first_mut().ok_or("batch")?;
+    let probe = run.original_probe(&binds).ok_or("probe")?;
+    let mut batch = run.original_batch(&binds).ok_or("batch")?;
     let wire = serde_json::to_string(&batch)?;
     assert_eq!(batch.window.is_some(), win);
     assert!(!wire.contains(&c.tr[0]) && !wire.contains(&c.sku) && !wire.contains(&c.ids[0]));
     batch.observations.reverse();
-    assert_eq!(compare(&probe)?, rep);
-    let want_n = if eb.is_some() { 2 } else { 1 };
-    assert_eq!(
-        (rep.origin, rep.findings.len()),
-        (Origin::Synthetic, want_n)
-    );
-    let wref = &probe.pins.window_ref;
+    let native = ClientExercise {
+        surface: ClientSurface::Native,
+        expected_access: AccessExpectation::Allowed,
+        outcome: ClientOutcome::Evidence(vec![batch]),
+    };
+    let input = ClientComparison {
+        probe,
+        policy: None,
+        exercises: vec![native],
+    };
+    let report = compare_clients(&input)?;
+    let actual = report.clients.iter().map(|c| (c.surface, c.verdict));
+    let expected = [Cli, Hosted, Web, Native]
+        .into_iter()
+        .zip([Unknown, Unknown, Unknown, Match]);
+    assert!(actual.eq(expected));
+    let rep = report.reference;
+    assert_eq!(rep.origin, Origin::Synthetic);
+    assert_eq!(rep.findings.len(), if eb.is_some() { 2 } else { 1 });
+    let wref = &input.probe.pins.window_ref;
     check_finding(&rep, wref, oa, ra.filter(|_| ea.2), (ea.0, ea.1))?;
     if let Some(o) = eb {
         check_finding(&rep, wref, ob, ra.filter(|_| o == (Ce, Km)), o)?;
@@ -218,10 +228,8 @@ fn check_property(c: &Case) -> TestResult {
         .each_ref()
         .map(|id| actor(id, &["admin", "warehouse"]));
     let open = |a, p| cell.evidence_with_witness(&sq, a, p, Some(&wit));
-    let (run, wrong) = (
-        open(&req, &policy).ok_or("run")?,
-        open(&oth, &policy).ok_or("w")?,
-    );
+    let run = open(&req, &policy).ok_or("run")?;
+    let wrong = open(&oth, &policy).ok_or("wrong actor")?;
     assert_eq!(run.first_commit(), head.checked_add(1).ok_or("f")?);
     assert!(!run.definition_revision().is_empty() && run.scope_ref() == wrong.scope_ref());
     assert_ne!(run.run_ref(), wrong.run_ref());
