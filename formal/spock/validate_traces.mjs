@@ -409,25 +409,7 @@ function firstDifference(expected, observed) {
 // to log order and one real close/reopen to two model availability toggles.
 // Native fencing rotates the lease immediately. The model defers generation
 // change until publication, so only the denial is shared at the boundary.
-function handoffPrefix(rows, bin, retain) {
-  const keys = ["a", "b", "c", "d"];
-  const writes = rows.slice(0, keys.length);
-  assert.deepEqual(new Set(writes.map(({ key }) => key)), new Set(keys.map((_, i) => i + 2)));
-  const requests = [{}];
-  const submit = (op, key = 2, amount = 1, generation = 1) =>
-    requests.push({ action: "submit", args: [op, 0, generation, key - 2, amount] });
-  for (const { key, amount } of writes) submit("Write", key, amount);
-  submit("Restart");
-  submit("Restart");
-  for (const { key, amount } of [...writes].reverse()) {
-    submit("Write", key, amount);
-    submit("Write", key, 3 - amount);
-  }
-  submit("Fence");
-  const first = writes[0];
-  for (const generation of [1, 2]) submit("Write", first.key, first.amount, generation);
-  const witness = responses(bin, join(HERE, "handoff.spock"), "handoff", requests, ["--require-all-actions"]);
-  const events = requests.map((request, i) => ({ ...request, state: witness[i].state }));
+function handoffObservations(events, keys) {
   const expected = [];
   for (const { args: [op, , generation, k, amount], state } of events.slice(1)) {
     const { parent, result } = state;
@@ -447,8 +429,43 @@ function handoffPrefix(rows, bin, retain) {
       }
     }
   }
+  return expected;
+}
+
+function handoffPrefix(rows, bin, retain) {
+  const keys = ["a", "b", "c", "d"];
+  const writes = rows.slice(0, keys.length);
+  assert.deepEqual(new Set(writes.map(({ key }) => key)), new Set(keys.map((_, i) => i + 2)));
+  const requests = [{}];
+  const submit = (op, key = 2, amount = 1, generation = 1) =>
+    requests.push({ action: "submit", args: [op, 0, generation, key - 2, amount] });
+  for (const { key, amount } of writes) submit("Write", key, amount);
+  submit("Restart");
+  submit("Restart");
+  for (const { key, amount } of [...writes].reverse()) {
+    submit("Write", key, amount);
+    submit("Write", key, 3 - amount);
+  }
+  submit("Fence");
+  const first = writes[0];
+  for (const generation of [1, 2]) submit("Write", first.key, first.amount, generation);
+  const witness = responses(bin, join(HERE, "handoff.spock"), "handoff", requests, ["--require-all-actions"]);
+  const events = requests.map((request, i) => ({ ...request, state: witness[i].state }));
+  const expected = handoffObservations(events, keys);
   const i = firstDifference(expected, rows);
-  if (i !== -1) throw new Error("native handoff divergence at line " + (i + 1));
+  if (i !== -1) {
+    // The restart observation accounts for two toggles. The initial state
+    // has no native row, and an extra native row has no model request.
+    const count = Math.min(i + 1, expected.length);
+    const prefix = requests.slice(0, 1 + count + Number(count > writes.length));
+    const states = responses(bin, join(HERE, "handoff.spock"), "handoff", prefix);
+    const projected = prefix.map((request, j) => ({ ...request, state: states[j].state }));
+    const replay = handoffObservations(projected, keys);
+    assert.deepEqual(replay, expected.slice(0, count));
+    assert.equal(firstDifference(replay, rows.slice(0, i + 1)), i);
+    const error = new Error("native handoff divergence at line " + (i + 1));
+    throw Object.assign(error, { projection: { projected, expected: replay, line: i + 1 } });
+  }
   const trace = (suffix, prefix, reject = false) => {
     const text = prefix.map((row) => JSON.stringify(row)).join("\n") + "\n";
     retain?.("handoff." + suffix + ".ndjson", text);

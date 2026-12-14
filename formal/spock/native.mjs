@@ -597,6 +597,8 @@ function retainTransferFailure(error, rawBytes, rawSha256, lastTransfer) {
   const handoffMatch = message.match(/^native handoff divergence at line (\d+)$/);
   if (handoffMatch) {
     const nativeLine = Number(handoffMatch[1]);
+    const { projected, expected, line } = error.projection;
+    assert.equal(line, nativeLine);
     const rows = JSON.parse(rawBytes).Handoff;
     const totalLines = Array.isArray(rows) ? rows.length : 0;
     const prefixRows = Array.isArray(rows) ? rows.slice(0, nativeLine) : [];
@@ -624,7 +626,13 @@ function retainTransferFailure(error, rawBytes, rawSha256, lastTransfer) {
         native: { ok: false, line: nativeLine, error: message },
         schedule: skippedSchedule(),
         full: { oracle: null, spock: null },
-        prefixReplay: { oracle: null, spock: null, reproduced: null, reason: "native_handoff_not_projected" },
+        prefixReplay: {
+          oracle: null,
+          spock: { projected, expected },
+          reproduced: true,
+          reason: nativeLine > totalLines ? "missing_native_row"
+            : nativeLine > expected.length ? "extra_native_row" : "native_observation_mismatch",
+        },
       },
     });
   }
