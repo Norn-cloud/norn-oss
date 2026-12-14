@@ -47,18 +47,19 @@ tools alone does not provide that runner.
    files to `fixtures/demo/guarantees/constitution.<case>.guarantees.json`
    and rerun the replay above.
 
-#### Local refresh helper
+#### Public runner
 
-Run `scripts/dev/refresh-constitution-proofs RUNNER_DIR [TOOL_ROOT [OUT_DIR]]`
-for the single trusted-runner flow. It verifies the runner script, sibling
-`check-generated-quint.py`, and pinned Quint and Lean binaries against both
-recorded documents, compacts inputs verbatim, builds `norn-proof-quint` once
-with `RUSTUP_TOOLCHAIN=1.100.0` (`--locked`), runs into an empty work directory,
-checks `acceptancePassed`, `staleRejected`, `10/3/3`, `10/3/2`, `10/3/3`, nine
-models and a byte-identical restored document, and writes candidates only to a
-fresh scratch `candidates/` directory (never overwriting tracked files or
-editing pins). Inspect the printed mutant witness (`input_fine_g`,
-`output_fine_g`, `loss_fine_g`), which can differ per run; update
-[driver.rs](src/obligations/quint/driver.rs) by hand if it changes, copy the
-pair into `fixtures/demo/guarantees/`, and rerun the replay test above. Check
-controls offline with `scripts/dev/test-refresh-constitution-proofs`.
+On Linux, build the driver above and the [runner](../../tools/norn-proof-runner/src/main.rs).
+Use an independently approved runner digest. Hashing the local build and
+passing its own digest only exercises the pipeline.
+
+```sh
+cargo build --locked --manifest-path tools/norn-proof-runner/Cargo.toml
+tools/norn-proof-runner/target/debug/norn-proof-runner target/debug/norn-proof-quint "$TOOL_ROOT" "$NEW_DIRECTORY" "$APPROVED_RUNNER_SHA256"
+```
+
+Choose a new directory outside the checkout. The runner retains solver reports
+under `work/` and writes the reviewed inputs' candidate pair under `candidates/`.
+Inspect the raw evidence and mutant witness before accepting either file.
+Reconcile the witness assertion in the driver with the observed trace and run
+the replay above. Never substitute a local capture for independent approval.
