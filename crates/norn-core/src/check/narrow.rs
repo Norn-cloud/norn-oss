@@ -111,14 +111,17 @@ impl<'p> Analyzer<'p> {
                 fun: UnOp::IsSome,
                 arg,
             } => {
-                if let Some(Abs::Opt { may_none, .. }) = env.values.get_mut(arg) {
-                    if truth {
-                        *may_none = false;
-                    } else if !*may_none {
-                        return false;
-                    }
+                let Some(Abs::Opt { may_none, inner }) = self.resolved_abs(*arg, env) else {
+                    return true;
+                };
+                if !truth {
+                    return *may_none;
                 }
-                true
+                let present = Abs::Opt {
+                    may_none: false,
+                    inner: inner.clone(),
+                };
+                self.apply_narrow(*arg, present, env)
             }
             Op::Bin {
                 fun: BinOp::And,
