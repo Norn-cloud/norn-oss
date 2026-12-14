@@ -116,7 +116,7 @@
       "formal/spock/backup.spock": "c9062e94b8536b6b33a60ca96a1895fce40f6fd93693a18934d870b3d4c27145",
       "crates/norn-checker/src/artifact_set/bindings.rs": "eb739f544e53f5b4b82c79cda6a3a5c2f2463c0ad33d9deaa2bc2286afff17d4",
       "crates/norn-checker/src/artifact_set/pack_instances.rs": "2461a86e3ebb72fa253ea5c7ba10d5aa389b9871346827856dbed76d2e25732b",
-      "crates/norn-checker/tests/artifact_set.rs": "a1520febb9894e8f9ba313cb5619715aa6f1b5c82aeaba4f1224265cb19d5478",
+      "crates/norn-checker/tests/artifact_set.rs": "08331f54f8bcb79ecf53a45ed0abef5c7e373befa3560f9e7f0ac8fd97bb60d1",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
       "verification/kernel-v2/replay.mjs": "92d016435b6ddbe35481741b761cb47434889a4fa0ab6d59a4e61ac21f5f7e9a",

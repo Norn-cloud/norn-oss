@@ -116,7 +116,7 @@ fn pack_pin_1_generated_graph_cycles_refuse() {
         assert_eq!(sealed.is_err(), cycle);
         if !cycle {
             let resolved = sealed.expect("resolved");
-            assert!(findings.is_empty());
+            assert_eq!(findings, Vec::<Vec<String>>::new());
             assert!(resolved.iter().any(|a| a.artifact_id == "retail.pack.leaf"));
             let mut stale = case["artifacts"][0]["patch"]["payload"]["instances"][1].clone();
             let mut blank = stale.clone();
