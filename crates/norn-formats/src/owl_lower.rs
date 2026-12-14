@@ -427,15 +427,6 @@ enum LinkArity {
 }
 
 impl LinkArity {
-    const fn from_bounds(to_one: bool, required: bool) -> Self {
-        match (to_one, required) {
-            (false, false) => Self::ManyOptional,
-            (false, true) => Self::ManyRequired,
-            (true, false) => Self::OneOptional,
-            (true, true) => Self::OneRequired,
-        }
-    }
-
     const fn flags(self) -> (bool, bool) {
         match self {
             Self::ManyOptional => (false, false),
@@ -1063,12 +1054,13 @@ fn restriction_shape(
             .join("; "),
     });
     if is_object {
-        Ok(context.link(
-            range,
-            LinkOrigin::FromRange,
-            LinkArity::from_bounds(most == Some(1), required),
-            degraded,
-        ))
+        let arity = match (most == Some(1), required) {
+            (false, false) => LinkArity::ManyOptional,
+            (false, true) => LinkArity::ManyRequired,
+            (true, false) => LinkArity::OneOptional,
+            (true, true) => LinkArity::OneRequired,
+        };
+        Ok(context.link(range, LinkOrigin::FromRange, arity, degraded))
     } else {
         Ok(Ask::Member {
             shape: Shape::Value {
