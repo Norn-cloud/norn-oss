@@ -256,10 +256,7 @@ fn collect_guarded_bindings(
     let env = v2_core_env(parsed);
     let mut guarded = BTreeSet::new();
     for guard in v2_json_array(v2_action, "preconditions") {
-        if v2_json_str(guard, "refusal")
-            .filter(|value| !value.is_empty())
-            .is_none()
-        {
+        if v2_json_str(guard, "refusal").is_none_or(str::is_empty) {
             continue;
         }
         let Some(rule) = v2_json_get(guard, "rule").and_then(decode_v3_rule) else {
