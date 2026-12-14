@@ -536,60 +536,6 @@
                     {
                       "id": 4,
                       "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "input",
-                          "property": "start_local_at"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 65536
-                      }
-                    },
-                    {
-                      "id": 5,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "text",
-                          "value": "UTC"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 3
-                      }
-                    },
-                    {
-                      "id": 6,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "text",
-                          "value": "reject"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 6
-                      }
-                    },
-                    {
-                      "id": 7,
-                      "op": {
-                        "kind": "resolve-local-timestamp",
-                        "local": 4,
-                        "policy": 6,
-                        "zone": 5
-                      },
-                      "ty": {
-                        "kind": "instant"
-                      }
-                    },
-                    {
-                      "id": 8,
-                      "op": {
                         "kind": "const",
                         "value": {
                           "kind": "text",
@@ -602,7 +548,7 @@
                       }
                     },
                     {
-                      "id": 9,
+                      "id": 5,
                       "op": {
                         "kind": "read",
                         "path": {
@@ -619,9 +565,9 @@
                       }
                     },
                     {
-                      "id": 10,
+                      "id": 6,
                       "op": {
-                        "arg": 9,
+                        "arg": 5,
                         "fun": "len",
                         "kind": "un"
                       },
@@ -632,7 +578,7 @@
                       }
                     },
                     {
-                      "id": 11,
+                      "id": 7,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -647,57 +593,23 @@
                       }
                     },
                     {
-                      "id": 12,
+                      "id": 8,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 10,
-                        "rhs": 11
+                        "lhs": 6,
+                        "rhs": 7
                       },
                       "ty": {
                         "kind": "bool"
                       }
                     },
                     {
-                      "id": 19,
+                      "id": 15,
                       "op": {
-                        "cond": 12,
+                        "cond": 8,
                         "kind": "if",
                         "otherwise": {
-                          "lets": [
-                            {
-                              "id": 17,
-                              "op": {
-                                "kind": "read",
-                                "path": {
-                                  "alias": "slice",
-                                  "hops": [
-                                    "working_window"
-                                  ],
-                                  "property": "start_local"
-                                }
-                              },
-                              "ty": {
-                                "kind": "text",
-                                "maxBytes": 65536
-                              }
-                            },
-                            {
-                              "id": 18,
-                              "op": {
-                                "count": 8,
-                                "kind": "take",
-                                "text": 17
-                              },
-                              "ty": {
-                                "kind": "text",
-                                "maxBytes": 32
-                              }
-                            }
-                          ],
-                          "result": 18
-                        },
-                        "then": {
                           "lets": [
                             {
                               "id": 13,
@@ -719,9 +631,43 @@
                             {
                               "id": 14,
                               "op": {
-                                "count": 5,
+                                "count": 8,
                                 "kind": "take",
                                 "text": 13
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 32
+                              }
+                            }
+                          ],
+                          "result": 14
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 9,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "start_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 10,
+                              "op": {
+                                "count": 5,
+                                "kind": "take",
+                                "text": 9
                               },
                               "ty": {
                                 "kind": "text",
@@ -729,7 +675,7 @@
                               }
                             },
                             {
-                              "id": 15,
+                              "id": 11,
                               "op": {
                                 "kind": "const",
                                 "value": {
@@ -743,12 +689,12 @@
                               }
                             },
                             {
-                              "id": 16,
+                              "id": 12,
                               "op": {
                                 "fun": "add",
                                 "kind": "bin",
-                                "lhs": 14,
-                                "rhs": 15
+                                "lhs": 10,
+                                "rhs": 11
                               },
                               "ty": {
                                 "kind": "text",
@@ -756,7 +702,7 @@
                               }
                             }
                           ],
-                          "result": 16
+                          "result": 12
                         }
                       },
                       "ty": {
@@ -765,16 +711,70 @@
                       }
                     },
                     {
-                      "id": 20,
+                      "id": 16,
                       "op": {
                         "fun": "add",
                         "kind": "bin",
-                        "lhs": 8,
-                        "rhs": 19
+                        "lhs": 4,
+                        "rhs": 15
                       },
                       "ty": {
                         "kind": "text",
                         "maxBytes": 43
+                      }
+                    },
+                    {
+                      "id": 17,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 18,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 19,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 16,
+                        "policy": 18,
+                        "zone": 17
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 20,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "start_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
                       }
                     },
                     {
@@ -820,6 +820,20 @@
                     {
                       "id": 24,
                       "op": {
+                        "from": 19,
+                        "kind": "seconds-between",
+                        "to": 23
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593.543950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593.543950335",
+                        "scale": 9
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
                         "kind": "const",
                         "value": {
                           "kind": "date",
@@ -831,7 +845,7 @@
                       }
                     },
                     {
-                      "id": 25,
+                      "id": 26,
                       "op": {
                         "kind": "read",
                         "path": {
@@ -844,11 +858,11 @@
                       }
                     },
                     {
-                      "id": 26,
+                      "id": 27,
                       "op": {
-                        "from": 24,
+                        "from": 25,
                         "kind": "days-between",
-                        "to": 25
+                        "to": 26
                       },
                       "ty": {
                         "hi": 3652058,
@@ -857,7 +871,7 @@
                       }
                     },
                     {
-                      "id": 27,
+                      "id": 28,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -872,12 +886,12 @@
                       }
                     },
                     {
-                      "id": 28,
+                      "id": 29,
                       "op": {
                         "fun": "mul",
                         "kind": "bin",
-                        "lhs": 26,
-                        "rhs": 27
+                        "lhs": 27,
+                        "rhs": 28
                       },
                       "ty": {
                         "hi": "9223372036854775807",
@@ -886,22 +900,11 @@
                       }
                     },
                     {
-                      "id": 29,
-                      "op": {
-                        "instant": 23,
-                        "kind": "add-seconds",
-                        "seconds": 28
-                      },
-                      "ty": {
-                        "kind": "instant"
-                      }
-                    },
-                    {
                       "id": 30,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 7,
+                        "lhs": 24,
                         "rhs": 29
                       },
                       "ty": {
@@ -1123,60 +1126,6 @@
                     {
                       "id": 12,
                       "op": {
-                        "kind": "read",
-                        "path": {
-                          "alias": "input",
-                          "property": "end_local_at"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 65536
-                      }
-                    },
-                    {
-                      "id": 13,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "text",
-                          "value": "UTC"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 3
-                      }
-                    },
-                    {
-                      "id": 14,
-                      "op": {
-                        "kind": "const",
-                        "value": {
-                          "kind": "text",
-                          "value": "reject"
-                        }
-                      },
-                      "ty": {
-                        "kind": "text",
-                        "maxBytes": 6
-                      }
-                    },
-                    {
-                      "id": 15,
-                      "op": {
-                        "kind": "resolve-local-timestamp",
-                        "local": 12,
-                        "policy": 14,
-                        "zone": 13
-                      },
-                      "ty": {
-                        "kind": "instant"
-                      }
-                    },
-                    {
-                      "id": 16,
-                      "op": {
                         "kind": "const",
                         "value": {
                           "kind": "text",
@@ -1189,7 +1138,7 @@
                       }
                     },
                     {
-                      "id": 17,
+                      "id": 13,
                       "op": {
                         "kind": "read",
                         "path": {
@@ -1206,9 +1155,9 @@
                       }
                     },
                     {
-                      "id": 18,
+                      "id": 14,
                       "op": {
-                        "arg": 17,
+                        "arg": 13,
                         "fun": "len",
                         "kind": "un"
                       },
@@ -1219,7 +1168,7 @@
                       }
                     },
                     {
-                      "id": 19,
+                      "id": 15,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -1234,57 +1183,23 @@
                       }
                     },
                     {
-                      "id": 20,
+                      "id": 16,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 18,
-                        "rhs": 19
+                        "lhs": 14,
+                        "rhs": 15
                       },
                       "ty": {
                         "kind": "bool"
                       }
                     },
                     {
-                      "id": 27,
+                      "id": 23,
                       "op": {
-                        "cond": 20,
+                        "cond": 16,
                         "kind": "if",
                         "otherwise": {
-                          "lets": [
-                            {
-                              "id": 25,
-                              "op": {
-                                "kind": "read",
-                                "path": {
-                                  "alias": "slice",
-                                  "hops": [
-                                    "working_window"
-                                  ],
-                                  "property": "end_local"
-                                }
-                              },
-                              "ty": {
-                                "kind": "text",
-                                "maxBytes": 65536
-                              }
-                            },
-                            {
-                              "id": 26,
-                              "op": {
-                                "count": 8,
-                                "kind": "take",
-                                "text": 25
-                              },
-                              "ty": {
-                                "kind": "text",
-                                "maxBytes": 32
-                              }
-                            }
-                          ],
-                          "result": 26
-                        },
-                        "then": {
                           "lets": [
                             {
                               "id": 21,
@@ -1306,9 +1221,43 @@
                             {
                               "id": 22,
                               "op": {
-                                "count": 5,
+                                "count": 8,
                                 "kind": "take",
                                 "text": 21
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 32
+                              }
+                            }
+                          ],
+                          "result": 22
+                        },
+                        "then": {
+                          "lets": [
+                            {
+                              "id": 17,
+                              "op": {
+                                "kind": "read",
+                                "path": {
+                                  "alias": "slice",
+                                  "hops": [
+                                    "working_window"
+                                  ],
+                                  "property": "end_local"
+                                }
+                              },
+                              "ty": {
+                                "kind": "text",
+                                "maxBytes": 65536
+                              }
+                            },
+                            {
+                              "id": 18,
+                              "op": {
+                                "count": 5,
+                                "kind": "take",
+                                "text": 17
                               },
                               "ty": {
                                 "kind": "text",
@@ -1316,7 +1265,7 @@
                               }
                             },
                             {
-                              "id": 23,
+                              "id": 19,
                               "op": {
                                 "kind": "const",
                                 "value": {
@@ -1330,12 +1279,12 @@
                               }
                             },
                             {
-                              "id": 24,
+                              "id": 20,
                               "op": {
                                 "fun": "add",
                                 "kind": "bin",
-                                "lhs": 22,
-                                "rhs": 23
+                                "lhs": 18,
+                                "rhs": 19
                               },
                               "ty": {
                                 "kind": "text",
@@ -1343,7 +1292,7 @@
                               }
                             }
                           ],
-                          "result": 24
+                          "result": 20
                         }
                       },
                       "ty": {
@@ -1352,16 +1301,70 @@
                       }
                     },
                     {
-                      "id": 28,
+                      "id": 24,
                       "op": {
                         "fun": "add",
                         "kind": "bin",
-                        "lhs": 16,
-                        "rhs": 27
+                        "lhs": 12,
+                        "rhs": 23
                       },
                       "ty": {
                         "kind": "text",
                         "maxBytes": 43
+                      }
+                    },
+                    {
+                      "id": 25,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "UTC"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 3
+                      }
+                    },
+                    {
+                      "id": 26,
+                      "op": {
+                        "kind": "const",
+                        "value": {
+                          "kind": "text",
+                          "value": "reject"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 6
+                      }
+                    },
+                    {
+                      "id": 27,
+                      "op": {
+                        "kind": "resolve-local-timestamp",
+                        "local": 24,
+                        "policy": 26,
+                        "zone": 25
+                      },
+                      "ty": {
+                        "kind": "instant"
+                      }
+                    },
+                    {
+                      "id": 28,
+                      "op": {
+                        "kind": "read",
+                        "path": {
+                          "alias": "input",
+                          "property": "end_local_at"
+                        }
+                      },
+                      "ty": {
+                        "kind": "text",
+                        "maxBytes": 65536
                       }
                     },
                     {
@@ -1407,6 +1410,20 @@
                     {
                       "id": 32,
                       "op": {
+                        "from": 27,
+                        "kind": "seconds-between",
+                        "to": 31
+                      },
+                      "ty": {
+                        "hi": "79228162514264337593.543950335",
+                        "kind": "decimal",
+                        "lo": "-79228162514264337593.543950335",
+                        "scale": 9
+                      }
+                    },
+                    {
+                      "id": 33,
+                      "op": {
                         "kind": "const",
                         "value": {
                           "kind": "date",
@@ -1418,7 +1435,7 @@
                       }
                     },
                     {
-                      "id": 33,
+                      "id": 34,
                       "op": {
                         "kind": "read",
                         "path": {
@@ -1431,11 +1448,11 @@
                       }
                     },
                     {
-                      "id": 34,
+                      "id": 35,
                       "op": {
-                        "from": 32,
+                        "from": 33,
                         "kind": "days-between",
-                        "to": 33
+                        "to": 34
                       },
                       "ty": {
                         "hi": 3652058,
@@ -1444,7 +1461,7 @@
                       }
                     },
                     {
-                      "id": 35,
+                      "id": 36,
                       "op": {
                         "kind": "read",
                         "path": {
@@ -1462,7 +1479,7 @@
                       }
                     },
                     {
-                      "id": 36,
+                      "id": 37,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -1477,26 +1494,26 @@
                       }
                     },
                     {
-                      "id": 37,
+                      "id": 38,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 35,
-                        "rhs": 36
+                        "lhs": 36,
+                        "rhs": 37
                       },
                       "ty": {
                         "kind": "bool"
                       }
                     },
                     {
-                      "id": 40,
+                      "id": 41,
                       "op": {
-                        "cond": 37,
+                        "cond": 38,
                         "kind": "if",
                         "otherwise": {
                           "lets": [
                             {
-                              "id": 39,
+                              "id": 40,
                               "op": {
                                 "kind": "const",
                                 "value": {
@@ -1511,12 +1528,12 @@
                               }
                             }
                           ],
-                          "result": 39
+                          "result": 40
                         },
                         "then": {
                           "lets": [
                             {
-                              "id": 38,
+                              "id": 39,
                               "op": {
                                 "kind": "const",
                                 "value": {
@@ -1531,7 +1548,7 @@
                               }
                             }
                           ],
-                          "result": 38
+                          "result": 39
                         }
                       },
                       "ty": {
@@ -1541,12 +1558,12 @@
                       }
                     },
                     {
-                      "id": 41,
+                      "id": 42,
                       "op": {
                         "fun": "add",
                         "kind": "bin",
-                        "lhs": 34,
-                        "rhs": 40
+                        "lhs": 35,
+                        "rhs": 41
                       },
                       "ty": {
                         "hi": "9223372036854775807",
@@ -1555,7 +1572,7 @@
                       }
                     },
                     {
-                      "id": 42,
+                      "id": 43,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -1570,12 +1587,12 @@
                       }
                     },
                     {
-                      "id": 43,
+                      "id": 44,
                       "op": {
                         "fun": "mul",
                         "kind": "bin",
-                        "lhs": 41,
-                        "rhs": 42
+                        "lhs": 42,
+                        "rhs": 43
                       },
                       "ty": {
                         "hi": "9223372036854775807",
@@ -1584,22 +1601,11 @@
                       }
                     },
                     {
-                      "id": 44,
-                      "op": {
-                        "instant": 31,
-                        "kind": "add-seconds",
-                        "seconds": 43
-                      },
-                      "ty": {
-                        "kind": "instant"
-                      }
-                    },
-                    {
                       "id": 45,
                       "op": {
                         "fun": "eq",
                         "kind": "bin",
-                        "lhs": 15,
+                        "lhs": 32,
                         "rhs": 44
                       },
                       "ty": {
