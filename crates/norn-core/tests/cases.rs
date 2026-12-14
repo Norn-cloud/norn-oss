@@ -237,6 +237,22 @@ fn fold_fuel_is_bounded_by_list_length_and_budget() {
     assert_eq!(n, 1);
 }
 #[test]
+fn snapshot_list_bytes_are_checked_before_evaluation() {
+    let path = crate::programs::row("items");
+    let ty = list_of(CoreType::Text { max_bytes: 65_536 }, 1000);
+    let read = Op::Read { path: path.clone() };
+    let core = admit_core(single(None, ty, read), &env(5_000_000)).unwrap();
+    assert_eq!(core.totality(), Totality::Total);
+    crate::check_property(15..=17, |n| {
+        let list = Value::List(vec![Value::Text("x".repeat(65_536)); n]);
+        let reads = BTreeMap::from([(path.clone(), list.clone())]);
+        let got = ValidatedInputs::new(&core, vec![], reads).map(|i| eval(&core, &i).unwrap().exit);
+        let too_long = ContractError::ReadValue(path.clone());
+        let expected = (n < 16).then_some(EvalExit::Value(list)).ok_or(too_long);
+        assert_eq!(got, expected);
+    });
+}
+#[test]
 fn admission_refuses_ill_formed_programs() {
     let n = crate::check_property(["illFormed", "admissionTables"], assert_conformance);
     assert_eq!(n, 2);

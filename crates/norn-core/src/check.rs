@@ -354,8 +354,15 @@ impl<'p> Analyzer<'p> {
         let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
         let mut kinds = Traps::new();
         let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
-        let abs = fit(&inferred, &binding.ty, &mut kinds)
-            .map_err(|detail| err(at, ErrorCode::Type, detail))?;
+        let abs = if matches!(binding.op, Op::Read { .. })
+            && matches!(binding.ty, CoreType::List { .. })
+            && inferred == declared
+        {
+            inferred
+        } else {
+            fit(&inferred, &binding.ty, &mut kinds)
+                .map_err(|detail| err(at, ErrorCode::Type, detail))?
+        };
         if kinds.is_empty() && matches!(binding.ty, CoreType::Int(_)) {
             self.elidable.insert(binding.id);
         }
