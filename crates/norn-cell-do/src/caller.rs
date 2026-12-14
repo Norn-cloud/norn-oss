@@ -196,7 +196,11 @@ impl CallerSlot {
     }
 
     /// Borrow the calling thread's verified principal when its subject equals `subject`.
-    pub(crate) fn with_matching<R>(&self, subject: &str, run: impl FnOnce(&Caller) -> R) -> Option<R> {
+    pub(crate) fn with_matching<R>(
+        &self,
+        subject: &str,
+        run: impl FnOnce(&Caller) -> R,
+    ) -> Option<R> {
         self.with_current(|caller| caller.filter(|c| c.subject_id == subject).map(run))
     }
 

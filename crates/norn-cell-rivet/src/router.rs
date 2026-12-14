@@ -387,7 +387,8 @@ impl Router {
         } else {
             None
         };
-        let headers = self.forward_headers(&parts.headers, target.scope.as_ref(), ticket.as_deref());
+        let headers =
+            self.forward_headers(&parts.headers, target.scope.as_ref(), ticket.as_deref());
         let forwarded = if target.query.is_empty() {
             path.clone()
         } else {
@@ -643,9 +644,7 @@ impl Router {
 
 async fn bridge_ws<S, E>(client: ClientSocket, upstream: S)
 where
-    S: futures::Stream<Item = Result<UpstreamMessage, E>>
-        + futures::Sink<UpstreamMessage>
-        + Unpin,
+    S: futures::Stream<Item = Result<UpstreamMessage, E>> + futures::Sink<UpstreamMessage> + Unpin,
 {
     let (mut to_upstream, mut from_upstream) = upstream.split();
     let (mut to_client, mut from_client) = client.split();
@@ -676,9 +675,9 @@ where
                     let _closed = to_client.send(Message::Close(frame)).await;
                     break;
                 }
-                UpstreamMessage::Ping(_)
-                | UpstreamMessage::Pong(_)
-                | UpstreamMessage::Frame(_) => continue,
+                UpstreamMessage::Ping(_) | UpstreamMessage::Pong(_) | UpstreamMessage::Frame(_) => {
+                    continue;
+                }
             };
             if to_client.send(forwarded).await.is_err() {
                 break;

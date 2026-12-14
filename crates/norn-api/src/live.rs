@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-
 use crate::{host::DevHost, refusal::Refusal};
 use norn_cell::engine::SqlEngine;
 use serde::{Deserialize, Serialize};

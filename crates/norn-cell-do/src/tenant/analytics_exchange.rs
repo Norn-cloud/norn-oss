@@ -32,9 +32,8 @@ impl<E: SqlEngine> Tenant<E> {
     ) {
         let tenant = TenantId::of_scope(&self.scope.key());
         let capabilities = EngineCapabilities::of(engine);
-        self.engine = Some(
-            crate::olap::Exchange::new(None, tenant, capabilities).with_direct(direct),
-        );
+        self.engine =
+            Some(crate::olap::Exchange::new(None, tenant, capabilities).with_direct(direct));
     }
 
     /// Re-enter with the engine's answer to the call the last request ended with.

@@ -229,7 +229,9 @@ impl DeclaredReads {
 /// Every admitted object type and the names it is: itself, its transitive
 /// supertypes, and its implemented interfaces.
 #[must_use]
-pub fn type_ancestry(model: &norn_cell::Model) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+pub fn type_ancestry(
+    model: &norn_cell::Model,
+) -> BTreeMap<String, std::collections::BTreeSet<String>> {
     let names: Vec<&str> = model
         .object_types()
         .map(|def| def.name.as_str())

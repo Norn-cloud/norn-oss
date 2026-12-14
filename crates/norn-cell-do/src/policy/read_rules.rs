@@ -114,7 +114,8 @@ impl ReadRules {
         asked: ReadCapability,
         object_type: &str,
     ) -> bool {
-        let cap_names: Vec<&'static str> = capabilities.iter().copied().map(capability_name).collect();
+        let cap_names: Vec<&'static str> =
+            capabilities.iter().copied().map(capability_name).collect();
         let asked_name = capability_name(asked);
         let decision_key: DecisionKey = (
             (subject.to_owned(), actor_kind.0, cap_names),

@@ -287,8 +287,9 @@ fn parse_body<T: for<'de> Deserialize<'de>>(
     label: &str,
 ) -> Result<T, Refusal> {
     check_body_size(body, max_bytes)?;
-    serde_json::from_str(body)
-        .map_err(|error| Refusal::invalid(format!("the body is not a valid {label} request: {error}")))
+    serde_json::from_str(body).map_err(|error| {
+        Refusal::invalid(format!("the body is not a valid {label} request: {error}"))
+    })
 }
 
 fn run_compiler(
@@ -399,8 +400,9 @@ pub(super) fn dispatch<E: SqlEngine>(
             check_body_size(request.body, max_bytes)?;
             let segment = science_op(request.path)
                 .ok_or_else(|| Refusal::invalid("missing science operation in path"))?;
-            let op = ScienceOp::parse(segment)
-                .ok_or_else(|| Refusal::invalid(format!("unknown science operation `{segment}`")))?;
+            let op = ScienceOp::parse(segment).ok_or_else(|| {
+                Refusal::invalid(format!("unknown science operation `{segment}`"))
+            })?;
             let parsed: ScienceRequest = parse_body(request.body, max_bytes, "science")?;
             document_json(&science::run_op(host, op, parsed.input)?)
         }

@@ -559,13 +559,19 @@ impl CellCore {
             .as_ref()
             .map_or(base_resolver, |resolver| resolver);
         if let Some(host) = self.tenant.serving_host()
-            && let Some(response) = self.connections.route(host, principals, &request, call.now_ms)
+            && let Some(response) = self
+                .connections
+                .route(host, principals, &request, call.now_ms)
         {
             return Reply::plain(response);
         }
         if let Some(connect) = self.connect.as_mut()
-            && let Some(routed) =
-                connect.route(self.tenant.serving_host(), principals, &request, call.now_ms)
+            && let Some(routed) = connect.route(
+                self.tenant.serving_host(),
+                principals,
+                &request,
+                call.now_ms,
+            )
         {
             return Reply {
                 status: routed.response.status,

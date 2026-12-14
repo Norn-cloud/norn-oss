@@ -23,7 +23,10 @@ struct SessionError {
 }
 
 impl SessionError {
-    fn permanent(code: impl Into<Cow<'static, str>>, message: impl Into<Cow<'static, str>>) -> Self {
+    fn permanent(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
@@ -31,7 +34,10 @@ impl SessionError {
         }
     }
 
-    fn retryable(code: impl Into<Cow<'static, str>>, message: impl Into<Cow<'static, str>>) -> Self {
+    fn retryable(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
@@ -496,9 +502,13 @@ impl SessionActor {
                 Some(&code),
                 metrics,
             );
-            return Err(SessionError::permanent(code, "CellActor refused checkpoint"));
+            return Err(SessionError::permanent(
+                code,
+                "CellActor refused checkpoint",
+            ));
         }
-        let _recorded = store::record_checkpoint(ctx.sql(), prepared.next_rev, &prepared.digest).await;
+        let _recorded =
+            store::record_checkpoint(ctx.sql(), prepared.next_rev, &prepared.digest).await;
         let compacted = store::compact_crdt_snapshot(ctx.sql(), &prepared.snapshot, prepared.seq)
             .await
             .is_ok();

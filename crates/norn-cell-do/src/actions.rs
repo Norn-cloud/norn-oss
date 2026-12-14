@@ -402,7 +402,12 @@ fn cache_digest(
         .iter()
         .filter_map(|artifact| {
             if artifact.kind() == ArtifactKind::Policy {
-                match artifact.payload.to_json_value().decode::<PolicyRoot>().ok()? {
+                match artifact
+                    .payload
+                    .to_json_value()
+                    .decode::<PolicyRoot>()
+                    .ok()?
+                {
                     PolicyRoot::Access(access) if !access.principal_catalog.is_empty() => Some((
                         artifact.artifact_id.as_str(),
                         serde_json::to_value(&access.principal_catalog).ok()?,

@@ -332,7 +332,14 @@ pub(super) fn page<E: SqlEngine>(
         })
         .transpose()?;
     let mut gates = RowGateCache::default();
-    let mut position = resume(host, access, context, (query, &plan, id), &mut start, &mut gates)?;
+    let mut position = resume(
+        host,
+        access,
+        context,
+        (query, &plan, id),
+        &mut start,
+        &mut gates,
+    )?;
     let want = query.limit.saturating_add(1);
     let mut page = Vec::with_capacity(want);
     let quarantine = quarantine_count(host, access, context, &mut start, &mut gates)?;

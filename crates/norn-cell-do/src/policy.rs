@@ -606,9 +606,12 @@ impl ReadPolicy {
             "service" => ActorKind::Service,
             _ => return None,
         };
-        let pdp =
-            self.disclosure
-                .for_caller(&self.key, &caller.subject_id, caller.actor_kind, actor_kind)?;
+        let pdp = self.disclosure.for_caller(
+            &self.key,
+            &caller.subject_id,
+            caller.actor_kind,
+            actor_kind,
+        )?;
         let principal = VerifiedPrincipal::new(
             caller.subject_id,
             actor_kind,
@@ -770,9 +773,7 @@ impl Authorizer for ReadPolicy {
             | Operation::ManageConnection(_)
             | Operation::RevokeConnectionGrant(_) => request.actor.is_some_and(|actor| {
                 self.caller
-                    .with_matching(actor, |caller| {
-                        self.table.writes_definitions(&caller.roles)
-                    })
+                    .with_matching(actor, |caller| self.table.writes_definitions(&caller.roles))
                     .unwrap_or(false)
             }),
             Operation::ProvisionCell => request
@@ -786,7 +787,9 @@ impl Authorizer for ReadPolicy {
             }),
             Operation::StartRun(_) => request.actor.is_some_and(|actor| {
                 self.caller
-                    .with_matching(actor, |caller| RUN_STARTERS.starts(self.table, &caller.roles))
+                    .with_matching(actor, |caller| {
+                        RUN_STARTERS.starts(self.table, &caller.roles)
+                    })
                     .unwrap_or(false)
             }),
             Operation::Decide { ref roles, .. } => request.actor.is_some_and(|actor| {

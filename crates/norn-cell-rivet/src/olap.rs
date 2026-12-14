@@ -441,7 +441,9 @@ mod embedded {
     impl DirectEngine for DirectEmbedded {
         fn evaluate(&self, request: &EvaluateRequest) -> EngineOutcome<EvaluateResponse> {
             let request = request.clone();
-            self.call("evaluate", move |engine| dispatch_evaluate(engine, &request))
+            self.call("evaluate", move |engine| {
+                dispatch_evaluate(engine, &request)
+            })
         }
 
         fn page(&self, request: &PageRequest) -> EngineOutcome<PageResponse> {

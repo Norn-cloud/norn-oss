@@ -120,7 +120,10 @@ impl Transport for Exchange {
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(call.clone());
         None
     }
-    fn evaluate_direct(&self, request: &EvaluateRequest) -> Option<EngineOutcome<EvaluateResponse>> {
+    fn evaluate_direct(
+        &self,
+        request: &EvaluateRequest,
+    ) -> Option<EngineOutcome<EvaluateResponse>> {
         self.run_direct(&request.tenant, |direct| direct.evaluate(request))
     }
     fn page_direct(&self, request: &PageRequest) -> Option<EngineOutcome<PageResponse>> {
@@ -232,13 +235,19 @@ impl<A: AnalyticalEngine> Transport for InProcess<A> {
             body,
         })
     }
-    fn frontier_direct(&self, request: &FrontierRequest) -> Option<EngineOutcome<FrontierResponse>> {
+    fn frontier_direct(
+        &self,
+        request: &FrontierRequest,
+    ) -> Option<EngineOutcome<FrontierResponse>> {
         Some(self.0.mirror_frontier(request))
     }
     fn sync_direct(&self, request: &SyncRequest) -> Option<EngineOutcome<FrontierResponse>> {
         Some(self.0.mirror_sync(request))
     }
-    fn evaluate_direct(&self, request: &EvaluateRequest) -> Option<EngineOutcome<EvaluateResponse>> {
+    fn evaluate_direct(
+        &self,
+        request: &EvaluateRequest,
+    ) -> Option<EngineOutcome<EvaluateResponse>> {
         Some(dispatch_evaluate(&self.0, request))
     }
     fn page_direct(&self, request: &PageRequest) -> Option<EngineOutcome<PageResponse>> {

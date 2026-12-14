@@ -35,9 +35,7 @@ use norn_api::scope::CellScope;
 use norn_cell::CellError;
 use norn_cell::engine_release;
 use rivetkit::action::Raw;
-use rivetkit::{
-    Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket,
-};
+use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
@@ -563,7 +561,10 @@ impl CellActor {
                 "live.upgrade_required",
                 "invalid",
                 "live reads are a WebSocket",
-                &format!("open a WebSocket with the {} protocol", crate::live::PROTOCOL),
+                &format!(
+                    "open a WebSocket with the {} protocol",
+                    crate::live::PROTOCOL
+                ),
                 false,
             )
             .into();

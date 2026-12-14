@@ -175,17 +175,19 @@ fn decode(value: ColumnValue) -> Result<SqlValue, CellError> {
     })
 }
 
+fn is_control_keyword(word: &str) -> bool {
+    const CONTROL: &[&str] = &["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"];
+    CONTROL
+        .iter()
+        .any(|keyword| word.eq_ignore_ascii_case(keyword))
+}
+
 /// Refuses SQL that controls a transaction: only the adapter may, as on
 /// native `SQLite` (its authorizer) and the Durable Object (the platform). Each
 /// statement's first keyword is read past comments, outside quoted text.
 fn refuse_transaction_control(sql: &str) -> Result<(), CellError> {
-    const CONTROL: &[&str] = &["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"];
     for statement in statements(sql) {
-        let word = first_keyword(statement);
-        if CONTROL
-            .iter()
-            .any(|keyword| word.eq_ignore_ascii_case(keyword))
-        {
+        if is_control_keyword(first_keyword(statement)) {
             return Err(CellError::Engine(
                 "transaction control is the adapter's".to_owned(),
             ));

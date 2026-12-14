@@ -482,15 +482,26 @@ fn scan_type<E: SqlEngine>(
             let open = reader
                 .inbox_findings_batch(&rows.iter().collect::<Vec<_>>())
                 .map_err(Refusal::host)?;
-            let held: Vec<_> = rows.into_iter().zip(open).filter(|(_, o)| !o.is_empty()).collect();
+            let held: Vec<_> = rows
+                .into_iter()
+                .zip(open)
+                .filter(|(_, o)| !o.is_empty())
+                .collect();
             let sources = reader
-                .run_question_sources_batch(MAIN_WORLD, &held.iter().map(|(r, _)| r).collect::<Vec<_>>())
+                .run_question_sources_batch(
+                    MAIN_WORLD,
+                    &held.iter().map(|(r, _)| r).collect::<Vec<_>>(),
+                )
                 .map_err(Refusal::host)?;
             let batch = held
                 .into_iter()
                 .zip(sources)
                 .map(|((row, open), sources)| {
-                    Ok((row, sources, gate_findings(reader, open).map_err(Refusal::host)?))
+                    Ok((
+                        row,
+                        sources,
+                        gate_findings(reader, open).map_err(Refusal::host)?,
+                    ))
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?;
             Ok(((batch, scanned), last, done))

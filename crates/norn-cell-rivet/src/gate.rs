@@ -301,18 +301,16 @@ impl Gate {
             refresh(keys, &tokens.http, &tokens.jwks_url).await;
         }
         if let Some(principal) = keys.principal_with(token, scope, now_secs) {
-            let ticket = mint_ticket.then(|| {
-                issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile)
-            });
+            let ticket = mint_ticket
+                .then(|| issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile));
             return (Admission::Admit, ticket);
         }
         if keys.take_unknown_kid_with(now_secs)
             && refresh(keys, &tokens.http, &tokens.jwks_url).await
             && let Some(principal) = keys.principal_with(token, scope, now_secs)
         {
-            let ticket = mint_ticket.then(|| {
-                issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile)
-            });
+            let ticket = mint_ticket
+                .then(|| issue_ticket(principal, scope, raw_auth, &tokens.issuer, tokens.profile));
             return (Admission::Admit, ticket);
         }
         tracing::debug!(

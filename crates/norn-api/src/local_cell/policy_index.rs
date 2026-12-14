@@ -166,16 +166,16 @@ pub(super) fn index_governed(
         let Some(access_ref) = &action.access else {
             continue;
         };
-        let rules = policies.get(access_ref.artifact_id.as_str()).map_or_else(
-            Vec::new,
-            |policy_rules| {
-                policy_rules
-                    .iter()
-                    .filter(|rule| rule.actions.iter().any(|id| id == &action.action_id))
-                    .cloned()
-                    .collect()
-            },
-        );
+        let rules =
+            policies
+                .get(access_ref.artifact_id.as_str())
+                .map_or_else(Vec::new, |policy_rules| {
+                    policy_rules
+                        .iter()
+                        .filter(|rule| rule.actions.iter().any(|id| id == &action.action_id))
+                        .cloned()
+                        .collect()
+                });
         governed.insert(action.action_id.clone(), rules);
     }
     governed

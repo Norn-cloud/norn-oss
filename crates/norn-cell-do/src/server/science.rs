@@ -19,9 +19,7 @@ use norn_projections::data_science::{
     run_bitemporal_tournament,
 };
 use norn_projections::lifecycle::declared_lifecycle_diagrams;
-use norn_projections::lineage::{
-    LineageNodeKind, explain, explain_latest, project_views,
-};
+use norn_projections::lineage::{LineageNodeKind, explain, explain_latest, project_views};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -41,7 +39,11 @@ fn science_refusal(code: &'static str, detail: impl std::fmt::Display) -> Refusa
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "BitemporalSeriesPoint", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "BitemporalSeriesPoint",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct SeriesPointDef {
     #[serde(alias = "effective_time")]
     effective_time: i64,
@@ -53,7 +55,11 @@ struct SeriesPointDef {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "TournamentConfig", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "TournamentConfig",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct TournamentConfigDef {
     #[serde(default = "default_one")]
     horizon: usize,
@@ -70,7 +76,11 @@ struct TournamentConfigDef {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "CensoredObservation", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "CensoredObservation",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct CensoredObsDef {
     id: String,
     duration: f64,
@@ -83,7 +93,11 @@ struct CensoredObsDef {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "LifecycleDurationRecord", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "LifecycleDurationRecord",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct LifecycleDurationDef {
     #[serde(alias = "entity_id")]
     entity_id: String,
@@ -96,7 +110,11 @@ struct LifecycleDurationDef {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "ObservationBoundsSpec", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "ObservationBoundsSpec",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct BoundsSpecDef {
     #[serde(alias = "entity_type")]
     entity_type: String,
@@ -111,7 +129,11 @@ struct BoundsSpecDef {
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "ExperimentAuditSpec", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    remote = "ExperimentAuditSpec",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 struct ExperimentAuditDef {
     #[serde(alias = "experiment_id")]
     experiment_id: String,
@@ -298,7 +320,11 @@ fn run_forecast(input: Value) -> Result<Value, Refusal> {
 struct SurvivalOpInput {
     #[serde(default, deserialize_with = "censored_obs::vec")]
     observations: Vec<CensoredObservation>,
-    #[serde(default, alias = "lifecycle_records", deserialize_with = "lifecycle_dur::vec")]
+    #[serde(
+        default,
+        alias = "lifecycle_records",
+        deserialize_with = "lifecycle_dur::vec"
+    )]
     lifecycle_records: Vec<LifecycleDurationRecord>,
     #[serde(default = "default_confidence", alias = "confidence_level")]
     confidence_level: f64,
@@ -501,7 +527,11 @@ struct AuditInputDef {
     training_knowledge_times: Vec<i64>,
     #[serde(default, alias = "right_censored_count")]
     right_censored_count: usize,
-    #[serde(default, alias = "observation_bounds", deserialize_with = "bounds_spec::opt")]
+    #[serde(
+        default,
+        alias = "observation_bounds",
+        deserialize_with = "bounds_spec::opt"
+    )]
     observation_bounds: Option<ObservationBoundsSpec>,
     #[serde(default, alias = "uses_survival_model")]
     uses_survival_model: bool,

@@ -92,7 +92,10 @@ pub trait Transport: Send + Sync {
     /// Perform `call` now, or `None` when the host must perform it and re-enter.
     fn call(&self, call: &EngineCall) -> Option<EngineAnswer>;
     /// Direct in-process mirror frontier read avoiding JSON encode/decode.
-    fn frontier_direct(&self, _request: &FrontierRequest) -> Option<EngineOutcome<FrontierResponse>> {
+    fn frontier_direct(
+        &self,
+        _request: &FrontierRequest,
+    ) -> Option<EngineOutcome<FrontierResponse>> {
         None
     }
     /// Direct in-process mirror sync batch avoiding JSON encode/decode.
@@ -121,9 +124,7 @@ pub trait Transport: Send + Sync {
 }
 
 mod mirror_consumer;
-use mirror_consumer::{
-    engine_failure, engine_page, engine_profile, refused_code, try_direct,
-};
+use mirror_consumer::{engine_failure, engine_page, engine_profile, refused_code, try_direct};
 pub use mirror_consumer::{mirror_batch, mirror_head};
 
 mod answer_gate;
