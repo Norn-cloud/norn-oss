@@ -97,33 +97,6 @@ struct ToolEnv {
     path_env: OsString,
 }
 
-struct FreshDir(PathBuf);
-
-impl FreshDir {
-    fn create() -> SolverResult<Self> {
-        let base = std::env::temp_dir();
-        for _ in 0..64_u8 {
-            let candidate = base.join(format!("norn-proof-veil-{}", unique_suffix()));
-            match fs::create_dir(&candidate) {
-                Ok(()) => return Ok(Self(candidate)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(Box::new(err)),
-            }
-        }
-        Err("could not allocate a fresh solver working directory".into())
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for FreshDir {
-    fn drop(&mut self) {
-        if let Err(_err) = fs::remove_dir_all(&self.0) {}
-    }
-}
-
 struct TempFileGuard {
     path: PathBuf,
     keep: bool,
@@ -170,14 +143,16 @@ pub fn execute(
     let tool_env = validate_tool_env(tools)?;
     verify_model_digest(&resolved.model_abs, &spec.model_sha, "before")?;
 
-    let run_dir = FreshDir::create()?;
-    let exit_code = run_quint_under_timeout(&spec, &resolved.model_abs, &tool_env, run_dir.path())?;
+    let run_dir = resolved.result_abs.with_extension("raw");
+    fs::create_dir(&run_dir)?;
+    let exit_code = run_quint_under_timeout(&spec, &resolved.model_abs, &tool_env, &run_dir)?;
+    fs::write(run_dir.join("exit-code"), exit_code.to_string())?;
     check_timeout_exit_code(exit_code)?;
 
     verify_model_digest(&resolved.model_abs, &spec.model_sha, "after")?;
 
-    let raw_report = read_regular_json(&run_dir.path().join(REPORT_FILE))?;
-    let raw_itf = read_optional_regular_json(&run_dir.path().join(TRACE_FILE))?;
+    let raw_report = read_regular_json(&run_dir.join(REPORT_FILE))?;
+    let raw_itf = read_optional_regular_json(&run_dir.join(TRACE_FILE))?;
 
     let bound_report = build_bound_report(&spec, exit_code, &raw_report, raw_itf.as_ref())?;
     let runtime_paths = collect_runtime_paths(
@@ -187,7 +162,7 @@ pub fn execute(
         &resolved.result_abs,
         tools,
         &tool_env.tools_abs,
-        run_dir.path(),
+        &run_dir,
     );
     let report_bytes = serialize_checked_report(&bound_report, &runtime_paths)?;
     let report_sha = sha256_hex(&report_bytes);
@@ -306,23 +281,8 @@ fn unique_suffix() -> String {
     format!("{pid}-{nanos}-{seq}")
 }
 
-fn hex_nibble(nibble: u8) -> char {
-    match nibble {
-        0..=9 => char::from(b'0'.saturating_add(nibble)),
-        10..=15 => char::from(b'a'.saturating_add(nibble.saturating_sub(10))),
-        _ => '0',
-    }
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let raw: &[u8] = &digest;
-    let mut out = String::with_capacity(64);
-    for &byte in raw {
-        out.push(hex_nibble(byte >> 4));
-        out.push(hex_nibble(byte & 0x0f));
-    }
-    out
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn is_sha256_hex(value: &str) -> bool {
