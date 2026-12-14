@@ -263,8 +263,10 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             param(
                 "definitions",
                 ParamKind::Text,
-                "Candidate artifact JSON array, pack bundle, dir, or .ts source.",
+                "Artifact JSON array, pack bundle, dir, or .ts source. Pair org and env for standalone TS inputs, including bases.",
             ),
+            ORG,
+            ENV,
             param(
                 "base",
                 ParamKind::TextList,

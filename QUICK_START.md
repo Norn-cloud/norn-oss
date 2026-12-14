@@ -93,7 +93,7 @@ For embedded execution, use `norn-cell::SqliteCell` via `norn-kernel::CellHost` 
 
 # Pack workflows and local cells
 
-Use `--foundation` (or `--base std`) on `norn check`, `norn test`, `norn explain`, `norn dev`, and `norn serve` to load all canonical foundation packs plus `privacy` markings. Copy and merge upstream packs in a `norn.json` project with `norn add <pack> --from <repo>` and `norn pack diff|update <pack>` (see [registry](registry/README.md) and [packs](packs/README.md)).
+Load foundation packs and `privacy` markings with `--base std` on `norn serve`. The `check`, `test`, `explain` and `dev` commands also accept `--foundation`. In a `norn.json` project, use `norn add <pack> --from <repo>` and `norn pack diff|update <pack>` (see [registry](registry/README.md) and [packs](packs/README.md)).
 
 For local execution:
 - Native `norn dev --source <path> --org <org> --env <env> [--foundation]` runs a loopback HTTP cell (auth via `NORN_DEV_TOKEN` or ephemeral token); `norn serve` adds durable WAL storage, probes, and operator auth.

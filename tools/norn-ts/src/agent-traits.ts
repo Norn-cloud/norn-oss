@@ -33,7 +33,7 @@ const AGENT_TRAITS: ReadonlyArray<AgentTrait> = [
     rule: "Translations are checked data: definition `label` fields, `@norn/authoring` `Norn.labels`, or `@norn/authoring/v2` `Norn.lexicon(...)` synced with `norn i18n`, so `requiredLocales` and review are enforced.",
     do: [
       "Put `label`, `localizedDescription`, `propertyLabels` and `valueLabels` on the `domain.type` or `Norn.type` they name.",
-      "Collect shared strings in `Norn.labels({ id, title, version, requiredLocales, types, actions })` (`@norn/authoring`) or `Norn.lexicon(...)` (`@norn/authoring/v2`); a reused label is a module-level `const` typed `Norn.LocaleText`.",
+      "Collect shared strings in `Norn.labels({ id, title, version, requiredLocales, types, actions })` (`@norn/authoring`) or `Norn.lexicon(...)` (`@norn/authoring/v2`). For shared label constants, use `Norn.LocaleText` in v1 or `import type { LocaleText } from \"@norn/authoring/v2\"` in v2.",
       "List machine-proposed locales in `needsReview` until a person has read them; a required locale with no label reports `labels.lint.missing_label`.",
     ],
     avoid: [

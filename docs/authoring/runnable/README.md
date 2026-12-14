@@ -4,14 +4,19 @@ This path checks that `norn-ts` (WASM checker) and native `norn` admit the same 
 with an identical canonical receipt digest. For day-to-day local authoring, prefer
 `norn check --source` directly (see [QUICK_START.md](../../../QUICK_START.md)).
 
-Build `norn` (`cargo build --locked -p norn-cli`), the checker WASM
-(`bun crates/norn-checker-wasm/scripts/build-pkg.ts`), and install `tools/norn-ts`
-(`bun install --frozen-lockfile`) using the pinned toolchain in
-[QUICK_START.md](../../../QUICK_START.md) (Rust 1.100.0, Bun 1.4.5, `wasm-bindgen-cli` 0.2.129).
+Use the [pinned toolchain](../../../QUICK_START.md) (Rust 1.100.0, Bun 1.4.5,
+`wasm-bindgen-cli` 0.2.129). From the repository root, run
 
-Set `NORN_BIN` to the absolute path of `target/debug/norn`, `NORN_CHECKER_WASM_PKG` to
-the absolute path of `target/norn-checker-wasm/pkg` (following `CARGO_TARGET_DIR` if set),
-and `NORN_DOC_TMP` to an empty temporary directory you own. From the repository root, run
+```bash
+(cd tools/norn-ts && bun install --frozen-lockfile)
+cargo build --locked -p norn-cli
+bun crates/norn-checker-wasm/scripts/build-pkg.ts
+target_dir=$(cd "${CARGO_TARGET_DIR:-target}" && pwd)
+export NORN_BIN="$target_dir/debug/norn"
+export NORN_CHECKER_WASM_PKG="$target_dir/norn-checker-wasm/pkg"
+```
+
+Set `NORN_DOC_TMP` to an empty temporary directory you own. From the repository root, run
 the four commands in [`runnable-docs.test.ts`](../../../tools/norn-ts/test/runnable-docs.test.ts).
 
 The [Task source](../../../tools/norn-ts/fixtures/quickstart/task.ts) imports `Schema`

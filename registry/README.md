@@ -1,9 +1,8 @@
 # Ontology registry
 
 [catalog.json](catalog.json) lists packs by ID, kind, path, dependencies, and
-profile pin. Both pack paths and projection evidence paths are relative to the
-repository root. Each optional `artifacts` path is relative to its pack. Packs
-without that field use their existing registry layout.
+profile pin. Pack and projection evidence paths are repository-relative.
+Optional `artifacts` paths are pack-relative.
 
 | Kind | Purpose | Packs |
 | --- | --- | --- |
@@ -30,10 +29,11 @@ terms.
 | [business-work-hr](packs/business-work-hr) | Work, time, approvals, and payroll | business-party-org |
 | [business-xpa](packs/business-xpa) | Provenanced market observations and planning questions | business-work-hr (transitively business-party-org) |
 
-The Git distribution uses [norn-packs.json](norn-packs.json) and `packs/` at its
-root. From a project, run `norn add business-accounting --from /path/to/pack-distribution`
-(add each dependency separately) and track later upstream updates with
-`norn pack diff` and `norn pack update`. Once copied, compile `src` for your
+From a project, add dependencies separately, then run
+`norn add business-accounting --from /path/to/pack-distribution`
+(see [norn-packs.json](norn-packs.json)). Review upstream changes with
+`norn pack diff business-accounting` and apply them with
+`norn pack update business-accounting`. Compile `src` for your
 project's org and env. Committed `compiled/artifacts.json` arrays use each pack's
 demo scope and the same envelopes accepted by `norn check` and `norn test`.
 
@@ -42,8 +42,8 @@ demo scope and the same envelopes accepted by `norn check` and `norn test`.
 Run from the repository root with `norn`. `--foundation` (or `--base std`) loads
 all canonical foundation packs (`core`, `quantity-units`, `rea`, `org`, `place`,
 `time`, `data`, `goals`, `governance`, `agreements`, `canon`, `analytics`,
-`sources`) plus `privacy` markings. Governed or sensitive reads without an
-explicit `norn.read` policy are always refused during shared admission.
+`sources`) plus `privacy` markings. Governed or sensitive types need
+`norn.read` or `norn.read.slice` coverage. Slice access alone grants no direct reads.
 
 ```bash
 pack=business-accounting
