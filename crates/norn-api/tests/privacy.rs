@@ -9,7 +9,7 @@
 )]
 use super::governed::GovernedCommit as _;
 use super::hosted_read::Mapping;
-use crate::cell_fixture::{retained as retained_input, writes};
+use crate::cell_fixture::{dev_host, put_row as put, retained as retained_input, writes};
 use hegel::generators as gs;
 use norn_api::analytics_routes::{
     EngineAnswer, EngineCall, ExportQuery, Transport, export_objects,
@@ -19,9 +19,7 @@ use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
 use norn_api::object_review::get_object_history;
 use norn_api::object_routes::{get_object_query, get_queried_object};
-use norn_api::privacy::{
-    DisclosedObjectHistory, DisclosedObjectQueryPage, NornRevealRequest, NornRevealed, reveal,
-};
+use norn_api::privacy::{DisclosedObjectHistory, NornRevealRequest, reveal};
 use norn_api::privacy_guard::{NornGuardRef, NornGuardRequest, NornGuarded, guard};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery as Sq};
@@ -40,7 +38,6 @@ const CUST_PROPS: &str = r#"[{"id":"name","type":{"kind":"text"}},{"id":"email",
 type Host = DevHost<NativeEngine>;
 type Fixture = (Host, tempfile::TempDir);
 type Opt<'a> = Option<&'a [u8]>;
-type RevRes = Result<NornRevealed, Refusal>;
 
 fn j(s: &str) -> Json {
     serde_json::from_str(s).unwrap()
@@ -59,11 +56,6 @@ fn scope(org: &str) -> Sq {
 fn open_store(dir: &tempfile::TempDir, model: Model) -> HostStore {
     let opts = norn_cell::StoreOptions::default();
     HostStore::open(&dir.path().join("cell.sqlite"), model, opts).unwrap()
-}
-
-fn open_host(store: HostStore, at: CellScope, secret: Opt<'_>) -> Host {
-    let h = DevHost::from_store(store, at, |c| c.payload.clone()).unwrap();
-    h.with_authorizer(Policy).with_pseudonym_secret(secret)
 }
 
 fn fixture(
@@ -110,16 +102,8 @@ fn fixture(
         store.commit(&batch).unwrap();
     }
     drop(store);
-    (open_host(open_store(&dir, model), at, sec), dir)
-}
-
-fn put<const N: usize>(ty: &str, id: &str, fields: [(&str, V); N]) -> FactWriteRow {
-    let values = fields.into_iter().map(|(k, v)| (k.into(), v)).collect();
-    FactWriteRow::Put {
-        object_type: ty.into(),
-        key: id.into(),
-        values,
-    }
+    let host = dev_host(open_store(&dir, model), at, Policy).with_pseudonym_secret(sec);
+    (host, dir)
 }
 
 fn put_one(ty: &str, id: &str, field: &str, value: &str) -> FactWriteRow {
@@ -164,33 +148,12 @@ fn host_with(org: &str, mask: &Json, sec: Opt<'_>, later: &[Vec<FactWriteRow>]) 
 }
 
 fn read(cell: &Host, at: &Sq, actor: &str, ty: &str, id: &str) -> Json {
-    wire(&get_queried_object(cell, at, Some(actor), ty, id, &Mapping).unwrap())
-}
-
-fn wire(value: &impl serde::Serialize) -> Json {
-    serde_json::to_value(value).unwrap()
+    serde_json::to_value(get_queried_object(cell, at, Some(actor), ty, id, &Mapping).unwrap())
+        .unwrap()
 }
 
 fn serialized(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap()
-}
-
-fn reveal_for(c: &Host, at: &Sq, w: &str, tgt: (&str, &str, &str), why: &str, k: &str) -> RevRes {
-    let (ty, id, prop) = tgt;
-    let req = NornRevealRequest {
-        property: prop.into(),
-        purpose: Some(why.into()),
-        idempotency_key: k.into(),
-    };
-    reveal(c, at, Some(w), (ty, id), &req, &Mapping)
-}
-
-fn page(c: &Host, at: &Sq, w: &str, ty: &str, f: Option<Json>) -> DisclosedObjectQueryPage {
-    let p = ObjectQueryParams {
-        filter: f.map(|v| v.to_string()),
-        ..ObjectQueryParams::default()
-    };
-    get_object_query(c, at, Some(w), ty, &p, &Mapping).unwrap()
 }
 
 fn pseudonym() -> Json {
@@ -227,8 +190,14 @@ fn pseudonyms_are_equal_exactly_when_the_withheld_values_are(tc: hegel::TestCase
         }
     }
     let count = |value: &Json| {
-        let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
-        page(&cell, &at, "viewer", TYPE, Some(filter))
+        let p = ObjectQueryParams {
+            filter: Some(
+                json!({"all": [{"property": "email", "op": "eq", "value": value}]}).to_string(),
+            ),
+            ..ObjectQueryParams::default()
+        };
+        get_object_query(&cell, &at, Some("viewer"), TYPE, &p, &Mapping)
+            .unwrap()
             .total
             .unwrap()
             .count
@@ -263,8 +232,12 @@ fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
             Unmarked => ("auditor", "c1", "name", ""),
         };
         let before = cell.verified_head().unwrap();
-        let tgt = (TYPE, id, prop);
-        let out = reveal_for(&cell, &at, actor, tgt, "refund dispute #12", "k1");
+        let req = NornRevealRequest {
+            property: prop.into(),
+            purpose: Some("refund dispute #12".into()),
+            idempotency_key: "k1".into(),
+        };
+        let out = reveal(&cell, &at, Some(actor), (TYPE, id), &req, &Mapping);
         let after = cell.verified_head().unwrap();
         match (attempt, committed) {
             (Viewer, _) => assert_eq!(out.unwrap_err().status, http::StatusCode::FORBIDDEN),
@@ -318,25 +291,6 @@ fn reveal_sequences_bind_the_first_allowed_request() {
     .run();
 }
 
-fn raw_store(dir: &tempfile::TempDir) -> NativeEngine {
-    let opts = norn_cell::StoreOptions::default();
-    NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap()
-}
-
-fn prompt(c: &Host, at: &Sq, w: &str, s: &str, ctx: &[&str], why: &str, k: &str) -> NornGuarded {
-    let to_ref = |id: &&str| NornGuardRef {
-        object_type: TYPE.into(),
-        id: (*id).into(),
-    };
-    let req = NornGuardRequest {
-        text: s.into(),
-        context: ctx.iter().map(to_ref).collect(),
-        purpose: Some(why.into()),
-        idempotency_key: k.into(),
-    };
-    guard(c, at, Some(w), &req, &Mapping).unwrap()
-}
-
 fn excludes(text: &str, secrets: &[&str]) {
     for secret in secrets {
         assert!(!text.contains(secret), "{secret} in {text}");
@@ -345,7 +299,17 @@ fn excludes(text: &str, secrets: &[&str]) {
 
 fn guarded_in(writes: Vec<FactWriteRow>, actor: &str, text: &str, ids: &[&str]) -> NornGuarded {
     let (cell, _dir) = host_with(ORG, &pseudonym(), Some(&SECRET), &[writes]);
-    prompt(&cell, &scope(ORG), actor, text, ids, "probe", "probe")
+    let to_ref = |id: &&str| NornGuardRef {
+        object_type: TYPE.into(),
+        id: (*id).into(),
+    };
+    let req = NornGuardRequest {
+        text: text.into(),
+        context: ids.iter().map(to_ref).collect(),
+        purpose: Some("probe".into()),
+        idempotency_key: "probe".into(),
+    };
+    guard(&cell, &scope(ORG), Some(actor), &req, &Mapping).unwrap()
 }
 
 fn shown(g: &NornGuarded) -> (&str, String, &[String]) {
@@ -405,13 +369,6 @@ fn a_hidden_context_field_reads_the_same_null_or_populated() {
     .run();
 }
 
-fn unmarked_types() -> [Json; 2] {
-    [
-        json!({"name": ITEM, "properties": [{"id": "name", "type": {"kind": "text"}}]}),
-        json!({"name": RUN, "properties": [{"id": "detail", "type": {"kind": "text"}}]}),
-    ]
-}
-
 struct Hooked {
     inner: NativeEngine,
     hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -464,7 +421,11 @@ impl Transport for Recording {
 fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel::TestCase) {
     let concurrent = tc.draw(gs::booleans());
     let dir = tempfile::tempdir().unwrap();
-    let types = unmarked_types().map(from_v);
+    let types = [
+        json!({"name": ITEM, "properties": [{"id": "name", "type": {"kind": "text"}}]}),
+        json!({"name": RUN, "properties": [{"id": "detail", "type": {"kind": "text"}}]}),
+    ]
+    .map(from_v);
     let model = Model::from_definitions(&types, &[]).unwrap();
     let lathe = put_one(ITEM, "i1", "name", "Lathe");
     let init = writes(physical(ORG).key(), 2, vec![lathe]);
@@ -486,13 +447,17 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel:
             .unwrap();
     };
     let hook = concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
+    let inner = NativeEngine::open(
+        &dir.path().join("cell.sqlite"),
+        norn_cell::StoreOptions::default(),
+    )
+    .unwrap();
     let engine = Hooked {
-        inner: raw_store(&dir),
+        inner,
         hook: std::sync::Mutex::new(hook),
     };
     let store = HostStore::from_engine(engine, model).unwrap();
-    let host = DevHost::from_store(store, physical(ORG), |c| c.payload.clone()).unwrap();
-    let host = host.with_authorizer(Policy);
+    let host = dev_host(store, physical(ORG), Policy);
     let transport = Recording::default();
     let outcome = export_objects(&host, &query, Some("viewer"), RUN, &Mapping, &transport);
     assert_eq!(transport.0.into_inner().unwrap().is_empty(), concurrent);
@@ -503,10 +468,6 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision(tc: hegel:
 
 fn history(host: &Host, ty: &str, id: &str) -> DisclosedObjectHistory {
     get_object_history(host, &scope(ORG), Some("viewer"), ty, id, &Mapping).unwrap()
-}
-
-fn history_versions(h: &DisclosedObjectHistory) -> Vec<u64> {
-    h.versions.iter().map(|v| v.version).collect()
 }
 
 #[hegel::test(crate::hegel_cases(6))]
@@ -530,7 +491,10 @@ fn history_collapses_exactly_the_writes_that_change_only_withheld_values(tc: heg
     assert!(!observed.truncated);
     excludes(&serialized(&observed), &["example.com"]);
     match change_at {
-        Some(at) => assert_eq!(history_versions(&observed), [at.saturating_add(2), 1]),
+        Some(at) => {
+            let versions: Vec<u64> = observed.versions.iter().map(|v| v.version).collect();
+            assert_eq!(versions, [at.saturating_add(2), 1]);
+        }
         None => assert_eq!(serialized(&observed), baseline),
     }
 }

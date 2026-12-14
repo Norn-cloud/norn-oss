@@ -11,23 +11,20 @@ mod tests {
     use hegel::generators as gs;
     use std::{collections::BTreeMap, sync::OnceLock};
 
-    use super::super::hosted_read::Mapping;
-    use super::super::rest::{self, admit_and_model, rest_catalog, root};
-    use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
+    use super::super::hosted_read::{Mapping, ReadPolicy};
+    use super::super::rest::{self, T0, admit_and_model, mapping_input, rest_catalog, root};
     use norn_api::cell_definitions::plan_definitions;
     use norn_api::definition_routes::DefinitionKinds;
     use norn_api::host::DevHost;
     use norn_api::kernel_set::{AdmittedSet, admit_kernel_set_json};
     use norn_api::object_links::{ObjectLinkParams, get_object_links};
-    use norn_api::provision::{TrustedBase, admit_submission};
+    use norn_api::provision::{TrustedBase, admit_submission, install_input};
     use norn_api::pull::{Limits, Method, Paging, Pull, PullProfile, observation};
-    use norn_api::refusal::Refusal;
     use norn_api::scope::CellScope;
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::MappingOutcome::{Landed, Quarantined};
     use norn_cell::engine::NativeEngine;
-    use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{HostStore, InstalledDefinitionInput, MappingOutcome, Model};
+    use norn_cell::{InstalledDefinitionInput, MappingOutcome, Model};
     use norn_ir::feed::FeedMode::{FullSnapshot, Patch};
     use norn_ir::feed::VersionKind::{Lexicographical as Lex, Uint64};
     use norn_ir::feed::{
@@ -38,20 +35,8 @@ mod tests {
 
     type Host = DevHost<NativeEngine>;
 
-    const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
-    const T0: u64 = 1_794_484_800_000;
     const WLB: &str = "Warehouse Lot Balance";
     const SOURCES_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
-
-    struct AllowAll;
-    impl Authorizer for AllowAll {
-        fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-            Ok(())
-        }
-        fn read(&self, _: &ReadRequest<'_>) -> Result<(), Refusal> {
-            Ok(())
-        }
-    }
 
     use crate::cell_fixture::demo_query as scope_query;
     fn holding_links(host: &Host, key: &str, role: &str) -> Vec<String> {
@@ -133,15 +118,6 @@ mod tests {
         }
         profile
     }
-    fn mapping_input(dataset: &str) -> MappingInput {
-        MappingInput {
-            mapping: "erpnext.rest.mapping".into(),
-            dataset: dataset.into(),
-            connector_instance: "sandbox".into(),
-            partition: dataset.into(),
-            recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-        }
-    }
     fn seed_erpnext_datasets(host: &Host) {
         let full_profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
@@ -192,7 +168,7 @@ mod tests {
             .get_or_init(|| admit_and_model(&erpnext_patch_artifacts()).expect("patch catalog"));
         let host = rest::installed_host(model.clone(), input.clone(), rest::cell_scope())
             .expect("host")
-            .with_authorizer(AllowAll);
+            .with_authorizer(ReadPolicy(|_| true));
         seed_erpnext_datasets(&host);
         let key = "demo/holding/owner/north/gold";
         let read = || {
@@ -354,23 +330,10 @@ mod tests {
     }
 
     fn install_admitted(admitted: AdmittedSet, scope: &CellScope) -> Host {
-        let input = InstalledDefinitionInput {
-            canonical_set: admitted.canonical_set,
-            registry: vec![],
-            receipt_sha256: admitted.receipt_sha256,
-            admission_receipt: Some(admitted.receipt),
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: None,
-        };
-        let mut store = HostStore::open_in_memory(admitted.model.clone()).expect("store");
-        store
-            .install_definitions(admitted.model, input, Some(0), &scope.key())
-            .expect("install");
-        DevHost::from_store(store, scope.clone(), |_| BTreeMap::new())
+        let input = install_input(&admitted, 1);
+        rest::installed_host(admitted.model, input, scope.clone())
             .expect("host")
-            .with_authorizer(AllowAll)
+            .with_authorizer(ReadPolicy(|_| true))
     }
 
     fn assert_first_pull_url_contains(host: &Host, scope: &CellScope, needle: &str) {

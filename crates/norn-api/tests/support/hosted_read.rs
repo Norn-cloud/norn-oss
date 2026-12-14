@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use norn_api::authz::ReadCapability;
+use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::object_routes::ObjectAccess;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
@@ -9,6 +9,20 @@ use norn_kernel::authz::{
     AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, UnboundProfile,
     VerifiedPrincipal,
 };
+
+pub(crate) struct ReadPolicy(pub(crate) fn(&ReadRequest<'_>) -> bool);
+impl Authorizer for ReadPolicy {
+    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+        if (self.0)(request) {
+            Ok(())
+        } else {
+            Err(Refusal::invalid("private policy diagnostic"))
+        }
+    }
+}
 
 pub(crate) struct Mapping;
 

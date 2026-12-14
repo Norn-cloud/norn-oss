@@ -13,6 +13,9 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::error::Error;
+#[cfg(feature = "scenario-harness")]
+#[path = "evidence_tests.rs"]
+mod evidence_tests;
 #[cfg(kernel_trace)]
 use std::sync::Arc;
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -96,18 +99,26 @@ fn scope_query() -> ScopeQuery {
         environment_id: Some(cell.environment_id),
     }
 }
-fn open_cell(documents: &[Value]) -> TestResult<LocalCell> {
+fn open_cell_at(path: Option<&std::path::Path>, documents: &[Value]) -> TestResult<LocalCell> {
     let raw = |d: &Value| RawValue::from_string(d.to_string());
     let app_artifacts = documents.iter().map(raw).collect::<Result<Vec<_>, _>>()?;
     let packs = LocalCellPacks {
         base_artifacts: &[],
         app_artifacts: &app_artifacts,
     };
-    Ok(LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).map_err(rerr)?)
+    let opened = match path {
+        Some(db) => LocalCell::open_file(db, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs),
+        None => LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs),
+    };
+    Ok(opened.map_err(rerr)?)
 }
-fn roles_in(mask: u8) -> Vec<&'static str> {
-    ["member", "manager", "viewer", "admin", "auditor"]
-        .into_iter()
+fn open_cell(documents: &[Value]) -> TestResult<LocalCell> {
+    open_cell_at(None, documents)
+}
+fn roles_in(mask: u8, names: &[&'static str]) -> Vec<&'static str> {
+    names
+        .iter()
+        .copied()
         .zip(0_u32..)
         .filter(|&(_, bit)| mask.checked_shr(bit).is_some_and(|m| m & 1 == 1))
         .map(|(role, _)| role)
@@ -115,8 +126,9 @@ fn roles_in(mask: u8) -> Vec<&'static str> {
 }
 #[hegel::test(crate::hegel_cases(12))]
 fn declared_object_reads_match_the_role_and_resource_grant_model(tc: hegel::TestCase) {
-    let granted = roles_in(tc.draw(crate::ints::<u8>(1, 31)));
-    let held = roles_in(tc.draw(crate::ints::<u8>(0, 31)));
+    let all = ["member", "manager", "viewer", "admin", "auditor"];
+    let granted = roles_in(tc.draw(crate::ints::<u8>(1, 31)), &all);
+    let held = roles_in(tc.draw(crate::ints::<u8>(0, 31)), &all);
     let limit = tc.draw(gs::optional(crate::ints::<i64>(0, 2)));
     let priority = tc.draw(crate::ints::<i64>(0, 2));
     let check = || -> TestResult {
@@ -167,10 +179,10 @@ fn cedar_fixture(up: &str, rev: &str) -> TestResult<CedarFixture> {
         self as az, ActorKind as AK, CapabilityGrant as CG, ScopeKey as SK, cedar_projection as cp,
     };
     let mut ent = sample_entity_json();
-    let ps = ent["payload"]["objectType"]["properties"]
+    ent["payload"]["objectType"]["properties"]
         .as_array_mut()
-        .ok_or("p")?;
-    ps.push(json!({"id":"active","type":{"kind":"boolean"}}));
+        .ok_or("p")?
+        .push(json!({"id":"active","type":{"kind":"boolean"}}));
     let act_j = sample_action_json(Some("demo.item.access.policy"));
     let ir_v = json!({"accessVersion":"0.1","policyId":"demo.item.access","rules":[
         {"ruleId":"r_mem","actions":[up],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"resource":{"name":"priority","op":"ge","value":5}},{"resource":{"name":"tier","op":"eq","value":"gold"}},{"resource":{"name":"active","op":"eq","value":true}}]},
@@ -178,7 +190,7 @@ fn cedar_fixture(up: &str, rev: &str) -> TestResult<CedarFixture> {
         {"ruleId":"r_rev","actions":[rev],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.contact"]}}]}
     ]});
     let ir: AccessIr = serde_json::from_value(ir_v)?;
-    let canon = serde_json::to_string(&json!([ent, act_j, policy_artifact_json(&ir)?]))?;
+    let canon = json!([ent, act_j, policy_artifact_json(&ir)?]).to_string();
     let snap = PolicySnapshot::from_canonical_set(&canon).map_err(rerr)?;
     let ot: norn_ir::ObjectTypeDef = serde_json::from_value(ent["payload"]["objectType"].clone())?;
     let act: norn_ir::ActionRoot = serde_json::from_value(act_j["payload"].clone())?;
@@ -192,20 +204,17 @@ fn cedar_fixture(up: &str, rev: &str) -> TestResult<CedarFixture> {
         workspace: None,
         business_unit: None,
     };
-    let (home, other) = (sk("org_demo"), sk("org_other"));
-    let caps = vec![up.into(), rev.into()];
+    let [home, other] = [sk("org_demo"), sk("org_other")];
     let mk_g = |s| CG {
         subject_id: "u1".into(),
         actor_kind: AK::User,
         agent_session_id: None,
         scope: Some(s),
-        capabilities: caps.clone(),
+        capabilities: vec![up.into(), rev.into()],
         binding: None,
     };
-    let pdp = az::Pdp::new(
-        az::compile_all_projected(&schema, &[ir], &proj)?,
-        &[mk_g(home.clone()), mk_g(other.clone())],
-    )?;
+    let compiled = az::compile_all_projected(&schema, &[ir], &proj)?;
+    let pdp = az::Pdp::new(compiled, &[mk_g(home.clone()), mk_g(other.clone())])?;
     Ok((snap, pdp, [home, other]))
 }
 fn access_eval_matches_cedar(tc: &hegel::TestCase) -> TestResult {
@@ -220,10 +229,8 @@ fn access_eval_matches_cedar(tc: &hegel::TestCase) -> TestResult {
         .map(|(k, v)| (k.into(), v.into()))
         .into();
     let role = tc.draw(gs::from_regex("member|auditor|viewer|cleared|[a-z]{1,6}"));
-    let (who, pr) = (
-        actor("u1", &[role.as_str()]),
-        VP::new("u1", AK::User, None, vec![role.clone()], BTreeMap::new()),
-    );
+    let who = actor("u1", &[role.as_str()]);
+    let pr = VP::new("u1", AK::User, None, vec![role.clone()], BTreeMap::new());
     let (rsk, rmap) = if tc.draw(gs::booleans()) {
         (&home, demo_scope_map())
     } else {
@@ -232,12 +239,11 @@ fn access_eval_matches_cedar(tc: &hegel::TestCase) -> TestResult {
     let p = tc.draw(crate::ints::<i64>(-3, 8));
     let t = tc.draw(gs::from_regex("gold|silver|ok|blocked|[a-z]{1,6}"));
     let a = tc.draw(gs::booleans());
-    let item = |k: &str, v: RuntimeValue| (k.to_owned(), v);
     let vals = RuntimeObject::from([
-        item("item_id", "i1".into()),
-        item("tier", t.as_str().into()),
-        item("priority", p.into()),
-        item("active", RuntimeValue::Bool(a)),
+        ("item_id".into(), "i1".into()),
+        ("tier".into(), t.as_str().into()),
+        ("priority".into(), p.into()),
+        ("active".into(), RuntimeValue::Bool(a)),
     ]);
     let st = super::access_eval::EvalStage::Kernel {
         cell_scope: &cs,
@@ -252,21 +258,20 @@ fn access_eval_matches_cedar(tc: &hegel::TestCase) -> TestResult {
         ("priority".into(), AV::Long(p)),
         ("active".into(), AV::Bool(a)),
     ]);
-    let resource = |attributes| RI {
-        object_type: "demo.Item".into(),
-        id: "i1".into(),
-        scope: home.clone(),
-        attributes,
-    };
     let req = |s: &SK, op: &str, attributes, u| {
-        let none = BTreeMap::new();
+        let res = RI {
+            object_type: "demo.Item".into(),
+            id: "i1".into(),
+            scope: home.clone(),
+            attributes,
+        };
         norn_kernel::authz::AccessRequest::new(
             &pr,
             Some(s.clone()),
             op,
             op,
-            resource(attributes),
-            none,
+            res,
+            BTreeMap::new(),
             Bi::Unbound(u),
         )
     };

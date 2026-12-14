@@ -2,7 +2,8 @@
 
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, read_denied};
 use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot};
-use norn_api::{refusal::Refusal, scope::CellScope};
+use norn_api::refusal::Refusal;
+use norn_api::scope::CellScope;
 use norn_cell::engine::SqlEngine;
 use norn_cell::flow_run::RunStarter;
 use norn_cell::{HostStore, ObjectRecord};
@@ -10,12 +11,7 @@ use norn_checker::metric::compute::QuestionPlan;
 use norn_kernel::ActionReadTypeAuthzRequest as ReadType;
 use norn_kernel::{ActionAuthzRequest as Act, ActionDenial, ActionReadAuthzRequest as Read};
 
-pub(super) fn demo_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
+pub(super) use crate::cell_fixture::demo_scope;
 pub(super) fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
     format!("{code}: {message}").into()
 }
@@ -81,13 +77,13 @@ mod declassify {
     use hegel::generators as gs;
     use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
     use norn_api::refusal::Refusal;
+    use norn_cell::HostStore;
     use norn_cell::engine::NativeEngine;
-    use norn_cell::{CommitBatch, FactWriteRow, HostStore, MAIN_WORLD};
     use norn_ir::ArtifactEnvelope;
     use serde_json::{Value, json};
 
     use super::super::query_support::governed::GovernedCommit as _;
-    use super::{demo_scope, refused};
+    use super::demo_scope;
 
     const SCOPE: &str = "org_demo/dev";
 
@@ -171,28 +167,17 @@ mod declassify {
             let engine = NativeEngine::open_in_memory()?;
             let mut store = HostStore::provision_definitions(engine, model, &installed, SCOPE)?;
             let people = [("e1", "eng", salaries[0]), ("e2", "sales", salaries[1])];
-            let mut writes = vec![];
-            for (key, dept, salary) in people {
-                let values = serde_json::from_value(json!({"dept": dept, "salary": salary}))?;
-                let (object_type, key) = ("hr.Employee".into(), key.into());
-                writes.push(FactWriteRow::Put {
-                    object_type,
-                    key,
-                    values,
-                });
-            }
-            let (world, scope) = (MAIN_WORLD.into(), SCOPE.into());
-            store.commit(&CommitBatch {
-                world,
-                scope,
-                logical_time: 2,
-                writes,
-                ..CommitBatch::default()
-            })?;
-            let host =
-                norn_api::host::DevHost::from_store(store, demo_scope(), |c| c.payload.clone())
-                    .map_err(refused)?
-                    .with_authorizer(grants);
+            let rows: Vec<_> = people
+                .map(|(k, d, s)| {
+                    super::super::cell_fixture::put_row(
+                        "hr.Employee",
+                        k,
+                        [("dept", d.into()), ("salary", s.into())],
+                    )
+                })
+                .into();
+            store.commit(&super::super::cell_fixture::writes(SCOPE.into(), 2, rows))?;
+            let host = super::super::cell_fixture::dev_host(store, demo_scope(), grants);
             let query = super::super::cell_fixture::demo_query();
             for actor in ["a", "b", "a"] {
                 let [reveal, band, whole] = grants.of(actor);

@@ -12,7 +12,7 @@
 use super::hosted_read::Mapping;
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
-use crate::cell_fixture::demo_scope as physical;
+use crate::cell_fixture::{demo_scope as physical, dev_host, put_row, query_scope};
 use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
@@ -21,9 +21,8 @@ use norn_api::object_routes::get_object_query;
 use norn_api::objects::NornQueryTotal;
 use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
-use norn_api::scope::ScopeQuery;
+use norn_cell::HostStore;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{FactWriteRow, HostStore};
 use norn_ir::RuntimeValue as V;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,19 +86,13 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
     if !rows.is_empty() {
         let writes = rows
             .iter()
-            .map(|(ty, id)| FactWriteRow::Put {
-                object_type: (*ty).into(),
-                key: id.clone(),
-                values: BTreeMap::from([("occurred_at".into(), V::from("2026-07-10T12:00:00Z"))]),
-            })
+            .map(|(ty, id)| put_row(ty, id, [("occurred_at", V::from("2026-07-10T12:00:00Z"))]))
             .collect();
         store
             .commit(&crate::cell_fixture::writes(key, CLOCK, writes))
             .unwrap();
     }
-    DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-        .unwrap()
-        .with_authorizer(grants)
+    dev_host(store, physical(), grants)
 }
 
 fn rows() -> impl gs::PrintableGenerator<Vec<(bool, bool)>> {
@@ -134,10 +127,10 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         }
     }
     let cell = host(&stored, grants);
-    let scope = ScopeQuery {
-        org_id: Some(if foreign { "org_foreign" } else { "org_demo" }.into()),
-        environment_id: Some("dev".into()),
-    };
+    let scope = query_scope(
+        Some(if foreign { "org_foreign" } else { "org_demo" }),
+        Some("dev"),
+    );
     let actor = (!anonymous).then_some(CALLER);
     let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
     let limit = u64::try_from(bound).unwrap();

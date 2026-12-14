@@ -1,20 +1,17 @@
 //! HOST-SCOPE, HOST-WIRE and HOST-REFUSAL correspondence.
+use crate::cell_fixture::physical_scope;
 use hegel::generators as gs;
-use norn_api::{refusal::Refusal, scope::CellScope};
+use norn_api::refusal::Refusal;
 
 #[hegel::test(crate::hegel_cases(256))]
 fn scope_keys_are_injective(tc: hegel::TestCase) {
     let org = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
     let env = tc.draw(gs::from_regex("[a-z%/]{1,20}"));
-    let key = CellScope {
-        org_id: org.clone(),
-        environment_id: env.clone(),
-    }
-    .key();
-    let parts = key
+    let key = physical_scope(&org, &env).key();
+    let parts: Vec<_> = key
         .split('/')
         .map(|s| s.replace("%2F", "/").replace("%25", "%"))
-        .collect::<Vec<_>>();
+        .collect();
     assert_eq!(parts, [org, env]);
 }
 
@@ -22,14 +19,8 @@ fn scope_keys_are_injective(tc: hegel::TestCase) {
 fn scope_refusal_payload_is_independent_of_physical_scope(tc: hegel::TestCase) {
     let org = tc.draw(gs::from_regex("[a-z]{8,24}"));
     let env = tc.draw(gs::from_regex("[a-z]{8,24}"));
-    let secret = CellScope {
-        org_id: format!("private-org-{org}"),
-        environment_id: format!("private-env-{env}"),
-    };
-    let other = CellScope {
-        org_id: "different-org".into(),
-        environment_id: "different-env".into(),
-    };
+    let secret = physical_scope(&format!("private-org-{org}"), &format!("private-env-{env}"));
+    let other = physical_scope("different-org", "different-env");
     for (o, e) in [
         (None, None),
         (Some(""), Some("requested-env")),

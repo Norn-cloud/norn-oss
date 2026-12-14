@@ -16,9 +16,9 @@
 #[path = "../../norn-cell/tests/support/mapped_cell.rs"]
 mod mapped_cell;
 
-use super::hosted_read::Mapping;
-use crate::cell_fixture::demo_scope;
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
+use super::hosted_read::{Mapping, ReadPolicy};
+use crate::cell_fixture::{demo_scope, dev_host};
+use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::inbox::{InboxQuery, get_inbox};
 use norn_api::object_routes::ObjectAccess;
@@ -36,25 +36,6 @@ use std::collections::BTreeMap;
 const HOLDING: &str = "canon.Holding";
 const SOUTH: &str = "demo/holding/owner/south/gold";
 const OWNER: &str = "demo/party/owner";
-
-/// `full` reads everything; `limited` everything but the owner party's row;
-/// `reviewer` everything but Sources.
-struct Policy;
-impl Authorizer for Policy {
-    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let allowed = match request.access.principal().subject_id.as_str() {
-            "full" => true,
-            "limited" => request.access.resource().id != OWNER,
-            "reviewer" => request.capability != ReadCapability::Sources,
-            _ => false,
-        };
-        let deny = || Err(Refusal::invalid("private policy diagnostic"));
-        if allowed { Ok(()) } else { deny() }
-    }
-}
 
 /// An erpnext snapshot row as its connector delivers it, as event `event`.
 fn raw(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
@@ -108,9 +89,13 @@ fn rows() -> Vec<Value> {
 }
 
 fn wrap(store: norn_cell::HostStore<NativeEngine>) -> DevHost<NativeEngine> {
-    DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
-        .expect("host")
-        .with_authorizer(Policy)
+    let auth = ReadPolicy(|r| match r.access.principal().subject_id.as_str() {
+        "full" => true,
+        "limited" => r.access.resource().id != OWNER,
+        "reviewer" => r.capability != ReadCapability::Sources,
+        _ => false,
+    });
+    dev_host(store, demo_scope(), auth)
 }
 
 fn inbox_for(

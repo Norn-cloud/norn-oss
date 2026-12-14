@@ -77,3 +77,44 @@ pub(crate) fn conversion_entity(object: &norn_ir::ObjectTypeDef) -> serde_json::
         "payload": {"entityVersion": "2.0", "objectType": object}
     })
 }
+
+pub(crate) fn dev_host<E: SqlEngine, A: norn_api::authz::Authorizer + 'static>(
+    store: HostStore<E>,
+    scope: norn_api::scope::CellScope,
+    authz: A,
+) -> norn_api::host::DevHost<E> {
+    norn_api::host::DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
+        .expect("host")
+        .with_authorizer(authz)
+}
+
+pub(crate) fn put_row<const N: usize>(
+    ty: &str,
+    id: &str,
+    fields: [(&str, norn_ir::RuntimeValue); N],
+) -> FactWriteRow {
+    FactWriteRow::Put {
+        object_type: ty.into(),
+        key: id.into(),
+        values: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sqlite_fixture(
+    model: &Model,
+    scope: &str,
+    defs: &[serde_json::Value],
+    receipt: &str,
+    clock: u64,
+    seed: impl FnOnce(HostStore<norn_cell::engine::NativeEngine>),
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cell.sqlite");
+    let mut store =
+        HostStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).expect("store");
+    let json = serde_json::to_string(defs).expect("defs");
+    install_fixture(&mut store, model, scope, json, receipt, clock).expect("install");
+    seed(store);
+    (dir, path)
+}

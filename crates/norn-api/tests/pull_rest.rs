@@ -9,7 +9,7 @@
     clippy::unwrap_in_result,
     reason = "recorded REST scenarios"
 )]
-use super::rest::{self, admit_and_model, cell_scope, secrets};
+use super::rest::{self, RECORDED_AT as REC_AT, T0, admit_and_model, cell_scope, secrets};
 use hegel::generators as gs;
 use norn_api::analytics_routes::{
     EngineAnswer, EngineCall, NornDatasetLoad, Transport, UploadRecord, Uploads, current_manifest,
@@ -34,8 +34,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-const REC_AT: &str = "2026-11-12T12:00:00Z";
-const T0: u64 = 1_794_484_800_000;
 const HOSTS: &str = "erpnext.example,odoo.example";
 pub(super) const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}},{"id":"odoo.rest","system":"odoo","label":"Odoo REST","connector":"odoo.rest.connector","mapping":"odoo.rest.mapping","instance":"sandbox","baseUrl":"http://odoo.example:8069","orgId":"org_demo","environmentId":"dev","secretRefs":["odoo_rest_api_key"]}]"#;
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;

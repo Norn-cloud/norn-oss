@@ -15,7 +15,7 @@
 )]
 mod tests {
     use super::super::cursor_fault::{FaultEngine, TempDb, faultable_host};
-    use super::super::rest;
+    use super::super::rest::{self, T0, mapping_input};
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
     use std::sync::Arc;
@@ -26,29 +26,16 @@ mod tests {
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
-    use norn_cell::{InstalledDefinitionInput, MappingOutcome, Model};
-    use norn_ir::{ArtifactKind, RuntimeValue, provenance::UtcTimestamp};
+    use norn_cell::{MappingOutcome, Model};
+    use norn_ir::{ArtifactKind, RuntimeValue};
     use norn_kernel::Observed;
     use serde_json::json;
 
-    const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
-    const T0: u64 = 1_794_484_800_000;
     const TICK_MS: u64 = 10_000;
     const TTL_MS: u64 = 30_000;
     const CONNECTION_ID: &str = "conn-c2-atomicity";
     const DATASET: &str = "Party";
     const MAX_PAGES: u64 = 3;
-
-    fn rest_fixture() -> (Model, InstalledDefinitionInput) {
-        let artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
-        rest::admit_and_model(&artifacts).expect("admitted fixture")
-    }
-
-    /// Direct SQLite inspection of `_norn_inbox` row count so the oracle verifies
-    /// zero leaked rows on rollback and zero duplicate rows on idempotent replay.
-    fn sqlite_inbox_row_count(path: &Path) -> u64 {
-        inbox_row_count(&NativeEngine::open_read_only(path).expect("inspector sqlite"))
-    }
 
     fn inbox_row_count(engine: &NativeEngine) -> u64 {
         let rows = engine
@@ -98,14 +85,7 @@ mod tests {
             payload,
         };
         let raw = observation(profile, &row, T0.saturating_add(page)).expect("observation");
-        let input = MappingInput {
-            mapping: "erpnext.rest.mapping".to_owned(),
-            dataset: DATASET.to_owned(),
-            connector_instance: "sandbox".to_owned(),
-            partition: DATASET.to_owned(),
-            recorded_at: UtcTimestamp(RECORDED_AT.to_owned()),
-        };
-        (raw, input)
+        (raw, mapping_input(DATASET))
     }
 
     fn advance_spec(lease: &SourceLease, page: u64, now_ms: u64) -> CursorAdvanceSpec {
@@ -125,6 +105,7 @@ mod tests {
     /// and checking them against the real SQLite tables (`_norn_source_lease`,
     /// `_norn_source_cursor`, `_norn_source_pending`, `_norn_inbox`, and canonical
     /// `canon.Party`) after every single transition.
+    #[derive(Default)]
     struct Oracle {
         max_gen_seen: u64,
         expected_cursor_page: u64,
@@ -134,81 +115,39 @@ mod tests {
     }
 
     impl Oracle {
-        fn new() -> Self {
-            Self {
-                max_gen_seen: 0,
-                expected_cursor_page: 0,
-                expected_inbox_rows: 0,
-                captured_records: BTreeMap::new(),
-                landed_pages: BTreeSet::new(),
-            }
-        }
-
         fn check_invariants(&self, host: &DevHost<FaultEngine>, inspector: &NativeEngine) {
             let lease = host.source_lease(CONNECTION_ID).expect("lease read");
-            if let Some(lease) = &lease {
-                assert_eq!(
-                    lease.generation, self.max_gen_seen,
-                    "leaseGenerationMonotonic violated: db gen {} != max {}",
-                    lease.generation, self.max_gen_seen
-                );
-                assert!(lease.generation >= 1);
+            if let Some(l) = &lease {
+                assert!(l.generation == self.max_gen_seen && l.generation >= 1);
             } else {
-                assert_eq!(
-                    self.max_gen_seen, 0,
-                    "lease row disappeared after generation {}",
-                    self.max_gen_seen
-                );
+                assert_eq!(self.max_gen_seen, 0);
             }
-
-            let actual_inbox = inbox_row_count(inspector);
-            assert_eq!(
-                actual_inbox, self.expected_inbox_rows,
-                "cursorInboxAtomic/noDoubleCapture violated: _norn_inbox has {actual_inbox} rows, expected {}",
-                self.expected_inbox_rows
-            );
+            assert_eq!(inbox_row_count(inspector), self.expected_inbox_rows);
             let cursors = host.source_cursors(CONNECTION_ID).expect("cursors");
             let current = cursors.get(DATASET);
             if self.expected_cursor_page == 0 {
-                assert!(
-                    current.is_none(),
-                    "cursor advanced without admitted capture"
-                );
+                assert!(current.is_none());
             } else {
-                let rec = current.expect("durable cursor must exist");
-                assert_eq!(
-                    rec.cursor_json,
-                    page_cursor_json(self.expected_cursor_page),
-                    "cursor mismatch"
-                );
+                let rec = current.expect("durable cursor");
+                assert_eq!(rec.cursor_json, page_cursor_json(self.expected_cursor_page));
             }
-
             let pending = host
                 .pending_source_captures(CONNECTION_ID)
-                .expect("pending read");
-            let pending_records: BTreeSet<String> = pending
-                .iter()
-                .flat_map(|p| p.records.iter().cloned())
-                .collect();
+                .expect("pending");
+            let pending_ids: BTreeSet<_> =
+                pending.iter().flat_map(|p| &p.records).cloned().collect();
             for page in 1..=self.expected_cursor_page {
-                let recs = self
-                    .captured_records
-                    .get(&page)
-                    .expect("captured page must have recorded observation ids");
-                assert_eq!(recs.len(), 1, "noDoubleCapture: one record per page");
+                let recs = self.captured_records.get(&page).expect("captured");
+                assert_eq!(recs.len(), 1);
                 if self.landed_pages.contains(&page) {
-                    let obj = host
-                        .host_object("canon.Party", &format!("demo/party/c2-{page}"))
-                        .expect("canon.Party read");
+                    let id = format!("demo/party/c2-{page}");
                     assert!(
-                        obj.is_some(),
-                        "landed page {page} must exist in canonical canon.Party table"
+                        host.host_object("canon.Party", &id)
+                            .expect("read")
+                            .is_some()
                     );
                 } else {
-                    assert!(
-                        pending_records.contains(&recs[0]),
-                        "pendingRecoversAll violated: page {page} not landed and missing from _norn_source_pending"
-                    );
+                    assert!(pending_ids.contains(&recs[0]));
                 }
             }
         }
@@ -271,36 +210,23 @@ mod tests {
             self.fail_cursor.store(false, Ordering::Release);
 
             if !lease_valid {
-                assert!(
-                    matches!(result, Err(SourceCaptureError::LeaseFenced(_))),
-                    "noFencedWrite: stale/expired worker must be fenced"
-                );
+                assert!(matches!(result, Err(SourceCaptureError::LeaseFenced(_))));
             } else if tampered {
-                assert!(
-                    matches!(result, Err(SourceCaptureError::CursorConflict(_))),
-                    "tampered duplicate payload must conflict"
-                );
+                assert!(matches!(result, Err(SourceCaptureError::CursorConflict(_))));
             } else if target_page <= self.oracle.expected_cursor_page {
-                let replayed = result.expect("idempotent replay must admit");
+                let replayed = result.expect("idempotent replay");
                 assert_eq!(
                     &replayed.records,
-                    self.oracle
-                        .captured_records
-                        .get(&target_page)
-                        .expect("recorded"),
-                    "noDoubleCapture: replay must return identical record ids"
+                    &self.oracle.captured_records[&target_page]
                 );
             } else if inject_fault {
-                assert!(result.is_err(), "injected cursor fault must roll back");
+                assert!(result.is_err());
             } else {
-                let captured = result.expect("valid forward capture must commit");
-                let after_inbox = inbox_row_count(&self.inspector);
-                assert!(
-                    after_inbox > self.oracle.expected_inbox_rows,
-                    "cursorInboxAtomic: admitted forward capture must persist _norn_inbox rows"
-                );
+                let captured = result.expect("forward capture");
+                let after = inbox_row_count(&self.inspector);
+                assert!(after > self.oracle.expected_inbox_rows);
                 self.oracle.expected_cursor_page = target_page;
-                self.oracle.expected_inbox_rows = after_inbox;
+                self.oracle.expected_inbox_rows = after;
                 self.oracle
                     .captured_records
                     .insert(target_page, captured.records);
@@ -318,26 +244,19 @@ mod tests {
             let res = self.host.recover_pending_source_pages(CONNECTION_ID);
             self.fail_ledger.store(false, Ordering::Release);
             if inject_ledger {
-                assert!(res.is_err(), "injected ledger fault must fail recovery");
+                assert!(res.is_err());
             } else {
-                let ingested = res.expect("clean recovery must succeed");
-                for item in &ingested {
-                    assert!(
-                        !matches!(item.outcome, MappingOutcome::Quarantined { .. }),
-                        "valid C2 Party pages must land canonically, got {:?}",
-                        item.outcome
-                    );
+                for item in &res.expect("clean recovery") {
+                    assert!(!matches!(item.outcome, MappingOutcome::Quarantined { .. }));
                 }
-                for page in 1..=self.oracle.expected_cursor_page {
-                    self.oracle.landed_pages.insert(page);
-                }
+                self.oracle
+                    .landed_pages
+                    .extend(1..=self.oracle.expected_cursor_page);
             }
             if with_reopen {
-                let (reopened, fc, fl) = faultable_host(self.model, Some(self.db_path), None)
-                    .expect("reopen faultable REST host");
-                self.host = reopened;
-                self.fail_cursor = fc;
-                self.fail_ledger = fl;
+                let (h, fc, fl) =
+                    faultable_host(self.model, Some(self.db_path), None).expect("reopen");
+                (self.host, self.fail_cursor, self.fail_ledger) = (h, fc, fl);
             }
         }
 
@@ -427,7 +346,7 @@ mod tests {
                 rng: Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
                 now: T0,
                 workers: [None, None],
-                oracle: Oracle::new(),
+                oracle: Oracle::default(),
             };
             for _step in 0..steps {
                 fsm.step_once();

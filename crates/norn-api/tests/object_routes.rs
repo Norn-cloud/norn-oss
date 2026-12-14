@@ -11,10 +11,10 @@
 use super::query_support;
 use hegel::generators as gs;
 
-use super::hosted_read::Mapping;
+use super::hosted_read::{Mapping, ReadPolicy};
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{TYPE, capture_quality, fixture, fixture_writes, put};
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
+use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
 use norn_api::privacy::DisclosedObjectPage;
@@ -29,27 +29,7 @@ use std::sync::atomic::Ordering::SeqCst;
 const HIDDEN: &str = "SYN-MELT-15-0";
 const QUARANTINED: &str = "SYN-MELT-15-1";
 
-use crate::cell_fixture::demo_query as scope;
-use crate::cell_fixture::demo_scope as physical;
-
-/// `reader` reads every row; `partial` is denied Values on one row.
-struct Policy;
-impl Authorizer for Policy {
-    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let actor = request.access.principal().subject_id.as_str();
-        let resource = request.access.resource().id.as_str();
-        let deny = || Err(Refusal::invalid("private policy diagnostic"));
-        let allowed = match actor {
-            "reader" => true,
-            "partial" => !(request.capability == ReadCapability::Values && resource == HIDDEN),
-            _ => false,
-        };
-        if allowed { Ok(()) } else { deny() }
-    }
-}
+use crate::cell_fixture::{demo_query as scope, demo_scope as physical, dev_host};
 
 /// The conversions' model with the recovery-bound law, and its object type.
 fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
@@ -67,33 +47,29 @@ fn quality_model() -> (Model, norn_ir::ObjectTypeDef) {
 /// The scrap-yield conversions with a recovery-bound law; one record arrives
 /// from a source that breaks it and is quarantined by a real finding.
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let (model, object) = quality_model();
-    let artifact = crate::cell_fixture::conversion_entity(&object);
-    let key = physical().key();
-    {
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        crate::cell_fixture::install_fixture(
-            &mut store,
-            &model,
-            &key,
-            serde_json::to_string(&vec![artifact]).unwrap(),
-            "synthetic-quality-v1",
-            query_support::CLOCK,
-        )
-        .unwrap();
-        let rows = fixture_writes();
-        let batch = crate::cell_fixture::writes(key.clone(), query_support::CLOCK, rows);
-        store.commit(&batch).unwrap();
-        let cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
-        let _ = capture_quality(cell, 80_000, "bad-source");
-    }
+    let ((model, object), key) = (quality_model(), physical().key());
+    let defs = [crate::cell_fixture::conversion_entity(&object)];
+    let (dir, path) = crate::cell_fixture::sqlite_fixture(
+        &model,
+        &key,
+        &defs,
+        "synthetic-quality-v1",
+        query_support::CLOCK,
+        |mut store| {
+            let batch =
+                crate::cell_fixture::writes(key.clone(), query_support::CLOCK, fixture_writes());
+            store.commit(&batch).unwrap();
+            let cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).unwrap();
+            let _ = capture_quality(cell, 80_000, "bad-source");
+        },
+    );
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    (host, directory)
+    let auth = ReadPolicy(|r| match r.access.principal().subject_id.as_str() {
+        "reader" => true,
+        "partial" => !(r.capability == ReadCapability::Values && r.access.resource().id == HIDDEN),
+        _ => false,
+    });
+    (dev_host(store, physical(), auth), dir)
 }
 
 fn all_pages(host: &DevHost<NativeEngine>, actor: &str, limit: usize) -> Vec<DisclosedObjectPage> {

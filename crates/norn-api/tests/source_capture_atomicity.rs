@@ -9,7 +9,9 @@
 )]
 mod tests {
     use super::super::cursor_fault::{FaultableHost, TempDb, faultable_host};
-    use super::super::rest::{self, admit_and_model, artifacts, cell_scope, secrets};
+    use super::super::rest::{
+        self, MAPPING, T0, admit_and_model, artifacts, cell_scope, mapping_input, secrets,
+    };
     use hegel::generators as gs;
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -36,11 +38,8 @@ mod tests {
     type Host = DevHost<NativeEngine>;
     type SealedRow = (norn_kernel::Observed<RuntimeValue>, MappingInput);
     const ERP: &str = "erpnext.rest";
-    const MAPPING: &str = "erpnext.rest.mapping";
     const PARTY: &str = "Party";
     const HOLDING: &str = "Warehouse Lot Balance";
-    const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
-    const T0: u64 = 1_794_484_800_000;
     const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
 
     fn open_faultable_host(path: Option<&Path>) -> FaultableHost {
@@ -136,13 +135,7 @@ mod tests {
         let (status, mut body) = recorded_pages("erpnext").remove(&req.dataset).unwrap();
         edit(&mut body);
         let accepted = pull.accept(status, body.to_string().as_bytes()).unwrap();
-        let mapping = MappingInput {
-            mapping: MAPPING.into(),
-            dataset: dataset.into(),
-            connector_instance: "sandbox".into(),
-            partition: dataset.into(),
-            recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-        };
+        let mapping = mapping_input(dataset);
         let seal = |row| (observation(&profile, row, T0).unwrap(), mapping.clone());
         let rows = accepted.rows.iter().map(seal).collect();
         (rows, accepted.advance.watermark().unwrap().clone())

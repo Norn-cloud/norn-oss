@@ -5,16 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 
+use crate::cell_fixture::{physical_scope, query_scope};
 use norn_api::{
     authz::{AccessRequest, Authorizer, Operation, read_denied},
     cell_definitions::{ApplyOutcome, apply_definitions},
     definition_routes::DefinitionKinds,
-    host::DevHost,
     live::{LiveAuthority, LiveBatch, LiveReply},
     refusal::Refusal,
-    scope::{CellScope, ScopeQuery},
 };
-use norn_cell::{HostStore, Model};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -42,10 +40,7 @@ fn live_reply(body: &str) -> LiveReply {
     }
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the fixture principal always has a live context"
-)]
+#[allow(clippy::expect_used, reason = "bounded schedule fixtures")]
 fn read_live(batch: &LiveBatch, actor: usize, before_evaluate: impl FnOnce()) -> Arc<LiveReply> {
     let marked = actor == 1;
     batch
@@ -173,21 +168,10 @@ fn object_artifact(name: &str) -> serde_json::Value {
 )]
 fn definitions_apply_any_order_of_two_writers_and_a_reader(tc: hegel::TestCase) {
     let order = schedule(&tc);
-    let cell_scope = CellScope {
-        org_id: "protocol".into(),
-        environment_id: "test".into(),
-    };
-    let request_scope = ScopeQuery {
-        org_id: Some(cell_scope.org_id.clone()),
-        environment_id: Some(cell_scope.environment_id.clone()),
-    };
-    let model = Model::from_definitions(&[], &[]).expect("empty model");
-    let input = super::rest::admitted_input(&[]).expect("checker receipt");
-    let mut store = HostStore::open_in_memory(model.clone()).expect("store");
-    store
-        .install_definitions(model, input, Some(0), &cell_scope.key())
-        .expect("initial definitions");
-    let host = DevHost::from_store(store, cell_scope, |_| BTreeMap::new())
+    let cell_scope = physical_scope("protocol", "test");
+    let request_scope = query_scope(Some("protocol"), Some("test"));
+    let (model, input) = super::rest::admit_and_model(&[]).expect("checker receipt");
+    let host = super::rest::installed_host(model, input, cell_scope)
         .expect("host")
         .with_authorizer(DefinitionWriter);
     let before = host.verified_head().expect("initial head");

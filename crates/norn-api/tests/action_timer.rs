@@ -7,7 +7,7 @@ use norn_api::actions::{ActionAnswer, ActionQuery, call_action, decode_action_re
 use norn_api::host::DevHost;
 use norn_api::timers::{STUCK_RETRY_MS, next_due, run_due};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CommitBatch, Consumption, FactWriteRow, HostStore, MAIN_WORLD, StoreOptions};
+use norn_cell::{Consumption, FactWriteRow, HostStore, MAIN_WORLD, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{ACTION_CALL_TYPE, LogicalTime};
 use serde_json::{Value, json};
@@ -72,23 +72,19 @@ fn assert_timer_disposition(confirm: bool, early: u64) -> Checked {
     let model = store.model().clone();
     let values: norn_ir::RuntimeObject =
         serde_json::from_value(json!({"confirmed":false, "status":"open"}))?;
-    let batch = CommitBatch {
-        world: MAIN_WORLD.into(),
-        scope: demo_scope().key(),
-        logical_time: 2,
-        writes: ["o1", "o2"]
+    let batch = crate::cell_fixture::writes(
+        demo_scope().key(),
+        2,
+        ["o1", "o2"]
             .map(|id| FactWriteRow::Put {
                 object_type: "till.Order".into(),
                 key: id.into(),
                 values: values.clone(),
             })
             .to_vec(),
-        ..Default::default()
-    };
+    );
     let (store, _) = commit_owned(store, &batch)?;
-    let host = DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
-        .map_err(refused)?
-        .with_authorizer(Floor);
+    let host = crate::cell_fixture::dev_host(store, demo_scope(), Floor);
     if !confirm {
         let o1 = json!({"order": "o1"});
         for (actor, key, want) in [

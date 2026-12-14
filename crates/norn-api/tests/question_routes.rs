@@ -6,11 +6,13 @@
     missing_docs,
     reason = "question route conformance"
 )]
+use super::hosted_read::Mapping;
 use super::query_support::{governed::GovernedCommit as _, *};
-use crate::cell_fixture::main_batch;
+use crate::cell_fixture::{dev_host, main_batch};
 use hegel::generators as gs;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
+use norn_api::object_routes::ObjectAccess as _;
 use norn_api::privacy::{DisclosedAnswer, DisclosedTrace};
 use norn_api::question_routes::*;
 use norn_api::refusal::{Refusal, RefusalCategory};
@@ -21,7 +23,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::*;
 use norn_checker::metric::compute::*;
 use norn_ir::RuntimeValue;
-use norn_kernel::authz::{AccessRequest as PdpReq, *};
+use norn_kernel::authz::AccessRequest as PdpReq;
 use norn_kernel::{LogicalTime, World};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -125,31 +127,16 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpReq, Refusal> {
-        let sk = scope.authz_key();
         let sub = if self.bad_row && row.is_some() {
             "different-principal"
         } else {
             actor
         };
-        let principal = VerifiedPrincipal::new(sub, ActorKind::User, None, vec![], BTreeMap::new());
-        let ot = row.map_or(TYPE, |x| &x.object_type).into();
-        let id = row.map_or(question, |x| &x.id).into();
-        let res = ResourceInput {
-            object_type: ot,
-            id,
-            scope: sk.clone(),
-            attributes: BTreeMap::new(),
-        };
-        let prof = Binding::Unbound(UnboundProfile::HostedRead);
-        Ok(PdpReq::new(
-            &principal,
-            Some(sk),
-            format!("fixture.{capability:?}"),
-            "norn.read",
-            res,
-            BTreeMap::new(),
-            prof,
-        ))
+        let mut req = Mapping.access(scope, sub, capability, TYPE, row)?;
+        if row.is_none() {
+            question.clone_into(&mut req.resource_mut().id);
+        }
+        Ok(req)
     }
     fn evaluate(
         &self,
@@ -214,11 +201,8 @@ fn tq(lin: &str, bkt: &str) -> TraceQuery {
     trace.target.bucket = Some(bkt.into());
     trace
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn qhost<E: SqlEngine>(s: HostStore<E>) -> DevHost<E> {
-    DevHost::from_store(s, phys(), |_| BTreeMap::new())
-        .unwrap()
-        .with_authorizer(Policy)
+    dev_host(s, phys(), Policy)
 }
 fn cut(r: &Receipt) -> KnowledgeCutoff {
     KnowledgeCutoff {

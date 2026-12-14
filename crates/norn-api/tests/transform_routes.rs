@@ -21,7 +21,7 @@ use norn_api::transform_routes::{
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CommitBatch, FactWriteRow, HostStore, LinkChange, StoreOptions};
+use norn_cell::{CommitBatch, HostStore, LinkChange, StoreOptions};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
@@ -33,7 +33,9 @@ const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);
 
-use crate::cell_fixture::{demo_query as scope, demo_scope as physical};
+use crate::cell_fixture::{
+    demo_query as scope, demo_scope as physical, dev_host, main_batch, put_row as put,
+};
 
 struct Policy;
 impl Authorizer for Policy {
@@ -108,17 +110,6 @@ fn model() -> norn_cell::Model {
     norn_cell::Model::from_definitions(&objects, &[]).unwrap()
 }
 
-fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
-    FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: values
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), value.clone()))
-            .collect(),
-    }
-}
-
 fn link(order: &str, customer: &str) -> LinkChange {
     LinkChange::Add {
         object_type: "shop.Order".into(),
@@ -135,27 +126,19 @@ fn transform_host(
     receipt: &str,
     batch: &CommitBatch,
 ) -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
     let model = model();
-    {
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        crate::cell_fixture::install_fixture(
-            &mut store,
-            &model,
-            &batch.scope,
-            serde_json::to_string(definitions).unwrap(),
-            receipt,
-            CLOCK,
-        )
-        .unwrap();
-        store.commit(batch).unwrap();
-    }
+    let (dir, path) = crate::cell_fixture::sqlite_fixture(
+        &model,
+        &batch.scope,
+        definitions,
+        receipt,
+        CLOCK,
+        |mut store| {
+            store.commit(batch).unwrap();
+        },
+    );
     let store = HostStore::open(&path, model, StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    (host, directory)
+    (dev_host(store, physical(), Policy), dir)
 }
 
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
@@ -164,19 +147,19 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         "synthetic-transform-v1",
         &CommitBatch {
             writes: vec![
-                put("shop.Customer", "c-north", &[("region", V::from("north"))]),
-                put("shop.Customer", "c-south", &[("region", V::from("south"))]),
-                put("shop.Order", "o1", &[("amount", amount("10.00"))]),
-                put("shop.Order", "o2", &[("amount", amount("2.50"))]),
-                put("shop.Order", "o3", &[("amount", amount("4.00"))]),
-                put("shop.Order", "o4", &[("amount", amount("1.00"))]),
+                put("shop.Customer", "c-north", [("region", V::from("north"))]),
+                put("shop.Customer", "c-south", [("region", V::from("south"))]),
+                put("shop.Order", "o1", [("amount", amount("10.00"))]),
+                put("shop.Order", "o2", [("amount", amount("2.50"))]),
+                put("shop.Order", "o3", [("amount", amount("4.00"))]),
+                put("shop.Order", "o4", [("amount", amount("1.00"))]),
             ],
             links: vec![
                 link("o1", "c-north"),
                 link("o2", "c-north"),
                 link("o3", "c-south"),
             ],
-            ..crate::cell_fixture::main_batch(physical().key(), CLOCK)
+            ..main_batch(physical().key(), CLOCK)
         },
     )
 }

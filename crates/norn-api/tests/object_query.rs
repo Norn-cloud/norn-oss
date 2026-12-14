@@ -12,11 +12,11 @@
     reason = "object query correspondence"
 )]
 
-use super::hosted_read::Mapping;
+use super::hosted_read::{Mapping, ReadPolicy};
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
 use hegel::generators as gs;
-use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
+use norn_api::authz::ReadCapability;
 use norn_api::host::DevHost;
 use norn_api::object_query::{MAX_CURSOR_BYTES, ObjectQueryParams};
 use norn_api::object_routes::{get_object_query, get_object_query_within, get_queried_object};
@@ -32,30 +32,7 @@ use std::collections::BTreeMap;
 /// Rows `pop` holds Population on but not Values.
 const WITHHELD: [&str; 2] = ["R-03", "R-06"];
 
-use crate::cell_fixture::demo_query as scope;
-use crate::cell_fixture::demo_scope as physical;
-
-/// `full` reads everything; `pop` reads every row's existence and the values
-/// of every row but [`WITHHELD`]; `few` reads only the `R-` rows.
-struct Policy;
-impl Authorizer for Policy {
-    fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
-        Ok(())
-    }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let resource = request.access.resource().id.as_str();
-        let allowed = match request.access.principal().subject_id.as_str() {
-            "full" => true,
-            "few" => resource == TYPE || resource.starts_with("R-"),
-            "pop" => {
-                request.capability == ReadCapability::Population || !WITHHELD.contains(&resource)
-            }
-            _ => false,
-        };
-        let deny = || Err(Refusal::invalid("private policy diagnostic"));
-        if allowed { Ok(()) } else { deny() }
-    }
-}
+use crate::cell_fixture::{demo_query as scope, demo_scope as physical, dev_host};
 
 /// One conversion; `None` leaves the property missing.
 fn row(key: &str, input: Option<&str>, metal: Option<&str>) -> FactWriteRow {
@@ -110,35 +87,38 @@ fn query_model() -> norn_cell::Model {
 type Host = DevHost<NativeEngine>;
 
 fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let object = nullable_type();
-    let model = query_model();
-    let artifact = crate::cell_fixture::conversion_entity(&object);
-    let key = physical().key();
-    {
-        let mut store = HostStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        crate::cell_fixture::install_fixture(
-            &mut store,
-            &model,
-            &key,
-            serde_json::to_string(&vec![artifact]).unwrap(),
-            "synthetic-query-v1",
-            CLOCK,
-        )
-        .unwrap();
-        for (index, writes) in rows.chunks(48).enumerate() {
-            let at = CLOCK + u64::try_from(index).unwrap();
-            let batch = crate::cell_fixture::writes(key.clone(), at, writes.to_vec());
-            store.commit(&batch).unwrap();
-        }
-    }
+    let (object, model, key) = (nullable_type(), query_model(), physical().key());
+    let defs = [crate::cell_fixture::conversion_entity(&object)];
+    let (directory, path) = crate::cell_fixture::sqlite_fixture(
+        &model,
+        &key,
+        &defs,
+        "synthetic-query-v1",
+        CLOCK,
+        |mut s| {
+            for (index, chunk) in rows.chunks(48).enumerate() {
+                let at = CLOCK + u64::try_from(index).unwrap();
+                s.commit(&crate::cell_fixture::writes(
+                    key.clone(),
+                    at,
+                    chunk.to_vec(),
+                ))
+                .unwrap();
+            }
+        },
+    );
     let engine = NativeEngine::open_unsynced(&path, StoreOptions::default()).unwrap();
     let store = HostStore::from_engine(engine, model).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
-    (host, directory)
+    let auth = ReadPolicy(|r| {
+        let id = r.access.resource().id.as_str();
+        match r.access.principal().subject_id.as_str() {
+            "full" => true,
+            "few" => id == TYPE || id.starts_with("R-"),
+            "pop" => r.capability == ReadCapability::Population || !WITHHELD.contains(&id),
+            _ => false,
+        }
+    });
+    (dev_host(store, physical(), auth), directory)
 }
 
 fn params(limit: Option<&str>, sort: Option<&str>, filter: Option<&str>) -> ObjectQueryParams {

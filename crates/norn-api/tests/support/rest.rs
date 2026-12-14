@@ -77,6 +77,20 @@ pub(crate) fn empty_page(profile: &PullProfile, dataset: &str) -> Option<Value> 
     )
 }
 
+pub(crate) const MAPPING: &str = "erpnext.rest.mapping";
+pub(crate) const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
+pub(crate) const T0: u64 = 1_794_484_800_000;
+
+pub(crate) fn mapping_input(dataset: &str) -> norn_cell::mapping_bundle::MappingInput {
+    norn_cell::mapping_bundle::MappingInput {
+        mapping: MAPPING.into(),
+        dataset: dataset.into(),
+        connector_instance: "sandbox".into(),
+        partition: dataset.into(),
+        recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
+    }
+}
+
 pub(crate) fn secrets() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("NORN_SECRET_ERPNEXT_REST_TOKEN".into(), "key:secret".into()),
