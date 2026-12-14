@@ -21,7 +21,18 @@ export function questionGuard(variant?: "pin" | "status" | "unit") {
   return flow({ id: "ops.question_guard", version: "1.0.0", title: "Guard a melt with a question" }, [
     catchTag(
       [
-        perform("check_question", checkStock, input, { bind: "ans" }),
+        {
+          _tag: "Compose", name: "ans",
+          schema: S.record({ status: S.text(["Answered"]), complete: S.boolean, queryPin: S.text() }),
+          body: [
+            perform("check_question", checkStock, input, { bind: "answer" }),
+            { _tag: "Value", value: X.record({
+              status: X.ref("answer", "status"),
+              complete: X.ref("answer", "complete"),
+              queryPin: X.ref("answer", "queryPin"),
+            }) },
+          ],
+        },
         route(
           [{ when: X.and(X.eq(X.ref("ans", "status"), X.lit("Answered")), X.eq(X.ref("ans", "complete"), X.lit(true))), then: [
             perform("convert", CONVERT, X.record({ action: X.lit("constitution.melt.convert"), input: MELT })),

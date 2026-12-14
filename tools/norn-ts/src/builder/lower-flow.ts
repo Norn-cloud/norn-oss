@@ -26,10 +26,27 @@ import {
   array,
   integer,
   mergeSchemas,
+  nonNull,
+  nullable,
   record,
   text,
   typeName,
 } from "./schema.ts"
+
+/** Core projects every member of a read record. An absent optional member
+ * becomes None and is stored as null. Only the retained copy has this shape.
+ * The incoming step result is still checked against the function contract. */
+function retainedBinding(schema: ValueSchema): ValueSchema {
+  const shape = nonNull(schema)
+  if (shape.type === "array") return { ...schema, items: retainedBinding(shape.items) } as ValueSchema
+  if (shape.type !== "object") return schema
+  const required = new Set(shape.required)
+  const properties = Object.fromEntries(Object.entries(shape.properties).map(([name, field]) => {
+    const member = retainedBinding(field)
+    return [name, required.has(name) ? member : nullable(member)]
+  }))
+  return { ...schema, properties } as ValueSchema
+}
 
 /** Static bounds; a definition over a bound is rejected, never clamped. */
 export const FLOW_LIMITS = {
@@ -792,9 +809,14 @@ class FlowLowering {
       return
     }
     const state = `failed_${snake(tag)}`
-    const value = "zen" in failure ? dotPathExpr(failure.zen) : yield* this.expr(at, this.expanded(failure.inline, failure.scope))
+    const value = "zen" in failure
+      ? failure.schema.type === "object"
+        ? recExpr(Object.keys(failure.schema.properties).map(name => [name, dotPathExpr(`${failure.zen}.${name}`)] as const))
+        : dotPathExpr(failure.zen)
+      : yield* this.expr(at, this.expanded(failure.inline, failure.scope))
     if (value === undefined) return
-    this.uncaught = yield* this.merge(this.uncaught, failure.schema, at, "uncaught failure")
+    const storedSchema = "zen" in failure ? retainedBinding(failure.schema) : failure.schema
+    this.uncaught = yield* this.merge(this.uncaught, storedSchema, at, "uncaught failure")
     yield* this.emit(path, state, [], [], `fail ${tag}`, at, recExpr([["failure", value]]))
     this.terminal.add(state)
     })
@@ -991,7 +1013,7 @@ class FlowLowering {
   private slotsSchema(): ObjectSchema {
     const fields: Record<string, ValueSchema> = {}
     if (this.bindingSchemas.size > 0) {
-      fields.bindings = record(Object.fromEntries(this.bindingSchemas), [...this.bindingSchemas.keys()])
+      fields.bindings = record(Object.fromEntries([...this.bindingSchemas].map(([name, schema]) => [name, retainedBinding(schema)])), [...this.bindingSchemas.keys()])
     }
     if (this.resultSchema) fields.result = this.resultSchema
     if (this.uncaught) fields.failure = this.uncaught
