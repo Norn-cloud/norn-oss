@@ -283,6 +283,8 @@ pub(crate) struct ScaledProfile {
 
 /// Typed `CoreProgram` lowerer over a closed authoring [`Scope`].
 pub(super) struct CoreLowerer {
+    /// Branches may narrow a value, but its storage read must retain the declared option type.
+    optional_reads: BTreeMap<ReadPath, CoreType>,
     pub(super) lets: Vec<Let>,
     pub(super) next: u32,
     pub(super) params: Vec<Param>,
@@ -298,6 +300,7 @@ impl CoreLowerer {
 
     pub(super) fn new_with_scaled(scaled: Option<ScaledProfile>) -> Self {
         Self {
+            optional_reads: BTreeMap::new(),
             lets: Vec::new(),
             next: 0,
             params: Vec::new(),
@@ -316,6 +319,17 @@ impl CoreLowerer {
     }
 
     pub(super) fn bind(&mut self, ty: CoreType, op: Op) -> Result<Lowered, ExprError> {
+        if let Op::Read { path } = &op {
+            if matches!(ty, CoreType::Option { .. }) {
+                self.optional_reads.insert(path.clone(), ty.clone());
+            } else if let Some(declared @ CoreType::Option { inner }) =
+                self.optional_reads.get(path)
+                && inner.as_ref() == &ty
+            {
+                let (value, _) = self.bind(declared.clone(), op)?;
+                return self.bind(ty, Op::Unwrap { value });
+            }
+        }
         let id = self.fresh()?;
         self.lets.push(Let {
             id,
