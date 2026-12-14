@@ -626,3 +626,41 @@ fn a_stale_drive_denied_after_the_requesters_commit_delivers_the_commit() {
         assert_eq!(standing(&cell, &id), committed());
     });
 }
+
+#[test]
+fn shared_flow_bindings_preserve_signoff_and_refuse_invalid_references() -> Result<(), String> {
+    use norn_api::{
+        definition_routes::MAX_PAYLOAD_BYTES,
+        flow_definitions::{pack_flow_payload, pinned_version, restate},
+    };
+    const TABLE: &str = "sharedLetsV1";
+    let artifacts = super::step_cell::LOWERED;
+    let raw = format!(r#"{{"flow":{{"id":"ops.approve_melt"}},"artifacts":{artifacts}}}"#);
+    let packed = pack_flow_payload(&raw)?;
+    assert!(raw.len() > MAX_PAYLOAD_BYTES && packed.len() <= MAX_PAYLOAD_BYTES);
+    assert_eq!(restate(&raw)?, restate(&packed)?);
+    let pin = pinned_version(&raw, "norn.decision").ok_or("missing decision")?;
+    assert_eq!(pinned_version(&packed, "norn.decision"), Some(pin));
+    let value: Value = serde_json::from_str(&packed).map_err(|e| e.to_string())?;
+    let table = value[TABLE].as_array().ok_or("no table")?;
+    let mut extra = table.clone();
+    extra.push(table[0].clone());
+    norn_testkit::finite::check_property(
+        [json!(extra), json!([0]), json!([]), Value::Null],
+        |bad| {
+            let mut payload = value.clone();
+            payload[TABLE] = bad;
+            assert!(restate(&payload.to_string()).is_err());
+        },
+    );
+    let mut bad = value.clone();
+    let path = "/artifacts/1/payload/graph/nodes/1/content/rules/0/o_facts/body/lets";
+    for (refs, reason) in [
+        (vec![table.len()], "unknown binding index"),
+        (vec![0; 2048], "flow binding expansion exceeds its budget"),
+    ] {
+        *bad.pointer_mut(path).ok_or("missing facts")? = json!(refs);
+        assert_eq!(restate(&bad.to_string()).unwrap_err(), reason);
+    }
+    Ok(())
+}
