@@ -555,6 +555,7 @@ impl FlowLowering<'_> {
             scope.insert(
                 root_name.clone(),
                 super::expr::Binding::Zen {
+                    limits: None,
                     zen: root_name.clone(),
                     schema: root_schema.clone(),
                 },

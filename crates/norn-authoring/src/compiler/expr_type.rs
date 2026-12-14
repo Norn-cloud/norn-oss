@@ -252,6 +252,7 @@ pub(crate) fn infer(
             .ok_or_else(|| ExprError::new("NORN-FLOW-EXPRESSION", "literal is not a JSON scalar")),
         Expr::Bound { binder, path } => {
             let binding = binders.get(binder).map(|(zen, schema)| Binding::Zen {
+                limits: None,
                 zen: zen.clone(),
                 schema: schema.clone(),
             });

@@ -197,6 +197,7 @@ impl DefinitionCompiler<'_> {
             scope.insert(
                 "input".to_owned(),
                 Binding::Zen {
+                    limits: None,
                     zen: root.to_owned(),
                     schema,
                 },
@@ -350,6 +351,7 @@ impl DefinitionCompiler<'_> {
         scope.insert(
             "input".to_owned(),
             Binding::Zen {
+                limits: None,
                 zen: root.to_owned(),
                 schema: schema.clone(),
             },
@@ -406,6 +408,7 @@ fn build_context_scope(obj: &ObjectSchema) -> Scope {
         context.insert(
             name.clone(),
             Binding::Zen {
+                limits: None,
                 zen: name.clone(),
                 schema: member.clone(),
             },
