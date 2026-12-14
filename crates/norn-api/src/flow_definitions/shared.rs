@@ -71,7 +71,7 @@ pub fn pack_flow_payload(payload: &str) -> Result<String, String> {
     if raw.len() > MAX_PAYLOAD_BYTES.saturating_mul(2) {
         return Err("expanded flow exceeds its byte limit".into());
     }
-    let mut packed = original.clone();
+    let mut packed = original;
     let mut counts = BTreeMap::<Vec<u8>, usize>::new();
     slots(&mut packed, |binding| {
         let count = counts.entry(bytes(binding)?).or_default();
