@@ -135,6 +135,9 @@ fn fold_rule(id: &str, it: &Json, st: &Json, st_ty: CT, arith: FoldArithmetic, s
     params.push(Param { name: "result".into(), ty: st_ty.clone() })?;
     let res = cb.e(st_ty.clone(), Op::Param { param: ParamId::from_raw(0) });
     let aid = cb.t("result");
+    let CT::Record { members } = &st_ty else { return Err("expected record accumulator".into()) };
+    let projection = members.iter().map(|(key, ty)| (key.as_str(), build(|b| b.r(ty.clone(), "input", key)))).collect();
+    let step_graph = graph_of(vec![enode("s0", step_exprs), enode("project", projection)]);
     let cty = rty(&[("actionId", txt()), ("state", st_ty)]);
     let crec = cb.rec(cty.clone(), &[("actionId", aid), ("state", res)]);
     let clty = lty(cty, 1);
@@ -149,7 +152,7 @@ fn fold_rule(id: &str, it: &Json, st: &Json, st_ty: CT, arith: FoldArithmetic, s
     let cmd_p = CoreProgram { params, tables: IdxVec::new(), body: Block { lets: cb.l, result: cfin } };
     let root = mk_rule(id, RuleContractV2::Decide, &r_in, &r_out, graph_of(vec![fnode, enode("emit", vec![("facts", emp_list()), ("commands", cmd_p), ("timers", emp_list())])]))?;
     let s_in = json!({"type":"object","properties":{"accumulator":st,"item":it,"index":{"type":"integer"}},"required":["accumulator","item","index"],"additionalProperties":false});
-    let step = mk_rule("oracle.step", RuleContractV2::SubDecision, &s_in, st, graph_of(vec![enode("s0", step_exprs)]))?;
+    let step = mk_rule("oracle.step", RuleContractV2::SubDecision, &s_in, st, step_graph)?;
     Ok((root, BTreeMap::from([("oracle.step".into(), step)])))
 }
 #[rustfmt::skip]
@@ -182,8 +185,8 @@ fn average_decision() -> Res<AdmittedDecision> {
         let (is_r, is_ret) = (b.eq_t(kind, "receipt"), b.eq_t(kind, "return"));
         let rb = b.sub(|s| { let (pq, pv, prq, prv) = (s.f(d0(), pr, "quantity"), s.f(d0(), pr, "value"), s.f(d0(), pr, "rq"), s.f(d0(), pr, "rv")); let (rem_q, rem_v) = (s.s(SO::Subtract, pq, prq), s.s(SO::Subtract, pv, prv)); let full = s.b(BO::Eq, iq, rem_q); let rd = s.sub(|d| { let p = d.s(SO::Multiply, iq, pv); d.s(SO::Divide, p, pq) }); let raw = s.ite(d0(), full, pure(rem_v), rd); let cap = s.b(BO::Gt, raw, rem_v); s.ite(d0(), cap, pure(rem_v), pure(raw)) });
         let db = b.sub(|s| { let full = s.b(BO::Eq, iq, aq); let od = s.sub(|d| { let p = d.s(SO::Multiply, iq, av); d.s(SO::Divide, p, aq) }); s.ite(d0(), full, pure(av), od) });
-        let non_r = b.ite(d0(), is_ret, rb, db);
-        b.ite(d0(), is_r, pure(iv), pure(non_r))
+        let non_r = b.sub(|s| s.ite(d0(), is_ret, rb, db));
+        b.ite(d0(), is_r, pure(iv), non_r)
     });
     let qty = build(|b| {
         let (kind, iq, iv, exp, aq, pr, dp, c, z) = (b.r(txt(), "item", "kind"), b.r(d0(), "item", "quantity"), b.r(d0(), "item", "value"), b.r(CT::Option { inner: Box::new(d0()) }, "item", "expected"), b.r(d0(), "accumulator", "quantity"), b.r(iss_ty(), "$", "prior"), b.r(CT::Bool, "$", "dup"), b.r(d0(), "$", "cost"), b.d("0"));
