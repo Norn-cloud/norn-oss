@@ -1,0 +1,39 @@
+name: receipt-recapture
+on:
+  workflow_dispatch:
+  push:
+    branches: [wip/463-receipt-recapture]
+permissions: {}
+concurrency:
+  group: wip-regen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  regen:
+    name: Replay receipts and generated transaction checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read # Check out the dispatched commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+      - name: Exercise cross-application evidence
+        run: |
+          set -eo pipefail
+          cargo test --locked -p norn-api --lib --features scenario-harness local_cell::tests::evidence_tests::native_evidence_enforces_authority_witness_idempotency_and_window_oracle | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+
+          cargo test --locked -p norn-cell --lib answer_documents:: | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+          cargo test --locked -p norn-cell --test suites wave3_runtime:: | tee /dev/stderr | grep -F 'test result: ok. 1 passed;'
+          cargo test --locked -p norn-checker --test suites -- quantity_ledger:: restatement:: | tee /dev/stderr | grep -E 'test result: ok. [1-9][0-9]* passed;'
+          cargo test --locked -p norn-kernel --test suites invariant_commit:: | tee /dev/stderr | grep -E 'test result: ok. [1-9][0-9]* passed;'
