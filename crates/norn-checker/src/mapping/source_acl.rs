@@ -1,17 +1,4 @@
 //! `sourceAcl` checks: a declared source-ACL mirror is fail-closed.
-//!
-//! Locally ([`INVALID_SOURCE_ACL`]): `freshnessTtlMs` lies within
-//! [`MIN_FRESHNESS_TTL_MS`]`..=`[`MAX_FRESHNESS_TTL_MS`]; the connector id,
-//! source system, and every binding id and Norn key are exact ids that are not
-//! public-audience tokens; every label is exact (a label named `Public` only
-//! adds a marking); binding ids and labels are unique and every binding
-//! carries review evidence; at least one owner, reader, or writer field is
-//! declared, so no record can fall back to public visibility; and no field
-//! name is empty or repeated within its role.
-//!
-//! Against the bound source schema: the dataset is declared
-//! ([`super::codes::UNKNOWN_DATASET`]) and every named field is one of its
-//! fields ([`UNKNOWN_SOURCE_ACL_FIELD`]).
 
 use std::collections::BTreeSet;
 
@@ -36,7 +23,7 @@ fn at(rest: &[&str]) -> Span {
 }
 
 /// Every finding for the mapping's `sourceAcl`, if it declares one; the
-/// field checks run only when `source` is given. See the module docs.
+/// field checks run only when `source` is given.
 pub(super) fn check(mapping: &MappingIr, source: Option<&SourceSchemaIr>) -> Vec<Diagnostic> {
     mapping
         .source_acl
@@ -46,59 +33,64 @@ pub(super) fn check(mapping: &MappingIr, source: Option<&SourceSchemaIr>) -> Vec
 
 fn check_acl(acl: &SourceAclMapping, source: Option<&SourceSchemaIr>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    let mut fail = |code: &'static str, msg: String, rest: &[&str]| {
+        out.push(error(code, msg, at(rest)));
+    };
     if !freshness_ttl_in_bounds(acl.freshness_ttl_ms) {
-        out.push(error(
+        fail(
             INVALID_SOURCE_ACL,
             format!(
                 "freshnessTtlMs {} is outside {MIN_FRESHNESS_TTL_MS}..={MAX_FRESHNESS_TTL_MS}",
                 acl.freshness_ttl_ms
             ),
-            at(&["freshnessTtlMs"]),
-        ));
+            &["freshnessTtlMs"],
+        );
     }
     if !valid_external_id(&acl.connector_id) || !valid_external_id(&acl.source_system) {
-        out.push(error(
+        fail(
             INVALID_SOURCE_ACL,
             "connectorId and sourceSystem must be exact, non-public ids".to_owned(),
-            at(&["connectorId"]),
-        ));
+            &["connectorId"],
+        );
     }
     if acl.owner_fields.is_empty() && acl.reader_fields.is_empty() && acl.writer_fields.is_empty() {
-        out.push(error(
+        fail(
             INVALID_SOURCE_ACL,
             "declare an owner, reader, or writer field; a source ACL never falls back to public visibility"
                 .to_owned(),
-            at(&["readerFields"]),
-        ));
+            &["readerFields"],
+        );
     }
     let mut external_ids = BTreeSet::new();
-    for (index, binding) in acl.bindings.iter().enumerate() {
-        if !valid_external_id(&binding.external_id)
-            || !valid_external_id(&binding.norn_key)
-            || binding.evidence.trim().is_empty()
-            || !external_ids.insert(binding.external_id.as_str())
+    for (i, b) in acl.bindings.iter().enumerate() {
+        if !valid_external_id(&b.external_id)
+            || !valid_external_id(&b.norn_key)
+            || b.evidence.trim().is_empty()
+            || !external_ids.insert(b.external_id.as_str())
         {
-            out.push(error(
+            let idx = i.to_string();
+            fail(
                 INVALID_SOURCE_ACL,
                 format!(
                     "binding {:?} needs a unique exact non-public external id, a Norn key, and review evidence",
-                    binding.external_id
+                    b.external_id
                 ),
-                at(&["bindings", index.to_string().as_str()]),
-            ));
+                &["bindings", idx.as_str()],
+            );
         }
     }
     let mut labels = BTreeSet::new();
-    for (index, binding) in acl.markings.iter().enumerate() {
-        if !valid_sensitivity_label(&binding.label) || !labels.insert(binding.label.as_str()) {
-            out.push(error(
+    for (i, b) in acl.markings.iter().enumerate() {
+        if !valid_sensitivity_label(&b.label) || !labels.insert(b.label.as_str()) {
+            let idx = i.to_string();
+            fail(
                 INVALID_SOURCE_ACL,
                 format!(
                     "sensitivity label {:?} is empty, inexact, or duplicated",
-                    binding.label
+                    b.label
                 ),
-                at(&["markings", index.to_string().as_str()]),
-            ));
+                &["markings", idx.as_str()],
+            );
         }
     }
     check_fields(acl, source, &mut out);
@@ -110,16 +102,19 @@ fn check_fields(
     source: Option<&SourceSchemaIr>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let declared = source.map(|source| input_fields(source, &acl.dataset));
+    let mut fail = |code: &'static str, msg: String, rest: &[&str]| {
+        out.push(error(code, msg, at(rest)));
+    };
+    let declared = source.map(|s| input_fields(s, &acl.dataset));
     if let Some(None) = declared {
-        out.push(error(
+        fail(
             codes::UNKNOWN_DATASET,
             format!(
                 "dataset {:?} is not declared by the source schema",
                 acl.dataset
             ),
-            at(&["dataset"]),
-        ));
+            &["dataset"],
+        );
     }
     let roles: [(&str, &[String]); 8] = [
         (
@@ -141,22 +136,22 @@ fn check_fields(
         let mut seen = BTreeSet::new();
         for name in names {
             if name.trim().is_empty() || !seen.insert(name.as_str()) {
-                out.push(error(
+                fail(
                     INVALID_SOURCE_ACL,
                     format!("{role} field {name:?} is empty or repeated"),
-                    at(&[role]),
-                ));
+                    &[role],
+                );
             } else if let Some(Some(fields)) = &declared
                 && !fields.contains_key(name)
             {
-                out.push(error(
+                fail(
                     UNKNOWN_SOURCE_ACL_FIELD,
                     format!(
                         "{role} field {name:?} is not a field of dataset {:?}",
                         acl.dataset
                     ),
-                    at(&[role]),
-                ));
+                    &[role],
+                );
             }
         }
     }

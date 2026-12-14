@@ -2,7 +2,7 @@
 //!
 //! Exhaustiveness is relative to the declared closed source domain. This
 //! evidence grants no cell/connector write authority and proves no concurrency law.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{Type, Value};
 use norn_ir::mapping::{FiniteWriteBackLens, MappingIr};
@@ -32,7 +32,6 @@ impl AdmittedLens {
     }
 
     /// Apply the checked put-back, refusing source states outside the domain.
-    /// Callers must separately enforce mutation authority and concurrency.
     ///
     /// # Errors
     /// Returns unknown for a source outside the admitted domain.
@@ -53,26 +52,19 @@ impl AdmittedLens {
     }
 }
 
-/// The same refusal text the lens has always reported.
 fn refusal(refusal: decision::Refusal) -> String {
     match refusal {
         decision::Refusal::UnknownSource => "unknown source state".into(),
         decision::Refusal::UnknownPutBack => "unknown put-back".into(),
         decision::Refusal::GetPut(row) => format!("refuted GetPut at source {row}"),
-        decision::Refusal::PutGet(row, view) => {
-            format!("refuted PutGet at source {row}, view {view}")
-        }
-        decision::Refusal::PutPut(row, view, last) => {
-            format!("refuted PutPut at source {row}, views {view}, {last}")
+        decision::Refusal::PutGet(row, v) => format!("refuted PutGet at source {row}, view {v}"),
+        decision::Refusal::PutPut(row, v, last) => {
+            format!("refuted PutPut at source {row}, views {v}, {last}")
         }
     }
 }
 
 /// Check a declared lens using the mapping's actual Get expression.
-///
-/// At most 32 states, 16 Boolean fields per state, 128-byte field names,
-/// 4096 expression bytes and 1024 evaluation units per state are admitted.
-/// `PutPut` is always required. No sampling or solver success is accepted.
 ///
 /// # Errors
 /// Malformed, unsupported, unknown or refuted declarations refuse admission.
@@ -101,27 +93,27 @@ fn check_declaration(
         .map_err(|_error| "unknown: lens declaration is not canonical JSON")?;
     let bytes = norn_canonical::serialize_json_verbatim(raw)
         .map_err(|_error| "unknown: lens declaration is not serializable")?;
-    (bytes.len() <= 65_536)
-        .then_some(())
-        .ok_or("unknown: lens declaration exceeds byte bound")?;
-    let declaration: FiniteWriteBackLens =
-        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > 65_536 {
+        return Err("unknown: lens declaration exceeds byte bound".into());
+    }
     let FiniteWriteBackLens {
         map,
         property,
         sources,
         put,
-    } = declaration;
+    } = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if sources.is_empty() || sources.len() > 32 || put.len() != sources.len() {
         return Err("unknown: invalid finite domain or put table size".into());
     }
     let put = parse_put(put, sources.len())?;
-    for (row, source) in sources.iter().enumerate() {
+    let first = sources.first().ok_or("unknown: empty lens source domain")?;
+    let mut unique = BTreeSet::new();
+    for source in &sources {
         if source.is_empty()
             || source.len() > 16
             || source.keys().any(|k| k.len() > 128)
-            || sources.iter().take(row).any(|s| s == source)
-            || sources.first().is_none_or(|s| !s.keys().eq(source.keys()))
+            || !unique.insert(source)
+            || !first.keys().eq(source.keys())
         {
             return Err(
                 "unknown: source domain must contain unique, same-shaped Boolean records".into(),
@@ -137,11 +129,7 @@ fn check_declaration(
         return Err("unknown: guarded or nested lens".into());
     }
     if let Some(schema) = source_schema {
-        check_source_schema(
-            schema,
-            &map.source.dataset,
-            sources.first().ok_or("unknown: empty lens source domain")?,
-        )?;
+        check_source_schema(schema, &map.source.dataset, first)?;
     }
     let rule = map
         .properties
@@ -153,40 +141,37 @@ fn check_declaration(
     }
     let admitted = crate::core_expr::admit_program_standalone(&rule.value, 1024)
         .map_err(|e| format!("unknown: Get outside bounded Core profile: {e}"))?;
-    let mut get = Vec::new();
-    for source in &sources {
-        let input = Value::object(
-            source
-                .iter()
-                .map(|(key, value)| (key.clone(), Value::Bool(*value))),
-        );
-        let (result, _) = crate::core_expr::eval_core_with_expr_context(
-            &admitted,
-            &Value::object([("input", input)]),
-        )
-        .map_err(|e| format!("unknown: {e}"))?;
-        let Value::Bool(value) = result else {
-            return Err("unknown: Get must produce a Boolean".into());
-        };
-        get.push(value);
-    }
+    let get = sources
+        .iter()
+        .map(|source| {
+            let input = Value::object(source.iter().map(|(k, &v)| (k.clone(), Value::Bool(v))));
+            let (res, _) = crate::core_expr::eval_core_with_expr_context(
+                &admitted,
+                &Value::object([("input", input)]),
+            )
+            .map_err(|e| format!("unknown: {e}"))?;
+            match res {
+                Value::Bool(v) => Ok(v),
+                Value::Null
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_) => Err("unknown: Get must produce a Boolean".into()),
+            }
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let lens = AdmittedLens { sources, get, put };
-    check_laws(&lens)?;
+    decision::check_laws(&lens.sources, &lens.get, &lens.put).map_err(refusal)?;
     Ok(Some(lens))
 }
 
 fn parse_put(put: Vec<[String; 2]>, source_states: usize) -> Result<Vec<[usize; 2]>, String> {
+    let parse_idx = |s: &str| s.parse::<usize>().map_err(|_error| "unknown: put index");
     let put = put
         .into_iter()
-        .map(|[no, yes]| {
-            Ok([
-                no.parse::<usize>().map_err(|_error| "unknown: put index")?,
-                yes.parse::<usize>()
-                    .map_err(|_error| "unknown: put index")?,
-            ])
-        })
+        .map(|[no, yes]| Ok([parse_idx(&no)?, parse_idx(&yes)?]))
         .collect::<Result<Vec<_>, String>>()?;
-    if put.iter().flatten().any(|index| *index >= source_states) {
+    if put.iter().flatten().any(|&i| i >= source_states) {
         return Err("unknown put-back".into());
     }
     Ok(put)
@@ -209,7 +194,7 @@ fn check_source_schema(
             ));
         }
     }
-    if let Some(field) = declared.keys().find(|field| !fields.contains_key(*field)) {
+    if let Some(field) = declared.keys().find(|f| !fields.contains_key(*f)) {
         return Err(format!(
             "unknown: lens source field {field:?} is undeclared"
         ));
@@ -217,16 +202,7 @@ fn check_source_schema(
     Ok(())
 }
 
-fn check_laws(lens: &AdmittedLens) -> Result<(), String> {
-    decision::check_laws(&lens.sources, &lens.get, &lens.put).map_err(refusal)
-}
-
-/// MAP-ENUM-TEXT-1: a property rule into an enum may produce free source
-/// text, since a mapping cannot know statically which codes an untrusted
-/// source sends; at runtime [`enum_member`] refuses a value outside the enum,
-/// so its row lands quarantined, never dropped or coerced. Only free text is
-/// admitted: a literal outside the enum, or an enum with other members, still
-/// refuses statically against the target type.
+/// MAP-ENUM-TEXT-1: a property rule into an enum may produce free source text.
 pub(super) fn enum_text_admitted(
     program: &CoreProgram,
     env: &norn_expr::ZenTypeEnv,
@@ -256,11 +232,10 @@ pub(super) fn enum_text_admitted(
     }
 }
 
-/// MAP-ENUM-TEXT-1 at runtime: text reaches an enum only as one of its values;
-/// any other code refuses the row, which lands quarantined.
+/// MAP-ENUM-TEXT-1 at runtime: text reaches an enum only as one of its values.
 pub(super) fn enum_member(text: &str, ty: &Type) -> Result<(), String> {
     if let Type::Enum { values } = ty
-        && !values.iter().any(|value| value == text)
+        && !values.iter().any(|v| v == text)
     {
         return Err(format!("{text:?} is not one of {}", values.join(", ")));
     }

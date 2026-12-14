@@ -1,64 +1,15 @@
-//! `MappingIR` checks: a mapping is well-formed on its
-//! own (T2) and binds to its source schema and target model (T3).
-//!
-//! A mapping is the payload of a `mapping` artifact; [`check_mapping_artifacts`]
-//! runs inside [`crate::check_artifact_set`] and checks every candidate
-//! mapping against the set (and the installed base):
-//!
-//! - the provenance key `<artifactId>@<version>` is unambiguous: the id has
-//!   no `@` and the version is a `SemVer` version;
-//! - the bound `source_schema` artifact is in the set or the base at the
-//!   bound version, with the bound hash (its Norn1 envelope hash, the one
-//!   check receipts record), and checks clean;
-//! - then [`check_mapping`] against that schema and the [`MappingModel`] of
-//!   the set's `entity` artifacts.
-//!
-//! [`check_mapping_local`] is the per-document check:
-//!
-//! - the interface scope and the map list are non-empty;
-//! - map ids are unique and in the member id grammar; every map targets an
-//!   interface of the scope;
-//! - within a map, a target member has at most one rule (property, link,
-//!   lifecycle, or gap), except evidence-bound disjoint nullable link chunks;
-//!   every link joins to a map of the mapping;
-//! - every rule compiles as a ZEN Expression;
-//! - a declared `sourceAcl` is fail-closed ([`source_acl`]).
-//!
-//! [`check_mapping`] adds the bindings, against a `SourceSchemaIR` document
-//! and a [`MappingModel`] (the `EntityIR` v2 definitions the targets live in):
-//!
-//! - every logical source is a declared dataset, a nested source is the
-//!   child collection a `parent_child` constraint declares on its parent
-//!   (the constraint's `collection` field), and every ignored field exists;
-//! - every target names the `entity` artifact of an object type that
-//!   implements the interface its scoped interface artifact defines;
-//! - property rules name stored, writable, non-lifecycle properties; link
-//!   rules name links whose target admits the joined map's object type;
-//!   lifecycle rules name lifecycle properties; gaps name members;
-//! - every rule type-checks under `norn-expr/4` in a source-only
-//!   environment ([`ZenTypeEnv::input_only`]: `input` bound to the source
-//!   dataset's fields, and no `actor`, `self`, clock, slice, or IO): a map
-//!   guard is boolean; an unguarded subject and source record are text while
-//!   guarded key rules may be nullable until the guard matches; direct
-//!   property values use the parent input, nested property predicates and
-//!   values use the declared child input; link keys are nullable text; and a
-//!   lifecycle rule yields either a lifecycle state or a declared transition
-//!   id, nullable in either form.
-//!
-//! The `input` record has one field per source field: a field with a declared code set is
-//! that `enum`; otherwise its candidate type (`decimal` reads as a number; `datetime` and
-//! `time` as text, since the source may omit the offset; before writing a timestamp target,
-//! convert with an explicit `timestamp(text)`, which refuses text without a known offset, so
-//! supply the offset upstream or keep the value as text; `json`, `binary`, and `unknown` are
-//! opaque), nullable unless the source declares it required.
+//! `MappingIR` checks: local well-formedness (T2) and source/model binding (T3).
 
 mod compile;
-mod entitlement_core;
+mod compile_codec;
+mod compile_lower;
+mod compile_runtime;
+mod entitlement;
+mod entitlement_runtime;
 pub mod evidence;
 pub mod lens;
-mod patch;
+mod model;
 mod set;
-mod snapshot_lint;
 pub mod source_acl;
 pub mod vendor;
 
@@ -66,37 +17,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lens::enum_text_admitted;
 use norn_expr::{EnvOptions, FieldSource, RecordKind, RecordType, Type, ZenTypeEnv};
-use norn_ir::mapping::{
-    EntitlementConditionMap, EntitlementCoverageStatus, EntitlementFieldPath,
-    EntitlementGranteeKind, EntitlementJoinMode, EntitlementMap, MappingIr, NestedPropertySource,
-    ObjectMap,
-};
-use norn_ir::source_schema::{ConstraintKind, NormalizedType, Origin, SourceField, SourceSchemaIr};
+use norn_ir::mapping::{MappingIr, NestedPropertySource, ObjectMap, SnapshotDeviationReason};
+use norn_ir::source_schema::{NormalizedType, SourceSchemaIr};
 use norn_ir::v2::core::{CoreProgram, Literal, Op};
-use norn_ir::{EntityRoot, InterfaceName, MarkingId, ObjectTypeName};
+use norn_ir::{DataQualityFinding, DataQualityOutcome, ObjectTypeName};
 
 use compile::compile_mapping;
 pub use compile::{
-    CompiledMapping, Derivation, EntitlementCoverageReport, FieldRefusal, MappedSnapshot,
-    OBJECT_ID_FIELD, RowRefusal, SourceDocument,
+    CompiledMapping, EntitlementCoverageReport, MappedSnapshot, OBJECT_ID_FIELD, SourceDocument,
 };
+pub use compile_codec::{Derivation, FieldRefusal, RowRefusal};
+use model::SourceIndex;
+pub use model::{MappingModel, input_child_records, input_fields, input_fields_with_children};
 pub use set::{
     check_mapping_artifacts, collect_mapping_coverage, compile_mapping_artifact, mapping_key,
 };
-pub use snapshot_lint::lint_observed_deviations;
 
-use crate::entity_artifacts::{Decoded, decode_v2};
-use crate::entity_scopes::ScopedView;
 use crate::property_types::error;
 use crate::receipt::codes::ENVIRONMENT_UNDERIVABLE;
-use crate::{Diagnostic, Span};
+use crate::{Diagnostic, DiagnosticCode, DiagnosticSeverity, Span};
 
 /// Stable `mapping.validation.*` (T2) and `mapping.model.*` (T3) codes.
 pub mod codes {
     /// The document does not decode as a `MappingIR` document.
     pub const INVALID_DOCUMENT: &str = "mapping.validation.invalid_document";
-    /// The mapping's provenance key `<artifactId>@<version>` is ambiguous:
-    /// the id contains `@`, or the version is not a `SemVer` version.
+    /// The mapping's provenance key `<artifactId>@<version>` is ambiguous.
     pub const INVALID_KEY: &str = "mapping.validation.invalid_key";
     /// The interface scope or the map list is empty.
     pub const EMPTY_SCOPE: &str = "mapping.validation.empty_scope";
@@ -112,8 +57,7 @@ pub mod codes {
     pub const UNKNOWN_TARGET_MAP: &str = "mapping.validation.unknown_target_map";
     /// A rule does not compile as a ZEN Expression.
     pub const INVALID_EXPRESSION: &str = "mapping.validation.invalid_expression";
-    /// A lifecycle rule's `onDelete` names no terminal state of its
-    /// lifecycle.
+    /// A lifecycle rule's `onDelete` names no terminal state of its lifecycle.
     pub const INVALID_ON_DELETE: &str = "mapping.model.invalid_on_delete";
     /// A lifecycle rule must specify exactly one of `state` or `transition`.
     pub const LIFECYCLE_RULE_SHAPE: &str = "mapping.validation.lifecycle_rule_shape";
@@ -121,13 +65,11 @@ pub mod codes {
     pub const OBSERVED_OUT_OF_BAND: &str = "mapping.runtime.observed_out_of_band";
     /// A source or target artifact reference is absent from required dependencies.
     pub const UNDECLARED_DEPENDENCY: &str = "mapping.model.undeclared_dependency";
-    /// The bound source schema is not a `source_schema` artifact of the set
-    /// or the base at the bound version.
+    /// The bound source schema is not a `source_schema` artifact of the set or base.
     pub const UNRESOLVED_SOURCE: &str = "mapping.model.unresolved_source";
     /// The bound source schema's hash differs from the binding.
     pub const SOURCE_HASH_MISMATCH: &str = "mapping.model.source_hash_mismatch";
-    /// A scoped interface or target interface names no `entity` artifact
-    /// defining an interface.
+    /// A scoped interface or target interface names no `entity` artifact defining an interface.
     pub const UNKNOWN_INTERFACE: &str = "mapping.model.unknown_interface";
     /// A logical source names an undeclared dataset.
     pub const UNKNOWN_DATASET: &str = "mapping.model.unknown_dataset";
@@ -135,8 +77,7 @@ pub mod codes {
     pub const INVALID_NESTING: &str = "mapping.model.invalid_nesting";
     /// An ignored field is not a field of the map's dataset.
     pub const UNKNOWN_FIELD: &str = "mapping.model.unknown_field";
-    /// A target names no `entity` artifact defining an available object
-    /// type.
+    /// A target names no `entity` artifact defining an available object type.
     pub const UNKNOWN_OBJECT_TYPE: &str = "mapping.model.unknown_object_type";
     /// A target object type does not implement its scoped interface.
     pub const INTERFACE_NOT_IMPLEMENTED: &str = "mapping.model.interface_not_implemented";
@@ -144,15 +85,11 @@ pub mod codes {
     pub const UNKNOWN_MEMBER: &str = "mapping.model.unknown_member";
     /// A property rule writes a computed (read-only) property.
     pub const READ_ONLY_MEMBER: &str = "mapping.model.read_only_member";
-    /// A property rule sets a lifecycle property, or a lifecycle rule names
-    /// a property without a lifecycle.
+    /// A property rule sets a lifecycle property, or a lifecycle rule names a non-lifecycle property.
     pub const LIFECYCLE_MEMBER: &str = "mapping.model.lifecycle_member";
-    /// A link joins to a map whose object type the link's target does not
-    /// admit.
+    /// A link joins to a map whose object type the link's target does not admit.
     pub const LINK_TARGET_MISMATCH: &str = "mapping.model.link_target_mismatch";
-    /// A map declares links, but the cell-owned claim type that records
-    /// every mapped link (`norn.ObservedLinkClaim`) is not an object type
-    /// of the set or the base: every linked row would refuse at mapping time.
+    /// A map declares links, but `norn.ObservedLinkClaim` is missing from the set or base.
     pub const LINK_CLAIM_TYPE_MISSING: &str = "mapping.model.link_claim_type_missing";
     /// A rule does not type-check against its source and target.
     pub const EXPRESSION_TYPE: &str = "mapping.model.expression_type";
@@ -179,23 +116,99 @@ pub mod codes {
         "mapping.validation.incomplete_entitlement_snapshot";
     /// A required relationship has no exact target key.
     pub const INVALID_REQUIRED_LINK: &str = "mapping.validation.invalid_required_link";
-
     /// A principal key is not backed by an explicit reviewed binding.
     pub const INVALID_IDENTITY_BINDING: &str = "mapping.validation.invalid_identity_binding";
 }
 
-/// Decode a `MappingIR` document from its wire JSON and run
-/// [`check_mapping_local`].
+use codes as c;
+
+pub(super) fn err(code: &'static str, msg: impl Into<String>, at: Span) -> Diagnostic {
+    error(code, msg.into(), at)
+}
+
+pub(super) fn indexed_span(root: &str, index: usize, rest: &[&str]) -> Span {
+    let idx = index.to_string();
+    Span::from_segments([root, idx.as_str()].into_iter().chain(rest.iter().copied()))
+}
+
+fn map_at(i: usize, rest: &[&str]) -> Span {
+    indexed_span("maps", i, rest)
+}
+
+fn rule_at(i: usize, list: &str, r: usize, m: &str) -> Span {
+    map_at(i, &[list, &r.to_string(), m])
+}
+
+pub(super) fn set_has<T: Ord>(s: &BTreeSet<T>, v: &T) -> bool {
+    s.contains(v)
+}
+
+pub(super) fn set_has_str(s: &BTreeSet<String>, v: &str) -> bool {
+    s.contains(v)
+}
+
+fn slice_has(s: &[String], v: &String) -> bool {
+    s.contains(v)
+}
+
+/// Report observed lifecycle findings with no unique shortest declared path.
+#[must_use]
+pub fn lint_observed_deviations(findings: &[DataQualityFinding]) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for f in findings {
+        let DataQualityOutcome::ObservedOutOfBand {
+            property,
+            from,
+            state,
+            reason,
+        } = &f.outcome
+        else {
+            continue;
+        };
+        let from = from.as_deref().unwrap_or("<initial>");
+        let reason = match reason {
+            SnapshotDeviationReason::NoDeclaredPath => "no_declared_path",
+            SnapshotDeviationReason::AmbiguousShortestPath => "ambiguous_shortest_path",
+        };
+        for subj in &f.subjects {
+            for lin in &f.provenance {
+                let p = &lin.provenance;
+                let at = p
+                    .observed_at
+                    .as_ref()
+                    .map_or("<unspecified>", |t| t.as_str());
+                out.push(Diagnostic {
+                    witness: None,
+                    code: DiagnosticCode::new(c::OBSERVED_OUT_OF_BAND),
+                    severity: DiagnosticSeverity::Warning,
+                    message: format!(
+                        "the observed lifecycle snapshot from {}/{} for {}/{}.{} ({from} -> {state}) has no unique shortest declared path; mappingVersion={}, observedAt={at}, reason={reason}",
+                        p.source.system,
+                        p.source.record,
+                        subj.object_type.as_str(),
+                        subj.key,
+                        property.as_str(),
+                        p.mapping_version.as_str(),
+                    ),
+                    span: None,
+                    artifact_id: None,
+                    remediation: crate::RemediationHint::None,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Decode a `MappingIR` document from its wire JSON and run [`check_mapping_local`].
 ///
 /// # Errors
-///
-/// [`codes::INVALID_DOCUMENT`] when the JSON does not decode, or every local
-/// finding.
+/// [`codes::INVALID_DOCUMENT`] when the JSON does not decode, or every local finding.
 pub fn decode_mapping(value: &serde_json::Value) -> Result<MappingIr, Vec<Diagnostic>> {
-    let mapping: MappingIr = serde_json::from_value(value.clone()).map_err(|decode| {
-        vec![error(
-            codes::INVALID_DOCUMENT,
-            format!("the document is not a MappingIR document: {decode}"),
+    let mapping: MappingIr = serde_json::from_value(value.clone()).map_err(|e| {
+        vec![err(
+            c::INVALID_DOCUMENT,
+            format!("the document is not a MappingIR document: {e}"),
             Span::pointer(""),
         )]
     })?;
@@ -207,1507 +220,676 @@ pub fn decode_mapping(value: &serde_json::Value) -> Result<MappingIr, Vec<Diagno
     }
 }
 
-/// The per-document (T2) check of a mapping. Empty when it is valid. See
-/// the module docs.
+/// The per-document (T2) check of a mapping. Empty when it is valid.
 #[must_use]
 pub fn check_mapping_local(mapping: &MappingIr) -> Vec<Diagnostic> {
-    check_mapping_with_source(mapping, None)
+    check_mapping_with_source(mapping, None).0
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "local MappingIR validation reports independent structural findings in one pass"
-)]
 fn check_mapping_with_source(
     mapping: &MappingIr,
     source: Option<&SourceSchemaIr>,
-) -> Vec<Diagnostic> {
+) -> (Vec<Diagnostic>, BTreeSet<usize>) {
     let mut out = Vec::new();
-    let lens_check = match source {
-        Some(source) => lens::admit(mapping, source).map(|_| ()),
-        None => lens::check_local(mapping),
-    };
-    if let Err(reason) = lens_check {
-        out.push(error(
-            codes::INVALID_DOCUMENT,
+    let lens_res = source.map_or_else(
+        || lens::check_local(mapping),
+        |s| lens::admit(mapping, s).map(|_| ()),
+    );
+    if let Err(reason) = lens_res {
+        out.push(err(
+            c::INVALID_DOCUMENT,
             reason,
             Span::pointer("/extensions"),
         ));
     }
-    out.extend(patch::validate_feed_declaration(mapping, source));
+    out.extend(compile::validate_feed_declaration(mapping, source));
     out.extend(source_acl::check(mapping, source));
-    for (empty, member) in [
+    for (empty, m) in [
         (mapping.interfaces.is_empty(), "interfaces"),
         (mapping.maps.is_empty(), "maps"),
     ] {
         if empty {
-            out.push(error(
-                codes::EMPTY_SCOPE,
-                format!("{member} must not be empty"),
-                Span::from_segments([member]),
+            out.push(err(
+                c::EMPTY_SCOPE,
+                format!("{m} must not be empty"),
+                Span::from_segments([m]),
             ));
         }
     }
-    let ids: BTreeSet<&str> = mapping.maps.iter().map(|map| map.id.as_str()).collect();
-    let mut seen = BTreeSet::new();
-    for (index, map) in mapping.maps.iter().enumerate() {
-        let valid = member_id(&map.id);
-        if !valid {
-            out.push(error(
-                codes::INVALID_ID,
-                format!("map id {:?} is not a member id (`[a-z][a-z0-9_]*`)", map.id),
-                map_at(index, &["id"]),
-            ));
-        }
-        if valid && !seen.insert(map.id.as_str()) {
-            out.push(error(
-                codes::DUPLICATE_MAP,
-                format!("map id {:?} is declared twice", map.id),
-                map_at(index, &["id"]),
-            ));
-        }
-        if !mapping.interfaces.contains(&map.target.interface) {
-            out.push(error(
-                codes::INTERFACE_OUT_OF_SCOPE,
-                format!(
-                    "map {:?} targets interface artifact {:?}, which is not in the mapping's interfaces",
-                    map.id, map.target.interface
-                ),
-                map_at(index, &["target", "interface"]),
-            ));
-        }
-        check_map_local(mapping, map, index, &ids, &mut out);
+    let ids: BTreeSet<&str> = mapping.maps.iter().map(|m| m.id.as_str()).collect();
+    let ifaces: BTreeSet<&str> = mapping.interfaces.iter().map(String::as_str).collect();
+    let mut reviewed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in evidence::read_evidence(mapping)
+        .ok()
+        .flatten()
+        .into_iter()
+        .flat_map(|e| e.reviewed_references)
+    {
+        reviewed.entry(r.dataset).or_default().insert(r.link);
     }
-    let mut entitlement_ids = BTreeSet::new();
-    for (index, map) in mapping.entitlements.iter().enumerate() {
-        if !member_id(&map.id) || !entitlement_ids.insert(map.id.as_str()) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                format!("entitlement map id {:?} is invalid or duplicated", map.id),
-                entitlement_at(index, &[]),
+    let (mut seen, mut bad_exprs) = (BTreeSet::new(), BTreeSet::new());
+    for (i, map) in mapping.maps.iter().enumerate() {
+        if !member_id(&map.id) {
+            let msg = format!("map id {:?} is not a member id (`[a-z][a-z0-9_]*`)", map.id);
+            out.push(err(c::INVALID_ID, msg, map_at(i, &["id"])));
+        } else if !seen.insert(map.id.as_str()) {
+            let msg = format!("map id {:?} is declared twice", map.id);
+            out.push(err(c::DUPLICATE_MAP, msg, map_at(i, &["id"])));
+        }
+        if !set_has(&ifaces, &map.target.interface.as_str()) {
+            let msg = format!(
+                "map {:?} targets interface artifact {:?}, which is not in the mapping's interfaces",
+                map.id, map.target.interface
+            );
+            out.push(err(
+                c::INTERFACE_OUT_OF_SCOPE,
+                msg,
+                map_at(i, &["target", "interface"]),
             ));
         }
-        if !member_id(&map.source_alias) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                format!("sourceAlias {:?} is not a member id", map.source_alias),
-                entitlement_at(index, &["sourceAlias"]),
-            ));
-        }
-        match (map.coverage.status, map.actions.is_empty()) {
-            (EntitlementCoverageStatus::Missing, false) => out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                "a Missing coverage entry is declarative only and cannot declare granting actions"
-                    .to_owned(),
-                entitlement_at(index, &["actions"]),
-            )),
-            (EntitlementCoverageStatus::Exact | EntitlementCoverageStatus::Narrowed, true) => {
-                out.push(error(
-                    codes::INVALID_ENTITLEMENT_MAP,
-                    "an emitting entitlement map must declare at least one granting action"
-                        .to_owned(),
-                    entitlement_at(index, &["actions"]),
-                ));
-            }
-            _ => {}
-        }
-        let mut aliases = BTreeSet::from([map.source_alias.as_str()]);
-        for (join_index, join) in map.joins.iter().enumerate() {
-            if !member_id(&join.alias)
-                || (join.mode == EntitlementJoinMode::Inner && !aliases.insert(join.alias.as_str()))
-                || join.on.is_empty()
-                || (join.mode == EntitlementJoinMode::Inner
-                    && (join.record_id.is_none() || join.version.is_none()))
-                || (join.mode == EntitlementJoinMode::Anti
-                    && (join.record_id.is_some() || join.version.is_some()))
-            {
-                out.push(error(
-                    codes::INVALID_ENTITLEMENT_JOIN,
-                    format!(
-                        "join {:?} has an invalid alias, key, or provenance shape",
-                        join.alias
-                    ),
-                    entitlement_at(index, &["joins", &join_index.to_string()]),
-                ));
-            }
-        }
-        let required: BTreeSet<&str> = map.required_snapshot.iter().map(String::as_str).collect();
-        if !required.contains(map.source.dataset.as_str())
-            || map
-                .joins
-                .iter()
-                .any(|join| !required.contains(join.dataset.as_str()))
-        {
-            out.push(error(
-                codes::INCOMPLETE_ENTITLEMENT_SNAPSHOT,
-                "every entitlement source and join dataset must be in requiredSnapshot".to_owned(),
-                entitlement_at(index, &["requiredSnapshot"]),
-            ));
-        }
-        for (expression, output, location) in entitlement_expressions(map, index) {
-            if let Err(compile) = entitlement_core::admit(expression, output, None) {
-                out.push(error(
-                    codes::INVALID_EXPRESSION,
-                    format!("invalid entitlement program: {compile}"),
-                    location,
-                ));
-            }
-        }
+        check_map_members(map, i, &ids, reviewed.get(&map.source.dataset), &mut out);
+        check_map_expressions(map, i, &mut bad_exprs, &mut out);
     }
-    out
+    entitlement::check_local(mapping, &mut out);
+    (out, bad_exprs)
 }
 
-fn check_map_local(
-    mapping: &MappingIr,
+fn check_map_members(
     map: &ObjectMap,
-    index: usize,
+    i: usize,
     ids: &BTreeSet<&str>,
+    reviewed_links: Option<&BTreeSet<String>>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let claims = map
-        .properties
-        .iter()
-        .enumerate()
-        .map(|(rule, entry)| (entry.property.as_str(), "properties", rule, "property"))
-        .chain(
-            map.links
-                .iter()
-                .enumerate()
-                .map(|(rule, entry)| (entry.link.as_str(), "links", rule, "link")),
-        )
-        .chain(
-            map.lifecycles
-                .iter()
-                .enumerate()
-                .map(|(rule, entry)| (entry.property.as_str(), "lifecycles", rule, "property")),
-        )
-        .chain(
-            map.gaps
-                .iter()
-                .enumerate()
-                .map(|(rule, entry)| (entry.member.as_str(), "gaps", rule, "member")),
-        );
-    let reviewed_links: BTreeSet<_> =
-        evidence::read_evidence(mapping)
-            .ok()
-            .flatten()
-            .map_or_else(BTreeSet::new, |evidence| {
-                evidence
-                    .reviewed_references
-                    .into_iter()
-                    .filter(|reference| reference.dataset == map.source.dataset)
-                    .map(|reference| reference.link)
-                    .collect()
-            });
     let mut members = BTreeMap::new();
-    for (member, list, rule, field) in claims {
-        if let Some(previous) = members.insert(member, list)
-            && !(list == "links" && previous == "links" && reviewed_links.contains(member))
+    let mut claim = |member: &str, list: &'static str, r: usize, field: &str| {
+        let dup = members.insert(member.to_owned(), list).is_some_and(|prev| {
+            !(list == "links"
+                && prev == "links"
+                && reviewed_links.is_some_and(|s| set_has_str(s, member)))
+        });
+        if dup {
+            let msg = format!("map {:?} has two rules for member {member:?}", map.id);
+            out.push(err(c::DUPLICATE_MEMBER, msg, rule_at(i, list, r, field)));
+        }
+    };
+    for (r, e) in map.properties.iter().enumerate() {
+        claim(e.property.as_str(), "properties", r, "property");
+    }
+    for (r, e) in map.links.iter().enumerate() {
+        claim(e.link.as_str(), "links", r, "link");
+    }
+    for (r, e) in map.lifecycles.iter().enumerate() {
+        claim(e.property.as_str(), "lifecycles", r, "property");
+    }
+    for (r, e) in map.gaps.iter().enumerate() {
+        claim(&e.member, "gaps", r, "member");
+    }
+    for (r, l) in map.links.iter().enumerate() {
+        if l.target_map.is_some() == l.identity_binding
+            || l.target_map.as_deref().is_some_and(|t| !set_has(ids, &t))
         {
-            out.push(error(
-                codes::DUPLICATE_MEMBER,
-                format!("map {:?} has two rules for member {member:?}", map.id),
-                rule_at(index, list, rule, field),
+            let msg = format!(
+                "link {} must name exactly one declared target map or identity binding",
+                l.link.as_str()
+            );
+            out.push(err(
+                c::UNKNOWN_TARGET_MAP,
+                msg,
+                rule_at(i, "links", r, "targetMap"),
             ));
         }
     }
-    for (rule, link) in map.links.iter().enumerate() {
-        if link.target_map.is_some() == link.identity_binding
-            || link
-                .target_map
-                .as_deref()
-                .is_some_and(|target_map| !ids.contains(target_map))
-        {
-            out.push(error(
-                codes::UNKNOWN_TARGET_MAP,
-                format!(
-                    "link {} must name exactly one declared target map or identity binding",
-                    link.link.as_str(),
-                ),
-                rule_at(index, "links", rule, "targetMap"),
+    for (r, lc) in map.lifecycles.iter().enumerate() {
+        if lc.state.is_some() == lc.transition.is_some() {
+            let msg = format!(
+                "map {:?} lifecycle {} must specify exactly one of state or transition",
+                map.id,
+                lc.property.as_str()
+            );
+            out.push(err(
+                c::LIFECYCLE_RULE_SHAPE,
+                msg,
+                rule_at(i, "lifecycles", r, "state"),
             ));
         }
     }
-    for (rule, lifecycle) in map.lifecycles.iter().enumerate() {
-        if lifecycle.state.is_some() == lifecycle.transition.is_some() {
-            out.push(error(
-                codes::LIFECYCLE_RULE_SHAPE,
-                format!(
-                    "map {:?} lifecycle {} must specify exactly one of state or transition",
-                    map.id,
-                    lifecycle.property.as_str()
-                ),
-                rule_at(index, "lifecycles", rule, "state"),
-            ));
-        }
-    }
-    for (program, at) in expressions(map, index) {
-        if let Err(failure) = crate::core_expr::admit_mapping_program(program, None) {
-            out.push(error(
-                codes::INVALID_EXPRESSION,
-                format!("mapping program does not admit: {failure}"),
+}
+
+fn check_map_expressions(
+    map: &ObjectMap,
+    i: usize,
+    bad_exprs: &mut BTreeSet<usize>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut admit = |prog: &CoreProgram, at: Span| {
+        if let Err(f) = crate::core_expr::admit_mapping_program(prog, None) {
+            bad_exprs.insert(std::ptr::from_ref(prog).addr());
+            out.push(err(
+                c::INVALID_EXPRESSION,
+                format!("mapping program does not admit: {f}"),
                 at,
             ));
         }
+    };
+    if let Some(w) = &map.when {
+        admit(w, map_at(i, &["when"]));
     }
-}
-
-/// Every program of a map, with its location.
-fn expressions(map: &ObjectMap, index: usize) -> Vec<(&CoreProgram, Span)> {
-    let mut out = Vec::new();
-    if let Some(when) = &map.when {
-        out.push((when, map_at(index, &["when"])));
+    admit(&map.subject, map_at(i, &["subject"]));
+    admit(&map.source_record, map_at(i, &["sourceRecord"]));
+    for (r, e) in map.properties.iter().enumerate() {
+        admit(&e.value, rule_at(i, "properties", r, "value"));
     }
-    out.push((&map.subject, map_at(index, &["subject"])));
-    out.push((&map.source_record, map_at(index, &["sourceRecord"])));
-    out.extend(
-        map.properties
-            .iter()
-            .enumerate()
-            .map(|(rule, entry)| (&entry.value, rule_at(index, "properties", rule, "value"))),
-    );
-    out.extend(
-        map.properties
-            .iter()
-            .enumerate()
-            .filter_map(|(rule, entry)| {
-                entry.nested.as_ref().map(|nested| {
-                    (
-                        &nested.predicate,
-                        property_nested_at(index, rule, &["nested", "where"]),
-                    )
-                })
-            }),
-    );
-    out.extend(
-        map.links
-            .iter()
-            .enumerate()
-            .map(|(rule, entry)| (&entry.key, rule_at(index, "links", rule, "key"))),
-    );
-    for (rule, entry) in map.lifecycles.iter().enumerate() {
-        if let Some(state) = &entry.state {
-            out.push((state, rule_at(index, "lifecycles", rule, "state")));
-        }
-        if let Some(transition) = &entry.transition {
-            out.push((transition, rule_at(index, "lifecycles", rule, "transition")));
+    for (r, e) in map.properties.iter().enumerate() {
+        if let Some(n) = &e.nested {
+            admit(
+                &n.predicate,
+                map_at(i, &["properties", &r.to_string(), "nested", "where"]),
+            );
         }
     }
-    out
-}
-
-/// The `EntityIR` v2 definitions a mapping's targets are checked against:
-/// the ZEN Expression type environment and, per object type, its lineage,
-/// implemented interfaces, and lifecycle transitions.
-#[derive(Debug, Clone)]
-pub struct MappingModel {
-    env: ZenTypeEnv,
-    types: BTreeMap<String, ModelType>,
-    /// Object type names by the artifact id of the `entity` artifact
-    /// defining them.
-    object_types: BTreeMap<String, ObjectTypeName>,
-    /// Interface names by the artifact id of the `entity` artifact defining
-    /// them.
-    interfaces: BTreeMap<String, InterfaceName>,
-}
-
-/// What a mapping needs to know about one object type beyond its record.
-#[derive(Debug, Clone, Default)]
-struct ModelType {
-    /// The defining `entity` artifact's id and version.
-    artifact: (String, String),
-    lineage: Vec<ObjectTypeName>,
-    interfaces: Vec<InterfaceName>,
-    /// Effective markings by property, including type, interface, ref, and
-    /// computed-input propagation.
-    markings: BTreeMap<String, Vec<MarkingId>>,
-    /// The states and declared transitions by lifecycle property.
-    lifecycles: BTreeMap<String, ModelLifecycle>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct ModelLifecycle {
-    states: Vec<String>,
-    terminal: Vec<String>,
-    transitions: Vec<String>,
-    transition_destinations: BTreeMap<String, String>,
-}
-
-impl MappingModel {
-    /// The model of the entity definitions `view`'s consumer sees. Object
-    /// types unavailable in the effective catalog (because of a finding on
-    /// an artifact they depend on) implement nothing, so a mapping that
-    /// targets one fails closed.
-    ///
-    /// # Errors
-    ///
-    /// The type environment's derivation errors, as
-    /// `artifact_set.expression.environment_underivable` findings.
-    pub fn of(view: &ScopedView<'_>) -> Result<Self, Vec<Diagnostic>> {
-        let env = view.limited_env().map_err(|errors| {
-            errors
-                .into_iter()
-                .map(|reason| {
-                    error(
-                        ENVIRONMENT_UNDERIVABLE,
-                        format!("the mapping model's type environment cannot be derived: {reason}"),
-                        Span::pointer(""),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })?;
-        let (artifacts, catalog) = (view.pool(), view.catalog());
-        let mut types = BTreeMap::new();
-        for artifact in artifacts {
-            if let Some(Ok(object_type)) = catalog.object_type(&artifact.artifact_id) {
-                let lifecycles = object_type
-                    .lifecycles
-                    .iter()
-                    .map(|effective| {
-                        let lifecycle = &effective.lifecycle;
-                        let transitions: Vec<String> = lifecycle
-                            .transitions
-                            .iter()
-                            .map(|transition| transition.id.as_str().to_owned())
-                            .collect();
-                        let transition_destinations = lifecycle
-                            .transitions
-                            .iter()
-                            .map(|transition| {
-                                (transition.id.as_str().to_owned(), transition.to.clone())
-                            })
-                            .collect();
-                        (
-                            lifecycle.property.as_str().to_owned(),
-                            ModelLifecycle {
-                                states: effective.states.clone(),
-                                terminal: lifecycle.terminal.clone(),
-                                transitions,
-                                transition_destinations,
-                            },
-                        )
-                    })
-                    .collect();
-                types.insert(
-                    object_type.name.as_str().to_owned(),
-                    ModelType {
-                        artifact: (artifact.artifact_id.clone(), artifact.version.clone()),
-                        lineage: object_type.lineage.clone(),
-                        interfaces: object_type.interfaces.clone(),
-                        markings: object_type
-                            .properties
-                            .iter()
-                            .map(|property| {
-                                (property.id.as_str().to_owned(), property.markings.clone())
-                            })
-                            .collect(),
-                        lifecycles,
-                    },
-                );
-            }
+    for (r, e) in map.links.iter().enumerate() {
+        admit(&e.key, rule_at(i, "links", r, "key"));
+    }
+    for (r, e) in map.lifecycles.iter().enumerate() {
+        if let Some(s) = &e.state {
+            admit(s, rule_at(i, "lifecycles", r, "state"));
         }
-        let mut object_types = BTreeMap::new();
-        let mut interfaces = BTreeMap::new();
-        for artifact in artifacts {
-            if let Decoded::Root(root) = decode_v2(artifact) {
-                match *root {
-                    EntityRoot::V2(root) => {
-                        object_types.insert(artifact.artifact_id.clone(), root.object_type.name);
-                    }
-                    EntityRoot::V2Interface(root) => {
-                        interfaces.insert(artifact.artifact_id.clone(), root.interface.name);
-                    }
-                    EntityRoot::V2Extension(_)
-                    | EntityRoot::V2PropertyTypes(_)
-                    | EntityRoot::V2Markings(_)
-                    | EntityRoot::V1(_) => {}
-                }
-            }
+        if let Some(t) = &e.transition {
+            admit(t, rule_at(i, "lifecycles", r, "transition"));
         }
-        Ok(Self {
-            env,
-            types,
-            object_types,
-            interfaces,
-        })
-    }
-
-    /// The object type the `entity` artifact `artifact_id` defines.
-    #[must_use]
-    pub fn object_type_of(&self, artifact_id: &str) -> Option<&ObjectTypeName> {
-        self.object_types.get(artifact_id)
-    }
-
-    /// The interface the `entity` artifact `artifact_id` defines.
-    #[must_use]
-    pub fn interface_of(&self, artifact_id: &str) -> Option<&InterfaceName> {
-        self.interfaces.get(artifact_id)
-    }
-
-    /// The id and version of the `entity` artifact defining the available
-    /// object type `object_type`.
-    #[must_use]
-    pub fn entity_artifact(&self, object_type: &str) -> Option<(&str, &str)> {
-        self.types
-            .get(object_type)
-            .map(|model| (model.artifact.0.as_str(), model.artifact.1.as_str()))
-    }
-
-    /// Effective markings of a property on an available object type.
-    #[must_use]
-    pub fn property_markings(&self, object_type: &str, property: &str) -> Option<&[MarkingId]> {
-        self.types
-            .get(object_type)
-            .and_then(|model| model.markings.get(property))
-            .map(Vec::as_slice)
-    }
-
-    /// The model's ZEN Expression type environment (no `input` bound).
-    #[must_use]
-    pub const fn env(&self) -> &ZenTypeEnv {
-        &self.env
-    }
-
-    /// The transition ids of the lifecycle of `property` on `object_type`,
-    /// when that property has one.
-    #[must_use]
-    pub fn transitions(&self, object_type: &str, property: &str) -> Option<&[String]> {
-        self.types
-            .get(object_type)
-            .and_then(|model| model.lifecycles.get(property))
-            .map(|lifecycle| lifecycle.transitions.as_slice())
-    }
-
-    /// The terminal states of the lifecycle of `property` on
-    /// `object_type`, when it has one.
-    pub(crate) fn lifecycle_terminal(
-        &self,
-        object_type: &str,
-        property: &str,
-    ) -> Option<&[String]> {
-        self.types
-            .get(object_type)
-            .and_then(|model| model.lifecycles.get(property))
-            .map(|lifecycle| lifecycle.terminal.as_slice())
-    }
-
-    /// The effective enum states of the lifecycle of `property` on
-    /// `object_type`, when that property has one.
-    #[must_use]
-    pub(crate) fn lifecycle_states(&self, object_type: &str, property: &str) -> Option<&[String]> {
-        self.types
-            .get(object_type)
-            .and_then(|model| model.lifecycles.get(property))
-            .map(|lifecycle| lifecycle.states.as_slice())
-    }
-
-    /// The destination state of the declared transition, when it exists.
-    #[must_use]
-    pub(crate) fn transition_destination(
-        &self,
-        object_type: &str,
-        property: &str,
-        transition: &str,
-    ) -> Option<&str> {
-        self.types
-            .get(object_type)
-            .and_then(|model| model.lifecycles.get(property))
-            .and_then(|lifecycle| lifecycle.transition_destinations.get(transition))
-            .map(String::as_str)
-    }
-
-    /// Whether an object of type `produced` may be the target of a link
-    /// whose declared target is `target`: the same type, a subtype of it, or
-    /// a type implementing it (an interface target).
-    #[must_use]
-    pub fn admits(&self, target: &str, produced: &str) -> bool {
-        produced == target
-            || self.types.get(produced).is_some_and(|model| {
-                model.lineage.iter().any(|name| name.as_str() == target)
-                    || model.interfaces.iter().any(|name| name.as_str() == target)
-            })
-    }
-
-    fn implements(&self, object_type: &str, interface: &InterfaceName) -> bool {
-        self.types
-            .get(object_type)
-            .is_some_and(|model| model.interfaces.contains(interface))
     }
 }
 
-/// The full check of a mapping against the `SourceSchemaIR` document it
-/// reads and the model its targets live in: [`check_mapping_local`] plus
-/// the bindings (T3). Empty when it is valid. See the module docs.
+/// The full check of a mapping against its `SourceSchemaIR` and [`MappingModel`] (T2 + T3).
 #[must_use]
 pub fn check_mapping(
     mapping: &MappingIr,
     source: &SourceSchemaIr,
     model: &MappingModel,
 ) -> Vec<Diagnostic> {
-    let mut out = check_mapping_with_source(mapping, Some(source));
+    check_mapping_indexed(mapping, source, &SourceIndex::new(source), model)
+}
+
+fn check_mapping_indexed(
+    mapping: &MappingIr,
+    source: &SourceSchemaIr,
+    src_idx: &SourceIndex<'_>,
+    model: &MappingModel,
+) -> Vec<Diagnostic> {
+    let (mut out, bad_exprs) = check_mapping_with_source(mapping, Some(source));
     out.extend(vendor::check_vendor_mapping(mapping, source));
-    let reference_check = evidence::read_evidence(mapping).and_then(|evidence| {
-        evidence.map_or(Ok(()), |evidence| {
-            evidence::validate_reviewed_reference_maps(mapping, &evidence, source)
+    let ref_check = evidence::read_evidence(mapping).and_then(|ev| {
+        ev.map_or(Ok(()), |ev| {
+            evidence::validate_reviewed_reference_maps(mapping, &ev, source)
         })
     });
-    if let Err(reason) = reference_check {
-        out.push(error(
-            codes::INVALID_DOCUMENT,
+    if let Err(reason) = ref_check {
+        out.push(err(
+            c::INVALID_DOCUMENT,
             reason,
             Span::pointer("/extensions"),
         ));
     }
     crate::source_schema::check_source_identity(source, &mut out);
-    for (index, interface) in mapping.interfaces.iter().enumerate() {
-        if model.interface_of(interface).is_none() {
-            out.push(error(
-                codes::UNKNOWN_INTERFACE,
-                format!("{interface:?} is not an entity artifact defining an interface"),
-                Span::from_segments(["interfaces", index.to_string().as_str()]),
+    for (i, iface) in mapping.interfaces.iter().enumerate() {
+        if model.interface_of(iface).is_none() {
+            let msg = format!("{iface:?} is not an entity artifact defining an interface");
+            out.push(err(
+                c::UNKNOWN_INTERFACE,
+                msg,
+                indexed_span("interfaces", i, &[]),
             ));
         }
     }
-    for (index, map) in mapping.maps.iter().enumerate() {
-        check_map(mapping, map, index, source, model, &mut out);
+    let maps_by_id: BTreeMap<&str, &ObjectMap> =
+        mapping.maps.iter().map(|m| (m.id.as_str(), m)).collect();
+    for (i, map) in mapping.maps.iter().enumerate() {
+        check_map(&maps_by_id, map, i, src_idx, model, &bad_exprs, &mut out);
     }
-    let claim_type = norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
-    if model.entity_artifact(claim_type).is_none()
-        && let Some((index, map)) = mapping
+    let claim = norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
+    if model.entity_artifact(claim).is_none()
+        && let Some((i, map)) = mapping
             .maps
             .iter()
             .enumerate()
-            .find(|(_, map)| !map.links.is_empty())
+            .find(|(_, m)| !m.links.is_empty())
     {
-        out.push(error(
-            codes::LINK_CLAIM_TYPE_MISSING,
-            format!(
-                "map {:?} declares links, but {claim_type} is not an object type of the set or the base",
-                map.id
-            ),
-            Span::from_segments(["maps", index.to_string().as_str(), "links"]),
-        ));
-    }
-    let mut binding_keys = BTreeSet::new();
-    for (index, binding) in mapping.identity_bindings.iter().enumerate() {
-        if !exact_entitlement_value(&binding.source_key)
-            || !exact_entitlement_value(&binding.key)
-            || binding.key.len() > norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES
-            || binding.evidence.trim().is_empty()
-            || binding.object_type.as_str() != "party.Person"
-            || !binding_keys.insert(binding.source_key.as_str())
-        {
-            out.push(error(
-                codes::INVALID_IDENTITY_BINDING,
-                "identity binding needs a unique exact source key, a party.Person reference, and review evidence"
-                    .to_owned(),
-                Span::from_segments(["identityBindings", index.to_string().as_str()]),
-            ));
-        }
-    }
-    for (index, map) in mapping.entitlements.iter().enumerate() {
-        check_entitlement_map(
-            map,
-            index,
-            source,
-            model,
-            &mapping.identity_bindings,
-            &mut out,
+        let msg = format!(
+            "map {:?} declares links, but {claim} is not an object type of the set or the base",
+            map.id
         );
+        out.push(err(c::LINK_CLAIM_TYPE_MISSING, msg, map_at(i, &["links"])));
     }
+    entitlement::check_model(mapping, source, src_idx, model, &mut out);
     out
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "entitlement validation accumulates related cross-field findings in one pass"
-)]
-fn check_entitlement_map(
-    map: &EntitlementMap,
-    index: usize,
-    source: &SourceSchemaIr,
-    model: &MappingModel,
-    identity_bindings: &[norn_ir::mapping::IdentityBinding],
+fn check_map_source(
+    map: &ObjectMap,
+    i: usize,
+    src_idx: &SourceIndex<'_>,
     out: &mut Vec<Diagnostic>,
-) {
-    if map.coverage.status != EntitlementCoverageStatus::Missing
-        && (!exact_entitlement_value(&source.source.system)
-            || source.source.system.len() > compile::MAX_ENTITLEMENT_EVIDENCE_VALUE_BYTES)
-    {
-        out.push(error(
-            codes::INVALID_ENTITLEMENT_MAP,
-            "an emitting entitlement map requires an exact source system of at most 1024 bytes"
-                .to_owned(),
-            entitlement_at(index, &["source"]),
-        ));
-    }
-    for dataset in &map.required_snapshot {
-        if input_fields(source, dataset).is_none() {
-            out.push(error(
-                codes::UNKNOWN_DATASET,
-                format!(
-                    "required snapshot dataset {dataset:?} is not declared by the source schema"
-                ),
-                entitlement_at(index, &["requiredSnapshot"]),
-            ));
-        }
-    }
-    if map.source.nested_in.is_some() {
-        out.push(error(
-            codes::INVALID_ENTITLEMENT_MAP,
-            "nested entitlement sources are unsupported; complete snapshots must supply direct source dataset rows"
-                .to_owned(),
-            entitlement_at(index, &["source", "nestedIn"]),
-        ));
-    }
-    let text_type = Type::text();
-    let mut datasets = BTreeMap::new();
-    datasets.insert(map.source_alias.as_str(), map.source.dataset.as_str());
-    let mut seen_aliases = BTreeSet::from([map.source_alias.as_str()]);
-    let mut fields = BTreeMap::new();
-    let add_fields = |alias: &str,
-                      dataset: &str,
-                      fields: &mut BTreeMap<String, Type>,
-                      out: &mut Vec<Diagnostic>,
-                      at: Span| {
-        let Some(source_fields) = input_fields(source, dataset) else {
-            out.push(error(
-                codes::UNKNOWN_DATASET,
-                format!("dataset {dataset:?} is not declared by the source schema"),
-                at,
-            ));
-            return;
-        };
-        for (field, ty) in source_fields {
-            let flattened = format!("{alias}_{field}");
-            if fields.insert(flattened.clone(), ty).is_some() {
-                out.push(error(
-                    codes::INVALID_ENTITLEMENT_MAP,
-                    format!("flattened alias field {flattened:?} is ambiguous"),
-                    at.clone(),
-                ));
-            }
-        }
-    };
-    add_fields(
-        &map.source_alias,
-        &map.source.dataset,
-        &mut fields,
-        out,
-        entitlement_at(index, &["source"]),
-    );
-    for (join_index, join) in map.joins.iter().enumerate() {
-        let join_at = entitlement_at(index, &["joins", &join_index.to_string()]);
-        if !seen_aliases.insert(join.alias.as_str()) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_JOIN,
-                format!("join alias {:?} is duplicated", join.alias),
-                join_at.clone(),
-            ));
-        }
-        let Some(right_fields) = input_fields(source, &join.dataset) else {
-            out.push(error(
-                codes::UNKNOWN_DATASET,
-                format!(
-                    "dataset {:?} is not declared by the source schema",
-                    join.dataset
-                ),
-                join_at,
-            ));
-            continue;
-        };
-        for (key_index, key) in join.on.iter().enumerate() {
-            let key_at = entitlement_at(
-                index,
-                &[
-                    "joins",
-                    &join_index.to_string(),
-                    "on",
-                    &key_index.to_string(),
-                ],
-            );
-            let left = path_type(&key.left, &datasets, source);
-            let right = right_fields.get(&key.right);
-            if left.is_none() || right.is_none() || !text_compatible(left.as_ref(), right) {
-                out.push(error(
-                    codes::INVALID_ENTITLEMENT_JOIN,
-                    format!(
-                        "join key {}.{} must be a declared nullable or required text field, and the right side {:?} must also be text",
-                        key.left.alias, key.left.field, key.right
-                    ),
-                    key_at,
-                ));
-            }
-        }
-        if join.mode == EntitlementJoinMode::Inner {
-            add_fields(&join.alias, &join.dataset, &mut fields, out, join_at);
-            datasets.insert(join.alias.as_str(), join.dataset.as_str());
-        }
-        let provenance_is_text = |field: Option<&str>| {
-            field.is_some_and(|field| {
-                right_fields
-                    .get(field)
-                    .is_some_and(|ty| text_compatible(Some(ty), Some(&text_type)))
-            })
-        };
-        match join.mode {
-            EntitlementJoinMode::Inner
-                if !provenance_is_text(join.record_id.as_deref())
-                    || !provenance_is_text(join.version.as_deref()) =>
-            {
-                out.push(error(
-                    codes::UNKNOWN_ENTITLEMENT_FIELD,
-                    "inner join provenance fields must be declared text fields".to_owned(),
-                    entitlement_at(index, &["joins", &join_index.to_string()]),
-                ));
-            }
-            EntitlementJoinMode::Inner | EntitlementJoinMode::Anti => {}
-        }
-    }
-    let Some(source_fields) = input_fields(source, &map.source.dataset) else {
-        out.push(error(
-            codes::UNKNOWN_DATASET,
-            format!(
-                "dataset {:?} is not declared by the source schema",
-                map.source.dataset
-            ),
-            entitlement_at(index, &["source", "dataset"]),
-        ));
-        return;
-    };
-    for (field, label) in [
-        (map.source_record.as_str(), "sourceRecord"),
-        (map.source_version.as_str(), "sourceVersion"),
-    ] {
-        if source_fields
-            .get(field)
-            .is_none_or(|ty| !text_compatible(Some(ty), Some(&text_type)))
-        {
-            out.push(error(
-                codes::UNKNOWN_ENTITLEMENT_FIELD,
-                format!(
-                    "primary dataset {:?} has no text field {field:?}",
-                    map.source.dataset,
-                ),
-                entitlement_at(index, &[label]),
-            ));
-        }
-    }
-    for path in std::iter::once(&map.grantee.key).chain(match &map.condition {
-        EntitlementConditionMap::LinkedRecord { target_key, .. } => Some(target_key),
-        EntitlementConditionMap::None | EntitlementConditionMap::OwnerOnly { .. } => None,
-    }) {
-        let field_type = path_type(path, &datasets, source);
-        if field_type
-            .as_ref()
-            .is_none_or(|ty| !text_compatible(Some(ty), Some(&text_type)))
-        {
-            out.push(error(
-                codes::UNKNOWN_ENTITLEMENT_FIELD,
-                format!(
-                    "field path {}.{} does not name a bound text field",
-                    path.alias, path.field
-                ),
-                entitlement_at(index, &["grantee", "key"]),
-            ));
-        }
-    }
-    let target_name = map.target_type.as_str();
-    let Some(target_record) = model.env.record(target_name) else {
-        out.push(error(
-            codes::UNKNOWN_OBJECT_TYPE,
-            format!("target type {target_name:?} is not in the checked entity model"),
-            entitlement_at(index, &["targetType"]),
-        ));
-        return;
-    };
-    if model.entity_artifact(target_name).is_none() {
-        out.push(error(
-            codes::UNKNOWN_OBJECT_TYPE,
-            format!("target type {target_name:?} has no entity artifact"),
-            entitlement_at(index, &["targetType"]),
-        ));
-    }
-    let required_grantee_type = match map.grantee.kind {
-        EntitlementGranteeKind::Role => "identity.Role",
-        EntitlementGranteeKind::Group => "identity.Group",
-        EntitlementGranteeKind::Principal => "party.Person",
-    };
-    if map.grantee.object_type.as_str() != required_grantee_type
-        || model
-            .entity_artifact(map.grantee.object_type.as_str())
-            .is_none()
-    {
-        out.push(error(
-            codes::INVALID_ENTITLEMENT_GRANTEE,
-            format!(
-                "{:?} grantees must reference {required_grantee_type}",
-                map.grantee.kind
-            ),
-            entitlement_at(index, &["grantee", "objectType"]),
-        ));
-    }
-    if map.grantee.kind == EntitlementGranteeKind::Principal
-        && identity_bindings
-            .iter()
-            .any(|binding| binding.object_type.as_str() != required_grantee_type)
-    {
-        out.push(error(
-            codes::INVALID_IDENTITY_BINDING,
-            "principal bindings must resolve to party.Person".to_owned(),
-            entitlement_at(index, &["grantee"]),
-        ));
-    }
-    check_entitlement_link(&map.condition, target_record, model, index, out);
-    for (program, output, location) in entitlement_expressions(map, index) {
-        if let Err(reason) = entitlement_core::admit(program, output, Some(&fields)) {
-            out.push(error(codes::EXPRESSION_TYPE, reason, location));
-        }
-    }
-    for (action_index, action) in map.actions.iter().enumerate() {
-        if !valid_action_id(&action.action) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                format!(
-                    "action id {:?} is not an exact dotted action identifier",
-                    action.action
-                ),
-                entitlement_at(index, &["actions", &action_index.to_string(), "action"]),
-            ));
-        }
-    }
-    for attribute in map.scope_attributes.keys() {
-        if !member_id(attribute) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                format!("scope attribute {attribute:?} is not a member id"),
-                entitlement_at(index, &["scopeAttributes", attribute]),
-            ));
-        }
-        if !target_record.fields.get(attribute).is_some_and(|field| {
-            matches!(field.source, FieldSource::Property { .. })
-                && projected_string_compatible(&field.ty)
-        }) {
-            out.push(error(
-                codes::INVALID_ENTITLEMENT_MAP,
-                format!(
-                    "scope attribute {attribute:?} must name a projected text property of {target_name:?}"
-                ),
-                entitlement_at(index, &["scopeAttributes", attribute]),
-            ));
-        }
-    }
-}
-
-fn check_entitlement_link(
-    condition: &EntitlementConditionMap,
-    target_record: &RecordType,
-    model: &MappingModel,
-    index: usize,
-    out: &mut Vec<Diagnostic>,
-) {
-    let (link, expected_target) = match condition {
-        EntitlementConditionMap::None => return,
-        EntitlementConditionMap::OwnerOnly { link } => (link, "party.Person"),
-        EntitlementConditionMap::LinkedRecord {
-            link, target_type, ..
-        } => (link, target_type.as_str()),
-    };
-    let actual_target = target_record
-        .fields
-        .get(link.as_str())
-        .filter(|field| matches!(field.source, FieldSource::Link { .. }))
-        .and_then(|field| record_name(&field.ty));
-    if actual_target.is_none_or(|actual| !model.admits(actual, expected_target)) {
-        out.push(error(
-            codes::INVALID_ENTITLEMENT_CONDITION,
-            format!(
-                "condition link {} must admit the required target type {expected_target:?}",
-                link.as_str()
-            ),
-            entitlement_at(index, &["condition", "link"]),
-        ));
-    }
-}
-
-fn path_type(
-    path: &EntitlementFieldPath,
-    aliases: &BTreeMap<&str, &str>,
-    source: &SourceSchemaIr,
-) -> Option<Type> {
-    let dataset = aliases.get(path.alias.as_str())?;
-    input_fields(source, dataset)?.remove(&path.field)
-}
-
-fn text_compatible(left: Option<&Type>, right: Option<&Type>) -> bool {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
-    )]
-    fn text(ty: &Type) -> bool {
-        match ty {
-            Type::Optional(inner) => text(inner),
-            Type::Text { .. } => true,
-            _ => false,
-        }
-    }
-    left.is_some_and(text) && right.is_some_and(text)
-}
-
-fn exact_entitlement_value(value: &str) -> bool {
-    if crate::source_schema::source_identity_has_control_chars(value) {
-        return false;
-    }
-    let value = value.trim();
-    !value.is_empty() && value != "*"
-}
-
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
-)]
-fn projected_string_compatible(ty: &Type) -> bool {
-    match ty {
-        Type::Optional(inner) => projected_string_compatible(inner),
-        Type::Text { .. }
-        | Type::Timestamp { .. }
-        | Type::Date
-        | Type::Duration
-        | Type::Enum { .. } => true,
-        _ => false,
-    }
-}
-
-fn entitlement_expressions(
-    map: &EntitlementMap,
-    index: usize,
-) -> Vec<(
-    &norn_ir::v2::core::CoreProgram,
-    entitlement_core::Output,
-    Span,
-)> {
-    map.eligibility
-        .iter()
-        .enumerate()
-        .map(|(rule, expression)| {
-            (
-                expression,
-                entitlement_core::Output::Predicate,
-                entitlement_at(index, &["eligibility", &rule.to_string()]),
-            )
-        })
-        .chain(map.actions.iter().enumerate().map(|(rule, action)| {
-            (
-                &action.when,
-                entitlement_core::Output::Predicate,
-                entitlement_at(index, &["actions", &rule.to_string(), "when"]),
-            )
-        }))
-        .chain(map.scope_attributes.iter().map(|(attribute, expression)| {
-            (
-                expression,
-                entitlement_core::Output::Scope,
-                entitlement_at(index, &["scopeAttributes", attribute]),
-            )
-        }))
-        .collect()
-}
-
-fn valid_action_id(id: &str) -> bool {
-    !id.is_empty() && id.split('.').all(member_id)
-}
-
-fn entitlement_at(index: usize, rest: &[&str]) -> Span {
-    let index = index.to_string();
-    Span::from_segments(
-        ["entitlements", index.as_str()]
-            .into_iter()
-            .chain(rest.iter().copied()),
-    )
-}
-
-/// The `input` record type of `dataset`: one field per source field (see
-/// the module docs). `None` when the dataset is not declared.
-#[must_use]
-pub fn input_fields(source: &SourceSchemaIr, dataset: &str) -> Option<BTreeMap<String, Type>> {
-    source.dataset(dataset)?;
-    Some(
-        source
-            .fields_of(dataset)
-            .map(|field| (field.name.clone(), input_type(source, field)))
-            .collect(),
-    )
-}
-
-/// The declared child tables of `dataset`: each `parent_child` constraint
-/// whose parent is `dataset`, as (collection field, child dataset).
-fn child_tables<'a>(
-    source: &'a SourceSchemaIr,
-    dataset: &'a str,
-) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-    source.constraints.iter().filter_map(move |constraint| {
-        let collection = constraint.collection.as_deref()?;
-        (constraint.kind == ConstraintKind::ParentChild
-            && constraint
-                .target
-                .as_ref()
-                .is_some_and(|target| target.dataset == dataset))
-        .then_some((collection, constraint.dataset.as_str()))
-    })
-}
-
-/// The closed records an object map's `input` may read through its declared
-/// child tables: one record per child dataset, named by the dataset id, with
-/// that dataset's `input` fields (one level; a grandchild table stays opaque).
-#[must_use]
-pub fn input_child_records(
-    source: &SourceSchemaIr,
-    dataset: &str,
-) -> BTreeMap<String, BTreeMap<String, Type>> {
-    child_tables(source, dataset)
-        .filter_map(|(_, child)| Some((child.to_owned(), input_fields(source, child)?)))
-        .collect()
-}
-
-/// [`input_fields`] for an object map's transforms: a field the source
-/// declares as a child table (the `collection` of a `parent_child`
-/// constraint) is a list of [`input_child_records`] rather than opaque
-/// JSON, so a transform can read its rows (`sum(map(input.lines, #.amount))`).
-/// Every other context keeps the opaque type.
-#[must_use]
-pub fn input_fields_with_children(
-    source: &SourceSchemaIr,
-    dataset: &str,
 ) -> Option<BTreeMap<String, Type>> {
-    let mut fields = input_fields(source, dataset)?;
-    for (collection, child) in child_tables(source, dataset) {
-        if source.dataset(child).is_none() {
-            continue;
-        }
-        if let Some(ty) = fields.get_mut(collection) {
-            let rows = Type::List(Box::new(Type::Record(child.to_owned())));
-            *ty = if matches!(ty, Type::Optional(_)) {
-                rows.optional()
-            } else {
-                rows
-            };
-        }
-    }
-    Some(fields)
-}
-
-fn input_type(source: &SourceSchemaIr, field: &SourceField) -> Type {
-    let declared = source.code_sets.iter().find(|set| {
-        set.origin == Origin::Declared && set.dataset == field.dataset && set.field == field.name
-    });
-    let base = match declared {
-        Some(set) => Type::enumeration(set.values.iter().map(|value| value.value.clone())),
-        None => match field.type_candidate.normalized {
-            NormalizedType::String
-            | NormalizedType::Text
-            | NormalizedType::Reference
-            | NormalizedType::Datetime
-            | NormalizedType::Time => Type::text(),
-            NormalizedType::Integer => Type::Integer,
-            NormalizedType::Decimal => Type::Number,
-            NormalizedType::Boolean => Type::Bool,
-            NormalizedType::Date => Type::Date,
-            NormalizedType::Duration => Type::Duration,
-            NormalizedType::Json | NormalizedType::Binary | NormalizedType::Unknown => Type::Json,
-        },
+    let ds = map.source.dataset.as_str();
+    let Some(base_fields) = src_idx.input_fields(ds) else {
+        let msg = format!("dataset {ds:?} is not declared by the source schema");
+        out.push(err(
+            c::UNKNOWN_DATASET,
+            msg,
+            map_at(i, &["source", "dataset"]),
+        ));
+        return None;
     };
-    if field.required == Some(true) {
-        base
-    } else {
-        base.optional()
+    if let Some(n) = &map.source.nested_in
+        && !src_idx.has_parent_child(ds, &n.dataset, &n.field)
+    {
+        let msg = format!(
+            "dataset {ds:?} is not the child collection {:?} a parent_child constraint declares on {:?}",
+            n.field, n.dataset
+        );
+        out.push(err(
+            c::INVALID_NESTING,
+            msg,
+            map_at(i, &["source", "nestedIn"]),
+        ));
     }
+    for (r, ign) in map.ignored_fields.iter().enumerate() {
+        if !base_fields.contains_key(&ign.field) {
+            let msg = format!("dataset {ds:?} has no field {:?}", ign.field);
+            out.push(err(
+                c::UNKNOWN_FIELD,
+                msg,
+                rule_at(i, "ignoredFields", r, "field"),
+            ));
+        }
+    }
+    Some(base_fields)
 }
 
 fn check_map(
-    mapping: &MappingIr,
+    maps_by_id: &BTreeMap<&str, &ObjectMap>,
     map: &ObjectMap,
-    index: usize,
-    source: &SourceSchemaIr,
+    i: usize,
+    src_idx: &SourceIndex<'_>,
     model: &MappingModel,
+    bad_exprs: &BTreeSet<usize>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(fields) = check_source(map, index, source, out) else {
+    let Some(base_fields) = check_map_source(map, i, src_idx, out) else {
         return;
     };
-    let Some((object_type, record)) = target_record(map, index, model, out) else {
+    let Some((obj, record)) = target_record(map, i, model, out) else {
         return;
     };
-    let object_type = object_type.as_str();
-    let dataset = map.source.dataset.as_str();
-    let fields = input_fields_with_children(source, dataset).unwrap_or(fields);
+    let ds = map.source.dataset.as_str();
+    let fields = src_idx
+        .input_fields_with_children(ds)
+        .unwrap_or(base_fields);
     let env = match ZenTypeEnv::input_only_with_records(
-        input_child_records(source, dataset),
+        src_idx.input_child_records(ds),
         fields,
         EnvOptions::default(),
     ) {
         Ok(env) => env,
-        Err(reason) => {
-            out.push(error(
-                ENVIRONMENT_UNDERIVABLE,
-                format!("map {:?} cannot bind its input: {reason}", map.id),
-                map_at(index, &["source"]),
-            ));
+        Err(r) => {
+            let msg = format!("map {:?} cannot bind its input: {r}", map.id);
+            out.push(err(ENVIRONMENT_UNDERIVABLE, msg, map_at(i, &["source"])));
             return;
         }
     };
-    let text = Type::text();
-    let key_type = if map.when.is_some() {
-        text.optional()
+    let kt = if map.when.is_some() {
+        Type::text().optional()
     } else {
-        text
+        Type::text()
     };
-    if let Some(when) = &map.when {
-        typed(when, &Type::Bool, &env, &map_at(index, &["when"]), out);
-    }
-    typed(
-        &map.subject,
-        &key_type,
-        &env,
-        &map_at(index, &["subject"]),
-        out,
-    );
-    typed(
-        &map.source_record,
-        &key_type,
-        &env,
-        &map_at(index, &["sourceRecord"]),
-        out,
-    );
-    let property_context = PropertyCheckContext {
-        index,
-        parent_dataset: map.source.dataset.as_str(),
-        source,
+    let ctx = MapCheckCtx {
+        i,
+        ds,
+        src_idx,
         model,
-        object_type,
+        object_type: obj.as_str(),
         record,
         env: &env,
+        bad_exprs,
     };
-    for (rule, entry) in map.properties.iter().enumerate() {
-        check_property_map(entry, rule, &property_context, out);
+    if let Some(w) = &map.when {
+        ctx.typed(w, &Type::Bool, &env, map_at(i, &["when"]), out);
     }
-    let target = Target {
-        object_type,
-        record,
-    };
-    check_links(mapping, map, index, &target, &env, model, out);
-    check_lifecycles_and_gaps(map, index, &target, &env, model, out);
+    ctx.typed(&map.subject, &kt, &env, map_at(i, &["subject"]), out);
+    ctx.typed(
+        &map.source_record,
+        &kt,
+        &env,
+        map_at(i, &["sourceRecord"]),
+        out,
+    );
+    for (r, e) in map.properties.iter().enumerate() {
+        check_property(e, r, &ctx, out);
+    }
+    check_links(maps_by_id, map, &ctx, out);
+    check_lifecycles_and_gaps(map, &ctx, out);
 }
 
-struct PropertyCheckContext<'a> {
-    index: usize,
-    parent_dataset: &'a str,
-    source: &'a SourceSchemaIr,
+struct MapCheckCtx<'a> {
+    i: usize,
+    ds: &'a str,
+    src_idx: &'a SourceIndex<'a>,
     model: &'a MappingModel,
     object_type: &'a str,
     record: &'a RecordType,
     env: &'a ZenTypeEnv,
+    bad_exprs: &'a BTreeSet<usize>,
 }
 
-fn check_property_map(
-    entry: &norn_ir::mapping::PropertyMap,
-    rule: usize,
-    context: &PropertyCheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let property = entry.property.as_str();
-    let at = rule_at(context.index, "properties", rule, "property");
-    match context
-        .record
-        .fields
-        .get(property)
-        .map(|field| (&field.source, field))
-    {
-        Some((FieldSource::Property { read_only: false }, field)) => {
-            if context
-                .model
-                .transitions(context.object_type, property)
-                .is_some()
-            {
-                out.push(error(
-                    codes::LIFECYCLE_MEMBER,
-                    format!("{property} of {} has a lifecycle; map it with a lifecycle rule, never a set", context.object_type),
-                    at,
-                ));
-                return;
-            }
-            if let Some(nested) = &entry.nested {
-                if let Some(child_env) = nested_property_env(
-                    nested,
-                    context.parent_dataset,
-                    context.index,
-                    rule,
-                    context.source,
-                    out,
-                ) {
-                    typed(
-                        &nested.predicate,
-                        &Type::Bool,
-                        &child_env,
-                        &property_nested_at(context.index, rule, &["nested", "where"]),
-                        out,
-                    );
-                    typed(
-                        &entry.value,
-                        &field.ty,
-                        &child_env,
-                        &rule_at(context.index, "properties", rule, "value"),
-                        out,
-                    );
+impl MapCheckCtx<'_> {
+    fn typed(
+        &self,
+        prog: &CoreProgram,
+        exp: &Type,
+        env: &ZenTypeEnv,
+        at: Span,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if set_has(self.bad_exprs, &std::ptr::from_ref(prog).addr()) {
+            return;
+        }
+        if prog.params.is_empty()
+            && let [b] = prog.body.lets.as_slice()
+            && b.id == prog.body.result
+            && let Op::Const { value } = &b.op
+            && let Type::Optional(inner) = exp
+        {
+            match (value, inner.as_ref()) {
+                (Literal::None, _) => return,
+                (Literal::Text(t), Type::Enum { values }) if values.iter().any(|v| v == t) => {
+                    return;
                 }
-            } else {
-                let value_at = rule_at(context.index, "properties", rule, "value");
-                if !enum_text_admitted(&entry.value, context.env, &field.ty) {
-                    typed(&entry.value, &field.ty, context.env, &value_at, out);
-                }
+                _ => {}
             }
         }
-        Some((FieldSource::Property { read_only: true }, _)) => out.push(error(
-            codes::READ_ONLY_MEMBER,
-            format!(
-                "{property} of {} is computed and read-only",
-                context.object_type
-            ),
-            at,
-        )),
-        _ => out.push(unknown_member(
-            property,
-            context.object_type,
-            "property",
-            at,
-        )),
+        if let Err(f) = crate::core_expr::admit_mapping_program(prog, Some((env, exp))) {
+            out.push(err(c::EXPRESSION_TYPE, f.message, at));
+        }
+    }
+}
+
+fn check_property(
+    e: &norn_ir::mapping::PropertyMap,
+    r: usize,
+    cx: &MapCheckCtx<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let (prop, at) = (
+        e.property.as_str(),
+        rule_at(cx.i, "properties", r, "property"),
+    );
+    match cx.record.fields.get(prop).map(|f| (&f.source, f)) {
+        Some((FieldSource::Property { read_only: false }, field)) => {
+            if cx.model.transitions(cx.object_type, prop).is_some() {
+                let msg = format!(
+                    "{prop} of {} has a lifecycle; map it with a lifecycle rule, never a set",
+                    cx.object_type
+                );
+                out.push(err(c::LIFECYCLE_MEMBER, msg, at));
+                return;
+            }
+            let val_at = rule_at(cx.i, "properties", r, "value");
+            if let Some(n) = &e.nested {
+                if let Some(ch_env) = nested_property_env(n, cx.ds, cx.i, r, cx.src_idx, out) {
+                    let pred_at = map_at(cx.i, &["properties", &r.to_string(), "nested", "where"]);
+                    cx.typed(&n.predicate, &Type::Bool, &ch_env, pred_at, out);
+                    cx.typed(&e.value, &field.ty, &ch_env, val_at, out);
+                }
+            } else if !enum_text_admitted(&e.value, cx.env, &field.ty) {
+                cx.typed(&e.value, &field.ty, cx.env, val_at, out);
+            }
+        }
+        Some((FieldSource::Property { read_only: true }, _)) => {
+            let msg = format!("{prop} of {} is computed and read-only", cx.object_type);
+            out.push(err(c::READ_ONLY_MEMBER, msg, at));
+        }
+        _ => {
+            let msg = format!("{} has no property {prop:?}", cx.object_type);
+            out.push(err(c::UNKNOWN_MEMBER, msg, at));
+        }
     }
 }
 
 fn nested_property_env(
-    nested: &NestedPropertySource,
-    parent_dataset: &str,
-    index: usize,
-    rule: usize,
-    source: &SourceSchemaIr,
+    n: &NestedPropertySource,
+    parent: &str,
+    i: usize,
+    r: usize,
+    src: &SourceIndex<'_>,
     out: &mut Vec<Diagnostic>,
 ) -> Option<ZenTypeEnv> {
-    let relation = source.constraints.iter().any(|constraint| {
-        constraint.kind == ConstraintKind::ParentChild
-            && constraint.dataset == nested.dataset
-            && constraint.collection.as_deref() == Some(nested.field.as_str())
-            && constraint
-                .target
-                .as_ref()
-                .is_some_and(|target| target.dataset == parent_dataset)
-    });
-    if !relation {
-        out.push(error(
-            codes::INVALID_NESTING,
-            format!(
-                "dataset {:?} is not the child collection {:?} a parent_child constraint declares on {:?}",
-                nested.dataset, nested.field, parent_dataset
-            ),
-            property_nested_at(index, rule, &["nested"]),
-        ));
+    let (is, rs) = (i.to_string(), r.to_string());
+    let at = |t: &[&str]| {
+        Span::from_segments(
+            ["maps", &is, "properties", &rs, "nested"]
+                .into_iter()
+                .chain(t.iter().copied()),
+        )
+    };
+    if !src.has_parent_child(&n.dataset, parent, &n.field) {
+        let msg = format!(
+            "dataset {:?} is not the child collection {:?} a parent_child constraint declares on {parent:?}",
+            n.dataset, n.field
+        );
+        out.push(err(c::INVALID_NESTING, msg, at(&[])));
         return None;
     }
-    if source.dataset(parent_dataset).is_none() {
-        out.push(error(
-            codes::UNKNOWN_DATASET,
-            format!("parent dataset {parent_dataset:?} is not declared by the source schema"),
-            property_nested_at(index, rule, &["nested", "dataset"]),
-        ));
+    if !src.has_dataset(parent) {
+        let msg = format!("parent dataset {parent:?} is not declared by the source schema");
+        out.push(err(c::UNKNOWN_DATASET, msg, at(&["dataset"])));
         return None;
     }
-    let Some(parent_field) = source.field(parent_dataset, &nested.field) else {
-        out.push(error(
-            codes::UNKNOWN_FIELD,
-            format!(
-                "parent dataset {parent_dataset:?} has no collection field {:?}",
-                nested.field
-            ),
-            property_nested_at(index, rule, &["nested", "field"]),
-        ));
+    let Some(pf) = src.field(parent, &n.field) else {
+        let msg = format!(
+            "parent dataset {parent:?} has no collection field {:?}",
+            n.field
+        );
+        out.push(err(c::UNKNOWN_FIELD, msg, at(&["field"])));
         return None;
     };
-    let collection_is_json = parent_field.type_candidate.normalized == NormalizedType::Json;
-    if !collection_is_json {
-        out.push(error(
-            codes::INVALID_NESTING,
-            format!(
-                "parent collection field {:?} on {parent_dataset:?} must have JSON type",
-                nested.field
-            ),
-            property_nested_at(index, rule, &["nested", "field"]),
-        ));
+    if pf.type_candidate.normalized != NormalizedType::Json {
+        let msg = format!(
+            "parent collection field {:?} on {parent:?} must have JSON type",
+            n.field
+        );
+        out.push(err(c::INVALID_NESTING, msg, at(&["field"])));
         return None;
     }
-    let Some(fields) = input_fields(source, &nested.dataset) else {
-        out.push(error(
-            codes::UNKNOWN_DATASET,
-            format!(
-                "dataset {:?} is not declared by the source schema",
-                nested.dataset
-            ),
-            property_nested_at(index, rule, &["nested", "dataset"]),
-        ));
+    let Some(fields) = src.input_fields(&n.dataset) else {
+        let msg = format!(
+            "dataset {:?} is not declared by the source schema",
+            n.dataset
+        );
+        out.push(err(c::UNKNOWN_DATASET, msg, at(&["dataset"])));
         return None;
     };
-    match ZenTypeEnv::input_only(fields, EnvOptions::default()) {
-        Ok(env) => Some(env),
-        Err(reason) => {
-            out.push(error(
-                ENVIRONMENT_UNDERIVABLE,
-                format!("nested property map cannot bind child input: {reason}"),
-                property_nested_at(index, rule, &["nested"]),
-            ));
-            None
-        }
-    }
-}
-
-/// A map's resolved target: its object type name and record.
-struct Target<'m> {
-    object_type: &'m str,
-    record: &'m RecordType,
-}
-
-fn check_lifecycles_and_gaps(
-    map: &ObjectMap,
-    index: usize,
-    target: &Target<'_>,
-    env: &ZenTypeEnv,
-    model: &MappingModel,
-    out: &mut Vec<Diagnostic>,
-) {
-    let Target {
-        object_type,
-        record,
-    } = *target;
-    for (rule, entry) in map.lifecycles.iter().enumerate() {
-        let property = entry.property.as_str();
-        if let Some(transitions) = model.transitions(object_type, property) {
-            match (&entry.state, &entry.transition) {
-                (Some(state), None) => {
-                    let states = model
-                        .lifecycle_states(object_type, property)
-                        .unwrap_or_default();
-                    let expected = Type::enumeration(states.iter().cloned()).optional();
-                    let at = rule_at(index, "lifecycles", rule, "state");
-                    typed(state, &expected, env, &at, out);
-                }
-                (None, Some(transition)) => {
-                    let expected = Type::enumeration(transitions.iter().cloned()).optional();
-                    let at = rule_at(index, "lifecycles", rule, "transition");
-                    typed(transition, &expected, env, &at, out);
-                }
-                _ => {}
-            }
-            if let Some(state) = &entry.on_delete {
-                let terminal = model
-                    .lifecycle_terminal(object_type, property)
-                    .unwrap_or_default();
-                if !terminal.contains(state) {
-                    out.push(error(
-                        codes::INVALID_ON_DELETE,
-                        format!(
-                            "onDelete {state:?} of {property} is not a terminal state of {object_type}'s lifecycle ({terminal:?})"
-                        ),
-                        rule_at(index, "lifecycles", rule, "onDelete"),
-                    ));
-                }
-            }
-        } else {
-            out.push(error(
-                codes::LIFECYCLE_MEMBER,
-                format!("{property} of {object_type} has no lifecycle"),
-                rule_at(index, "lifecycles", rule, "property"),
-            ));
-        }
-    }
-    for (rule, gap) in map.gaps.iter().enumerate() {
-        let member = record.fields.get(gap.member.as_str());
-        if !member.is_some_and(|field| {
-            matches!(
-                field.source,
-                FieldSource::Property { .. } | FieldSource::Link { .. }
-            )
-        }) {
-            out.push(unknown_member(
-                &gap.member,
-                object_type,
-                "property or link",
-                rule_at(index, "gaps", rule, "member"),
-            ));
-        }
-    }
+    ZenTypeEnv::input_only(fields, EnvOptions::default())
+        .map_err(|reason| {
+            let msg = format!("nested property map cannot bind child input: {reason}");
+            out.push(err(ENVIRONMENT_UNDERIVABLE, msg, at(&[])));
+        })
+        .ok()
 }
 
 fn check_links(
-    mapping: &MappingIr,
+    maps_by_id: &BTreeMap<&str, &ObjectMap>,
     map: &ObjectMap,
-    index: usize,
-    target: &Target<'_>,
-    env: &ZenTypeEnv,
-    model: &MappingModel,
+    cx: &MapCheckCtx<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Target {
-        object_type,
-        record,
-    } = *target;
-    for (rule, entry) in map.links.iter().enumerate() {
-        let link = entry.link.as_str();
-        let link_target = record
+    let opt = Type::text().optional();
+    for (r, e) in map.links.iter().enumerate() {
+        let link = e.link.as_str();
+        let Some(lt) = cx
+            .record
             .fields
             .get(link)
-            .filter(|field| matches!(field.source, FieldSource::Link { .. }))
-            .and_then(|field| record_name(&field.ty));
-        let Some(link_target) = link_target else {
-            out.push(unknown_member(
-                link,
-                object_type,
-                "link",
-                rule_at(index, "links", rule, "link"),
+            .filter(|f| matches!(f.source, FieldSource::Link { .. }))
+            .and_then(|f| record_name(&f.ty))
+        else {
+            let msg = format!("{} has no link {link:?}", cx.object_type);
+            out.push(err(
+                c::UNKNOWN_MEMBER,
+                msg,
+                rule_at(cx.i, "links", r, "link"),
             ));
             continue;
         };
-        let produced = if let Some(target_map) = &entry.target_map {
-            mapping
-                .map(target_map)
-                .and_then(|joined| model.object_type_of(&joined.target.entity))
-                .map(ObjectTypeName::as_str)
-        } else if entry.identity_binding {
-            Some("party.Person")
-        } else {
-            None
-        };
-        if let Some(produced) = produced
-            && !model.admits(link_target, produced)
+        let produced = e
+            .target_map
+            .as_deref()
+            .and_then(|tm| {
+                cx.model
+                    .object_type_of(&maps_by_id.get(tm)?.target.entity)
+                    .map(ObjectTypeName::as_str)
+            })
+            .or_else(|| e.identity_binding.then_some("party.Person"));
+        if let Some(p) = produced
+            && !cx.model.admits(lt, p)
         {
-            out.push(error(
-                codes::LINK_TARGET_MISMATCH,
-                format!("link {link} of {object_type} targets {link_target}, which does not admit {produced}"),
-                rule_at(index, "links", rule, "targetMap"),
+            let msg = format!(
+                "link {link} of {} targets {lt}, which does not admit {p}",
+                cx.object_type
+            );
+            out.push(err(
+                c::LINK_TARGET_MISMATCH,
+                msg,
+                rule_at(cx.i, "links", r, "targetMap"),
             ));
         }
-        let expected = Type::text().optional();
-        typed(
-            &entry.key,
-            &expected,
-            env,
-            &rule_at(index, "links", rule, "key"),
-            out,
-        );
+        cx.typed(&e.key, &opt, cx.env, rule_at(cx.i, "links", r, "key"), out);
     }
 }
 
-/// The record a link field's type names (through `Optional` and `List`).
+fn check_lifecycles_and_gaps(map: &ObjectMap, cx: &MapCheckCtx<'_>, out: &mut Vec<Diagnostic>) {
+    for (r, e) in map.lifecycles.iter().enumerate() {
+        let prop = e.property.as_str();
+        let Some(trs) = cx.model.transitions(cx.object_type, prop) else {
+            let msg = format!("{prop} of {} has no lifecycle", cx.object_type);
+            out.push(err(
+                c::LIFECYCLE_MEMBER,
+                msg,
+                rule_at(cx.i, "lifecycles", r, "property"),
+            ));
+            continue;
+        };
+        match (&e.state, &e.transition) {
+            (Some(s), None) => {
+                let st = cx
+                    .model
+                    .lifecycle_states(cx.object_type, prop)
+                    .unwrap_or_default();
+                let exp = Type::enumeration(st.iter().cloned()).optional();
+                cx.typed(
+                    s,
+                    &exp,
+                    cx.env,
+                    rule_at(cx.i, "lifecycles", r, "state"),
+                    out,
+                );
+            }
+            (None, Some(t)) => {
+                let exp = Type::enumeration(trs.iter().cloned()).optional();
+                cx.typed(
+                    t,
+                    &exp,
+                    cx.env,
+                    rule_at(cx.i, "lifecycles", r, "transition"),
+                    out,
+                );
+            }
+            _ => {}
+        }
+        if let Some(state) = &e.on_delete {
+            let term = cx
+                .model
+                .lifecycle_terminal(cx.object_type, prop)
+                .unwrap_or_default();
+            if !slice_has(term, state) {
+                let msg = format!(
+                    "onDelete {state:?} of {prop} is not a terminal state of {}'s lifecycle ({term:?})",
+                    cx.object_type
+                );
+                out.push(err(
+                    c::INVALID_ON_DELETE,
+                    msg,
+                    rule_at(cx.i, "lifecycles", r, "onDelete"),
+                ));
+            }
+        }
+    }
+    for (r, gap) in map.gaps.iter().enumerate() {
+        let ok = cx.record.fields.get(gap.member.as_str()).is_some_and(|f| {
+            matches!(
+                f.source,
+                FieldSource::Property { .. } | FieldSource::Link { .. }
+            )
+        });
+        if !ok {
+            let msg = format!(
+                "{} has no property or link {:?}",
+                cx.object_type, gap.member
+            );
+            out.push(err(
+                c::UNKNOWN_MEMBER,
+                msg,
+                rule_at(cx.i, "gaps", r, "member"),
+            ));
+        }
+    }
+}
+
+fn target_record<'m>(
+    map: &ObjectMap,
+    i: usize,
+    model: &'m MappingModel,
+    out: &mut Vec<Diagnostic>,
+) -> Option<(&'m ObjectTypeName, &'m RecordType)> {
+    let ent = map.target.entity.as_str();
+    let Some((obj, rec)) = model.object_type_of(ent).and_then(|n| {
+        model
+            .env()
+            .record(n.as_str())
+            .filter(|r| r.kind == RecordKind::Object)
+            .map(|r| (n, r))
+    }) else {
+        let msg = format!("{ent:?} is not an entity artifact defining an available object type");
+        out.push(err(
+            c::UNKNOWN_OBJECT_TYPE,
+            msg,
+            map_at(i, &["target", "entity"]),
+        ));
+        return None;
+    };
+    if !model
+        .interface_of(&map.target.interface)
+        .is_some_and(|iface| model.implements(obj.as_str(), iface))
+    {
+        let msg = format!(
+            "{} does not implement the interface artifact {:?}",
+            obj.as_str(),
+            map.target.interface
+        );
+        out.push(err(
+            c::INTERFACE_NOT_IMPLEMENTED,
+            msg,
+            map_at(i, &["target", "interface"]),
+        ));
+    }
+    Some((obj, rec))
+}
+
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
+    reason = "foreign non-exhaustive Type"
 )]
-fn record_name(ty: &Type) -> Option<&str> {
+pub(super) fn record_name(ty: &Type) -> Option<&str> {
     match ty {
         Type::Record(name) => Some(name.as_str()),
         Type::Optional(inner) | Type::List(inner) => record_name(inner),
@@ -1715,156 +897,15 @@ fn record_name(ty: &Type) -> Option<&str> {
     }
 }
 
-fn check_source(
-    map: &ObjectMap,
-    index: usize,
-    source: &SourceSchemaIr,
-    out: &mut Vec<Diagnostic>,
-) -> Option<BTreeMap<String, Type>> {
-    let dataset = map.source.dataset.as_str();
-    let Some(fields) = input_fields(source, dataset) else {
-        out.push(error(
-            codes::UNKNOWN_DATASET,
-            format!("dataset {dataset:?} is not declared by the source schema"),
-            map_at(index, &["source", "dataset"]),
-        ));
-        return None;
-    };
-    if let Some(nested) = &map.source.nested_in {
-        let owned = source.constraints.iter().any(|constraint| {
-            constraint.kind == ConstraintKind::ParentChild
-                && constraint.dataset == dataset
-                && constraint.collection.as_deref() == Some(nested.field.as_str())
-                && constraint
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.dataset == nested.dataset)
-        });
-        if !owned {
-            out.push(error(
-                codes::INVALID_NESTING,
-                format!(
-                    "dataset {dataset:?} is not the child collection {:?} a parent_child constraint declares on {:?}",
-                    nested.field, nested.dataset
-                ),
-                map_at(index, &["source", "nestedIn"]),
-            ));
-        }
-    }
-    for (rule, ignored) in map.ignored_fields.iter().enumerate() {
-        if !fields.contains_key(&ignored.field) {
-            out.push(error(
-                codes::UNKNOWN_FIELD,
-                format!("dataset {dataset:?} has no field {:?}", ignored.field),
-                rule_at(index, "ignoredFields", rule, "field"),
-            ));
-        }
-    }
-    Some(fields)
-}
-
-fn target_record<'m>(
-    map: &ObjectMap,
-    index: usize,
-    model: &'m MappingModel,
-    out: &mut Vec<Diagnostic>,
-) -> Option<(&'m ObjectTypeName, &'m RecordType)> {
-    let entity = map.target.entity.as_str();
-    let Some((object_type, record)) = model.object_type_of(entity).and_then(|name| {
-        model
-            .env
-            .record(name.as_str())
-            .filter(|record| record.kind == RecordKind::Object)
-            .map(|record| (name, record))
-    }) else {
-        out.push(error(
-            codes::UNKNOWN_OBJECT_TYPE,
-            format!("{entity:?} is not an entity artifact defining an available object type"),
-            map_at(index, &["target", "entity"]),
-        ));
-        return None;
-    };
-    let implements = model
-        .interface_of(&map.target.interface)
-        .is_some_and(|interface| model.implements(object_type.as_str(), interface));
-    if !implements {
-        out.push(error(
-            codes::INTERFACE_NOT_IMPLEMENTED,
-            format!(
-                "{} does not implement the interface artifact {:?}",
-                object_type.as_str(),
-                map.target.interface
-            ),
-            map_at(index, &["target", "interface"]),
-        ));
-    }
-    Some((object_type, record))
-}
-
-/// Type-check one rule; a rule that fails standalone admission is a local finding.
-fn typed(
-    program: &CoreProgram,
-    expected: &Type,
-    env: &ZenTypeEnv,
-    at: &Span,
-    out: &mut Vec<Diagnostic>,
-) {
-    if crate::core_expr::admit_mapping_program(program, None).is_err() {
-        return;
-    }
-    if program.params.is_empty()
-        && let [binding] = program.body.lets.as_slice()
-        && binding.id == program.body.result
-        && let Op::Const { value } = &binding.op
-        && let Type::Optional(inner) = expected
-    {
-        match (value, inner.as_ref()) {
-            (Literal::None, _) => return,
-            (Literal::Text(text), Type::Enum { values }) if values.iter().any(|v| v == text) => {
-                return;
-            }
-            _ => {}
-        }
-    }
-    if let Err(failure) = crate::core_expr::admit_mapping_program(program, Some((env, expected))) {
-        out.push(error(codes::EXPRESSION_TYPE, failure.message, at.clone()));
+pub(super) fn exact_entitlement_value(value: &str) -> bool {
+    !crate::source_schema::source_identity_has_control_chars(value) && {
+        let v = value.trim();
+        !v.is_empty() && v != "*"
     }
 }
 
-fn unknown_member(member: &str, object_type: &str, what: &str, at: Span) -> Diagnostic {
-    error(
-        codes::UNKNOWN_MEMBER,
-        format!("{object_type} has no {what} {member:?}"),
-        at,
-    )
-}
-
-/// Whether `id` is in the member id grammar `[a-z][a-z0-9_]*`.
-fn member_id(id: &str) -> bool {
+pub(super) fn member_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-fn map_at(index: usize, rest: &[&str]) -> Span {
-    let index = index.to_string();
-    Span::from_segments(
-        ["maps", index.as_str()]
-            .into_iter()
-            .chain(rest.iter().copied()),
-    )
-}
-
-fn rule_at(index: usize, list: &str, rule: usize, member: &str) -> Span {
-    map_at(index, &[list, rule.to_string().as_str(), member])
-}
-
-fn property_nested_at(index: usize, rule: usize, rest: &[&str]) -> Span {
-    let index = index.to_string();
-    let rule = rule.to_string();
-    Span::from_segments(
-        ["maps", index.as_str(), "properties", rule.as_str()]
-            .into_iter()
-            .chain(rest.iter().copied()),
-    )
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }

@@ -1,14 +1,13 @@
 //! Hash-bound proposal evidence in the reserved `MappingIR` extension slot.
 
-mod programs;
-
-use programs::{identity_chunk_programs, reference_chunk_program};
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath};
+use norn_ir::mapping::{MappingIr, ObjectMap};
+use norn_ir::source_schema::{NormalizedType, SourceSchemaIr};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ArtifactEnvelope, PropertyId, mapping::MappingIr, source_schema::SourceSchemaIr};
+use norn_ir::{ArtifactEnvelope, PropertyId};
 
 use crate::receipt::ArtifactRef;
 
@@ -21,11 +20,19 @@ pub use norn_ir::mapping_evidence::{
 pub const SOURCE_RECORD_SLOT: &str = "norn.source-record/0.1.0";
 /// Imported Frappe declarations use the native `name` record identity.
 pub const FRAPPE_IMPORT_SLOT: &str = "norn.importers.frappe/0.1.0";
-
 /// Generator provenance outside the removable evidence payload.
 pub const CORE_MAPPING_GENERATOR: &str = "norn-ontology/core-mapping/0.1.0";
 
 const IDENTITY_CHUNK_KEYS: usize = 16;
+const IDENTITY_TEXT_MAX_BYTES: u32 = 4096;
+
+fn ensure(ok: bool, msg: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(msg.into()) }
+}
+
+fn set_has<T: Ord>(set: &BTreeSet<T>, value: &T) -> bool {
+    set.contains(value)
+}
 
 /// Return impacted target ids when source or target evidence is stale.
 ///
@@ -35,131 +42,125 @@ pub fn evidence_impacts(
     mapping: &MappingIr,
     artifacts: &[ArtifactEnvelope],
 ) -> Result<Vec<String>, String> {
-    evidence_impacts_in(mapping, &artifacts.iter().collect::<Vec<_>>())
+    let refs: Vec<&ArtifactEnvelope> = artifacts.iter().collect();
+    evidence_impacts_in(mapping, &refs)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one evidence admission pass keeps hash, source-node and target impact validation coherent"
-)]
 pub(crate) fn evidence_impacts_in(
     mapping: &MappingIr,
     artifacts: &[&ArtifactEnvelope],
 ) -> Result<Vec<String>, String> {
-    let Some(evidence) = read_evidence(mapping)? else {
+    let Some(ev) = read_evidence(mapping)? else {
         return Ok(Vec::new());
     };
-    if evidence.generator.trim().is_empty()
-        || evidence.source.artifact_id != mapping.source.schema_id
-        || evidence.source.version != mapping.source.version
-        || evidence.source.sha256 != mapping.source.sha256
-        || evidence.edges.is_empty()
-        || evidence
+    let valid_hdr = !ev.generator.trim().is_empty()
+        && ev.source.artifact_id == mapping.source.schema_id
+        && ev.source.version == mapping.source.version
+        && ev.source.sha256 == mapping.source.sha256
+        && !ev.edges.is_empty()
+        && ev
             .edges
             .iter()
-            .any(|edge| edge.dataset.is_empty() || edge.reason.trim().is_empty())
-    {
-        return Err("invalid or unbound mapping evidence".into());
-    }
-    let references: BTreeMap<_, _> = artifacts
+            .all(|e| !e.dataset.is_empty() && !e.reason.trim().is_empty());
+    ensure(valid_hdr, "invalid or unbound mapping evidence")?;
+    let refs: BTreeMap<_, _> = artifacts
         .iter()
-        .map(|artifact| {
-            evidence_artifact(artifact).map(|reference| (artifact.artifact_id.as_str(), reference))
-        })
+        .map(|a| evidence_artifact(a).map(|r| (a.artifact_id.as_str(), r)))
         .collect::<Result<_, _>>()?;
-    let current = |reference: &EvidenceArtifact| {
-        references.get(reference.artifact_id.as_str()) == Some(reference)
-    };
-    let source = artifacts
+    let current = |r: &EvidenceArtifact| refs.get(r.artifact_id.as_str()) == Some(r);
+    let src_env = artifacts
         .iter()
         .find(|a| a.artifact_id == mapping.source.schema_id)
         .ok_or("evidence source missing")?;
-    let source: SourceSchemaIr = serde_json::from_value(
-        serde_json::to_value(source.payload.to_json_value()).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let source_changed = !current(&evidence.source);
-    validate_identity_table(
-        &evidence.reviewed_keys,
-        (!source_changed).then_some(&source),
-    )?;
-    validate_reference_table(
-        &evidence.reviewed_references,
-        (!source_changed).then_some(&source),
-    )?;
-    for reference in &evidence.reviewed_references {
-        if !mapping.maps.iter().any(|map| {
-            map.source.dataset == reference.dataset
-                && map
-                    .links
-                    .iter()
-                    .any(|link| link.link.as_str() == reference.link)
-        }) {
-            return Err("canonical reference evidence is not bound to a LinkMap".into());
-        }
-    }
-    for edge in &evidence.edges {
-        if !source_changed
-            && (source.dataset(&edge.dataset).is_none()
-                || edge
-                    .field
-                    .as_deref()
-                    .is_some_and(|field| source.field(&edge.dataset, field).is_none()))
-        {
-            return Err("mapping evidence references an unknown source node".into());
-        }
-    }
-    let target_refs: BTreeMap<_, _> = evidence
+    let source: SourceSchemaIr = serde_json::to_value(src_env.payload.to_json_value())
+        .and_then(serde_json::from_value)
+        .map_err(|e| e.to_string())?;
+    let src_changed = !current(&ev.source);
+    let checked_src = (!src_changed).then_some(&source);
+    validate_identity_table(&ev.reviewed_keys, checked_src)?;
+    validate_reference_table(&ev.reviewed_references, checked_src)?;
+    validate_evidence_bindings(mapping, &ev, checked_src)?;
+    let target_refs: BTreeMap<_, _> = ev
         .targets
         .iter()
-        .map(|target| (target.artifact_id.as_str(), target))
+        .map(|t| (t.artifact_id.as_str(), t))
         .collect();
-    if target_refs.len() != evidence.targets.len()
-        || evidence
-            .edges
-            .iter()
-            .any(|edge| !target_refs.contains_key(edge.target.as_str()))
-    {
-        return Err("duplicate or unresolved evidence target identity".into());
-    }
-    let mut impacted: Vec<_> = evidence
+    ensure(
+        target_refs.len() == ev.targets.len()
+            && ev
+                .edges
+                .iter()
+                .all(|e| target_refs.contains_key(e.target.as_str())),
+        "duplicate or unresolved evidence target identity",
+    )?;
+    let impacted: Vec<_> = ev
         .edges
         .iter()
-        .filter(|edge| {
-            source_changed
+        .filter(|e| {
+            src_changed
                 || target_refs
-                    .get(edge.target.as_str())
-                    .is_none_or(|target| !current(target))
+                    .get(e.target.as_str())
+                    .is_none_or(|t| !current(t))
         })
-        .map(|edge| edge.target.clone())
+        .map(|e| e.target.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    impacted.sort();
-    impacted.dedup();
     if impacted.is_empty() {
-        validate_reviewed_identity_maps(mapping, &evidence, &source, artifacts)?;
-        validate_reviewed_reference_maps(mapping, &evidence, &source)?;
+        validate_reviewed_identity_maps(mapping, &ev, &source, artifacts)?;
+        validate_reviewed_reference_maps(mapping, &ev, &source)?;
     }
-    if evidence.mapping_sha256 != mapping_evidence_sha256(mapping)? {
-        return Err("mapping evidence binding differs from executable content or retained field decisions; regenerate and review the proposal".into());
-    }
+    ensure(
+        ev.mapping_sha256 == mapping_evidence_sha256(mapping)?,
+        "mapping evidence binding differs from executable content or retained field decisions; regenerate and review the proposal",
+    )?;
     Ok(impacted)
 }
 
+fn validate_evidence_bindings(
+    mapping: &MappingIr,
+    ev: &MappingEvidence,
+    checked_src: Option<&SourceSchemaIr>,
+) -> Result<(), String> {
+    let map_links: BTreeSet<(&str, &str)> = mapping
+        .maps
+        .iter()
+        .flat_map(|m| {
+            m.links
+                .iter()
+                .map(move |l| (m.source.dataset.as_str(), l.link.as_str()))
+        })
+        .collect();
+    ensure(
+        ev.reviewed_references
+            .iter()
+            .all(|r| map_links.contains(&(r.dataset.as_str(), r.link.as_str()))),
+        "canonical reference evidence is not bound to a LinkMap",
+    )?;
+    if let Some(src) = checked_src {
+        let ok = ev.edges.iter().all(|e| {
+            src.dataset(&e.dataset).is_some()
+                && e.field
+                    .as_deref()
+                    .is_none_or(|f| src.field(&e.dataset, f).is_some())
+        });
+        ensure(ok, "mapping evidence references an unknown source node")?;
+    }
+    Ok(())
+}
+
 /// Bind a generated mapping and all its retained review decisions together.
-/// The canonical hash covers the complete typed payload, including the evidence
-/// and unrelated extension slots. Only the digest field itself is omitted; no
-/// generator-specific field-to-property policy is duplicated in admission.
 ///
 /// # Errors
 /// Missing/malformed reserved evidence or canonical serialization failure.
 pub fn mapping_evidence_sha256(mapping: &MappingIr) -> Result<String, String> {
     let mut value = serde_json::to_value(mapping).map_err(|e| e.to_string())?;
-    let evidence = value
+    value
         .get_mut("extensions")
-        .and_then(|extensions| extensions.get_mut(EVIDENCE_SLOT))
+        .and_then(|e| e.get_mut(EVIDENCE_SLOT))
         .and_then(serde_json::Value::as_object_mut)
-        .ok_or("mapping evidence binding requires a reserved evidence object")?;
-    evidence.remove("mappingSha256");
+        .ok_or("mapping evidence binding requires a reserved evidence object")?
+        .remove("mappingSha256");
     norn_ir::canonical::domain_hash_hex(b"norn.mapping-evidence.binding.v1\0", &value)
         .map_err(|e| e.to_string())
 }
@@ -169,11 +170,11 @@ pub fn mapping_evidence_sha256(mapping: &MappingIr) -> Result<String, String> {
 /// # Errors
 /// Return canonical hashing errors without substituting a digest.
 pub fn evidence_artifact(artifact: &ArtifactEnvelope) -> Result<EvidenceArtifact, String> {
-    let reference = ArtifactRef::of(artifact).map_err(|e| e.to_string())?;
+    let r = ArtifactRef::of(artifact).map_err(|e| e.to_string())?;
     Ok(EvidenceArtifact {
-        artifact_id: reference.artifact_id,
-        version: reference.version,
-        sha256: reference.sha256,
+        artifact_id: r.artifact_id,
+        version: r.version,
+        sha256: r.sha256,
     })
 }
 
@@ -186,20 +187,19 @@ pub fn read_evidence(mapping: &MappingIr) -> Result<Option<MappingEvidence>, Str
         .extensions
         .as_ref()
         .and_then(|e| e.get(EVIDENCE_SLOT))
-        .map(|value| {
-            serde_json::from_value(serde_json::to_value(value).map_err(|e| e.to_string())?)
+        .map(|v| {
+            serde_json::to_value(v)
+                .and_then(serde_json::from_value)
                 .map_err(|e| e.to_string())
         })
         .transpose()
 }
 
-const IDENTITY_TEXT_MAX_BYTES: u32 = 4096;
-
-fn canonical_program_bytes(program: &CoreProgram) -> Result<Vec<u8>, String> {
-    norn_canonical::canonical_json_of(program).map_err(|error| error.to_string())
+fn canonical_bytes(program: &CoreProgram) -> Result<Vec<u8>, String> {
+    norn_canonical::canonical_json_of(program).map_err(|e| e.to_string())
 }
 
-fn text_ty() -> CoreType {
+const fn text_ty() -> CoreType {
     CoreType::Text {
         max_bytes: IDENTITY_TEXT_MAX_BYTES,
     }
@@ -212,18 +212,64 @@ fn opt_text_ty() -> CoreType {
 }
 
 fn validate_text_literal(value: &str) -> Result<(), String> {
-    if crate::source_schema::source_identity_has_control_chars(value) {
-        return Err("mapping program text contains control characters".into());
+    ensure(
+        !crate::source_schema::source_identity_has_control_chars(value),
+        "mapping program text contains control characters",
+    )?;
+    ensure(
+        value.len() <= usize::try_from(IDENTITY_TEXT_MAX_BYTES).unwrap_or(4096),
+        "reviewed identity exceeds the admitted literal byte budget",
+    )
+}
+
+fn is_text_field(source: &SourceSchemaIr, dataset: &str, field: &str) -> bool {
+    source.field(dataset, field).is_some_and(|f| {
+        matches!(
+            f.type_candidate.normalized,
+            NormalizedType::String | NormalizedType::Text | NormalizedType::Reference
+        )
+    })
+}
+
+fn chunk_profiles<T: Copy, P>(
+    items: impl IntoIterator<Item = T>,
+    build: impl Fn(&[T]) -> Result<P, String>,
+    check: impl Fn(&P) -> Result<(), String>,
+    allow_empty: bool,
+) -> Result<Vec<P>, String> {
+    let mut out = Vec::new();
+    let mut chunk = Vec::new();
+    let mut last = None;
+    for item in items {
+        let mut next = chunk.clone();
+        next.push(item);
+        let candidate = (next.len() <= IDENTITY_CHUNK_KEYS)
+            .then(|| build(&next))
+            .transpose()?;
+        if let Some(p) = candidate
+            && check(&p).is_ok()
+        {
+            chunk = next;
+            last = Some(p);
+            continue;
+        }
+        if let Some(prev) = last.take() {
+            out.push(prev);
+        }
+        chunk = vec![item];
+        let single = build(&chunk)?;
+        check(&single)?;
+        last = Some(single);
     }
-    if value.len() > usize::try_from(IDENTITY_TEXT_MAX_BYTES).unwrap_or(4096) {
-        return Err("reviewed identity exceeds the admitted literal byte budget".into());
+    if let Some(p) = last {
+        out.push(p);
+    } else if allow_empty && out.is_empty() {
+        out.push(build(&[])?);
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Build bounded, disjoint guard/subject chunks for reviewed `name` identities.
-/// Admission uses the same typed Core profile as proposal generation, so retained
-/// evidence cannot describe different executable identity decisions.
 ///
 /// # Errors
 /// Refuse an identity that cannot fit the admitted Core type and fuel profile.
@@ -235,52 +281,23 @@ pub fn reviewed_identity_profiles(
     let fields = super::input_fields(source, dataset).ok_or("identity dataset missing")?;
     let env = norn_expr::ZenTypeEnv::input_only(fields, norn_expr::EnvOptions::default())
         .map_err(|e| e.to_string())?;
-    let budget = crate::core_expr::DEFAULT_CORE_BUDGET;
-    let check_profile = |profile: &(CoreProgram, CoreProgram)| -> Result<(), String> {
-        crate::core_expr::admit_program_against_env(
-            &profile.0,
-            &env,
-            &norn_expr::Type::Bool,
-            budget,
-        )
-        .map_err(|e| format!("reviewed identity guard profile: {e}"))?;
-        crate::core_expr::admit_program_against_env(
-            &profile.1,
-            &env,
-            &norn_expr::Type::text().optional(),
-            budget,
-        )
-        .map_err(|e| format!("reviewed identity subject profile: {e}"))?;
-        Ok(())
-    };
-    let mut profiles = Vec::new();
-    let mut chunk = Vec::new();
-    for key in keys.iter().filter(|key| key.dataset == dataset) {
-        validate_text_literal(&key.external_key)?;
-        validate_text_literal(&key.canonical_key)?;
-        let mut next = chunk.clone();
-        next.push(key);
-        let next_profile = identity_chunk_programs(&next)?;
-        if next.len() > IDENTITY_CHUNK_KEYS || check_profile(&next_profile).is_err() {
-            if chunk.is_empty() {
-                check_profile(&next_profile)?;
-            } else {
-                profiles.push(identity_chunk_programs(&chunk)?);
-            }
-            next = vec![key];
-            check_profile(&identity_chunk_programs(&next)?)?;
-        }
-        chunk = next;
-    }
-    if profiles.is_empty() || !chunk.is_empty() {
-        profiles.push(identity_chunk_programs(&chunk)?);
-    }
-    Ok(profiles)
+    let opt = norn_expr::Type::text().optional();
+    let b = crate::core_expr::DEFAULT_CORE_BUDGET;
+    chunk_profiles(
+        keys.iter().filter(|k| k.dataset == dataset),
+        identity_chunk_programs,
+        |(g, s)| {
+            crate::core_expr::admit_program_against_env(g, &env, &norn_expr::Type::Bool, b)
+                .map_err(|e| format!("reviewed identity guard profile: {e}"))?;
+            crate::core_expr::admit_program_against_env(s, &env, &opt, b)
+                .map_err(|e| format!("reviewed identity subject profile: {e}"))?;
+            Ok(())
+        },
+        true,
+    )
 }
 
 /// Build independent nullable key programs for one reviewed relationship.
-/// Each chunk passes the Core admission profile; chunks compose within
-/// one link, rather than multiplying the source-owned object maps.
 ///
 /// # Errors
 /// A single binding cannot fit the admitted type or fuel limits.
@@ -292,38 +309,40 @@ pub fn reviewed_reference_profiles(
     let fields = super::input_fields(source, &first.dataset).ok_or("reference dataset missing")?;
     let env = norn_expr::ZenTypeEnv::input_only(fields, norn_expr::EnvOptions::default())
         .map_err(|e| e.to_string())?;
-    let budget = crate::core_expr::DEFAULT_CORE_BUDGET;
-    let check = |program: &CoreProgram| -> Result<(), String> {
-        crate::core_expr::admit_program_against_env(
-            program,
-            &env,
-            &norn_expr::Type::text().optional(),
-            budget,
-        )
-        .map_err(|e| format!("reviewed reference Core profile: {e}"))?;
-        Ok(())
-    };
-    let mut profiles = Vec::new();
-    let mut chunk = Vec::new();
-    for reference in references {
-        let mut next = chunk.clone();
-        next.push(*reference);
-        let program = reference_chunk_program(&next, source)?;
-        if next.len() > IDENTITY_CHUNK_KEYS || check(&program).is_err() {
-            if chunk.is_empty() {
-                check(&program)?;
-            } else {
-                profiles.push(reference_chunk_program(&chunk, source)?);
-            }
-            next = vec![*reference];
-            check(&reference_chunk_program(&next, source)?)?;
-        }
-        chunk = next;
-    }
-    if !chunk.is_empty() {
-        profiles.push(reference_chunk_program(&chunk, source)?);
-    }
-    Ok(profiles)
+    let opt = norn_expr::Type::text().optional();
+    chunk_profiles(
+        references.iter().copied(),
+        |chunk| reference_chunk_program(chunk, source),
+        |p| {
+            crate::core_expr::admit_program_against_env(
+                p,
+                &env,
+                &opt,
+                crate::core_expr::DEFAULT_CORE_BUDGET,
+            )
+            .map_err(|e| format!("reviewed reference Core profile: {e}"))?;
+            Ok(())
+        },
+        false,
+    )
+}
+
+fn referenced_maps(mapping: &MappingIr) -> BTreeSet<&str> {
+    mapping
+        .maps
+        .iter()
+        .flat_map(|m| m.links.iter().filter_map(|l| l.target_map.as_deref()))
+        .collect()
+}
+
+fn is_empty_map(m: &ObjectMap) -> bool {
+    m.properties.is_empty() && m.links.is_empty() && m.lifecycles.is_empty()
+}
+
+fn is_disabled(m: &ObjectMap) -> bool {
+    m.when
+        .as_ref()
+        .is_some_and(|w| crate::core_expr::program_const_bool(w) == Some(false))
 }
 
 /// Bind retained reference decisions to complete, disjoint executable chunks.
@@ -336,90 +355,74 @@ pub fn validate_reviewed_reference_maps(
     source: &SourceSchemaIr,
 ) -> Result<(), String> {
     validate_reference_table(&evidence.reviewed_references, Some(source))?;
+    let referenced = referenced_maps(mapping);
+    let maps_by_id: BTreeMap<_, _> = mapping.maps.iter().map(|m| (m.id.as_str(), m)).collect();
+    let mut by_ds: BTreeMap<&str, BTreeMap<&str, Vec<&ReviewedReference>>> = BTreeMap::new();
+    for r in &evidence.reviewed_references {
+        by_ds
+            .entry(r.dataset.as_str())
+            .or_default()
+            .entry(r.link.as_str())
+            .or_default()
+            .push(r);
+    }
     for map in &mapping.maps {
-        let anchor = map.properties.is_empty()
-            && map.links.is_empty()
-            && map.lifecycles.is_empty()
-            && mapping
-                .maps
-                .iter()
-                .flat_map(|other| &other.links)
-                .any(|link| link.target_map.as_deref() == Some(map.id.as_str()));
-        if anchor {
+        if is_empty_map(map) && set_has(&referenced, &map.id.as_str()) {
             continue;
         }
-        let mut groups: BTreeMap<&str, Vec<&ReviewedReference>> = BTreeMap::new();
-        for reference in evidence
-            .reviewed_references
-            .iter()
-            .filter(|reference| reference.dataset == map.source.dataset)
-        {
-            groups.entry(&reference.link).or_default().push(reference);
-        }
-        for (link, references) in &groups {
-            let mut pending: BTreeSet<Vec<u8>> = reviewed_reference_profiles(references, source)?
+        let groups = by_ds.get(map.source.dataset.as_str());
+        for (&link, refs) in groups.into_iter().flatten() {
+            let mut pending: BTreeSet<Vec<u8>> = reviewed_reference_profiles(refs, source)?
                 .iter()
-                .map(canonical_program_bytes)
+                .map(canonical_bytes)
                 .collect::<Result<_, _>>()?;
             let mut target = None;
-            for entry in map
-                .links
-                .iter()
-                .filter(|entry| entry.link.as_str() == *link)
-            {
-                let key_bytes = canonical_program_bytes(&entry.key)?;
-                if entry.identity_binding
-                    || entry.target_map.is_none()
-                    || !pending.remove(&key_bytes)
-                    || target.is_some_and(|previous| Some(previous) != entry.target_map.as_deref())
-                {
-                    return Err("reviewed reference evidence differs from executable chunks".into());
-                }
-                target = entry.target_map.as_deref();
+            for e in map.links.iter().filter(|e| e.link.as_str() == link) {
+                let ok = !e.identity_binding
+                    && e.target_map.is_some()
+                    && pending.remove(&canonical_bytes(&e.key)?)
+                    && target.is_none_or(|prev| Some(prev) == e.target_map.as_deref());
+                ensure(
+                    ok,
+                    "reviewed reference evidence differs from executable chunks",
+                )?;
+                target = e.target_map.as_deref();
             }
-            if !pending.is_empty() {
-                return Err(
-                    "reviewed reference evidence is not bound to complete executable chunks".into(),
-                );
-            }
+            ensure(
+                pending.is_empty(),
+                "reviewed reference evidence is not bound to complete executable chunks",
+            )?;
         }
         for link in &map.links {
-            let reference_anchor = link
+            let anchor = link
                 .target_map
                 .as_deref()
-                .and_then(|id| mapping.map(id))
-                .is_some_and(|target| {
-                    target.properties.is_empty()
-                        && target.links.is_empty()
-                        && target.lifecycles.is_empty()
-                        && target.when.as_ref().is_some_and(|guard| {
-                            crate::core_expr::program_const_bool(guard) == Some(false)
-                        })
-                });
-            if reference_anchor && !groups.contains_key(link.link.as_str()) {
-                return Err("reviewed reference evidence missing for executable chunks".into());
-            }
+                .and_then(|id| maps_by_id.get(id))
+                .is_some_and(|t| is_empty_map(t) && is_disabled(t));
+            ensure(
+                !anchor || groups.is_some_and(|g| g.contains_key(link.link.as_str())),
+                "reviewed reference evidence missing for executable chunks",
+            )?;
         }
     }
     Ok(())
 }
 
 /// Encode exact text using admitted ZEN literals and concatenation.
-/// ZEN closes a literal at its next matching quote and treats backslashes
-/// literally, so JSON escaping cannot represent arbitrary reviewed keys.
 ///
 /// # Errors
 /// Refuse control-bearing text rather than emitting executable control tokens.
 pub fn mapping_text_expression(value: &str) -> Result<String, String> {
-    if crate::source_schema::source_identity_has_control_chars(value) {
-        return Err("mapping expression text contains control characters".into());
-    }
+    ensure(
+        !crate::source_schema::source_identity_has_control_chars(value),
+        "mapping expression text contains control characters",
+    )?;
     Ok(if !value.contains('"') {
         format!("\"{value}\"")
     } else if !value.contains('\'') {
         format!("'{value}'")
     } else {
-        let parts: Vec<_> = value.split('\'').map(|part| format!("'{part}'")).collect();
+        let parts: Vec<_> = value.split('\'').map(|p| format!("'{p}'")).collect();
         format!("({})", parts.join(" + \"'\" + "))
     })
 }
@@ -433,25 +436,21 @@ pub fn source_owned_identity_expressions(
     source: &SourceSchemaIr,
     dataset: &str,
 ) -> Result<(CoreProgram, CoreProgram), String> {
-    let target = serde_json::to_value(target.payload.to_json_value()).map_err(|e| e.to_string())?;
-    let extensions = target
+    let val = serde_json::to_value(target.payload.to_json_value()).map_err(|e| e.to_string())?;
+    let ext = val
         .get("extensions")
         .ok_or("source identity declarations missing")?;
-    let field = if let Some(declaration) = extensions.get(SOURCE_RECORD_SLOT) {
-        if declaration
-            .get("dataset")
-            .and_then(serde_json::Value::as_str)
-            != Some(dataset)
-        {
-            return Err("source identity declaration names a different dataset".into());
-        }
-        declaration
-            .get("identityField")
+    let field = if let Some(d) = ext.get(SOURCE_RECORD_SLOT) {
+        ensure(
+            d.get("dataset").and_then(serde_json::Value::as_str) == Some(dataset),
+            "source identity declaration names a different dataset",
+        )?;
+        d.get("identityField")
             .and_then(serde_json::Value::as_str)
             .ok_or("source identityField declaration missing")?
-    } else if extensions
+    } else if ext
         .get(FRAPPE_IMPORT_SLOT)
-        .and_then(|declaration| declaration.get("doctype"))
+        .and_then(|d| d.get("doctype"))
         .and_then(serde_json::Value::as_str)
         == Some(dataset)
     {
@@ -459,19 +458,14 @@ pub fn source_owned_identity_expressions(
     } else {
         return Err("source identity declaration is not bound to the dataset".into());
     };
-    if !source.field(dataset, field).is_some_and(|field| {
-        matches!(
-            field.type_candidate.normalized,
-            norn_ir::source_schema::NormalizedType::String
-                | norn_ir::source_schema::NormalizedType::Text
-                | norn_ir::source_schema::NormalizedType::Reference
-        )
-    }) {
-        return Err("source identity declaration requires a text source field".into());
-    }
-    let record = crate::core_expr::core_read_text("input", field, IDENTITY_TEXT_MAX_BYTES);
-    let subject = source_owned_identity_subject(&source.source.instance, dataset, field)?;
-    Ok((record, subject))
+    ensure(
+        is_text_field(source, dataset, field),
+        "source identity declaration requires a text source field",
+    )?;
+    Ok((
+        crate::core_expr::core_read_text("input", field, IDENTITY_TEXT_MAX_BYTES),
+        source_owned_identity_subject(&source.source.instance, dataset, field)?,
+    ))
 }
 
 /// Namespace a source-owned subject using its pinned source instance and dataset.
@@ -483,171 +477,108 @@ pub fn source_owned_identity_subject(
     dataset: &str,
     field: &str,
 ) -> Result<CoreProgram, String> {
-    let namespace =
+    let ns =
         norn_ir::canonical::domain_hash_hex(b"norn.imported-record-key.v1\0", &(instance, dataset))
             .map_err(|e| e.to_string())?;
-    let prefix = format!("source:{namespace}:");
+    let prefix = format!("source:{ns}:");
     validate_text_literal(&prefix)?;
-    Ok(CoreProgram {
-        params: IdxVec::new(),
-        tables: IdxVec::new(),
-        body: Block {
-            lets: vec![
-                Let {
-                    id: ValueId::from_raw(0),
-                    ty: text_ty(),
-                    op: Op::Const {
-                        value: Literal::Text(prefix),
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(1),
-                    ty: text_ty(),
-                    op: Op::Read {
-                        path: ReadPath {
-                            alias: "input".to_owned(),
-                            hops: Vec::new(),
-                            property: PropertyId(field.to_owned()),
-                        },
-                    },
-                },
-                Let {
-                    id: ValueId::from_raw(2),
-                    ty: text_ty(),
-                    op: Op::Bin {
-                        fun: BinOp::Add,
-                        lhs: ValueId::from_raw(0),
-                        rhs: ValueId::from_raw(1),
-                    },
-                },
-            ],
-            result: ValueId::from_raw(2),
-        },
-    })
+    let mut b = CoreBuilder::new();
+    let p = b.const_lit(text_ty(), Literal::Text(prefix));
+    let r = b.read_input(text_ty(), field);
+    let sum = b.bin(text_ty(), BinOp::Add, p, r);
+    Ok(b.finish(sum))
 }
 
 type PendingIdentities<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<(Vec<u8>, Vec<u8>)>>;
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one role-based pass binds every identity chunk and source-owned declaration"
-)]
 fn validate_reviewed_identity_maps(
     mapping: &MappingIr,
-    evidence: &MappingEvidence,
+    ev: &MappingEvidence,
     source: &SourceSchemaIr,
     artifacts: &[&ArtifactEnvelope],
 ) -> Result<(), String> {
-    let identities: BTreeSet<_> = evidence
-        .edges
-        .iter()
-        .filter(|edge| {
-            edge.field.is_none()
-                && edge.member.is_none()
-                && edge.decision == EvidenceDecision::ReferenceCandidate
-        })
-        .map(|edge| (edge.dataset.as_str(), edge.target.as_str()))
-        .collect();
+    let (mut identities, mut derived, mut field_refs) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for e in &ev.edges {
+        let pair = (e.dataset.as_str(), e.target.as_str());
+        if e.field.is_none() && e.member.is_none() {
+            match e.decision {
+                EvidenceDecision::ReferenceCandidate => {
+                    identities.insert(pair);
+                }
+                EvidenceDecision::DerivedFrom => {
+                    derived.insert(pair);
+                }
+                EvidenceDecision::Gap => {}
+            }
+        } else if e.field.is_some() && e.decision == EvidenceDecision::ReferenceCandidate {
+            field_refs.insert(pair);
+        }
+    }
     let mut pending: PendingIdentities<'_> = identities
         .iter()
-        .map(|identity| {
-            let profiles = reviewed_identity_profiles(identity.0, &evidence.reviewed_keys, source)?;
-            let encoded = profiles
+        .map(|&id| {
+            let set = reviewed_identity_profiles(id.0, &ev.reviewed_keys, source)?
                 .iter()
-                .map(|(guard, subject)| {
-                    Ok((
-                        canonical_program_bytes(guard)?,
-                        canonical_program_bytes(subject)?,
-                    ))
-                })
+                .map(|(g, s)| Ok((canonical_bytes(g)?, canonical_bytes(s)?)))
                 .collect::<Result<BTreeSet<_>, String>>()?;
-            Ok((*identity, encoded))
+            Ok((id, set))
         })
         .collect::<Result<_, String>>()?;
+    let referenced = referenced_maps(mapping);
+    let by_id: BTreeMap<_, _> = artifacts
+        .iter()
+        .map(|&a| (a.artifact_id.as_str(), a))
+        .collect();
     for map in &mapping.maps {
-        let identity = (map.source.dataset.as_str(), map.target.entity.as_str());
-        let disabled = map
-            .when
-            .as_ref()
-            .is_some_and(|when| crate::core_expr::program_const_bool(when) == Some(false));
-        let anchor = map.properties.is_empty()
-            && map.links.is_empty()
-            && map.lifecycles.is_empty()
-            && mapping
-                .maps
-                .iter()
-                .flat_map(|other| &other.links)
-                .any(|link| link.target_map.as_deref() == Some(map.id.as_str()));
-        if anchor {
-            if !disabled {
-                return Err("reviewed identity evidence has an active reference-only map".into());
-            }
+        let id = (map.source.dataset.as_str(), map.target.entity.as_str());
+        let disabled = is_disabled(map);
+        if is_empty_map(map) && set_has(&referenced, &map.id.as_str()) {
+            ensure(
+                disabled,
+                "reviewed identity evidence has an active reference-only map",
+            )?;
             continue;
         }
-        if let Some(profiles) = pending.get_mut(&identity) {
-            let Some(when) = &map.when else {
-                return Err(
-                    "reviewed identity evidence differs from executable identity chunks".into(),
-                );
-            };
-            let profile = (
-                canonical_program_bytes(when)?,
-                canonical_program_bytes(&map.subject)?,
-            );
-            if !profiles.remove(&profile)
-                || norn_ir::direct_input_column(&map.source_record) != Some("name")
-                || map.source.nested_in.is_some()
-            {
-                return Err(
-                    "reviewed identity evidence differs from executable identity chunks".into(),
-                );
-            }
-        } else if evidence.edges.iter().any(|edge| {
-            edge.dataset == map.source.dataset
-                && edge.target == map.target.entity
-                && edge.field.is_none()
-                && edge.member.is_none()
-                && edge.decision == EvidenceDecision::DerivedFrom
-        }) {
-            let target = artifacts
-                .iter()
-                .find(|artifact| artifact.artifact_id == map.target.entity)
+        if let Some(profiles) = pending.get_mut(&id) {
+            let when = map
+                .when
+                .as_ref()
+                .ok_or("reviewed identity evidence differs from executable identity chunks")?;
+            let ok = profiles.remove(&(canonical_bytes(when)?, canonical_bytes(&map.subject)?))
+                && norn_ir::direct_input_column(&map.source_record) == Some("name")
+                && map.source.nested_in.is_none();
+            ensure(
+                ok,
+                "reviewed identity evidence differs from executable identity chunks",
+            )?;
+        } else if set_has(&derived, &id) {
+            let target = by_id
+                .get(map.target.entity.as_str())
                 .ok_or("source-owned identity target missing")?;
-            let (record, subject) =
+            let (rec, subj) =
                 source_owned_identity_expressions(target, source, &map.source.dataset)
-                    .map_err(|reason| format!("reviewed identity evidence: {reason}"))?;
-            if map.source_record != record
-                || map.subject != subject
-                || map.source.nested_in.is_some()
-            {
-                return Err(
-                    "reviewed identity evidence differs from the declared source-owned identity"
-                        .into(),
-                );
-            }
-        } else if !disabled
-            || !evidence.edges.iter().any(|edge| {
-                edge.dataset == map.source.dataset
-                    && edge.target == map.target.entity
-                    && edge.field.is_some()
-                    && edge.decision == EvidenceDecision::ReferenceCandidate
-            })
-        {
-            return Err(
-                "reviewed identity evidence has an unbound or active reference-only map".into(),
-            );
+                    .map_err(|r| format!("reviewed identity evidence: {r}"))?;
+            ensure(
+                map.source_record == rec && map.subject == subj && map.source.nested_in.is_none(),
+                "reviewed identity evidence differs from the declared source-owned identity",
+            )?;
+        } else {
+            ensure(
+                disabled && set_has(&field_refs, &id),
+                "reviewed identity evidence has an unbound or active reference-only map",
+            )?;
         }
     }
-    if pending.values().any(|profiles| !profiles.is_empty())
-        || evidence.reviewed_keys.iter().any(|key| {
-            !identities
+    let id_datasets: BTreeSet<&str> = identities.iter().map(|&(d, _)| d).collect();
+    ensure(
+        pending.values().all(BTreeSet::is_empty)
+            && ev
+                .reviewed_keys
                 .iter()
-                .any(|(dataset, _)| *dataset == key.dataset)
-        })
-    {
-        return Err("reviewed identity evidence is not bound to complete executable chunks".into());
-    }
-    Ok(())
+                .all(|k| id_datasets.contains(k.dataset.as_str())),
+        "reviewed identity evidence is not bound to complete executable chunks",
+    )
 }
 
 /// Validate exact reviewed identities at both proposal and admission boundaries.
@@ -659,17 +590,15 @@ pub fn validate_identity_table(
     source: Option<&SourceSchemaIr>,
 ) -> Result<(), String> {
     let mut seen = BTreeSet::new();
-    for key in keys {
-        if !super::exact_entitlement_value(&key.external_key)
-            || !super::exact_entitlement_value(&key.canonical_key)
-            || key.canonical_key.len() > norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES
-            || key.dataset.is_empty()
-            || key.evidence.trim().is_empty()
-            || source.is_some_and(|source| source.dataset(&key.dataset).is_none())
-            || !seen.insert((&key.dataset, &key.external_key))
-        {
-            return Err("invalid or ambiguous reviewed identity evidence".into());
-        }
+    for k in keys {
+        let ok = super::exact_entitlement_value(&k.external_key)
+            && super::exact_entitlement_value(&k.canonical_key)
+            && k.canonical_key.len() <= norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES
+            && !k.dataset.is_empty()
+            && !k.evidence.trim().is_empty()
+            && source.is_none_or(|s| s.dataset(&k.dataset).is_some())
+            && seen.insert((&k.dataset, &k.external_key));
+        ensure(ok, "invalid or ambiguous reviewed identity evidence")?;
     }
     Ok(())
 }
@@ -682,78 +611,247 @@ pub fn validate_reference_table(
     references: &[ReviewedReference],
     source: Option<&SourceSchemaIr>,
 ) -> Result<(), String> {
-    let mut keys = BTreeSet::new();
-    let mut links = BTreeMap::new();
-    let mut fields = BTreeMap::new();
-    for reference in references {
-        if !super::exact_entitlement_value(&reference.external_key)
-            || !super::exact_entitlement_value(&reference.canonical_key)
-            || reference.canonical_key.len() > norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES
-            || reference.dataset.is_empty()
-            || reference.field.is_empty()
-            || reference.link.is_empty()
-            || reference.target_type.is_empty()
-            || reference.evidence.trim().is_empty()
-            || reference.selector_field.is_some() != reference.selector_value.is_some()
-            || reference
-                .selector_value
+    let (mut keys, mut links, mut fields) = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new());
+    for r in references {
+        let ok = super::exact_entitlement_value(&r.external_key)
+            && super::exact_entitlement_value(&r.canonical_key)
+            && r.canonical_key.len() <= norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES
+            && !r.dataset.is_empty()
+            && !r.field.is_empty()
+            && !r.link.is_empty()
+            && !r.target_type.is_empty()
+            && !r.evidence.trim().is_empty()
+            && r.selector_field.is_some() == r.selector_value.is_some()
+            && r.selector_value
                 .as_deref()
-                .is_some_and(|value| !super::exact_entitlement_value(value))
-            || !keys.insert((
-                &reference.dataset,
-                &reference.link,
-                &reference.external_key,
-                &reference.selector_value,
-            ))
-        {
-            return Err("invalid or ambiguous reviewed canonical reference".into());
-        }
-        let configuration = (
-            &reference.field,
-            &reference.target_type,
-            &reference.selector_field,
-        );
-        if links
-            .insert((&reference.dataset, &reference.link), configuration)
-            .is_some_and(|previous| previous != configuration)
-        {
-            return Err(
-                "one reviewed link must have one source field, target type and discriminator"
-                    .into(),
-            );
-        }
-        let destination = (&reference.link, &reference.target_type);
-        if fields
-            .insert((&reference.dataset, &reference.field), destination)
-            .is_some_and(|previous| previous != destination)
-        {
-            return Err("one source reference field must have one canonical relationship".into());
-        }
-        if let Some(source) = source {
-            let text = |field: &str| {
-                source
-                    .field(&reference.dataset, field)
-                    .is_some_and(|field| {
-                        matches!(
-                            field.type_candidate.normalized,
-                            norn_ir::source_schema::NormalizedType::String
-                                | norn_ir::source_schema::NormalizedType::Text
-                                | norn_ir::source_schema::NormalizedType::Reference
-                        )
-                    })
-            };
-            if !text(&reference.field)
-                || reference
-                    .selector_field
+                .is_none_or(super::exact_entitlement_value)
+            && keys.insert((&r.dataset, &r.link, &r.external_key, &r.selector_value));
+        ensure(ok, "invalid or ambiguous reviewed canonical reference")?;
+        let cfg = (&r.field, &r.target_type, &r.selector_field);
+        ensure(
+            links
+                .insert((&r.dataset, &r.link), cfg)
+                .is_none_or(|p| p == cfg),
+            "one reviewed link must have one source field, target type and discriminator",
+        )?;
+        let dst = (&r.link, &r.target_type);
+        ensure(
+            fields
+                .insert((&r.dataset, &r.field), dst)
+                .is_none_or(|p| p == dst),
+            "one source reference field must have one canonical relationship",
+        )?;
+        if let Some(src) = source {
+            let text_ok = is_text_field(src, &r.dataset, &r.field)
+                && r.selector_field
                     .as_deref()
-                    .is_some_and(|field| !text(field))
-            {
-                return Err(
-                    "reviewed reference and discriminator require declared text source fields"
-                        .into(),
-                );
-            }
+                    .is_none_or(|f| is_text_field(src, &r.dataset, f));
+            ensure(
+                text_ok,
+                "reviewed reference and discriminator require declared text source fields",
+            )?;
         }
     }
     Ok(())
+}
+
+struct CoreBuilder {
+    lets: Vec<Let>,
+    next_id: u32,
+}
+
+impl CoreBuilder {
+    const fn new() -> Self {
+        Self {
+            lets: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    fn alloc(&mut self) -> ValueId {
+        let id = ValueId::from_raw(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    fn push(&mut self, ty: CoreType, op: Op) -> ValueId {
+        let id = self.alloc();
+        self.lets.push(Let { id, ty, op });
+        id
+    }
+
+    fn read_input(&mut self, ty: CoreType, field: &str) -> ValueId {
+        let path = ReadPath {
+            alias: "input".to_owned(),
+            hops: Vec::new(),
+            property: PropertyId(field.to_owned()),
+        };
+        self.push(ty, Op::Read { path })
+    }
+
+    fn const_lit(&mut self, ty: CoreType, value: Literal) -> ValueId {
+        self.push(ty, Op::Const { value })
+    }
+
+    fn bin(&mut self, ty: CoreType, fun: BinOp, lhs: ValueId, rhs: ValueId) -> ValueId {
+        self.push(ty, Op::Bin { fun, lhs, rhs })
+    }
+
+    fn single_block(&mut self, ty: CoreType, op: Op) -> Block {
+        let id = self.alloc();
+        Block {
+            lets: vec![Let { id, ty, op }],
+            result: id,
+        }
+    }
+
+    fn const_block(&mut self, ty: CoreType, value: Literal) -> Block {
+        self.single_block(ty, Op::Const { value })
+    }
+
+    fn if_block(&mut self, ty: CoreType, cond: ValueId, then: Block, otherwise: Block) -> Block {
+        self.single_block(
+            ty,
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            },
+        )
+    }
+
+    fn finish(self, result: ValueId) -> CoreProgram {
+        CoreProgram {
+            params: IdxVec::new(),
+            tables: IdxVec::new(),
+            body: Block {
+                lets: self.lets,
+                result,
+            },
+        }
+    }
+
+    fn finish_block(mut self, block: Block) -> CoreProgram {
+        self.lets.extend(block.lets);
+        self.finish(block.result)
+    }
+}
+
+fn identity_chunk_programs(keys: &[&ReviewedKey]) -> Result<(CoreProgram, CoreProgram), String> {
+    if keys.is_empty() {
+        return Ok((
+            crate::core_expr::core_bool_const(false),
+            crate::core_expr::core_read_text("input", "name", IDENTITY_TEXT_MAX_BYTES),
+        ));
+    }
+    let mut g = CoreBuilder::new();
+    let input = g.read_input(text_ty(), "name");
+    let mut acc = None;
+    for key in keys {
+        validate_text_literal(&key.external_key)?;
+        let lit = g.const_lit(text_ty(), Literal::Text(key.external_key.clone()));
+        let eq = g.bin(CoreType::Bool, BinOp::Eq, input, lit);
+        acc = Some(acc.map_or(eq, |prev| g.bin(CoreType::Bool, BinOp::Or, prev, eq)));
+    }
+    let guard = g.finish(acc.unwrap_or(input));
+
+    let mut s = CoreBuilder::new();
+    let input = s.read_input(text_ty(), "name");
+    let last = keys.last().ok_or("empty identity chunk")?;
+    validate_text_literal(&last.canonical_key)?;
+    let mut block = s.const_block(text_ty(), Literal::Text(last.canonical_key.clone()));
+    for key in keys.iter().take(keys.len().saturating_sub(1)).rev() {
+        validate_text_literal(&key.canonical_key)?;
+        let ext = s.const_lit(text_ty(), Literal::Text(key.external_key.clone()));
+        let cond = s.bin(CoreType::Bool, BinOp::Eq, input, ext);
+        let then = s.const_block(text_ty(), Literal::Text(key.canonical_key.clone()));
+        block = s.if_block(text_ty(), cond, then, block);
+    }
+    Ok((guard, s.finish_block(block)))
+}
+
+fn reference_chunk_program(
+    references: &[&ReviewedReference],
+    source: &SourceSchemaIr,
+) -> Result<CoreProgram, String> {
+    let mut b = CoreBuilder::new();
+    let mut acc = b.const_block(opt_text_ty(), Literal::None);
+    for r in references.iter().rev() {
+        validate_text_literal(&r.canonical_key)?;
+        let cond = emit_reference_eq(&mut b, source, &r.dataset, &r.field, &r.external_key)?;
+        let full = if let (Some(sf), Some(sv)) = (&r.selector_field, &r.selector_value) {
+            let sel = emit_reference_eq(&mut b, source, &r.dataset, sf, sv)?;
+            b.bin(CoreType::Bool, BinOp::And, cond, sel)
+        } else {
+            cond
+        };
+        let then = b.const_block(opt_text_ty(), Literal::Text(r.canonical_key.clone()));
+        acc = b.if_block(opt_text_ty(), full, then, acc);
+    }
+    Ok(b.finish_block(acc))
+}
+
+fn emit_reference_eq(
+    b: &mut CoreBuilder,
+    source: &SourceSchemaIr,
+    dataset: &str,
+    field: &str,
+    expected: &str,
+) -> Result<ValueId, String> {
+    validate_text_literal(expected)?;
+    let required = source
+        .field(dataset, field)
+        .ok_or("reviewed reference source field missing")?
+        .required
+        == Some(true);
+    let read_id = b.read_input(if required { text_ty() } else { opt_text_ty() }, field);
+    let lit_id = b.const_lit(text_ty(), Literal::Text(expected.to_owned()));
+    if required {
+        return Ok(b.bin(CoreType::Bool, BinOp::Eq, read_id, lit_id));
+    }
+    let is_some = b.push(
+        CoreType::Bool,
+        Op::Un {
+            fun: UnOp::IsSome,
+            arg: read_id,
+        },
+    );
+    let (unwrap_id, eq_id, false_id) = (b.alloc(), b.alloc(), b.alloc());
+    let then = Block {
+        lets: vec![
+            Let {
+                id: unwrap_id,
+                ty: text_ty(),
+                op: Op::Unwrap { value: read_id },
+            },
+            Let {
+                id: eq_id,
+                ty: CoreType::Bool,
+                op: Op::Bin {
+                    fun: BinOp::Eq,
+                    lhs: unwrap_id,
+                    rhs: lit_id,
+                },
+            },
+        ],
+        result: eq_id,
+    };
+    let otherwise = Block {
+        lets: vec![Let {
+            id: false_id,
+            ty: CoreType::Bool,
+            op: Op::Const {
+                value: Literal::Bool(false),
+            },
+        }],
+        result: false_id,
+    };
+    Ok(b.push(
+        CoreType::Bool,
+        Op::If {
+            cond: is_some,
+            then,
+            otherwise,
+        },
+    ))
 }
