@@ -72,14 +72,14 @@
               }
             },
             {
-              "id": 12,
+              "id": 16,
               "op": {
                 "cond": 2,
                 "kind": "if",
                 "otherwise": {
                   "lets": [
                     {
-                      "id": 11,
+                      "id": 15,
                       "op": {
                         "kind": "const",
                         "value": {
@@ -92,7 +92,7 @@
                       }
                     }
                   ],
-                  "result": 11
+                  "result": 15
                 },
                 "then": {
                   "lets": [
@@ -136,7 +136,7 @@
                       }
                     },
                     {
-                      "id": 10,
+                      "id": 14,
                       "op": {
                         "cond": 5,
                         "kind": "if",
@@ -176,17 +176,72 @@
                             {
                               "id": 9,
                               "op": {
-                                "fun": "ne",
-                                "kind": "bin",
-                                "lhs": 7,
-                                "rhs": 8
+                                "arg": 7,
+                                "fun": "is-some",
+                                "kind": "un"
+                              },
+                              "ty": {
+                                "kind": "bool"
+                              }
+                            },
+                            {
+                              "id": 13,
+                              "op": {
+                                "cond": 9,
+                                "kind": "if",
+                                "otherwise": {
+                                  "lets": [
+                                    {
+                                      "id": 12,
+                                      "op": {
+                                        "kind": "const",
+                                        "value": {
+                                          "kind": "bool",
+                                          "value": true
+                                        }
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 12
+                                },
+                                "then": {
+                                  "lets": [
+                                    {
+                                      "id": 10,
+                                      "op": {
+                                        "kind": "unwrap",
+                                        "value": 7
+                                      },
+                                      "ty": {
+                                        "kind": "text",
+                                        "maxBytes": 65536
+                                      }
+                                    },
+                                    {
+                                      "id": 11,
+                                      "op": {
+                                        "fun": "ne",
+                                        "kind": "bin",
+                                        "lhs": 10,
+                                        "rhs": 8
+                                      },
+                                      "ty": {
+                                        "kind": "bool"
+                                      }
+                                    }
+                                  ],
+                                  "result": 11
+                                }
                               },
                               "ty": {
                                 "kind": "bool"
                               }
                             }
                           ],
-                          "result": 9
+                          "result": 13
                         },
                         "then": {
                           "lets": [
@@ -212,7 +267,7 @@
                       }
                     }
                   ],
-                  "result": 10
+                  "result": 14
                 }
               },
               "ty": {
@@ -220,7 +275,7 @@
               }
             }
           ],
-          "result": 12
+          "result": 16
         },
         "params": []
       },

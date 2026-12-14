@@ -28,7 +28,7 @@ export const AllocateStep = Norn.decision({ id: "jewelry.fold.allocate_step", ti
   }
 })
 const Product = Schema.Struct({ resource_code: Schema.String, gross: Schema.Finite, purity: Schema.Int, kind: Schema.Literals(["output", "loss", "byproduct"]), unit: Schema.Literal("g"), currency: Schema.Literal("USD") })
-const ProductAllocation = Schema.Struct({ resource_code: Schema.String, kind: Schema.String, fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite })
+const ProductAllocation = Schema.Struct({ resource_code: Schema.String, kind: Schema.Literals(["output", "loss", "byproduct"]), fine: Schema.Finite, gross: Schema.Finite, value: Schema.Finite })
 const MeltState = Schema.Struct({ funded_fine: Schema.Finite, funded_value: Schema.Finite, remaining_fine: Schema.Finite, remaining_gross: Schema.Finite, remaining_value: Schema.Finite, loss: Schema.Finite, loss_count: Schema.Int, output_count: Schema.Int, threshold: Schema.Finite, needs_approval: Schema.Boolean, eligible: Schema.Boolean, allocations: Schema.Array(ProductAllocation) })
 export const MeltStep = Norn.decision({ id: "jewelry.fold.melt_step", title: "Allocate funded conversion", version: "1.0.0", contract: "sub_decision", scopeRequired: ["orgId", "environmentId"], input: Schema.Struct({ accumulator: MeltState, item: Product, index: Schema.Int }), output: MeltState }, input => {
   const fine = input.item.gross * input.item.purity / 1000

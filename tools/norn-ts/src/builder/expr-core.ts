@@ -345,6 +345,23 @@ class CoreLowerer {
       }
       const [lhsId, lhsTy] = yield* this.lower(left, scope, depth)
       const [rhsId, rhsTy] = yield* this.lower(right, scope, depth)
+      if ((op === "==" || op === "!=") && (lhsTy.kind === "option") !== (rhsTy.kind === "option")) {
+        const [value, ty, other, otherTy] = lhsTy.kind === "option"
+          ? [lhsId, lhsTy, rhsId, rhsTy] as const
+          : [rhsId, rhsTy, lhsId, lhsTy] as const
+        if (ty.kind === "option") {
+          this.align(value, ty.inner, other, otherTy)
+          const [cond] = this.bind({ kind: "bool" }, { kind: "un", fun: "is-some", arg: value })
+          const lhs = this.fresh()
+          const result = this.fresh()
+          const yes: CoreWireBlock = { lets: [
+            { id: lhs, ty: ty.inner, op: { kind: "unwrap", value } },
+            { id: result, ty: { kind: "bool" }, op: { kind: "bin", fun: op === "==" ? "eq" : "ne", lhs, rhs: other } },
+          ], result }
+          const thenKey = "then" as const
+          return this.bind({ kind: "bool" }, { kind: "if", cond, [thenKey]: yes, otherwise: this.constBoolBlock(op === "!=") })
+        }
+      }
       const [a, b] = this.align(lhsId, lhsTy, rhsId, rhsTy)
       const map: Record<typeof op, CoreWireBinOp> = { "==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge" }
       return this.bind({ kind: "bool" }, { kind: "bin", fun: map[op], lhs: a[0], rhs: b[0] })
