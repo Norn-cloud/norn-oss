@@ -31,14 +31,9 @@ fn vfs_quotas_latch_and_hide_prior_files() {
         assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
         vfs.add_file("/a.ts", "x")?;
         let added = vfs.add_file("/b.ts", "a".repeat(size));
-        assert_eq!(
-            (
-                added.is_ok(),
-                vfs.quota_breached(),
-                vfs.file_exists("/a.ts")
-            ),
-            (size <= limit, size > limit, size <= limit)
-        );
+        assert_eq!(added.is_ok(), size <= limit);
+        assert_eq!(vfs.quota_breached(), size > limit);
+        assert_eq!(vfs.file_exists("/a.ts"), size <= limit);
         assert!(matches!(
             vfs.add_file("/c.ts", "z"),
             Err(AuthoringError::VfsQuotaExceeded(_))
@@ -107,23 +102,15 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix() {
         let program = AuthoringProgram::new(vfs, &[entry.as_str()], profile.clone())?
             .with_effect_dist_prefix("/app/node_modules/effect/dist/");
         let resolved = program.resolve_initializer_identities(&entry)?;
-        assert!(
-            resolved
-                .iter()
-                .find(|(n, _)| n == "spoofed")
-                .ok_or("spoofed")?
-                .1
-                .is_none()
-        );
+        let spoof = resolved
+            .iter()
+            .find(|(n, _)| n == "spoofed")
+            .ok_or("spoofed")?;
+        assert!(spoof.1.is_none());
         let reports = ProfileChecker::new(profile).check_program(&program, &[entry.as_str()])?;
-        assert!(
-            reports
-                .first()
-                .ok_or("FileReport")?
-                .diagnostics
-                .iter()
-                .any(|d| d.code == "NORN-FLOW-MODULE")
-        );
+        let report = reports.first().ok_or("FileReport")?;
+        let diagnostics = &report.diagnostics;
+        assert!(diagnostics.iter().any(|d| d.code == "NORN-FLOW-MODULE"));
         Ok(())
     });
 }

@@ -563,22 +563,14 @@ mod tests {
             let large = tc.draw(gs::integers::<u32>().min_value(11).max_value(999));
             let doc =
                 json!({ "z": [text, -0.0], large.to_string():number, small.to_string():true });
-            let expected = format!(
-                r#"{{"{small}":true,"{large}":{number},"z":[{},0]}}"#,
-                json!(text)
-            );
+            let quoted = json!(text);
+            let expected = format!(r#"{{"{small}":true,"{large}":{number},"z":[{quoted},0]}}"#);
             assert_eq!(compact_canonical_json(&doc).ok(), Some(expected.clone()));
-            assert_eq!(
-                escaped_json_string_len(&text),
-                json!(text).to_string().len()
-            );
+            assert_eq!(escaped_json_string_len(&text), quoted.to_string().len());
             let pretty: Option<serde_json::Value> = canonical_json(&doc)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok());
-            assert_eq!(
-                pretty,
-                serde_json::from_str::<serde_json::Value>(&expected).ok()
-            );
+            assert_eq!(pretty, serde_json::from_str(&expected).ok());
             let hash = norn1_sha256(&doc);
             if text.bytes().any(|byte| byte < 32) {
                 assert!(hash.is_none());

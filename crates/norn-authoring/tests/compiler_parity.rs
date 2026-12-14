@@ -47,12 +47,12 @@ fn expected_code(path: &Path) -> Res<String> {
         .map(str::to_owned)
         .ok_or_else(err)
 }
-fn setup() -> Res<(Profile, ProfileChecker, PathBuf, BoundedVfs)> {
+pub(super) fn setup() -> Res<(Profile, ProfileChecker, PathBuf, BoundedVfs)> {
     let profile = Profile::load()?;
     let (root, vfs) = mount_pinned_packages(&profile)?;
     Ok((profile.clone(), ProfileChecker::new(profile), root, vfs))
 }
-fn pinned(vfs: BoundedVfs, roots: &[&str], p: Profile) -> Res<AuthoringProgram> {
+pub(super) fn pinned(vfs: BoundedVfs, roots: &[&str], p: Profile) -> Res<AuthoringProgram> {
     Ok(AuthoringProgram::new(vfs, roots, p)?.with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX))
 }
 fn one_flow(

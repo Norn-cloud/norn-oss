@@ -731,3 +731,39 @@ fn build_flow_rule_row(
     }
     Ok(Value::Object(fields))
 }
+
+#[test]
+fn every_flow_cell_propagates_unbound_reads() {
+    let scope = Scope::new();
+    let elems = std::array::from_fn(|_| norn_ir::v2::ty::CoreType::JsonExt);
+    let empty = build_flow_rule_row(None, &scope, &elems);
+    for key in ["o_facts", "o_commands", "o_timers"] {
+        let path = format!("/{key}/body/lets/0/op/items");
+        assert!(
+            empty
+                .as_ref()
+                .is_ok_and(|v| v.pointer(&path) == Some(&serde_json::json!([])))
+        );
+    }
+    norn_testkit::finite::check_property(["guard", "facts", "commands", "timers"], |slot| {
+        let missing = || Expr::input("missing", Vec::new());
+        let cells = |name| (slot == name).then(missing).into_iter().collect();
+        let row = super::lower_flow::Row {
+            id: slot.into(),
+            guard: if slot == "guard" {
+                missing()
+            } else {
+                Expr::lit(Value::Bool(true))
+            },
+            facts: cells("facts"),
+            commands: cells("commands"),
+            timers: cells("timers"),
+            description: String::new(),
+            at: None,
+        };
+        let result = build_flow_rule_row(Some(&row), &scope, &elems);
+        assert!(
+            result.is_err_and(|e| e.code == "NORN-FLOW-SLICE" && e.message.contains("missing"))
+        );
+    });
+}

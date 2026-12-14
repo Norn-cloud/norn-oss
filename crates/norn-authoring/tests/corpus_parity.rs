@@ -5,11 +5,9 @@ use std::path::Path;
 
 use norn_testkit::hegel::generators::{from_regex, permutations};
 
-use super::support::{assert_hegel, mount_pinned_packages, mount_ts_dir};
-
-use norn_authoring::{
-    AuthoringProgram, BoundedVfs, FileReport, PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker,
-};
+use super::compiler_parity::{pinned, setup};
+use super::support::{assert_hegel, mount_ts_dir};
+use norn_authoring::{BoundedVfs, FileReport, Profile, ProfileChecker};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,9 +100,7 @@ fn verify_corpus(
 #[test]
 fn profile_checker_reports_match_the_ts_corpus_in_any_root_order() {
     assert_hegel(3, |tc| {
-        let profile = Profile::load()?;
-        let checker = ProfileChecker::new(profile.clone());
-        let (root, mut vfs) = mount_pinned_packages(&profile)?;
+        let (profile, checker, root, mut vfs) = setup()?;
         let corpus_dir = root.join("corpus");
         mount_ts_dir(&mut vfs, &corpus_dir.join("support"), "/corpus/support")?;
         let accept = mount_ts_dir(&mut vfs, &corpus_dir.join("accept"), "/corpus/accept")?;
@@ -116,8 +112,7 @@ fn profile_checker_reports_match_the_ts_corpus_in_any_root_order() {
         }
         let root_paths = tc.draw(permutations(root_paths));
         let root_slices: Vec<&str> = root_paths.iter().map(String::as_str).collect();
-        let program = AuthoringProgram::new(vfs, &root_slices, profile.clone())?
-            .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+        let program = pinned(vfs, &root_slices, profile.clone())?;
         let reports = checker.check_program(&program, &root_slices)?;
         assert_eq!(reports.len(), root_paths.len());
         let reported: BTreeSet<_> = reports.iter().map(|r| format!("/{}", r.file)).collect();
@@ -129,9 +124,7 @@ fn profile_checker_reports_match_the_ts_corpus_in_any_root_order() {
 #[test]
 fn export_path_probes_resolve_to_recorded_identities_in_any_order() {
     assert_hegel(3, |tc| {
-        let profile = Profile::load()?;
-        let (_, mut vfs) = mount_pinned_packages(&profile)?;
-        let checker = ProfileChecker::new(profile.clone());
+        let (profile, checker, _, mut vfs) = setup()?;
         let probes: Vec<_> = profile
             .admitted
             .iter()
@@ -159,8 +152,7 @@ fn export_path_probes_resolve_to_recorded_identities_in_any_order() {
         }
         lines.push(String::new());
         vfs.add_file("/probe.ts", lines.join("\n"))?;
-        let program = AuthoringProgram::new(vfs, &["/probe.ts"], profile.clone())?
-            .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+        let program = pinned(vfs, &["/probe.ts"], profile)?;
         let actual: Vec<_> = checker
             .resolve_initializers(&program, "/probe.ts")?
             .into_iter()
@@ -191,12 +183,8 @@ fn standalone_in_memory_profile_checks_enforced_without_disk_packages() {
         ] {
             assert!(codes.contains(&req), "missing {req} in {codes:?}");
         }
-        assert!(
-            report
-                .uses
-                .iter()
-                .any(|u| u.symbol == "@norn/authoring#Norn.fn")
-        );
+        let uses = &report.uses;
+        assert!(uses.iter().any(|u| u.symbol == "@norn/authoring#Norn.fn"));
         Ok(())
     });
 }
